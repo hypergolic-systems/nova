@@ -289,8 +289,9 @@ impl Physics {
     /// mass and its rate. With `impulse` (N s, a decoupler's push) and two
     /// vessels, each is pushed apart by it along the line between their
     /// centres of mass, which leaves the sum of their momenta as it was.
-    /// The pieces do not collide with each other while they still overlap
-    /// where their parts did (`nova_physics::World::keep_apart`).
+    /// Collider pairs of the pieces that overlap, as their hulls did in the
+    /// whole, do not collide until they come apart, move deeper, or 2 s
+    /// pass (`nova_physics::World::keep_apart`).
     /// Each vessel's kinematics are written from its new body. A vessel
     /// not held is left as the world has it; a piece that cannot be held
     /// (nothing to collide with, no mass) is left for the next
@@ -325,15 +326,15 @@ impl Physics {
             made.push((id, handle));
             self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new() });
         }
-        // The pieces overlap where their parts did: they do not collide
-        // with each other, or with what the whole was kept apart from,
-        // until they have come apart.
+        // Where the pieces' hulls overlap, as they did in the whole, they do
+        // not collide yet; and where a piece still overlaps what the whole
+        // was kept apart from, that goes on to its end.
         for (i, &(_, a)) in made.iter().enumerate() {
             for &(_, b) in &made[i + 1..] {
                 w.keep_apart(a, b);
             }
-            for &c in &partners {
-                w.keep_apart(a, c);
+            for &(c, until) in &partners {
+                w.keep_apart_until(a, c, until);
             }
         }
         if let [(_, a), (_, b)] = made[..] {
@@ -351,15 +352,20 @@ impl Physics {
         }
     }
 
+    /// How many collider pairs of split pieces are kept apart now, over
+    /// every body.
+    pub fn kept_apart_pairs(&self) -> usize {
+        self.worlds.values().map(|w| w.kept_apart_pairs()).sum()
+    }
+
     /// Scale the strength of `part`'s joint to its parent in `vessel`'s body
     /// by `factor` (development and tests, `DevOverloadJoint`). False if
     /// the vessel is not held or the part has no joint there.
     pub fn overload_joint(&mut self, vessel: VesselId, part: PartId, factor: f64) -> bool {
         let Some(h) = self.held.get(&vessel) else { return false };
-        let Some(index) = h.parts.iter().position(|p| *p == part).filter(|&i| i > 0) else { return false };
+        let Some(index) = h.parts.iter().position(|p| *p == part) else { return false };
         let Some(w) = self.worlds.get_mut(&h.body) else { return false };
-        w.scale_joint_strength(h.handle, index, factor);
-        true
+        w.scale_joint_strength(h.handle, index, factor)
     }
 
     /// The dynamic pressure, Pa, on a held vessel: the server's air at its

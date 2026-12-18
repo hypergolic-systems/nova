@@ -25,10 +25,12 @@ pub struct World {
     /// rotation; every ground collider is on it in body-fixed axes.
     planet: RigidBodyHandle,
     ground: BTreeMap<u64, ColliderHandle>,
-    /// Pairs of vessels (lower handle first) that do not collide with each
-    /// other: pieces of one split, while their colliders' bounds still
-    /// overlap ([`World::keep_apart`]).
-    apart: std::collections::BTreeSet<(u32, u32)>,
+    /// Pairs of colliders of two vessels that do not collide with each
+    /// other: the overlapping hulls of pieces of one split
+    /// ([`World::keep_apart`]).
+    apart: BTreeMap<PairKey, Apart>,
+    /// Steps taken by this world.
+    steps: u64,
 }
 
 impl World {
@@ -49,7 +51,8 @@ impl World {
             next_vessel: 1,
             planet,
             ground: BTreeMap::new(),
-            apart: std::collections::BTreeSet::new(),
+            apart: BTreeMap::new(),
+            steps: 0,
         }
     }
 
@@ -191,50 +194,86 @@ impl World {
         if let Some(v) = self.vessels.remove(&h.0) {
             self.rapier.remove_body_with_colliders(v.body, true);
         }
-        self.apart.retain(|&(a, b)| a != h.0 && b != h.0);
+        self.apart.retain(|_, p| p.vessels.0 != h.0 && p.vessels.1 != h.0);
     }
 
-    /// `a` and `b` are pieces of one split (design §5.5): built where their
-    /// parts were in the one rigid body, their colliders may overlap where
-    /// the parts' hulls did, which was never a collision. They do not
-    /// collide with each other until their colliders' bounds no longer
-    /// overlap; from then on they are two vessels like any others.
+    /// `a` and `b` are pieces of one split (design §5.5), built where their
+    /// parts were in the one rigid body: where two of their colliders
+    /// overlap, as their hulls did, that was never a collision. Each such
+    /// pair (shapes that intersect, not merely bounds) does not collide
+    /// until its shapes no longer intersect, or they move deeper into each
+    /// other than they were (a real collision), or [`KEEP_APART_S`] has
+    /// passed. Pairs that do not intersect now collide at once.
     pub fn keep_apart(&mut self, a: VesselHandle, b: VesselHandle) {
-        if a != b && self.vessels.contains_key(&a.0) && self.vessels.contains_key(&b.0) {
-            self.apart.insert((a.0.min(b.0), a.0.max(b.0)));
+        let until = self.steps + (KEEP_APART_S / self.params.dt).ceil() as u64;
+        self.keep_apart_until(a, b, until);
+    }
+
+    /// [`World::keep_apart`], ending by step `until` (a pair carried over
+    /// from an earlier split keeps that split's end).
+    pub fn keep_apart_until(&mut self, a: VesselHandle, b: VesselHandle, until: u64) {
+        let (Some(va), Some(vb)) = (self.vessels.get(&a.0), self.vessels.get(&b.0)) else { return };
+        if a == b {
+            return;
+        }
+        let ca: Vec<ColliderHandle> = self.rapier.bodies[va.body].colliders().to_vec();
+        let cb: Vec<ColliderHandle> = self.rapier.bodies[vb.body].colliders().to_vec();
+        for &x in &ca {
+            for &y in &cb {
+                if let Some(depth) = self.overlap(x, y).filter(|d| *d > 0.0) {
+                    let (key, vessels) = if raw(x) < raw(y) { ((raw(x), raw(y)), (a.0, b.0)) } else { ((raw(y), raw(x)), (b.0, a.0)) };
+                    self.apart.insert(key, Apart { vessels, depth, until });
+                }
+            }
         }
     }
 
-    /// The vessels `h` is kept apart from, in handle order.
-    pub fn kept_apart_from(&self, h: VesselHandle) -> Vec<VesselHandle> {
-        self.apart
-            .iter()
-            .filter_map(|&(a, b)| {
-                if a == h.0 {
-                    Some(VesselHandle(b))
-                } else if b == h.0 {
-                    Some(VesselHandle(a))
-                } else {
-                    None
-                }
-            })
-            .collect()
+    /// The vessels `h` has collider pairs kept apart from, each with the
+    /// step its pairs end by, in handle order.
+    pub fn kept_apart_from(&self, h: VesselHandle) -> Vec<(VesselHandle, u64)> {
+        let mut out: BTreeMap<u32, u64> = BTreeMap::new();
+        for p in self.apart.values() {
+            let other = if p.vessels.0 == h.0 {
+                p.vessels.1
+            } else if p.vessels.1 == h.0 {
+                p.vessels.0
+            } else {
+                continue;
+            };
+            let e = out.entry(other).or_insert(p.until);
+            *e = (*e).min(p.until);
+        }
+        out.into_iter().map(|(v, u)| (VesselHandle(v), u)).collect()
     }
 
-    /// Whether any collider of `a` has bounds overlapping any of `b`'s.
-    fn bounds_overlap(&self, a: u32, b: u32) -> bool {
-        let bounds = |id: u32| -> Vec<Aabb> {
-            self.vessels.get(&id).map_or_else(Vec::new, |v| {
-                self.rapier.bodies[v.body]
-                    .colliders()
-                    .iter()
-                    .filter_map(|c| self.rapier.colliders.get(*c))
-                    .map(|c| c.compute_aabb())
-                    .collect()
-            })
-        };
-        let (ba, bb) = (bounds(a), bounds(b));
-        ba.iter().any(|x| bb.iter().any(|y| x.intersects(y)))
+    /// How many collider pairs are kept apart now.
+    pub fn kept_apart_pairs(&self) -> usize {
+        self.apart.len()
+    }
+
+    /// Steps this world has taken.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// How deep two colliders' shapes overlap, m (positive: they
+    /// intersect; shapes that only touch do not); `None` for a collider
+    /// that is gone or shapes parry cannot compare. Where parry measures
+    /// no depth for shapes one of whose centres is inside the other
+    /// (coincident shapes), they overlap without limit.
+    fn overlap(&self, x: ColliderHandle, y: ColliderHandle) -> Option<f64> {
+        use rapier3d_f64::parry::query;
+        let (cx, cy) = (self.rapier.colliders.get(x)?, self.rapier.colliders.get(y)?);
+        let (px, py) = (cx.position(), cy.position());
+        match query::contact(px, cx.shape(), py, cy.shape(), 0.0).ok()? {
+            Some(c) if c.dist < 0.0 => Some(-c.dist),
+            Some(_) => {
+                let centre = |c: &Collider| c.position() * c.shape().compute_local_aabb().center();
+                let inside = cy.shape().contains_point(py, centre(cx)) || cx.shape().contains_point(px, centre(cy));
+                Some(if inside { f64::INFINITY } else { 0.0 })
+            }
+            None => Some(f64::NEG_INFINITY),
+        }
     }
 
     /// Every part's mass, kg, in part order (a mass ramp's value now). The
@@ -306,11 +345,12 @@ impl World {
     }
 
     /// Scale the strength of part `part`'s joint to its parent by `factor`
-    /// (development and tests: a joint made to break). A handle, part or
-    /// factor that is not one changes nothing.
-    pub fn scale_joint_strength(&mut self, h: VesselHandle, part: usize, factor: f64) {
+    /// (development and tests: a joint made to break). False, changing
+    /// nothing, for a handle, part or factor that is not one, or a part
+    /// with no joint.
+    pub fn scale_joint_strength(&mut self, h: VesselHandle, part: usize, factor: f64) -> bool {
         if !(factor.is_finite() && factor > 0.0) {
-            return;
+            return false;
         }
         let Some(j) = self
             .vessels
@@ -318,10 +358,11 @@ impl World {
             .and_then(|v| v.parts.get_mut(part))
             .and_then(|p| p.joint.as_mut())
         else {
-            return;
+            return false;
         };
         j.f_break *= factor;
         j.t_break *= factor;
+        true
     }
 
     /// Move the vessel, as it is turned now, so that its centre of mass is
@@ -503,10 +544,20 @@ impl World {
 
         let hooks = KeepApart(&self.apart);
         self.rapier.step_with_events(&hooks, &());
-        let apart: Vec<(u32, u32)> = self.apart.iter().copied().collect();
-        for (a, b) in apart {
-            if !self.bounds_overlap(a, b) {
-                self.apart.remove(&(a, b));
+        self.steps += 1;
+        // A pair kept apart is let go once its shapes no longer intersect,
+        // once they have moved into each other deeper than they were (a
+        // real collision), and in any case at its end.
+        let keys: Vec<PairKey> = self.apart.keys().copied().collect();
+        for key in keys {
+            let handle = |(i, g): (u32, u32)| ColliderHandle::from_raw_parts(i, g);
+            let now = self.overlap(handle(key.0), handle(key.1));
+            let Some(p) = self.apart.get_mut(&key) else { continue };
+            match now {
+                Some(d) if d > 0.0 && d <= p.depth + KEEP_APART_DEEPER_M && self.steps < p.until => p.depth = p.depth.min(d),
+                _ => {
+                    self.apart.remove(&key);
+                }
             }
         }
 
@@ -787,25 +838,39 @@ fn parry_array(
 /// is solved as it would be with no filter (the only bodies that could be
 /// filtered by default, two that are not dynamic, have no vessel collider
 /// and are never asked about).
-struct KeepApart<'a>(&'a std::collections::BTreeSet<(u32, u32)>);
+struct KeepApart<'a>(&'a BTreeMap<PairKey, Apart>);
 
 impl PhysicsHooks for KeepApart<'_> {
     fn filter_contact_pair(&self, c: &PairFilterContext) -> Option<SolverFlags> {
-        let vessel = |h: ColliderHandle| {
-            c.colliders
-                .get(h)
-                .map(|co| co.user_data)
-                .filter(|d| d & VESSEL_BIT != 0)
-                .map(|d| (d >> 32) as u32)
-        };
-        if let (Some(a), Some(b)) = (vessel(c.collider1), vessel(c.collider2)) {
-            if self.0.contains(&(a.min(b), a.max(b))) {
-                return None;
-            }
+        let (x, y) = (raw(c.collider1), raw(c.collider2));
+        if self.0.contains_key(&(x.min(y), x.max(y))) {
+            return None;
         }
         Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
     }
 }
+
+/// Two colliders, lower raw handle first.
+type PairKey = ((u32, u32), (u32, u32));
+
+fn raw(c: ColliderHandle) -> (u32, u32) {
+    c.into_raw_parts()
+}
+
+/// A collider pair kept apart: the vessels of its two colliders (in key
+/// order), the shallowest it has overlapped since the split, m, and the
+/// step it ends by.
+struct Apart {
+    vessels: (u32, u32),
+    depth: f64,
+    until: u64,
+}
+
+/// The longest a pair of a split's pieces is kept apart, s.
+pub const KEEP_APART_S: f64 = 2.0;
+/// A pair kept apart that moves this much deeper into each other than it
+/// has been is colliding: it is let go, m.
+pub const KEEP_APART_DEEPER_M: f64 = 0.005;
 
 /// One contact point of a vessel's part.
 struct Touch {

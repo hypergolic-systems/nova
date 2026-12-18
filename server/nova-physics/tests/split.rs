@@ -114,3 +114,55 @@ fn pieces_collide_again_once_apart() {
     }
     assert!(touched, "they collide again");
 }
+
+/// Only colliders whose shapes intersect are kept apart: two pieces that
+/// do not overlap collide at once.
+#[test]
+fn only_overlapping_shapes_are_kept_apart() {
+    let mut world = World::new(params());
+    let (pa, sa) = block(V3::new(R + 100_000.0, 0.0, 0.0));
+    let (pb, sb) = block(V3::new(R + 100_000.0, 1.2, 0.0));
+    let a = world.add_vessel(pa, sa, false);
+    let b = world.add_vessel(pb, sb, false);
+    world.keep_apart(a, b);
+    assert_eq!(world.kept_apart_pairs(), 0);
+}
+
+/// However they overlap, a pair is kept apart for `KEEP_APART_S` at most.
+#[test]
+fn a_pair_is_kept_apart_for_two_seconds_at_most() {
+    let mut world = World::new(params());
+    let (pa, sa) = block(V3::new(R + 100_000.0, 0.0, 0.0));
+    let (pb, sb) = block(V3::new(R + 100_000.0, 0.0, 0.0));
+    let a = world.add_vessel(pa, sa, false);
+    let b = world.add_vessel(pb, sb, false);
+    world.keep_apart(a, b);
+    assert_eq!(world.kept_apart_pairs(), 1);
+    let steps = (KEEP_APART_S / params().dt).round() as usize;
+    for _ in 0..steps - 1 {
+        world.step(&[]);
+    }
+    assert_eq!(world.kept_apart_pairs(), 1, "coincident, still kept apart before the end");
+    world.step(&[]);
+    assert_eq!(world.kept_apart_pairs(), 0, "and let go at {KEEP_APART_S} s");
+}
+
+/// A pair kept apart that moves deeper into each other is colliding: it
+/// is let go, and stops.
+#[test]
+fn a_pair_moving_into_each_other_collides() {
+    let mut world = World::new(params());
+    let (pa, sa) = block(V3::new(R + 100_000.0, 0.0, 0.0));
+    let (pb, mut sb) = block(V3::new(R + 100_000.0, 0.9, 0.0));
+    sb.velocity = V3::new(0.0, -1.0, 0.0);
+    let a = world.add_vessel(pa, sa, false);
+    let b = world.add_vessel(pb, sb, false);
+    world.keep_apart(a, b);
+    assert_eq!(world.kept_apart_pairs(), 1);
+    for _ in 0..25 {
+        world.step(&[]);
+    }
+    assert_eq!(world.kept_apart_pairs(), 0);
+    let gap = world.state(b).position.y - world.state(a).position.y;
+    assert!(gap > 0.8, "b was stopped on a, not passed through it: {gap} m apart");
+}

@@ -4619,7 +4619,10 @@ impl Core {
 
     /// Each parachute out (semi- or fully deployed) on a vessel the
     /// physics holds, in dynamic pressure above its canopy's
-    /// `max_deploy_q_pa` (AERO-17), that is not its vessel's root.
+    /// `max_deploy_q_pa` (AERO-17), that is not its vessel's root. The
+    /// pressure is the vessel's centre of mass's, not each canopy's own
+    /// flow: on a vessel that turns fast the two differ by its rate times
+    /// the canopy's distance from the centre of mass.
     fn overloaded_chutes(&self) -> Vec<PartId> {
         let mut out = Vec::new();
         for v in self.world.vessels.values() {

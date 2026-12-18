@@ -722,40 +722,86 @@ fn first_difference(a: &[Step], b: &[Step]) -> Option<usize> {
 
 // ---- Structure changes (design §5.5; vessels.md VES-1) -------------------------
 
-/// A stack placed part by part on the fixture's models: a probe core on a
-/// tank, a decoupler (the first stage), a tank and an engine.
-fn stack_catalog() -> nova_server::catalog::Catalog {
+/// A craft of the fixture's parts at rest poses: (part, parent, stage,
+/// KSP's (x, y) of its origin).
+fn placed_craft(name: &str, parts: &[(&str, Option<usize>, Option<usize>, [f32; 2])]) -> nova_server::catalog::CraftDef {
     use nova_proto::save as pb;
     use nova_server::catalog::{CraftDef, CraftPart, Placement};
-    let mut catalog = nova_server::catalog::Catalog::builtin().clone();
-    let part = |name: &str, parent: Option<usize>, stage: Option<usize>, y: f32| CraftPart {
-        part: name.into(),
-        parent,
-        stage,
-        feeds: vec![],
-        placement: Placement {
-            org_pos: Some(pb::Vec3 { x: 0.0, y, z: 0.0 }),
-            org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
-            attachment: None,
-        },
-        tanks: None,
-        antenna_relay: false,
-        shape: Default::default(),
-        seat_titles: Vec::new(),
-        source: (0, 0),
-    };
-    catalog.insert_craft_for_test(CraftDef {
-        name: "stack".into(),
-        title: "Stack".into(),
+    CraftDef {
+        name: name.into(),
+        title: name.into(),
         root_height: 0.0,
-        parts: vec![
-            part("probeCore", None, None, 0.0),
-            part("boosterTank", Some(0), None, -1.7),
-            part("decoupler", Some(1), Some(0), -3.3),
-            part("boosterTank", Some(2), None, -4.9),
-            part("boosterEngine", Some(3), Some(1), -7.0),
+        parts: parts
+            .iter()
+            .map(|&(part, parent, stage, [x, y])| CraftPart {
+                part: part.into(),
+                parent,
+                stage,
+                feeds: vec![],
+                placement: Placement {
+                    org_pos: Some(pb::Vec3 { x, y, z: 0.0 }),
+                    org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+                    attachment: None,
+                },
+                tanks: None,
+                antenna_relay: false,
+                shape: Default::default(),
+                seat_titles: Vec::new(),
+                source: (0, 0),
+            })
+            .collect(),
+    }
+}
+
+/// The fixture catalogue with test crafts at rest poses:
+/// - `stack`: a probe core on a tank, a decoupler (the first stage), a
+///   tank and an engine, each part's hull touching the next;
+/// - `stack-overlap`: the same with the decoupler's hull 5 cm into each
+///   tank's, as stock's colliders overlap at their nodes;
+/// - `srb-stack`: a probe core on a tank, a decoupler overlapping it and
+///   the solid motor below (the motor first, then the decoupler);
+/// - `tee`: a tank as root, a probe core and nose cone on its top and a
+///   monopropellant tank on its side, which hang from it.
+fn stack_catalog() -> nova_server::catalog::Catalog {
+    let mut catalog = nova_server::catalog::Catalog::builtin().clone();
+    catalog.insert_craft_for_test(placed_craft(
+        "stack",
+        &[
+            ("probeCore", None, None, [0.0, 0.0]),
+            ("boosterTank", Some(0), None, [0.0, -1.7]),
+            ("decoupler", Some(1), Some(0), [0.0, -3.3]),
+            ("boosterTank", Some(2), None, [0.0, -4.9]),
+            ("boosterEngine", Some(3), Some(1), [0.0, -7.0]),
         ],
-    });
+    ));
+    catalog.insert_craft_for_test(placed_craft(
+        "stack-overlap",
+        &[
+            ("probeCore", None, None, [0.0, 0.0]),
+            ("boosterTank", Some(0), None, [0.0, -1.7]),
+            ("decoupler", Some(1), Some(0), [0.0, -3.25]),
+            ("boosterTank", Some(2), None, [0.0, -4.8]),
+            ("boosterEngine", Some(3), Some(1), [0.0, -6.9]),
+        ],
+    ));
+    catalog.insert_craft_for_test(placed_craft(
+        "srb-stack",
+        &[
+            ("probeCore", None, None, [0.0, 0.0]),
+            ("boosterTank", Some(0), None, [0.0, -1.7]),
+            ("decoupler", Some(1), Some(1), [0.0, -3.25]),
+            ("solidBooster", Some(2), Some(0), [0.0, -4.0]),
+        ],
+    ));
+    catalog.insert_craft_for_test(placed_craft(
+        "tee",
+        &[
+            ("boosterTank", None, None, [0.0, 0.0]),
+            ("probeCore", Some(0), None, [0.0, 1.7]),
+            ("fixtureNoseCone", Some(1), None, [0.0, 2.1]),
+            ("monoTank", Some(0), None, [0.95, 0.5]),
+        ],
+    ));
     catalog
 }
 
@@ -786,9 +832,15 @@ impl Rig {
     /// The stack in orbit, held by the server's physics and turning at
     /// `rate` (rad/s, world axes).
     fn stack_in_orbit(name: &str, rate: [f64; 3]) -> (Rig, u32) {
+        Rig::craft_in_orbit(name, "stack", rate)
+    }
+
+    /// One of [`stack_catalog`]'s crafts in orbit, held by the server's
+    /// physics and turning at `rate` (rad/s, world axes).
+    fn craft_in_orbit(name: &str, craft: &str, rate: [f64; 3]) -> (Rig, u32) {
         let mut rig = Rig::open(data_dir(name), stack_catalog());
         let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
-        let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "stack".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
+        let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: craft.into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
         rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
         rig.tick();
         let turning = nova_server::world::Kinematics { angular_velocity: rate, ..rig.kinematics(v) };
@@ -1088,4 +1140,179 @@ fn an_overloaded_chute_breaks_off() {
     assert!(seen.is_empty(), "broke at {} m/s: {:?}", slow, seen.iter().map(|d| d.part).collect::<Vec<_>>());
     assert_eq!(rig.core.world().vessels[&v].part_ids(), parts);
     assert!(rig.core.world().vessels[&v].part(parts[1]).unwrap().chute.is_some_and(|c| c != nova_server::world::ChuteState::Stowed && c != nova_server::world::ChuteState::Armed), "it opened");
+}
+
+/// Design §5.5: a split's pieces whose hulls overlap, as stock's colliders
+/// do at their nodes, are kept from colliding only while that overlap
+/// lasts: on the pad, the joint above the decoupler broken, the upper
+/// piece stands on the lower one and does not sink into it.
+#[test]
+fn pieces_resting_on_each_other_after_a_break_stay_put() {
+    let mut rig = Rig::open(data_dir("rest-after-break"), stack_catalog());
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "stack-overlap".into(), ..Default::default() }));
+    for _ in 0..100 {
+        rig.tick();
+    }
+    assert!(rig.core.physics().holds(v));
+    let parts = rig.core.world().vessels[&v].part_ids();
+    rig.core.break_joint_for_test(parts[2]);
+    let lower = rig.core.world().find_part(parts[2]).unwrap();
+    assert_ne!(lower, v);
+    assert!(rig.core.physics().kept_apart_pairs() > 0, "the overlapping hulls are kept apart");
+    let height = |rig: &Rig, id: u32| norm(rig.kinematics(id).position);
+    let (h0, l0) = (height(&rig, v), height(&rig, lower));
+    let (mut lo, mut hi) = (h0, h0);
+    for _ in 0..250 {
+        rig.tick();
+        let h = height(&rig, v);
+        lo = lo.min(h);
+        hi = hi.max(h);
+    }
+    println!("the upper piece over 5 s: {:.4} m to {:.4} m from where it was; the lower moved {:.4} m", lo - h0, hi - h0, height(&rig, lower) - l0);
+    // It does not sink; once the pair is let go, the solver pushes the
+    // overlap out, lifting it by at most the 5 cm the hulls overlapped.
+    assert!(h0 - lo < 0.02, "the upper piece sank {:.3} m", h0 - lo);
+    assert!(hi - h0 < 0.05 + 0.01, "the upper piece rose {:.3} m", hi - h0);
+    assert_eq!(rig.core.physics().kept_apart_pairs(), 0);
+}
+
+/// Design §5.5: a split's overlapping hulls are kept apart for 2 s at
+/// most.
+#[test]
+fn keep_apart_pairs_are_empty_two_seconds_after_a_split() {
+    let (mut rig, _) = Rig::craft_in_orbit("apart-2s", "stack-overlap", [0.0; 3]);
+    let (_, out) = rig.command_out(cp::command::Op::Stage(cp::Stage {}));
+    assert_eq!(separates(&out).len(), 1);
+    assert!(rig.core.physics().kept_apart_pairs() > 0, "the decoupler's hull overlaps the upper tank's");
+    for _ in 0..100 {
+        rig.tick();
+    }
+    assert_eq!(rig.core.physics().kept_apart_pairs(), 0);
+}
+
+/// Design §5.5: a lower stage still pushing after it is dropped (a solid
+/// motor burns on: ENG-9) runs into the upper stage, which it pushes: it
+/// does not pass through it.
+#[test]
+fn staging_under_thrust_the_lower_stage_does_not_pass_through_the_upper() {
+    let (mut rig, v) = Rig::craft_in_orbit("thrust-split", "srb-stack", [0.0; 3]);
+    let mut geometry = geometry();
+    geometry.parts.push(cp::PartGeometry {
+        name: "solidBooster".into(),
+        thrusts: vec![cp::Nozzle { position: Some(cp::Vec3d { x: 0.0, y: 0.0, z: -0.7 }), direction: Some(cp::Vec3d { x: 0.0, y: 0.0, z: -1.0 }) }],
+        ..Default::default()
+    });
+    rig.command(cp::command::Op::ReportPartGeometry(geometry));
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    for _ in 0..10 {
+        rig.tick();
+    }
+    let (_, out) = rig.command_out(cp::command::Op::Stage(cp::Stage {}));
+    let lower = separates(&out).pop().expect("a Separate").result[1].vessel;
+    let k = rig.kinematics(v);
+    let up = nova_physics::Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]) * nova_physics::V3::Z;
+    let up = [up.x, up.y, up.z];
+    // The roots' distance along the lower stage's axis as it is now: the
+    // upper stage's probe core from the lower stage's decoupler (not the
+    // centres of mass: the motor's burns away; and the two may slide and
+    // turn against each other).
+    let apart = |rig: &Rig| {
+        let k = rig.kinematics(lower);
+        let axis = nova_physics::Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]) * nova_physics::V3::Z;
+        dot(sub(rig.kinematics(v).position, k.position), [axis.x, axis.y, axis.z])
+    };
+    let along = |rig: &Rig, id: u32| dot(rig.core.physics().centre_of_mass_motion(id).unwrap().1, up);
+    let (d0, u0) = (apart(&rig), along(&rig, v));
+    let (mut least, mut last) = (d0, d0);
+    for i in 0..150 {
+        rig.tick();
+        least = least.min(apart(&rig));
+        if i == 99 {
+            last = least;
+        }
+    }
+    println!("thrust split: the stages' roots {d0:.3} m apart along the stack at the split, at least {least:.3} m over 3 s; the upper stage gained {:.1} m/s", along(&rig, v) - u0);
+    assert!(along(&rig, v) - u0 > 1.0, "the motor pushed the upper stage");
+    // Kept apart, the overlapping pair is let go once it moves 5 mm deeper;
+    // the solver's contact then holds the motor's 227 kN with a few mm
+    // more. Passing through would be the decoupler's 0.2 m and more, and
+    // growing: it stays put over the last second.
+    assert!(least > d0 - 0.02, "the lower stage went {:.3} m into the upper", d0 - least);
+    assert!(least > last - 0.005, "it went on into it: {:.3} m more in the last second", last - least);
+}
+
+/// VES-1, CREW-5 on a break-up: the `tee` dropped on its pad, its root (the
+/// tank it lands on) destroyed. Every piece that hung from it is a new
+/// vessel in the server's physics, the vessel ends, the UI is told (the
+/// new vessels listed, the old one absent as destroyed), and the player
+/// flies the piece that can be controlled.
+#[test]
+fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
+    let mut rig = Rig::open(data_dir("crash-root"), stack_catalog());
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "tee".into(), ..Default::default() }));
+    let parts = rig.core.world().vessels[&v].part_ids();
+    for _ in 0..60 {
+        rig.tick();
+    }
+    let subscribe = |rig: &mut Rig, sub: u32, kind: tp::TopicKind, id: u32| {
+        rig.feed(Input::Topic(UI, tp::ClientMessage { kind: Some(tp::client_message::Kind::Subscribe(tp::Subscribe { sub, topic: Some(tp::TopicRef { kind: kind as i32, id }) })) }));
+    };
+    subscribe(&mut rig, 1, tp::TopicKind::Vessels, 0);
+    subscribe(&mut rig, 2, tp::TopicKind::VesselStructure, v);
+    let tolerance = rig.core.catalog().part("boosterTank").unwrap().structure.crash_tolerance_m_s;
+    let k = rig.kinematics(v);
+    let up = scale(k.position, 1.0 / norm(k.position));
+    rig.core.set_motion_for_test(
+        v,
+        nova_server::world::Kinematics { position: add(k.position, scale(up, 2.0)), velocity: add(k.velocity, scale(up, -3.0 * tolerance)), situation: nova_server::world::Situation::Flying, ..k },
+    );
+    let mut crash = None;
+    for _ in 0..50 {
+        let out = rig.tick_out();
+        if let Some(d) = destroys(&out).pop() {
+            crash = Some((d, out));
+            break;
+        }
+    }
+    let (d, out) = crash.expect("the tank was destroyed");
+    assert_eq!((d.vessel, d.parts.clone()), (v, vec![parts[0]]), "the root, which struck the pad");
+    let pieces: Vec<Vec<u32>> = d.result.iter().map(|i| i.parts.clone()).collect();
+    assert_eq!(pieces, vec![vec![parts[1], parts[2]], vec![parts[3]]], "each part on it, with all below it");
+    let w = rig.core.world();
+    assert!(!w.vessels.contains_key(&v), "the vessel ended with its root");
+    let new: Vec<u32> = d.result.iter().map(|i| i.vessel).collect();
+    for id in &new {
+        assert!(*id > v && w.vessels.contains_key(id), "piece {id} is a new vessel");
+        assert!(rig.core.physics().holds(*id), "piece {id} is in the server's physics");
+    }
+    assert!(w.vessels[&new[0]].controllable(&w.roster) && !w.vessels[&new[1]].controllable(&w.roster));
+    assert_eq!(w.active_vessel, new[0], "the player flies the piece with the probe core");
+    let active: Vec<u32> = out
+        .control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SetActiveVessel(a)) => Some(a.vessel),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(active, vec![new[0]]);
+    // The UI: the pieces listed, the vessel gone, its structure absent as destroyed.
+    let (mut listed, mut removed, mut absent) = (Vec::new(), Vec::new(), None);
+    for (_, m) in &out.topics {
+        for e in &m.events {
+            match &e.kind {
+                Some(tp::server_event::Kind::Data(d)) => {
+                    if let Some(tp::topic_data::Payload::Vessels(list)) = &d.payload {
+                        listed.extend(list.vessels.iter().map(|x| x.id));
+                        removed.extend(list.removed.iter().copied());
+                    }
+                }
+                Some(tp::server_event::Kind::Absent(a)) if a.sub == 2 => absent = Some((a.reason, a.successor)),
+                _ => {}
+            }
+        }
+    }
+    assert!(new.iter().all(|id| listed.contains(id)), "listed {listed:?}");
+    assert!(removed.contains(&v), "removed {removed:?}");
+    assert_eq!(absent, Some((tp::AbsentReason::Destroyed as i32, 0)));
 }
