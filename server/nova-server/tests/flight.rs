@@ -225,7 +225,7 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     assert!(close(excess, mass_flow("boosterEngine") * (flameout_frame_ut - burn_out_ut), 1e-6), "excess {excess}");
     assert!(close(consumed - boiled, 1350.0 * 0.8 + 1650.0 * 1.2, 1e-6), "the whole booster load was burned");
 
-    // ---- Staging: a VesselSplit --------------------------------------------
+    // ---- Staging: a Separate -----------------------------------------------
     let before_split_mass = total_mass(&c);
     c.run_for(1.0).unwrap();
     c.stage().unwrap(); // the decoupler
@@ -341,34 +341,15 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let expect = saved_lh2 - (0.5 * lh2_flow + 2000.0 * 5.0e-8) * 2.0;
     assert!(close(ui.amount(v, "Liquid Hydrogen", c.ut), expect, 1e-6));
 
-    // ---- Change the structure, lose a vessel, quickload again --------------
-    let rtg = part_named(&c, v, "rtg");
-    c.destroy_leaf_part(v, rtg);
-    c.destroy_vessel(debris);
-    c.run_for(2.0 * DT).unwrap();
-    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
-    ui.sync().unwrap();
-    assert_eq!(ui.vessels.keys().copied().collect::<Vec<_>>(), vec![v]);
-    assert_eq!(ui.structures[&v].parts.len(), 4);
-    assert_eq!(ui.states[&(TopicKind::VesselTanks, debris)], TopicState::Absent { reason: tp::AbsentReason::Destroyed as i32, successor: 0 });
-
-    let stats = c.stats;
-    c.quickload().unwrap();
-    assert_eq!(c.epoch, epoch1 + 2);
-    // Same id, different structure: rebuilt. Not live: materialised. Nothing
-    // else was touched.
-    assert_eq!((c.stats.rebuilt, c.stats.materialised), (stats.rebuilt + 1, stats.materialised + 1));
-    assert_eq!((c.stats.kept, c.stats.torn_down), (stats.kept, stats.torn_down));
-    assert_eq!(all_parts(&c), launch_parts, "the destroyed part and the lost vessel are back, with their ids");
-    c.step().unwrap();
-    ui.sync().unwrap();
-    assert_eq!(ui.states[&(TopicKind::VesselTanks, debris)], TopicState::Live, "restored by the load");
-    assert!(close(ui.amount(v, "Liquid Hydrogen", save_ut), saved_lh2, 1e-9));
+    // (A part destroyed and a vessel lost, then a quickload, was driven by
+    // the client's structure events, which are gone: every structure change
+    // is the server's, design §5.5. Task 11 drives it from the server's
+    // physics.)
 
     // ---- Revert to launch --------------------------------------------------
     let stats = c.stats;
     c.revert_to_launch().unwrap();
-    assert_eq!(c.epoch, epoch1 + 3);
+    assert_eq!(c.epoch, epoch1 + 2);
     assert_eq!(c.ut, launch_ut);
     assert_eq!(c.vessels.keys().copied().collect::<Vec<_>>(), vec![v]);
     assert_eq!(c.vessels[&v].structure_hash, launch_hash);
@@ -412,6 +393,7 @@ fn ui_sync_amount(ui: &mut TopicProbe, vessel: u32, resource: &str, ut: f64) -> 
 /// A vessel that falls back to the ground is destroyed (the stand-in for
 /// KSP's Crashed), and both channels learn of it.
 #[test]
+#[ignore = "Task 11: the crash is the server's physics now (DestroyParts); the scripted client reported its own"]
 fn a_short_hop_ends_in_a_crash_and_the_vessel_is_gone_everywhere() {
     let server = TestServer::start(&[]);
     let mut c = server.client();

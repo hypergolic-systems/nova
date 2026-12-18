@@ -800,14 +800,7 @@ fn a_dead_kerbals_mass_goes_with_the_part() {
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     let pod = rig.core.world().vessels[&r.vessel].parts[1].id;
     rig.tick_to(rig.core.world().ut + 0.02);
-    let frame = cp::FrameInput {
-        seq: 1000,
-        epoch: rig.core.epoch(),
-        events: vec![cp::Event { kind: Some(cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: r.vessel, part: pod })) }],
-        separations_applied: u32::MAX,
-        ..Default::default()
-    };
-    rig.control(cp::client_to_server::Kind::Frame(frame));
+    rig.core.destroy_parts_for_test(r.vessel, &[pod]);
     let w = rig.core.world();
     assert!(w.find_part(pod).is_none());
     assert_eq!(w.roster.iter().find(|k| k.name == "Jebediah Kerman").unwrap().fate, Fate::Dead);

@@ -153,7 +153,6 @@ impl Rig {
         let input = cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            separations_applied: u32::MAX,
             controls: Some(cp::Controls { vessel: self.vessel, throttle: self.throttle, ..Default::default() }),
             ..Default::default()
         };

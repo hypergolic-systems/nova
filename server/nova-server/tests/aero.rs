@@ -49,7 +49,7 @@ fn frame(s: &mut Session, ut: f64) {
     s.next += 1;
     let epoch = s.core.epoch();
     s.tick_to(ut);
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, separations_applied: u32::MAX, ..Default::default() }));
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, ..Default::default() }));
 }
 
 fn launch(s: &mut Session, craft: &str) -> u32 {
@@ -626,15 +626,18 @@ fn kerbin(s: &Session, body: u32) -> (f64, nova_sim::Atmosphere) {
 }
 
 /// The vessel put `altitude_m` above the body's radius, falling at 50
-/// m/s (as if it had flown there: the server's physics holds it), and the
-/// clock ticked to `ut`: the step that ends there starts from that state.
+/// m/s through the air, which turns with the body (as if it had flown
+/// there: the server's physics holds it), and the clock ticked to `ut`:
+/// the step that ends there starts from that state. Slow enough that no
+/// canopy is out too fast (AERO-17).
 fn fly(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
     let (radius, _) = kerbin(s, body);
     let r = radius + altitude_m;
+    let spin = nova_server::world::spin(s.core.bodies().bodies().iter().find(|b| b.id.0 == body).expect("the body"));
     let kinematics = nova_server::world::Kinematics {
         body,
         position: [r, 0.0, 0.0],
-        velocity: [-50.0, 0.0, 0.0],
+        velocity: [-50.0, spin * r, 0.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
         angular_velocity: [0.0; 3],
         situation: Situation::Flying,
@@ -644,7 +647,7 @@ fn fly(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
     let seq = s.next as u64;
     s.next += 1;
     let epoch = s.core.epoch();
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, separations_applied: u32::MAX, ..Default::default() }));
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, ..Default::default() }));
 }
 
 fn chute_state(s: &Session, v: u32, chute: u32) -> Option<ChuteState> {
@@ -892,7 +895,6 @@ fn held_in_air(name: &str, altitude_m: f64, speed: f64, sas: bool, pitch_first: 
         s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
             seq,
             epoch,
-            separations_applied: u32::MAX,
             controls: pitch.map(|p| cp::Controls { vessel: 0, throttle: 0.0, pitch: p, ..Default::default() }),
             ..Default::default()
         }));

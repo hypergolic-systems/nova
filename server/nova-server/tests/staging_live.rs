@@ -149,7 +149,6 @@ impl Rig {
             seq: self.seq,
             epoch: self.core.epoch(),
             events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            separations_applied: u32::MAX,
             ..Default::default()
         };
         self.control(cp::client_to_server::Kind::Frame(input))
@@ -340,20 +339,9 @@ fn stage_40_a_vessel_that_breaks_up_serves_each_pieces_own_stages() {
     let (upper, decoupler, booster) = (p[4], p[5], p[7]);
     let before = rig.subscribe(v);
 
-    // Physics breaks the stack at the decoupler: KSP says what went where.
-    let out = rig.frame(vec![cp::event::Kind::VesselSplit(cp::VesselSplit {
-        vessel: v,
-        new_vessels: vec![cp::PartSet { parts: p[5..].to_vec(), kinematics: None }],
-    })]);
-    let result = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::Frame(f)) => f.event_results.first().cloned(),
-            _ => None,
-        })
-        .expect("the split's result");
-    assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
+    // Physics breaks the stack at the decoupler (VES-1): the server splits it.
+    rig.core.break_joint_for_test(p[5]);
+    rig.frame(vec![]);
     let piece = *rig.core.world().vessels.keys().find(|id| **id != v).expect("the piece");
 
     let core = rig.last(v);
@@ -519,7 +507,8 @@ fn stage_41_an_empty_stage_added_in_flight_stays_through_a_separation_and_a_brea
     assert!(rig.order(debris).is_empty(), "{:?}", rig.order(debris));
 
     // Physics breaks off the RTG: the empty stage stays still.
-    rig.frame(vec![cp::event::Kind::VesselSplit(cp::VesselSplit { vessel: v, new_vessels: vec![cp::PartSet { parts: vec![p[1]], kinematics: None }] })]);
+    rig.core.break_joint_for_test(p[1]);
+    rig.frame(vec![]);
     let now = rig.last(v);
     assert_eq!(ids_of(&now), vec![now.stages[0].id, added]);
     let piece = *rig.core.world().vessels.keys().find(|id| **id != v && **id != debris).unwrap();

@@ -598,3 +598,62 @@ fn step_cost() {
         );
     }
 }
+
+/// Progressive failure (design §5.2): one load solution can overload a
+/// whole chain of joints that the first break would unload, so a step
+/// breaks only the most overloaded joint along each path to the root and
+/// leaves the rest for the next step's load to decide. The four-part
+/// stack in free space, its engine (the foot) pulled away from the stack
+/// hard enough that every joint is several times over its strength: each
+/// step breaks one joint, the first the foot's, which carries the most
+/// (everything above it is pulled through it).
+#[test]
+fn progressive_failure_breaks_the_worst_joint_first_one_per_step() {
+    let (parts, _) = small();
+    let foot = parts.len() - 1;
+    let mut world = World::new(params());
+    let state = RigidState {
+        position: V3::new(R + 100_000.0, 0.0, 0.0),
+        velocity: V3::ZERO,
+        rotation: Q::IDENTITY,
+        angular_velocity: V3::ZERO,
+    };
+    let v = world.add_vessel(parts.clone(), state, false);
+    // Down the stack (-Y), through the engine's centre: tension only.
+    let pull = 3e9;
+    let mut per_step = Vec::new();
+    for _ in 0..10 {
+        let s = world.state(v);
+        let at = s.position + s.rotation * parts[foot].pose.0;
+        let r = world.step(&[VesselInput {
+            handle: v,
+            loads: vec![PartLoad {
+                part: foot,
+                force: s.rotation * V3::new(0.0, -pull, 0.0),
+                at,
+                torque: V3::ZERO,
+            }],
+            gravity: V3::ZERO,
+        }]);
+        per_step.push(r.vessels[0].broken.clone());
+    }
+    println!("progressive failure: broken per step {per_step:?}");
+    let all: Vec<usize> = per_step.iter().flatten().copied().collect();
+    assert!(
+        per_step.iter().all(|b| b.len() <= 1),
+        "more than one joint of one path broke in a step: {per_step:?}"
+    );
+    assert_eq!(
+        all.first(),
+        Some(&foot),
+        "the foot's joint carries the most"
+    );
+    let mut sorted = all.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(
+        sorted,
+        (1..parts.len()).collect::<Vec<_>>(),
+        "every overloaded joint goes in the end, once"
+    );
+}

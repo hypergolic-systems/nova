@@ -117,7 +117,6 @@ impl Rig {
             epoch: self.core.epoch(),
             controls,
             events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            separations_applied: u32::MAX,
             ..Default::default()
         }));
     }
@@ -477,20 +476,6 @@ fn wheel_torque_is_what_the_body_receives_and_what_is_booked() {
     assert!(error < 1e-3, "{took:?} against {given:?}");
 }
 
-/// D30: a vessel the server's physics holds has the situation its
-/// physics gives it; KSP's SituationChanged is not taken.
-#[test]
-fn ksp_s_situation_is_not_taken_for_a_held_vessel() {
-    let mut rig = Rig::new("situation");
-    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
-    rig.tick();
-    assert!(rig.core.physics().holds(v));
-    rig.frame(None, vec![cp::event::Kind::SituationChanged(cp::SituationChanged { vessel: v, situation: cp::Situation::Orbiting as i32 })]);
-    assert!(rig.core.world().vessels[&v].landed(), "{:?}", rig.kinematics(v).situation);
-    rig.tick();
-    assert!(rig.core.world().vessels[&v].landed(), "{:?}", rig.kinematics(v).situation);
-}
-
 /// D33 (the ground the server knows): a vessel on its pad, saved, and
 /// loaded by a new server that has launched nothing, stands on the pad
 /// still: its height holds within a centimetre over 5 s.
@@ -734,3 +719,373 @@ fn first_difference(a: &[Step], b: &[Step]) -> Option<usize> {
     a.iter().zip(b).position(|(x, y)| x != y)
 }
 
+
+// ---- Structure changes (design §5.5; vessels.md VES-1) -------------------------
+
+/// A stack placed part by part on the fixture's models: a probe core on a
+/// tank, a decoupler (the first stage), a tank and an engine.
+fn stack_catalog() -> nova_server::catalog::Catalog {
+    use nova_proto::save as pb;
+    use nova_server::catalog::{CraftDef, CraftPart, Placement};
+    let mut catalog = nova_server::catalog::Catalog::builtin().clone();
+    let part = |name: &str, parent: Option<usize>, stage: Option<usize>, y: f32| CraftPart {
+        part: name.into(),
+        parent,
+        stage,
+        feeds: vec![],
+        placement: Placement {
+            org_pos: Some(pb::Vec3 { x: 0.0, y, z: 0.0 }),
+            org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+            attachment: None,
+        },
+        tanks: None,
+        antenna_relay: false,
+        shape: Default::default(),
+        seat_titles: Vec::new(),
+        source: (0, 0),
+    };
+    catalog.insert_craft_for_test(CraftDef {
+        name: "stack".into(),
+        title: "Stack".into(),
+        root_height: 0.0,
+        parts: vec![
+            part("probeCore", None, None, 0.0),
+            part("boosterTank", Some(0), None, -1.7),
+            part("decoupler", Some(1), Some(0), -3.3),
+            part("boosterTank", Some(2), None, -4.9),
+            part("boosterEngine", Some(3), Some(1), -7.0),
+        ],
+    });
+    catalog
+}
+
+impl Rig {
+    /// One tick, and everything it sent.
+    fn tick_out(&mut self) -> Output {
+        let before = self.core.tick();
+        let out = self.feed(Input::Tick);
+        assert_eq!(self.core.tick(), before + 1, "the clock runs");
+        out
+    }
+
+    fn command_out(&mut self, op: cp::command::Op) -> (cp::CommandResult, Output) {
+        let id = self.next_command;
+        self.next_command += 1;
+        let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
+        let r = out
+            .control
+            .iter()
+            .find_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Result(r)) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("a result");
+        (r, out)
+    }
+
+    /// The stack in orbit, held by the server's physics and turning at
+    /// `rate` (rad/s, world axes).
+    fn stack_in_orbit(name: &str, rate: [f64; 3]) -> (Rig, u32) {
+        let mut rig = Rig::open(data_dir(name), stack_catalog());
+        let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
+        let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "stack".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
+        rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        rig.tick();
+        let turning = nova_server::world::Kinematics { angular_velocity: rate, ..rig.kinematics(v) };
+        rig.core.set_motion_for_test(v, turning);
+        rig.tick();
+        assert!(rig.core.physics().holds(v));
+        (rig, v)
+    }
+}
+
+fn separates(out: &Output) -> Vec<cp::Separate> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Separate(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn destroys(out: &Output) -> Vec<cp::DestroyParts> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::DestroyParts(d)) => Some(d.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
+    a.map(|x| x * k)
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Design §5.5: staging divides the rigid body. Each piece moves as it did
+/// as part of the whole (the whole's velocity at the piece's own centre of
+/// mass, the whole's rate), and the decoupler's impulse pushes the two
+/// apart along the line between their centres of mass: the sum of their
+/// momenta, linear and angular about the common centre of mass, is the
+/// whole's.
+#[test]
+fn staging_splits_bodies_and_conserves_momentum() {
+    let rate = [0.3, -0.2, 0.1];
+    let (mut rig, v) = Rig::stack_in_orbit("split-momentum", rate);
+    let physics = rig.core.physics();
+    let (mass, p0) = (physics.mass(v).unwrap(), physics.linear_momentum(v).unwrap());
+    let (com, _) = physics.centre_of_mass_motion(v).unwrap();
+    let l0 = physics.angular_momentum(v).unwrap();
+    let w0 = rig.kinematics(v).angular_velocity;
+    let velocity = scale(p0, 1.0 / mass);
+
+    let (r, out) = rig.command_out(cp::command::Op::Stage(cp::Stage {}));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let d = separates(&out).pop().expect("a Separate");
+    assert_eq!(d.reason, cp::SeparationReason::Staged as i32);
+    let new = d.result[1].vessel;
+    let impulse = d.impulse;
+    assert!(impulse > 0.0, "the decoupler's");
+    let physics = rig.core.physics();
+    assert!(physics.holds(v) && physics.holds(new), "both pieces are bodies at once");
+    let pieces = [v, new];
+    let m: Vec<f64> = pieces.iter().map(|id| physics.mass(*id).unwrap()).collect();
+    let (c, u): (Vec<[f64; 3]>, Vec<[f64; 3]>) = pieces.iter().map(|id| physics.centre_of_mass_motion(*id).unwrap()).unzip();
+    assert!(((m[0] + m[1]) - mass).abs() < 1e-9 * mass, "mass is the whole's");
+
+    // Momentum: linear, and angular about the whole's centre of mass.
+    let p1 = add(scale(u[0], m[0]), scale(u[1], m[1]));
+    let linear = norm(sub(p1, p0)) / norm(p0);
+    let mut l1 = [0.0; 3];
+    for (i, id) in pieces.iter().enumerate() {
+        let own = physics.angular_momentum(*id).unwrap();
+        l1 = add(l1, add(own, scale(cross(sub(c[i], com), sub(u[i], velocity)), m[i])));
+    }
+    let angular = norm(sub(l1, l0)) / norm(l0);
+    // The pieces' orbital terms are differences of velocities near orbital
+    // speed: rounding is of the order of mass times orbital speed times
+    // their distance apart, not of the spin's small momentum.
+    let rounding = mass * norm(velocity) * norm(sub(c[1], c[0]));
+    println!(
+        "split: momentum off by {linear:.2e} (linear, of {:.3e} kg m/s) and {angular:.2e} (angular, of {:.3e} kg m2/s; {:.2e} of m v d)",
+        norm(p0),
+        norm(l0),
+        norm(sub(l1, l0)) / rounding
+    );
+    assert!(linear < 1e-9, "linear momentum off by {linear:e}");
+    assert!(norm(sub(l1, l0)) < 1e-12 * rounding, "angular momentum off by {angular:e} of its {:e}", norm(l0));
+
+    // Each piece: the whole's motion at its centre of mass, plus its share
+    // of the push; the whole's rate.
+    let apart = sub(c[1], c[0]);
+    let along = scale(apart, 1.0 / norm(apart));
+    for (i, id) in pieces.iter().enumerate() {
+        let sign = if i == 0 { -1.0 } else { 1.0 };
+        let rigid = add(velocity, cross(w0, sub(c[i], com)));
+        let expected = add(rigid, scale(along, sign * impulse / m[i]));
+        assert!(norm(sub(u[i], expected)) < 1e-9 * norm(velocity), "piece {id}: {:?} against {:?}", u[i], expected);
+        assert!(norm(sub(rig.kinematics(*id).angular_velocity, w0)) < 1e-12, "piece {id} turns at the whole's rate");
+    }
+}
+
+/// Design §5.4, §5.5: the step after a split is cut for both pieces (new
+/// bodies: a viewer does not interpolate across it); the steps after that
+/// are not.
+#[test]
+fn split_marks_cut() {
+    let (mut rig, v) = Rig::stack_in_orbit("split-cut", [0.0; 3]);
+    rig.tick();
+    assert!(!rig.core.physics().cut(v), "coasting is not cut");
+    let (_, out) = rig.command_out(cp::command::Op::Stage(cp::Stage {}));
+    let new = separates(&out).pop().expect("a Separate").result[1].vessel;
+    rig.tick();
+    assert!(rig.core.physics().cut(v) && rig.core.physics().cut(new), "the step after the split is cut for both");
+    rig.tick();
+    assert!(!rig.core.physics().cut(v) && !rig.core.physics().cut(new), "and then neither");
+}
+
+/// VES-1: a joint whose load passes its strength breaks, and the server
+/// divides the vessel there: the piece holding the root keeps the id, the
+/// other is a new vessel with an id the server mints, and the client is
+/// told with `Separate`, its reason a break. The stack spinning end over
+/// end in orbit pulls its lower half outward through the joint under the
+/// decoupler (centripetal tension), which `DevOverloadJoint` makes weak.
+#[test]
+fn overload_breaks_into_two_vessels() {
+    // About the root's X: across the stack.
+    let (mut rig, v) = Rig::stack_in_orbit("overload", [0.0; 3]);
+    let k = rig.kinematics(v);
+    let q = nova_physics::Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]);
+    let across = q * nova_physics::V3::X;
+    rig.core.set_motion_for_test(v, nova_server::world::Kinematics { angular_velocity: [across.x, across.y, across.z], ..k });
+    rig.tick();
+    let parts = rig.core.world().vessels[&v].part_ids();
+    let next = rig.core.world().next_vessel_id;
+    // Strong as designed, it holds.
+    for _ in 0..10 {
+        assert!(separates(&rig.tick_out()).is_empty());
+    }
+    rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: parts[3], factor: 1e-9 }));
+    let mut broke = None;
+    for _ in 0..5 {
+        if let Some(d) = separates(&rig.tick_out()).pop() {
+            broke = Some(d);
+            break;
+        }
+    }
+    let d = broke.expect("the weakened joint broke");
+    assert_eq!(d.reason, cp::SeparationReason::Broke as i32);
+    assert_eq!((d.vessel, d.part, d.impulse), (v, parts[3], 0.0));
+    assert_eq!(d.result.iter().map(|i| i.vessel).collect::<Vec<_>>(), vec![v, next]);
+    assert_eq!(d.result[1].parts, parts[3..].to_vec());
+    let w = rig.core.world();
+    assert_eq!(w.vessels.len(), 2);
+    assert_eq!(w.vessels[&v].part_ids(), parts[..3].to_vec());
+    assert!(rig.core.physics().holds(v) && rig.core.physics().holds(next));
+}
+
+/// DevOverloadJoint is a development command: refused without them, and
+/// for a vessel the physics does not hold.
+#[test]
+fn dev_overload_joint_is_refused_where_it_cannot_act() {
+    let (mut rig, v) = Rig::stack_in_orbit("overload-refused", [0.0; 3]);
+    let parts = rig.core.world().vessels[&v].part_ids();
+    let (r, _) = rig.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: 999, part: parts[3], factor: 0.5 }));
+    assert_eq!(r.status, cp::Status::InvalidArgument as i32);
+    let (r, _) = rig.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: parts[0], factor: 0.5 }));
+    assert_eq!(r.status, cp::Status::InvalidArgument as i32, "the root has no joint");
+    let (r, _) = rig.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: parts[3], factor: f64::NAN }));
+    assert_eq!(r.status, cp::Status::InvalidArgument as i32);
+
+    let config = Config {
+        data_dir: data_dir("overload-off"),
+        dev: false,
+        dev_commands: false,
+        token: String::new(),
+        build: "b".into(),
+        instance: "i".into(),
+        topics_url: String::new(),
+        log_path: String::new(),
+    };
+    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, seq: 0, next_command: 1 };
+    off.feed(Input::ControlOpened(KSP));
+    off.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
+    let (r, _) = off.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: 1, part: 2, factor: 0.5 }));
+    assert_eq!(r.status, cp::Status::Refused as i32);
+}
+
+/// VES-1, CREW-5: a crewed pod dropped onto its pad faster than its crash
+/// tolerance is destroyed, and its kerbals with it; the server tells the
+/// client with `DestroyParts`. It was the vessel: the vessel ends.
+#[test]
+fn crash_destroys_parts_and_kills_crew() {
+    use nova_server::catalog::{CraftDef, CraftPart};
+    let mut catalog = nova_server::catalog::Catalog::builtin().clone();
+    let pod = catalog.part("crewPod").unwrap().clone();
+    catalog.insert_craft_for_test(CraftDef {
+        name: "lone-pod".into(),
+        title: "Lone Pod".into(),
+        root_height: 1.0,
+        parts: vec![CraftPart {
+            part: "crewPod".into(),
+            parent: None,
+            stage: None,
+            feeds: vec![],
+            placement: Default::default(),
+            tanks: None,
+            antenna_relay: false,
+            shape: Default::default(),
+            seat_titles: nova_server::craft::default_seat_titles(&pod),
+            source: (0, 0),
+        }],
+    });
+    let mut rig = Rig::open(data_dir("crash"), catalog);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), ..Default::default() }));
+    let crew: Vec<String> = rig.core.world().vessels[&v].parts[0].crew.iter().flatten().cloned().collect();
+    assert!(!crew.is_empty(), "a kerbal in the pod");
+    for _ in 0..60 {
+        rig.tick();
+    }
+    assert!(rig.core.physics().holds(v));
+    let tolerance = pod.structure.crash_tolerance_m_s;
+    // Three metres up, falling at three times its tolerance.
+    let k = rig.kinematics(v);
+    let up = scale(k.position, 1.0 / norm(k.position));
+    let dropped = nova_server::world::Kinematics {
+        position: add(k.position, scale(up, 3.0)),
+        velocity: add(k.velocity, scale(up, -3.0 * tolerance)),
+        situation: nova_server::world::Situation::Flying,
+        ..k
+    };
+    rig.core.set_motion_for_test(v, dropped);
+    let mut destroyed = None;
+    for _ in 0..50 {
+        if let Some(d) = destroys(&rig.tick_out()).pop() {
+            destroyed = Some(d);
+            break;
+        }
+    }
+    let d = destroyed.expect("the pod was destroyed");
+    let part = d.parts[0];
+    assert_eq!((d.vessel, d.parts.len()), (v, 1));
+    assert!(d.result.is_empty(), "nothing is left of it");
+    let w = rig.core.world();
+    assert!(!w.vessels.contains_key(&v) && w.find_part(part).is_none());
+    for name in &crew {
+        assert_eq!(w.roster.iter().find(|k| &k.name == name).unwrap().fate, nova_server::world::Fate::Dead, "{name} died with the pod");
+    }
+    assert!(!rig.core.physics().holds(v));
+}
+
+/// AERO-17: a parachute out in air too fast for its canopy breaks off,
+/// taking what hangs from it; the probe keeps the vessel's id, and the
+/// client is told with `Separate`, its reason a break. Slow enough, it
+/// holds.
+#[test]
+fn an_overloaded_chute_breaks_off() {
+    let fall = |name: &str, speed: f64| {
+        let mut rig = Rig::new(name);
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "chute-stack".into(), ..Default::default() }));
+        rig.tick();
+        let parts = rig.core.world().vessels[&v].part_ids();
+        let k = rig.kinematics(v);
+        let up = scale(k.position, 1.0 / norm(k.position));
+        let radius = kerbin(&rig.core).radius;
+        // 500 m up, below the chute's altitude, falling through the air,
+        // which turns with the body (the pad's velocity is the air's).
+        let at = scale(up, radius + 500.0);
+        let air = scale(k.velocity, (radius + 500.0) / norm(k.position));
+        rig.core.set_motion_for_test(v, nova_server::world::Kinematics { position: at, velocity: add(air, scale(up, -speed)), situation: nova_server::world::Situation::Flying, ..k });
+        rig.command(cp::command::Op::Stage(cp::Stage {}));
+        let mut seen = Vec::new();
+        for _ in 0..25 {
+            seen.extend(separates(&rig.tick_out()));
+        }
+        (rig, v, parts, seen)
+    };
+    let limit = nova_server::catalog::Catalog::builtin().part("fixtureChute").unwrap().parachute.as_ref().unwrap().max_deploy_q_pa.unwrap();
+    // ½ρv² either side of the limit at 500 m (ρ about 1.17 kg/m³).
+    let (fast, slow) = ((4.0 * limit / 1.17_f64).sqrt(), (0.25 * limit / 1.17_f64).sqrt());
+
+    let (rig, v, parts, seen) = fall("chute-fast", fast);
+    let d = seen.first().expect("the chute broke off");
+    assert_eq!(seen.len(), 1, "once: {:?}", seen.iter().map(|d| d.part).collect::<Vec<_>>());
+    assert_eq!(d.reason, cp::SeparationReason::Broke as i32);
+    assert_eq!((d.vessel, d.part), (v, parts[1]));
+    assert_eq!(d.result[1].parts, parts[1..].to_vec(), "the chute and the nose cone on it");
+    assert_eq!(rig.core.world().vessels[&v].part_ids(), vec![parts[0]]);
+
+    let (rig, v, parts, seen) = fall("chute-slow", slow);
+    assert!(seen.is_empty(), "broke at {} m/s: {:?}", slow, seen.iter().map(|d| d.part).collect::<Vec<_>>());
+    assert_eq!(rig.core.world().vessels[&v].part_ids(), parts);
+    assert!(rig.core.world().vessels[&v].part(parts[1]).unwrap().chute.is_some_and(|c| c != nova_server::world::ChuteState::Stowed && c != nova_server::world::ChuteState::Armed), "it opened");
+}

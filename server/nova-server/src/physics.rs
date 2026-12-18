@@ -46,6 +46,8 @@ struct Held {
     /// The structure the body was built from: a change rebuilds it.
     revision: u64,
     parts: Vec<PartId>,
+    /// Each part's pose in the root's frame, as the body was built.
+    poses: Vec<(V3, Q)>,
     /// Each wing's stall, kept from step to step (`nova_aero::eval`).
     wings: BTreeMap<u32, WingState>,
 }
@@ -69,11 +71,18 @@ pub struct Synced {
     pub entered: Vec<VesselId>,
 }
 
-/// What a step changed for the core to tell.
+/// What a step changed for the core to tell, and to carry out (design
+/// §5.5: every structure change is the server's).
 #[derive(Debug, Default)]
 pub struct Stepped {
     /// Vessels whose situation changed.
     pub situation: BTreeSet<VesselId>,
+    /// Joints that broke (VES-1), by the part whose joint to its parent it
+    /// is, per vessel, in part order.
+    pub broken: Vec<(VesselId, Vec<PartId>)>,
+    /// Parts destroyed by striking something faster than their crash
+    /// tolerance (VES-1), per vessel, in part order.
+    pub crashed: Vec<(VesselId, Vec<PartId>)>,
 }
 
 /// The physics of every vessel the core holds in it.
@@ -83,6 +92,10 @@ pub struct Physics {
     held: BTreeMap<VesselId, Held>,
     pads: BTreeMap<(u32, String), (u64, Pad)>,
     next_ground: u64,
+    /// The vessels whose motion the last step cut (design §5.4): a new
+    /// body (a launch, a split, off rails) or an impact. A viewer does not
+    /// interpolate across it.
+    cut: BTreeSet<VesselId>,
 }
 
 fn v3(a: [f64; 3]) -> V3 {
@@ -248,6 +261,122 @@ impl Physics {
         Some(arr(self.worlds.get(&h.body)?.angular_momentum(h.handle)))
     }
 
+    /// A held vessel's mass, kg, as its body has it.
+    pub fn mass(&self, vessel: VesselId) -> Option<f64> {
+        let h = self.held.get(&vessel)?;
+        Some(self.worlds.get(&h.body)?.mass(h.handle))
+    }
+
+    /// A held vessel's linear momentum, kg m/s: its body's mass times its
+    /// centre of mass's velocity.
+    pub fn linear_momentum(&self, vessel: VesselId) -> Option<[f64; 3]> {
+        let h = self.held.get(&vessel)?;
+        let w = self.worlds.get(&h.body)?;
+        Some(arr(w.centre_of_mass_velocity(h.handle) * w.mass(h.handle)))
+    }
+
+    /// Whether the last step cut `vessel`'s motion (a new body: a launch, a
+    /// split, off rails; or an impact): the snapshot after it is marked so
+    /// (design §5.4, §5.5).
+    pub fn cut(&self, vessel: VesselId) -> bool {
+        self.cut.contains(&vessel)
+    }
+
+    /// `original` has just been divided, in the world, into itself (if it
+    /// is still there) and `pieces` (design §5.5): its body is replaced by
+    /// one per vessel, each where its parts were in the whole and moving as
+    /// they moved, at the whole's velocity at the piece's own centre of
+    /// mass and its rate. With `impulse` (N s, a decoupler's push) and two
+    /// vessels, each is pushed apart by it along the line between their
+    /// centres of mass, which leaves the sum of their momenta as it was.
+    /// The pieces do not collide with each other while they still overlap
+    /// where their parts did (`nova_physics::World::keep_apart`).
+    /// Each vessel's kinematics are written from its new body. A vessel
+    /// not held is left as the world has it; a piece that cannot be held
+    /// (nothing to collide with, no mass) is left for the next
+    /// [`Physics::sync`] to refuse.
+    pub fn split(&mut self, world: &mut World, original: VesselId, pieces: &[VesselId], impulse: f64) {
+        let Some(h) = self.held.remove(&original) else { return };
+        let Some(w) = self.worlds.get_mut(&h.body) else { return };
+        let s = w.state(h.handle);
+        let partners = w.kept_apart_from(h.handle);
+        w.remove_vessel(h.handle);
+        let pose_of: BTreeMap<PartId, (V3, Q)> = h.parts.iter().copied().zip(h.poses.iter().copied()).collect();
+        let (ut, kerbal_kg) = (world.ut, world.kerbal_mass_kg);
+        let mut made = Vec::new();
+        for id in std::iter::once(original).chain(pieces.iter().copied()) {
+            let Some(v) = world.vessels.get_mut(&id) else { continue };
+            let Some(&(at, turn)) = pose_of.get(&v.root()) else { continue };
+            let offset = s.rotation * at;
+            let state = RigidState {
+                position: s.position + offset,
+                velocity: s.velocity + s.angular_velocity.cross(offset),
+                rotation: (s.rotation * turn).normalize(),
+                angular_velocity: s.angular_velocity,
+            };
+            v.kinematics = kinematics_of(h.body, &state, v.kinematics.situation);
+            v.carried = None;
+            let Some(parts) = part_specs(v, ut, kerbal_kg) else { continue };
+            if !(parts.iter().map(|p| p.mass_kg).sum::<f64>() > 0.0) || parts.iter().all(|p| p.hulls.is_empty()) {
+                continue;
+            }
+            let poses = parts.iter().map(|p| p.pose).collect();
+            let handle = w.add_vessel(parts, state, false);
+            made.push((id, handle));
+            self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new() });
+        }
+        // The pieces overlap where their parts did: they do not collide
+        // with each other, or with what the whole was kept apart from,
+        // until they have come apart.
+        for (i, &(_, a)) in made.iter().enumerate() {
+            for &(_, b) in &made[i + 1..] {
+                w.keep_apart(a, b);
+            }
+            for &c in &partners {
+                w.keep_apart(a, c);
+            }
+        }
+        if let [(_, a), (_, b)] = made[..] {
+            let apart = w.centre_of_mass(b) - w.centre_of_mass(a);
+            if impulse.is_finite() && impulse > 0.0 && apart.length() > 1e-9 {
+                let j = apart.normalize() * impulse;
+                w.apply_impulse(b, j);
+                w.apply_impulse(a, -j);
+            }
+        }
+        for (id, handle) in made {
+            if let Some(v) = world.vessels.get_mut(&id) {
+                v.kinematics = kinematics_of(h.body, &w.state(handle), v.kinematics.situation);
+            }
+        }
+    }
+
+    /// Scale the strength of `part`'s joint to its parent in `vessel`'s body
+    /// by `factor` (development and tests, `DevOverloadJoint`). False if
+    /// the vessel is not held or the part has no joint there.
+    pub fn overload_joint(&mut self, vessel: VesselId, part: PartId, factor: f64) -> bool {
+        let Some(h) = self.held.get(&vessel) else { return false };
+        let Some(index) = h.parts.iter().position(|p| *p == part).filter(|&i| i > 0) else { return false };
+        let Some(w) = self.worlds.get_mut(&h.body) else { return false };
+        w.scale_joint_strength(h.handle, index, factor);
+        true
+    }
+
+    /// The dynamic pressure, Pa, on a held vessel: the server's air at its
+    /// centre of mass's altitude, and its centre of mass's speed through
+    /// that air, which turns with the body (AERO-17).
+    pub fn dynamic_pressure(&self, vessel: VesselId, bodies: &nova_sim::Ephemeris) -> Option<f64> {
+        let h = self.held.get(&vessel)?;
+        let w = self.worlds.get(&h.body)?;
+        let b = crate::trajectory::body(bodies, h.body)?;
+        let com = w.centre_of_mass(h.handle);
+        let air = crate::aero::air(b.atmosphere.as_ref(), com.length() - b.radius);
+        let spin = V3::new(0.0, 0.0, world::spin(b));
+        let speed = (w.centre_of_mass_velocity(h.handle) - spin.cross(com)).length();
+        let q = 0.5 * air.density_kg_m3 * speed * speed;
+        q.is_finite().then_some(q)
+    }
+
     /// Let go of every vessel (a replaced world): each is built again from
     /// the world's kinematics when it is next held. Ground stays.
     pub fn clear(&mut self) {
@@ -359,6 +488,7 @@ impl Physics {
             if !(parts.iter().map(|p| p.mass_kg).sum::<f64>() > 0.0) {
                 continue;
             }
+            let poses: Vec<(V3, Q)> = parts.iter().map(|p| p.pose).collect();
             if !(finite3(k.position) && finite3(k.velocity) && finite3(k.angular_velocity) && k.rotation.iter().all(|x| x.is_finite())) {
                 continue;
             }
@@ -432,7 +562,7 @@ impl Physics {
                 };
             }
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
-            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), wings });
+            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings });
         }
         out
     }
@@ -476,6 +606,7 @@ impl Physics {
     /// mass), and its kinematics and situation written back.
     pub fn step(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, models: &AeroModels, ut: f64) -> Stepped {
         let mut stepped = Stepped::default();
+        self.cut.clear();
         let kerbal_kg = world.kerbal_mass_kg;
         let roster = world.roster.clone();
         for (&body, w) in self.worlds.iter_mut() {
@@ -508,9 +639,18 @@ impl Physics {
                 inputs.push(VesselInput { handle: h.handle, loads, gravity: gravity(b.mu, com) });
             }
             let report = w.step(&inputs);
+            let of: BTreeMap<VesselHandle, (VesselId, &Held)> = self.held.iter().filter(|(_, h)| h.body == body).map(|(id, h)| (h.handle, (*id, h))).collect();
             for r in &report.vessels {
-                if !r.broken.is_empty() || !r.crashed.is_empty() {
-                    log::warn!(target: "physics", "body {body}: a vessel's joints {:?} broke and parts {:?} crashed; not carried out yet", r.broken, r.crashed);
+                let Some(&(id, h)) = of.get(&r.handle) else { continue };
+                let ids = |indices: &[usize]| indices.iter().filter_map(|i| h.parts.get(*i).copied()).collect::<Vec<PartId>>();
+                if r.cut {
+                    self.cut.insert(id);
+                }
+                if !r.broken.is_empty() {
+                    stepped.broken.push((id, ids(&r.broken)));
+                }
+                if !r.crashed.is_empty() {
+                    stepped.crashed.push((id, ids(&r.crashed)));
                 }
             }
             let touching: BTreeMap<VesselHandle, bool> = report.vessels.iter().map(|r| (r.handle, !r.touching.is_empty())).collect();
@@ -545,6 +685,18 @@ impl Physics {
             }
         }
         stepped
+    }
+}
+
+/// A vessel's kinematics from its body's state.
+fn kinematics_of(body: u32, s: &RigidState, situation: Situation) -> Kinematics {
+    Kinematics {
+        body,
+        position: arr(s.position),
+        velocity: arr(s.velocity),
+        rotation: [s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w],
+        angular_velocity: arr(s.angular_velocity),
+        situation,
     }
 }
 

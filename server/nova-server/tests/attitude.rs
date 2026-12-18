@@ -520,7 +520,6 @@ impl Rig {
             epoch: self.core.epoch(),
             vessels,
             controls,
-            separations_applied: u32::MAX,
             ..Default::default()
         }));
         assert!(!self.last_frame.as_ref().expect("a FrameOutput").stale);

@@ -205,7 +205,7 @@ impl Rig {
             self.command("warp", cp::command::Op::SetWarp(cp::SetWarp { rate }));
         }
         self.tick_to(ut);
-        let frame = cp::FrameInput { seq: self.seq, epoch: self.core.epoch(), separations_applied: u32::MAX, ..Default::default() };
+        let frame = cp::FrameInput { seq: self.seq, epoch: self.core.epoch(), ..Default::default() };
         self.control("frame", cp::client_to_server::Kind::Frame(frame))
     }
 
@@ -221,7 +221,6 @@ impl Rig {
             vessels,
             controls: Some(controls),
             events,
-            separations_applied: u32::MAX,
             applied: self.seq.saturating_sub(1 + lag),
             ..Default::default()
         };

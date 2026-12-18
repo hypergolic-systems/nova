@@ -29,30 +29,17 @@
 //
 // Who changes a vessel's structure
 // --------------------------------
-// One rule, in two directions:
-//
-// - What the SERVER decides (staging a decoupler; later undocking, action
-//   groups, editor-defined sequences) flows server -> client as a directive
-//   that carries its result. The server has already changed its world when
-//   it sends Separate: the new vessel exists, with its id, parts and
-//   structure hash, and those are in the directive. The client carries it
-//   out and takes the identities as given. It does not report the
-//   separation back as something it found.
-//
-// - What PHYSICS decides (a joint breaking, a collision destroying a part, a
-//   crash) flows client -> server as events with explicit results:
-//   VesselSplit names the parts of every new vessel, PartDestroyed names a
-//   part that has nothing left attached beyond it, VesselDestroyed names a
-//   vessel that is gone. The server applies exactly what it is told and
-//   never works out a structure for itself. An event that would leave it
-//   to guess (a destroyed part with parts still hanging from it) is refused
-//   and changes nothing.
-//
-// The two can cross on the wire. FrameInput.separations_applied says which
-// directives the client had carried out when it sent the frame; an event
-// about a vessel the server has since separated is answered
-// STATUS_SUPERSEDED, changes nothing, and the client reports again from the
-// identities the directive gave it.
+// Every change is the server's (architecture D19, §5.5): staging a decoupler
+// (later undocking, action groups), a joint its physics breaks, parts its
+// physics destroys in a crash. The server makes the change in its own world
+// in the tick it happens and sends a directive that carries the result:
+// Separate (with its reason) for a vessel divided at one joint, DestroyParts
+// for parts that are gone. The new vessels exist when it is sent, with their
+// ids, parts and structure hashes, and those are in the directive. The
+// client carries it out, in the order directives are sent, takes the
+// identities as given, and reports nothing back: there are no structure
+// events. Which piece keeps a vessel's id is the server's rule
+// (specs/design/vessels.md VES-1): the piece holding its root part.
 //
 // Frames of reference and units
 // -----------------------------
@@ -76,7 +63,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 27;
+  PROTOCOL_VERSION_CURRENT = 28;
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +113,7 @@ message ServerToClient {
     SendMeshes send_meshes = 24;
     SetAtmospheres set_atmospheres = 25;
     SetAeroModel set_aero_model = 26;
+    DestroyParts destroy_parts = 27;
   }
 }
 
@@ -344,16 +332,6 @@ message FrameInput {
   // Events since the previous frame, in the order they happened. The server's
   // clock moves on its own ticks (architecture §6), never on a frame.
   repeated Event events = 8;
-  // The id of the last Separate directive the client had carried out when
-  // it sent this frame (0: none). Until it reaches a directive's id the
-  // frame still describes the vessel as it was before: `vessels` has no
-  // entry for the new vessel, and the server places that vessel itself,
-  // rigidly attached where it was (see Separate).
-  uint32 separations_applied = 10;
-  // Directives that were adopted without the joint being broken by the
-  // client, because physics had got there first. For the server's log; the
-  // state of the pieces arrives as events.
-  repeated SeparationNote separation_notes = 11;
   // The `seq` of the FrameOutput whose attitude settings (PartOutput gimbal,
   // rcs_throttles, wheel_torque) KSP applied during the physics step this
   // frame ends; 0 if none yet. The server books the step's RCS propellant
@@ -361,11 +339,6 @@ message FrameInput {
   // still in flight when it predicts the vessel's attitude
   // (specs/design/control.md CTL-10, CTL-22).
   uint64 applied = 12;
-}
-
-message SeparationNote {
-  uint32 id = 1;  // Separate.id
-  string note = 2;
 }
 
 message VesselInput {
@@ -492,66 +465,10 @@ enum ChuteState {
 
 message Event {
   oneof kind {
-    PartDestroyed part_destroyed = 1;
-    VesselSplit vessel_split = 2;
-    VesselsDocked vessels_docked = 3;
-    SituationChanged situation_changed = 6;
-    VesselDestroyed vessel_destroyed = 7;
     CrewEva crew_eva = 8;
     CrewBoard crew_board = 9;
     CrewTransfer crew_transfer = 10;
   }
-}
-
-// A part no longer exists. It must have nothing attached beyond it: the
-// client first says where those parts went (VesselSplit, or their own
-// PartDestroyed, children before parents). A part that still has children on
-// the server is refused (STATUS_INVALID_ARGUMENT) and nothing changes: the
-// server does not decide which piece of a broken vessel is which.
-//
-// Destroying a vessel's last part ends the vessel. That is how the
-// destruction of a root part is reported: every surviving piece leaves in a
-// VesselSplit, as a new vessel with a new id, and then the root is destroyed
-// alone. A vessel's identity is its root part's; nothing inherits it.
-message PartDestroyed {
-  uint32 vessel = 1;
-  uint32 part = 2;
-}
-
-// A joint broke (physics, not a directive: see "Who changes a vessel's
-// structure" at the top). Each set is the parts of one new vessel; the parts
-// not listed stay with `vessel`, whose root must be among them. A set must
-// be a connected subtree. The server mints an id for each set and returns
-// them in the result; it creates no vessel the event does not list.
-message VesselSplit {
-  uint32 vessel = 1;
-  repeated PartSet new_vessels = 2;
-}
-
-message PartSet {
-  repeated uint32 parts = 1;
-  // Kinematics of the new vessel at the moment of the split.
-  Kinematics kinematics = 2;
-}
-
-// CHOICE: `a` survives. `b`'s tree is re-rooted at `port_b` and attached
-// under `port_a`. The result names the survivor.
-message VesselsDocked {
-  uint32 a = 1;
-  uint32 port_a = 2;
-  uint32 b = 3;
-  uint32 port_b = 4;
-}
-
-// CHOICE: one event for Landed / Splashed / lift-off; the new situation is
-// the argument. Crashed is VesselDestroyed or PartDestroyed.
-message SituationChanged {
-  uint32 vessel = 1;
-  Situation situation = 2;
-}
-
-message VesselDestroyed {
-  uint32 vessel = 1;
 }
 
 // Crew events are defined for shape only; the server answers UNIMPLEMENTED.
@@ -580,19 +497,15 @@ enum Status {
   STATUS_UNAVAILABLE = 5;
   STATUS_INTERNAL = 6;
   STATUS_UNIMPLEMENTED = 7;
-  // A structure event about a vessel the server has separated by a
-  // directive the client had not yet carried out when it sent the event.
-  // Nothing changed. Not a fault: the client takes the directive's
-  // identities and reports what it then finds.
+  // An editor report based on a SetEditorCraft other than the last sent
+  // (StructureChanged.based_on). Nothing changed. Not a fault.
   STATUS_SUPERSEDED = 8;
 }
 
 message EventResult {
   Status status = 1;
   string message = 2;
-  // PartDestroyed, VesselSplit: the vessels that now exist in place of the
-  // one named, the original first (absent if its last part was destroyed).
-  // VesselsDocked: the survivor only.
+  // Unused: no event changes a vessel's structure.
   repeated VesselIdentity vessels = 3;
 }
 
@@ -637,8 +550,9 @@ message Command {
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
-    // DEVELOPMENT AND TESTS ONLY: see DevPlace.
+    // DEVELOPMENT AND TESTS ONLY: see DevPlace, DevOverloadJoint.
     DevPlace dev_place = 50;
+    DevOverloadJoint dev_overload_joint = 51;
     // Editor (see "The editor" below).
     OpenCraft open_craft = 40;
     NewCraft new_craft = 41;
@@ -750,6 +664,20 @@ message DevPlace {
   }
   // Make it the active vessel (the one a later RequestScene(FLIGHT) flies).
   bool activate = 5;
+}
+
+// DEVELOPMENT AND TESTS ONLY. Scale the strength of `part`'s joint to its
+// parent, in the vessel's rigid body in the server's physics, by `factor`
+// (0 < factor), so that a load on it breaks it as a real one would: with
+// a small factor, at the next tick that loads it in tension, shear,
+// bending or torsion (compression never breaks a joint). The joint is
+// rebuilt at its designed strength whenever the vessel's body is (a
+// structure change, rails). Refused as DevPlace is; a vessel not in the
+// server's physics, or a part with no joint, is STATUS_INVALID_ARGUMENT.
+message DevOverloadJoint {
+  uint32 vessel = 1;
+  uint32 part = 2;
+  double factor = 3;
 }
 
 message SurfacePlace {
@@ -1515,10 +1443,10 @@ message Reconcile {
   uint32 active_vessel = 3;
   repeated DesiredVessel vessels = 4;  // to be materialised
   repeated GhostVessel ghosts = 5;     // in the world, not materialised
-  // The id of the last Separate directive sent before this (0: none): the
-  // desired world includes its effect, and that of none after it. The
-  // client applies directives and desired worlds in the order they were
-  // sent.
+  // The id of the last structure directive (Separate, DestroyParts) sent
+  // before this (0: none): the desired world includes its effect, and that
+  // of none after it. The client applies directives and desired worlds in
+  // the order they were sent.
   uint32 last_separation = 6;
   // The flight scene is to be loaded anew from this world, not reconciled
   // with the live one: the vessel flown is one that was not materialised
@@ -1612,37 +1540,26 @@ message Notice {
   string text = 1;
 }
 
-// The server has separated a vessel in two at one joint: decoupling now,
-// undocking when docking ports exist (the same directive: an undocked port
-// is `part`, or the part on the other side of it is). See "Who changes a
+// The server has separated a vessel in two at one joint: a decoupler staged
+// (undocking when docking ports exist: the same directive), or a joint its
+// physics broke under its load (specs/design/vessels.md VES-1; a parachute
+// out in air too fast for its canopy, aero.md AERO-17). See "Who changes a
 // vessel's structure" at the top.
 //
-// The client breaks the joint between `part` and its parent, pushes the two
-// sides apart with `impulse`, and gives the KSP vessels the identities in
-// `result`. It then counts the directive as applied
-// (FrameInput.separations_applied).
-//
-// If the joint is already gone when the directive arrives (physics broke it,
-// or destroyed `part`, in the same frame), the client still takes the
-// identities: the server's world has changed whatever KSP could do. What
-// KSP then holds that differs from them (a destroyed part, a piece in
-// further pieces) it reports as events, like any other breakage.
-//
-// Until the client has applied it, its frames describe one vessel. For
-// those frames the server keeps the new vessel where it rigidly is: at its
-// rest pose relative to `vessel`'s reported position and attitude, moving
-// with it.
-//
-// ACCEPTED: a save made in that window holds the two vessels so, and the
-// ejection impulse is lost: loading it gives two separate vessels at rest
-// against each other, and nothing pushes them apart. The save does not
-// wait for the client and the impulse is not saved.
+// The joint is `part`'s to its parent. The client breaks it and gives the
+// KSP vessels the identities in `result`. It applies no force: the server
+// has already divided the rigid body in its physics, each piece moving as it
+// moved as part of the whole (its velocity at its own centre of mass, its
+// rate) plus, for a decoupler, `impulse`; the snapshots after it are marked
+// cut (proto/nova_realtime.proto).
 message Separate {
-  // Increasing, never zero, never reused by this server process.
+  // Increasing, never zero, never reused by this server process; one
+  // sequence with DestroyParts.id.
   uint32 id = 1;
   uint32 vessel = 2;  // the vessel that was divided; it keeps its root
-  uint32 part = 3;    // the root of the new vessel
-  // Newton-seconds applied to each side, along the line between them.
+  uint32 part = 3;    // the root of the new vessel; the joint is its parent's
+  // Newton-seconds the server applied to each side, along the line between
+  // their centres of mass; 0 for a joint that broke. For effects.
   double impulse = 4;
   // The vessels that now exist: `vessel` first, then the new one.
   repeated VesselIdentity result = 5;
@@ -1651,6 +1568,33 @@ message Separate {
   // the directive out, so that models and structure change in the order
   // the server sent them.
   repeated AeroModel aero = 6;
+  SeparationReason reason = 7;
+}
+
+enum SeparationReason {
+  SEPARATION_REASON_UNSPECIFIED = 0;
+  SEPARATION_REASON_STAGED = 1;  // a decoupler fired
+  SEPARATION_REASON_BROKE = 2;   // physics broke the joint (VES-1, AERO-17)
+}
+
+// The server's physics has destroyed parts of a vessel: each struck
+// something faster than its crash tolerance (specs/design/vessels.md VES-1).
+// Their kerbals died with them (CREW-5). What hung from a destroyed part is
+// now a vessel of its own; the piece holding the root part, if the root
+// survives, is still `vessel`. When the root is destroyed every piece is a
+// new vessel and `vessel` has ended, as it has when nothing is left. The
+// client removes the parts and gives the KSP vessels the identities in
+// `result`.
+message DestroyParts {
+  uint32 vessel = 1;
+  repeated uint32 parts = 2;
+  // The vessels that now exist in its place: `vessel` first if it
+  // survives, then each new piece.
+  repeated VesselIdentity result = 3;
+  // Their aerodynamic models, as Separate's.
+  repeated AeroModel aero = 4;
+  // Separate.id's sequence.
+  uint32 id = 5;
 }
 
 // The server has chosen the vessel the player flies. It is the server's
@@ -1662,7 +1606,7 @@ message Separate {
 // choose_active):
 // 1. a piece of that break-up that can be controlled (it has a command
 //    part): the most massive, then the lowest id. "That break-up" is the
-//    splits physics reported in the two seconds before the vessel ended,
+//    splits physics made in the two seconds before the vessel ended,
 //    not what was staged or shed earlier in the flight;
 // 2. otherwise the nearest materialised vessel that can be controlled and
 //    is stable (standing on the ground, or on an orbit clear of the surface
@@ -1671,11 +1615,9 @@ message Separate {
 //    never flown: the server ends the flight, with a Notice saying why and
 //    EnterScene(TRACKING_STATION) and its desired world.
 //
-// CHOICE: a directive of its own, not a Reconcile. A desired world restates
-// every vessel, and one sent while the pieces of a break-up are still being
-// reported would be compared with a scene that does not have their ids yet.
-// This names a vessel the client already holds: it is sent after the
-// FrameOutput whose event results introduced it.
+// CHOICE: a directive of its own, not a Reconcile. This names a vessel the
+// client already holds: it is sent after the directives (Separate,
+// DestroyParts) that introduced it.
 message SetActiveVessel {
   uint32 vessel = 1;  // 0 for none
 }

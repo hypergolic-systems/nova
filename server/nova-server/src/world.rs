@@ -1288,6 +1288,15 @@ pub enum Scene {
     TrackingStation,
 }
 
+/// What [`World::destroy_parts`] left (VES-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BreakUp {
+    /// The vessel is still there (its root part survived, with something).
+    pub survives: bool,
+    /// The new vessels, one per piece that came off.
+    pub new: Vec<VesselId>,
+}
+
 /// Why a structural operation was refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorldError {
@@ -1732,83 +1741,47 @@ impl World {
         new.first().copied().ok_or_else(|| WorldError::Invalid("the separation made no vessel".into()))
     }
 
-    /// Removes one part that has nothing attached beyond it. Returns
-    /// whether `vessel` still exists: removing its last part ends it.
-    ///
-    /// A part with children is refused. Which piece of a broken vessel is
-    /// which is for whoever saw it break to say (the client, with a split),
-    /// never for the server to work out; in particular nothing inherits the
-    /// identity of a vessel whose root part is destroyed.
-    pub fn destroy_part(&mut self, vessel: VesselId, part: PartId) -> Result<bool, WorldError> {
+    /// Destroys `parts` of `vessel` (a crash, VES-1): their kerbals die
+    /// (CREW-5), and what hung from a destroyed part becomes a vessel of
+    /// its own, placed where it was and moving as that piece of the whole
+    /// did ([`separated_kinematics`]). The piece holding the root part, if
+    /// the root survives, stays `vessel`; if the root is destroyed every
+    /// piece is a new vessel and `vessel` ends, as it does when nothing is
+    /// left. Ids not of `vessel`'s parts are ignored; none of them is
+    /// refused.
+    pub fn destroy_parts(&mut self, vessel: VesselId, parts: &[PartId]) -> Result<BreakUp, WorldError> {
         let v = self.vessels.get(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        let aboard: Vec<String> = v.part(part).ok_or(WorldError::UnknownPart(part))?.crew.iter().flatten().cloned().collect();
-        if !v.parts.iter().any(|p| p.parent == part) {
-            // Its kerbals die with it (CREW-5).
-            self.crew_die(&aboard);
+        let gone: BTreeSet<PartId> = parts.iter().copied().filter(|p| v.part(*p).is_some()).collect();
+        if gone.is_empty() {
+            return Err(WorldError::Invalid(format!("none of the parts is of vessel {vessel}")));
         }
+        let root_survives = !gone.contains(&v.root());
+        let aboard: Vec<String> = v.parts.iter().filter(|p| gone.contains(&p.id)).flat_map(|p| p.crew.iter().flatten().cloned()).collect();
+        // Each surviving part on a destroyed one heads a piece; where it is
+        // is worked out while the vessel is whole.
+        let heads: Vec<(PartId, Option<Kinematics>)> = v
+            .parts
+            .iter()
+            .filter(|p| !gone.contains(&p.id) && p.parent != 0 && gone.contains(&p.parent))
+            .map(|p| (p.id, separated_kinematics(v, p.id)))
+            .collect();
+        self.crew_die(&aboard);
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
-        if let Some(child) = v.parts.iter().find(|p| p.parent == part) {
-            return Err(WorldError::Invalid(format!(
-                "part {part} still has part {} attached to it; say where that went first",
-                child.id
-            )));
-        }
-        if v.parts.len() == 1 {
-            self.vessels.remove(&vessel);
-            if self.active_vessel == vessel {
-                self.active_vessel = 0;
-            }
-            return Ok(false);
-        }
-        v.parts.retain(|p| p.id != part);
+        v.parts.retain(|p| !gone.contains(&p.id));
+        let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = heads.into_iter().map(|(head, k)| (subtree(v, head), k)).collect();
         v.revision += 1;
         v.dirty = true;
         v.normalise();
         v.kind = v.classify(&self.roster);
-        Ok(true)
-    }
-
-    /// Merges `b` into `a`: `b`'s tree is re-rooted at `port_b` and attached
-    /// under `port_a`. `a` survives.
-    pub fn dock(&mut self, a: VesselId, port_a: PartId, b: VesselId, port_b: PartId) -> Result<(), WorldError> {
-        if a == b {
-            return Err(WorldError::Invalid("a vessel cannot dock with itself".into()));
-        }
-        let va = self.vessels.get(&a).ok_or(WorldError::UnknownVessel(a))?;
-        va.part(port_a).ok_or(WorldError::UnknownPart(port_a))?;
-        let vb = self.vessels.get(&b).ok_or(WorldError::UnknownVessel(b))?;
-        vb.part(port_b).ok_or(WorldError::UnknownPart(port_b))?;
-
-        let Some(mut vb) = self.vessels.remove(&b) else { return Err(WorldError::UnknownVessel(b)) };
-        // Re-root: reverse every parent link on the path from port_b up to
-        // b's old root.
-        let mut path = vec![port_b];
-        while let Some(parent) = vb.part(path[path.len() - 1]).map(|p| p.parent).filter(|p| *p != 0) {
-            path.push(parent);
-        }
-        for pair in path.windows(2) {
-            if let Some(p) = vb.part_mut(pair[1]) {
-                p.parent = pair[0];
+        let new = if sets.is_empty() { Vec::new() } else { self.split(vessel, &sets)? };
+        let survives = root_survives && self.vessels.get(&vessel).is_some_and(|v| !v.parts.is_empty());
+        if !survives {
+            self.vessels.remove(&vessel);
+            if self.active_vessel == vessel {
+                self.active_vessel = 0;
             }
         }
-        if let Some(p) = vb.part_mut(port_b) {
-            p.parent = port_a;
-        }
-        let Some(va) = self.vessels.get_mut(&a) else { return Err(WorldError::UnknownVessel(a)) };
-        va.parts.append(&mut vb.parts);
-        // Its stages take ids of this vessel's.
-        for mut stage in std::mem::take(&mut vb.stages) {
-            stage.id = crate::staging::mint(&mut va.next_stage_id);
-            va.stages.push(stage);
-        }
-        va.revision += 1;
-        va.dirty = true;
-        va.normalise();
-        va.kind = va.classify(&self.roster);
-        if self.active_vessel == b {
-            self.active_vessel = a;
-        }
-        Ok(())
+        Ok(BreakUp { survives, new })
     }
 
     /// Living kerbals in no part's seats (CREW-2).
@@ -2091,23 +2064,25 @@ pub fn relative_pose(v: &Vessel, part: PartId) -> Option<RelativePose> {
 }
 
 /// The kinematics of something held rigidly at `pose` from a vessel root
-/// that is at `k`: the position and attitude exactly; the velocity and
-/// rotation rate of the whole, which for a vessel that is turning differs
-/// from the piece's own by the rate times its distance from the centre of
-/// mass.
+/// that is at `k`: the position and attitude exactly, and the motion of
+/// that point of the rigid whole (the root's velocity plus the rate crossed
+/// with the offset; the same rate).
 pub fn carried(k: &Kinematics, pose: &RelativePose) -> Kinematics {
     let offset = quat_rotate(k.rotation, pose.offset);
+    let w = k.angular_velocity;
+    let lever = [w[1] * offset[2] - w[2] * offset[1], w[2] * offset[0] - w[0] * offset[2], w[0] * offset[1] - w[1] * offset[0]];
     Kinematics {
         position: [k.position[0] + offset[0], k.position[1] + offset[1], k.position[2] + offset[2]],
+        velocity: [k.velocity[0] + lever[0], k.velocity[1] + lever[1], k.velocity[2] + lever[2]],
         rotation: quat_unit(quat_mul(k.rotation, pose.rotation)),
         ..*k
     }
 }
 
 /// Where the vessel that `part` and everything below it would form is,
-/// while it is still rigidly part of `v`. This is what the server holds for
-/// a vessel it has separated until the client's frames describe it
-/// (proto/nova_control.proto, Separate).
+/// and how it moves, at the moment it leaves `v`: the piece of the rigid
+/// whole. A vessel the server's physics holds is placed from its body
+/// instead (`physics::Physics::split`).
 pub fn separated_kinematics(v: &Vessel, part: PartId) -> Option<Kinematics> {
     Some(carried(&v.kinematics, &relative_pose(v, part)?))
 }
@@ -2345,77 +2320,60 @@ mod tests {
         assert_eq!(w, before);
     }
 
+    /// VES-1: a crash destroying a part with parts beyond it leaves each
+    /// part that hung from it heading a vessel of its own, with all below
+    /// it; the vessel keeps its id and the rest. Nothing else is lost.
     #[test]
-    fn dock_is_the_inverse_of_split_for_the_part_set() {
+    fn destroying_a_part_makes_a_vessel_of_each_piece_that_hung_from_it() {
         let (mut w, v) = launched();
-        let before_parts = all_parts(&w);
-        let decoupler = w.vessels[&v].parts.iter().find(|p| p.is_decoupler()).unwrap().id;
-        let engine = w.vessels[&v].part(decoupler).unwrap().parent;
-        let set = subtree(&w.vessels[&v], decoupler);
-        let booster_engine = *set.last().unwrap();
-        let new = w.split(v, &[(set, None)]).unwrap()[0];
-
-        // Dock the debris back on by its far end: the tree is re-rooted.
-        w.dock(v, engine, new, booster_engine).unwrap();
+        let ids = w.vessels[&v].part_ids();
+        // ids[2] is the cryo tank: the mono tank and the engine (which
+        // carries the whole booster) hang from it.
+        let hanging: Vec<PartId> = w.vessels[&v].parts.iter().filter(|p| p.parent == ids[2]).map(|p| p.id).collect();
+        assert!(hanging.len() >= 2);
+        let below: Vec<Vec<PartId>> = hanging.iter().map(|h| subtree(&w.vessels[&v], *h)).collect();
+        let r = w.destroy_parts(v, &[ids[2]]).unwrap();
         assert_well_formed(&w);
-        assert_eq!(w.vessels.len(), 1);
-        assert_eq!(all_parts(&w), before_parts);
-        let merged = &w.vessels[&v];
-        assert_eq!(merged.part(booster_engine).unwrap().parent, engine);
-        let booster_tank = merged.parts.iter().find(|p| p.name == "boosterTank").unwrap().id;
-        assert_eq!(merged.part(decoupler).unwrap().parent, booster_tank);
-        assert_eq!(merged.stages.iter().map(|s| s.parts.len()).sum::<usize>(), 3);
+        assert!(r.survives);
+        assert_eq!(r.new.len(), hanging.len());
+        for (new, parts) in r.new.iter().zip(&below) {
+            assert_eq!(&w.vessels[new].part_ids(), parts, "a piece is the part that hung there and all below it");
+        }
+        assert_eq!(w.vessels[&v].part_ids(), vec![ids[0], ids[1]], "the root's side keeps the id");
+        let left: BTreeSet<PartId> = ids.iter().copied().filter(|p| *p != ids[2]).collect();
+        assert_eq!(all_parts(&w), left);
+    }
+
+    /// VES-1: the root destroyed, every piece is a new vessel and the
+    /// vessel ends; with nothing left, it ends too.
+    #[test]
+    fn destroying_the_root_ends_the_vessel_and_every_piece_is_new() {
+        let (mut w, v) = launched();
+        w.active_vessel = v;
+        let ids = w.vessels[&v].part_ids();
+        let next = w.next_vessel_id;
+        let r = w.destroy_parts(v, &[ids[0]]).unwrap();
+        assert_well_formed(&w);
+        assert!(!r.survives && !w.vessels.contains_key(&v));
+        assert_eq!(w.active_vessel, 0);
+        assert!(!r.new.is_empty() && r.new.iter().all(|id| *id >= next), "every piece has a new id: {:?}", r.new);
+        assert_eq!(all_parts(&w), ids[1..].iter().copied().collect());
+
+        let (mut w, v) = launched();
+        let ids = w.vessels[&v].part_ids();
+        let r = w.destroy_parts(v, &ids).unwrap();
+        assert_eq!(r, BreakUp { survives: false, new: vec![] });
+        assert!(w.vessels.is_empty());
     }
 
     #[test]
-    fn a_part_with_parts_beyond_it_cannot_be_destroyed_and_nothing_changes() {
+    fn destroying_nothing_of_the_vessel_is_refused_and_changes_nothing() {
         let (mut w, v) = launched();
         let ids = w.vessels[&v].part_ids();
         let before = w.clone();
-        // ids[2] is the cryo tank: the mono tank and the engine (which
-        // carries the whole booster) hang from it.
-        assert!(matches!(w.destroy_part(v, ids[2]), Err(WorldError::Invalid(_))));
-        // The root, with everything hanging from it: nothing inherits.
-        assert!(matches!(w.destroy_part(v, ids[0]), Err(WorldError::Invalid(_))));
-        assert!(matches!(w.destroy_part(v, 999), Err(WorldError::UnknownPart(999))));
-        assert!(matches!(w.destroy_part(99, ids[1]), Err(WorldError::UnknownVessel(99))));
+        assert!(matches!(w.destroy_parts(v, &[999]), Err(WorldError::Invalid(_))));
+        assert!(matches!(w.destroy_parts(99, &[ids[1]]), Err(WorldError::UnknownVessel(99))));
         assert_eq!(w, before);
-    }
-
-    #[test]
-    fn destroying_leaves_children_first_takes_a_vessel_apart_and_its_last_part_ends_it() {
-        let (mut w, v) = launched();
-        let ids = w.vessels[&v].part_ids();
-        w.active_vessel = v;
-        // The RTG is a leaf.
-        assert_eq!(w.destroy_part(v, ids[1]), Ok(true));
-        assert_well_formed(&w);
-        assert_eq!(w.vessels[&v].revision, 2);
-        assert!(!all_parts(&w).contains(&ids[1]));
-        // Everything else, from the far end in.
-        for id in ids[2..].iter().rev() {
-            assert_eq!(w.destroy_part(v, *id), Ok(true), "part {id}");
-            assert_well_formed(&w);
-        }
-        assert_eq!(w.vessels[&v].part_ids(), vec![ids[0]]);
-        assert_eq!(w.destroy_part(v, ids[0]), Ok(false));
-        assert!(!w.vessels.contains_key(&v));
-        assert_eq!(w.active_vessel, 0);
-    }
-
-    #[test]
-    fn a_destroyed_root_is_reported_as_a_split_of_every_survivor_then_the_root_alone() {
-        let (mut w, v) = launched();
-        let ids = w.vessels[&v].part_ids();
-        // The probe core's children: the RTG and the cryo tank's subtree.
-        let survivors = vec![(vec![ids[1]], None), (subtree(&w.vessels[&v], ids[2]), None)];
-        let new = w.split(v, &survivors).unwrap();
-        assert_eq!(w.destroy_part(v, ids[0]), Ok(false));
-        assert_well_formed(&w);
-        assert!(!w.vessels.contains_key(&v), "the vessel ends with its root");
-        assert_eq!(w.vessels[&new[0]].part_ids(), vec![ids[1]]);
-        assert_eq!(w.vessels[&new[1]].root(), ids[2]);
-        assert_eq!(all_parts(&w), ids[1..].iter().copied().collect());
     }
 
     fn close3(a: [f64; 3], b: [f64; 3]) -> bool {

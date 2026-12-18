@@ -25,6 +25,10 @@ pub struct World {
     /// rotation; every ground collider is on it in body-fixed axes.
     planet: RigidBodyHandle,
     ground: BTreeMap<u64, ColliderHandle>,
+    /// Pairs of vessels (lower handle first) that do not collide with each
+    /// other: pieces of one split, while their colliders' bounds still
+    /// overlap ([`World::keep_apart`]).
+    apart: std::collections::BTreeSet<(u32, u32)>,
 }
 
 impl World {
@@ -45,6 +49,7 @@ impl World {
             next_vessel: 1,
             planet,
             ground: BTreeMap::new(),
+            apart: std::collections::BTreeSet::new(),
         }
     }
 
@@ -88,6 +93,7 @@ impl World {
                         .mass_properties(MassProperties::default())
                         .friction(FRICTION)
                         .restitution(RESTITUTION)
+                        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
                         .user_data(VESSEL_BIT | (id as u128) << 32 | i as u128),
                     Some(body),
                 );
@@ -185,6 +191,50 @@ impl World {
         if let Some(v) = self.vessels.remove(&h.0) {
             self.rapier.remove_body_with_colliders(v.body, true);
         }
+        self.apart.retain(|&(a, b)| a != h.0 && b != h.0);
+    }
+
+    /// `a` and `b` are pieces of one split (design §5.5): built where their
+    /// parts were in the one rigid body, their colliders may overlap where
+    /// the parts' hulls did, which was never a collision. They do not
+    /// collide with each other until their colliders' bounds no longer
+    /// overlap; from then on they are two vessels like any others.
+    pub fn keep_apart(&mut self, a: VesselHandle, b: VesselHandle) {
+        if a != b && self.vessels.contains_key(&a.0) && self.vessels.contains_key(&b.0) {
+            self.apart.insert((a.0.min(b.0), a.0.max(b.0)));
+        }
+    }
+
+    /// The vessels `h` is kept apart from, in handle order.
+    pub fn kept_apart_from(&self, h: VesselHandle) -> Vec<VesselHandle> {
+        self.apart
+            .iter()
+            .filter_map(|&(a, b)| {
+                if a == h.0 {
+                    Some(VesselHandle(b))
+                } else if b == h.0 {
+                    Some(VesselHandle(a))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Whether any collider of `a` has bounds overlapping any of `b`'s.
+    fn bounds_overlap(&self, a: u32, b: u32) -> bool {
+        let bounds = |id: u32| -> Vec<Aabb> {
+            self.vessels.get(&id).map_or_else(Vec::new, |v| {
+                self.rapier.bodies[v.body]
+                    .colliders()
+                    .iter()
+                    .filter_map(|c| self.rapier.colliders.get(*c))
+                    .map(|c| c.compute_aabb())
+                    .collect()
+            })
+        };
+        let (ba, bb) = (bounds(a), bounds(b));
+        ba.iter().any(|x| bb.iter().any(|y| x.intersects(y)))
     }
 
     /// Every part's mass, kg, in part order (a mass ramp's value now). The
@@ -233,9 +283,45 @@ impl World {
         self.rapier.bodies[self.vessel(h).body].center_of_mass()
     }
 
+    /// The vessel's mass, kg, as its body has it.
+    pub fn mass(&self, h: VesselHandle) -> f64 {
+        self.rapier.bodies[self.vessel(h).body].mass()
+    }
+
     /// The velocity of the vessel's centre of mass, world.
     pub fn centre_of_mass_velocity(&self, h: VesselHandle) -> V3 {
         self.rapier.bodies[self.vessel(h).body].linvel()
+    }
+
+    /// An impulse, N·s, at the vessel's centre of mass (a decoupler's push):
+    /// its velocity changes by it over its mass at once. A handle not in
+    /// this world, or an impulse that is not numbers, changes nothing.
+    pub fn apply_impulse(&mut self, h: VesselHandle, impulse: V3) {
+        let Some(v) = self.vessels.get(&h.0) else {
+            return;
+        };
+        if impulse.is_finite() {
+            self.rapier.bodies[v.body].apply_impulse(impulse, true);
+        }
+    }
+
+    /// Scale the strength of part `part`'s joint to its parent by `factor`
+    /// (development and tests: a joint made to break). A handle, part or
+    /// factor that is not one changes nothing.
+    pub fn scale_joint_strength(&mut self, h: VesselHandle, part: usize, factor: f64) {
+        if !(factor.is_finite() && factor > 0.0) {
+            return;
+        }
+        let Some(j) = self
+            .vessels
+            .get_mut(&h.0)
+            .and_then(|v| v.parts.get_mut(part))
+            .and_then(|p| p.joint.as_mut())
+        else {
+            return;
+        };
+        j.f_break *= factor;
+        j.t_break *= factor;
     }
 
     /// Move the vessel, as it is turned now, so that its centre of mass is
@@ -415,7 +501,14 @@ impl World {
             v.before.dw = rot * (inv_i * (rot.inverse() * torque)) * dt;
         }
 
-        self.rapier.step();
+        let hooks = KeepApart(&self.apart);
+        self.rapier.step_with_events(&hooks, &());
+        let apart: Vec<(u32, u32)> = self.apart.iter().copied().collect();
+        for (a, b) in apart {
+            if !self.bounds_overlap(a, b) {
+                self.apart.remove(&(a, b));
+            }
+        }
 
         let touches = self.touches();
         // A part the solver meets something with for the first time has hit
@@ -512,7 +605,7 @@ impl World {
 
             // Gauges and breakage: no joint breaks while gravity eases in.
             let settled = v.gravity_scale(dt) >= 1.0;
-            let (mut gauges, mut broken, mut crashed) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut gauges, mut over, mut crashed) = (Vec::new(), Vec::new(), Vec::new());
             for l in &v.loads_out {
                 let p = &mut v.parts[l.part];
                 let Some(j) = &p.joint else { continue };
@@ -527,8 +620,18 @@ impl World {
                     torque: p.shown.1 as f32,
                 });
                 if settled && !p.broken && p.held.0.max(p.held.1) > 1.0 {
+                    over.push((l.part, p.held.0.max(p.held.1)));
+                }
+            }
+            let broken = progressive(&v.parts, &over);
+            for (i, _) in &over {
+                let p = &mut v.parts[*i];
+                if broken.contains(i) {
                     p.broken = true;
-                    broken.push(l.part);
+                } else {
+                    // Left for the next step's load to decide: it breaks
+                    // then only if that load alone is still over strength.
+                    p.held = (p.held.0.min(1.0), p.held.1.min(1.0));
                 }
             }
             for (&(vid, i), &speed) in impacts.range((id, 0)..=(id, usize::MAX)) {
@@ -632,12 +735,76 @@ impl World {
     }
 }
 
+/// Progressive failure: of the joints `over` their strength (part, held
+/// share), the ones that break in this step. One load solution can
+/// overload a whole chain that the first break would unload (a column
+/// pulled at its foot is overloaded at every joint, by the mass above
+/// each), so along each path to the root only the most overloaded joint
+/// breaks, the one nearer the load (farther from the root) on a tie, and
+/// the next step's load, on the vessel as it then is, decides the rest.
+/// Joints on separate paths (two radial stacks) break in the same step.
+fn progressive(parts: &[Part], over: &[(usize, f64)]) -> Vec<usize> {
+    let parent = |i: usize| parts[i].spec.parent.filter(|&p| p < i);
+    let depth = |mut i: usize| {
+        let mut d = 0;
+        while let Some(p) = parent(i) {
+            d += 1;
+            i = p;
+        }
+        d
+    };
+    let above = |mut i: usize, a: usize| {
+        while let Some(p) = parent(i) {
+            if p == a {
+                return true;
+            }
+            i = p;
+        }
+        false
+    };
+    over.iter()
+        .filter(|&&(j, share)| {
+            over.iter().all(|&(k, other)| {
+                if k == j || !(above(j, k) || above(k, j)) {
+                    return true;
+                }
+                share > other || (share == other && depth(j) > depth(k))
+            })
+        })
+        .map(|&(j, _)| j)
+        .collect()
+}
+
 fn parry_array(
     nrows: usize,
     ncols: usize,
     data: Vec<f64>,
 ) -> rapier3d_f64::parry::utils::Array2<f64> {
     rapier3d_f64::parry::utils::Array2::new(nrows, ncols, data)
+}
+
+/// The contact filter: vessels kept apart do not collide; everything else
+/// is solved as it would be with no filter (the only bodies that could be
+/// filtered by default, two that are not dynamic, have no vessel collider
+/// and are never asked about).
+struct KeepApart<'a>(&'a std::collections::BTreeSet<(u32, u32)>);
+
+impl PhysicsHooks for KeepApart<'_> {
+    fn filter_contact_pair(&self, c: &PairFilterContext) -> Option<SolverFlags> {
+        let vessel = |h: ColliderHandle| {
+            c.colliders
+                .get(h)
+                .map(|co| co.user_data)
+                .filter(|d| d & VESSEL_BIT != 0)
+                .map(|d| (d >> 32) as u32)
+        };
+        if let (Some(a), Some(b)) = (vessel(c.collider1), vessel(c.collider2)) {
+            if self.0.contains(&(a.min(b), a.max(b))) {
+                return None;
+            }
+        }
+        Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
 }
 
 /// One contact point of a vessel's part.

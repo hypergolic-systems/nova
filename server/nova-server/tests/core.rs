@@ -105,16 +105,6 @@ fn topic_events(out: &Output) -> Vec<&tp::ServerEvent> {
     out.topics.iter().flat_map(|(_, m)| &m.events).collect()
 }
 
-fn frame_output(out: &Output) -> &cp::FrameOutput {
-    out.control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::Frame(f)) => Some(f),
-            _ => None,
-        })
-        .expect("a FrameOutput")
-}
-
 /// Everything a run of the core sent, as comparable text.
 fn transcript(outs: &[Output]) -> String {
     outs.iter().map(|o| format!("{:?}\n{:?}\n{:?}\n{:?}\n", o.control, o.topics, o.close_control, o.close_topics)).collect()
@@ -161,157 +151,6 @@ fn the_core_is_deterministic() {
     assert!(a.len() > 10_000, "the run did something");
     assert!(a.contains("Reconcile") && a.contains("stale: false") && a.contains("epoch: 4"));
     assert_eq!(a, b, "same inputs at the same times, same outputs");
-}
-
-#[test]
-fn docking_merges_into_the_first_vessel_and_every_topic_of_the_other_goes_absent_with_a_successor() {
-    let (mut c, _, v) = session("dock", &["two-stage", "probe"]);
-    let (a, b) = (v[0], v[1]);
-    assert_eq!(c.world().active_vessel, b, "the last launch is active");
-    let port_a = c.world().vessels[&a].parts[3].id; // the mono tank
-    let port_b = c.world().vessels[&b].root();
-    c.handle(2.0, subscribe(1, TopicKind::Session, 0));
-    c.handle(2.0, subscribe(2, TopicKind::Vessels, 0));
-    c.handle(2.0, subscribe(3, TopicKind::VesselStructure, a));
-    c.handle(2.0, subscribe(4, TopicKind::VesselStructure, b));
-    c.handle(2.0, subscribe(5, TopicKind::VesselTanks, b));
-    c.handle(2.0, subscribe(6, TopicKind::VesselTanks, a));
-    let mass_before: f64 = c.world().vessels.values().map(|x| x.mass(1.0, 0.0)).sum();
-
-    tick_to(&mut c, &mut 2.0, 1.0);
-    let out = c.handle(
-        2.1,
-        frame(1, c.epoch(), vec![cp::event::Kind::VesselsDocked(cp::VesselsDocked { a, port_a, b, port_b })]),
-    );
-    let f = frame_output(&out);
-    assert_eq!(f.event_results[0].status, cp::Status::Ok as i32);
-    assert_eq!(f.event_results[0].vessels.len(), 1);
-    assert_eq!(f.event_results[0].vessels[0].vessel, a, "the survivor");
-    assert_eq!(f.event_results[0].vessels[0].parts.len(), 9);
-    // The client is owed the merged vessel's outputs in full.
-    assert!(f.vessels.iter().any(|o| o.vessel == a && o.full && o.parts.len() == 9));
-
-    let world = c.world();
-    assert_eq!(world.vessels.len(), 1);
-    assert_eq!(world.active_vessel, a, "the active vessel was absorbed: its successor is active");
-    assert_eq!(world.vessels[&a].part(port_b).unwrap().parent, port_a);
-    assert!((world.vessels[&a].mass(1.0, 0.0) - mass_before).abs() < 1e-9, "docking conserves mass");
-
-    // One message; §7's row for "Vessels docked".
-    assert_eq!(out.topics.len(), 1);
-    let events = topic_events(&out);
-    let mut seen = std::collections::BTreeMap::new();
-    for e in &events {
-        match &e.kind {
-            Some(Ev::Data(d)) => {
-                seen.insert(d.sub, if d.delta { "delta" } else { "full" });
-                if let Some(tp::topic_data::Payload::Vessels(list)) = &d.payload {
-                    assert_eq!(list.removed, vec![b]);
-                }
-                if let Some(tp::topic_data::Payload::Session(s)) = &d.payload {
-                    assert_eq!(s.active_vessel, a);
-                }
-                if let Some(tp::topic_data::Payload::Structure(s)) = &d.payload {
-                    assert_eq!((s.vessel, s.revision, s.parts.len()), (a, 2, 9));
-                }
-            }
-            Some(Ev::Absent(x)) => {
-                assert_eq!((x.reason, x.successor), (tp::AbsentReason::Merged as i32, a));
-                seen.insert(x.sub, "absent");
-            }
-            _ => {}
-        }
-    }
-    assert_eq!(
-        seen.into_iter().collect::<Vec<_>>(),
-        vec![(1, "full"), (2, "delta"), (3, "full"), (4, "absent"), (5, "absent")],
-        "the probe has no tanks, so vessel a's tank topic has nothing to add"
-    );
-}
-
-#[test]
-fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() {
-    let (mut c, _, v) = session("destroy", &["two-stage"]);
-    let v = v[0];
-    let ids = c.world().vessels[&v].part_ids();
-    c.handle(2.0, subscribe(1, TopicKind::Vessels, 0));
-    c.handle(2.0, subscribe(2, TopicKind::VesselTanks, v));
-    c.handle(2.0, subscribe(3, TopicKind::VesselStructure, v));
-    // The cryo tank goes: the mono tank, and the engine with the whole
-    // booster, were attached to it. Said on its own, that leaves the server
-    // to decide what the pieces are; it does not.
-    tick_to(&mut c, &mut 2.0, 1.0);
-    let before = c.world().clone();
-    let out = c.handle(
-        2.1,
-        frame(1, c.epoch(), vec![cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: ids[2] })]),
-    );
-    let r = &frame_output(&out).event_results[0];
-    assert_eq!(r.status, cp::Status::InvalidArgument as i32);
-    assert!(r.message.contains("still has part") && r.vessels.is_empty(), "{}", r.message);
-    assert_eq!(frame_state_aside(&c.world().vessels), frame_state_aside(&before.vessels), "refused whole");
-    assert!(topic_events(&out).iter().all(|e| !matches!(&e.kind, Some(Ev::Data(_)))), "and nothing is published");
-
-    // The client says where each piece went, then that the part is gone.
-    let out = c.handle(
-        2.2,
-        frame(
-            2,
-            c.epoch(),
-            vec![
-                cp::event::Kind::VesselSplit(cp::VesselSplit {
-                    vessel: v,
-                    new_vessels: vec![
-                        cp::PartSet { parts: vec![ids[3]], kinematics: None },
-                        cp::PartSet { parts: ids[4..].to_vec(), kinematics: None },
-                    ],
-                }),
-                cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: ids[2] }),
-            ],
-        ),
-    );
-    let results = &frame_output(&out).event_results;
-    assert!(results.iter().all(|r| r.status == cp::Status::Ok as i32), "{results:?}");
-    let r = &results[0];
-    assert_eq!(r.vessels.len(), 3, "the original, then one per set, as listed");
-    assert_eq!(r.vessels[0].vessel, v);
-    assert_eq!(r.vessels[0].parts, vec![ids[0], ids[1], ids[2]]);
-    assert_eq!(r.vessels[1].parts, vec![ids[3]]);
-    assert_eq!(r.vessels[2].parts, ids[4..].to_vec());
-    let after = &results[1];
-    assert_eq!(after.vessels.len(), 1, "a destroyed part makes no vessel");
-    assert_eq!((after.vessels[0].vessel, after.vessels[0].parts.clone()), (v, vec![ids[0], ids[1]]));
-    assert_ne!(after.vessels[0].structure_hash, r.vessels[0].structure_hash);
-    let mut all: Vec<u32> = after.vessels.iter().chain(&r.vessels[1..]).flat_map(|x| x.parts.clone()).collect();
-    all.push(ids[2]);
-    all.sort();
-    assert_eq!(all, ids, "every part is accounted for exactly once");
-    for identity in &r.vessels {
-        assert_eq!(identity.structure_hash.len(), 32);
-    }
-    assert_eq!(c.world().vessels.len(), 3);
-
-    let events = topic_events(&out);
-    let tanks_removed = events.iter().find_map(|e| match &e.kind {
-        Some(Ev::Data(d)) if d.sub == 2 => match &d.payload {
-            Some(tp::topic_data::Payload::Tanks(t)) => Some(t.removed.clone()),
-            _ => None,
-        },
-        _ => None,
-    });
-    // Every departed part is listed, with or without tanks: removing a key
-    // that is not there does nothing.
-    let mut tanks_removed = tanks_removed.expect("a tanks delta");
-    tanks_removed.sort_unstable();
-    assert_eq!(tanks_removed, ids[2..].to_vec(), "departed parts leave the tanks topic");
-    let added = events.iter().find_map(|e| match &e.kind {
-        Some(Ev::Data(d)) if d.sub == 1 => match &d.payload {
-            Some(tp::topic_data::Payload::Vessels(l)) => Some(l.vessels.iter().map(|x| x.id).collect::<Vec<_>>()),
-            _ => None,
-        },
-        _ => None,
-    });
-    assert_eq!(added, Some(vec![r.vessels[1].vessel, r.vessels[2].vessel]));
 }
 
 /// Design §5.2, architecture §7: leaving flight puts a vessel the
@@ -1071,12 +910,6 @@ fn atmospheres_round_trip_through_the_protocol() {
         spoil(&mut b);
         assert_eq!(atmosphere_from_proto(&b), None, "{what}");
     }
-}
-
-/// The vessels with what attitude control works out frame by frame set
-/// aside ([`nova_server::world::Vessel::without_frame_state`]).
-fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
-    vessels.iter().map(|(id, v)| (*id, v.without_frame_state())).collect()
 }
 
 // ---- The clock (architecture §6, D30) ----------------------------------------

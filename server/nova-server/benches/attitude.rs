@@ -172,7 +172,6 @@ impl Rig {
             seq: self.seq,
             epoch: self.core.epoch(),
             controls,
-            separations_applied: u32::MAX,
             ..Default::default()
         }));
         self.feed(Input::Tick);

@@ -23,7 +23,7 @@ use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::attitude::{self, Allocation, Authority, PartSetting};
 use crate::world::{
-    self, Kerbal, Kinematics, Orbit, PartId, RelativePose, Scene, Situation, Vessel, VesselId, VesselKind, World,
+    self, Kerbal, Kinematics, Orbit, PartId, Scene, Situation, Vessel, VesselId, VesselKind, World,
     WorldError,
 };
 use crate::catalog::{self, Catalog};
@@ -208,9 +208,6 @@ impl EditorAeroOf {
     }
 }
 
-/// A separation the server has made and the client has not yet said it
-/// carried out (proto/nova_control.proto, Separate): the client's frames
-/// still describe `original` as one vessel.
 /// The open document as a craft file holds it (see `Core::saved`).
 #[derive(Clone, Debug)]
 struct SavedCraft {
@@ -261,14 +258,6 @@ fn draft_picks(draft: &tp::LaunchDraft) -> Vec<crew::SeatPick> {
 /// name).
 fn crew_places(rows: &[crew::SeatRow], seated: &[Option<String>]) -> Vec<(usize, u32, String)> {
     rows.iter().zip(seated).filter_map(|(r, name)| name.clone().map(|n| (r.index, r.seat, n))).collect()
-}
-
-struct PendingSeparation {
-    id: u32,
-    original: VesselId,
-    new: VesselId,
-    /// Where `new`'s root is held relative to `original`'s.
-    pose: RelativePose,
 }
 
 /// The server's clock (architecture §6, D30): the core counts ticks, the
@@ -352,11 +341,6 @@ fn vec3(v: [f64; 3]) -> Option<cp::Vec3d> {
     Some(cp::Vec3d { x: v[0], y: v[1], z: v[2] })
 }
 
-fn arr3(v: &Option<cp::Vec3d>) -> Option<[f64; 3]> {
-    let v = v.as_ref()?;
-    [v.x, v.y, v.z].iter().all(|x| x.is_finite()).then_some([v.x, v.y, v.z])
-}
-
 fn situation_to_proto(s: Situation) -> cp::Situation {
     match s {
         Situation::Prelaunch => cp::Situation::Prelaunch,
@@ -369,19 +353,6 @@ fn situation_to_proto(s: Situation) -> cp::Situation {
     }
 }
 
-fn situation_from_proto(s: i32) -> Option<Situation> {
-    Some(match cp::Situation::try_from(s).ok()? {
-        cp::Situation::Unspecified => return None,
-        cp::Situation::Prelaunch => Situation::Prelaunch,
-        cp::Situation::Landed => Situation::Landed,
-        cp::Situation::Splashed => Situation::Splashed,
-        cp::Situation::Flying => Situation::Flying,
-        cp::Situation::SubOrbital => Situation::SubOrbital,
-        cp::Situation::Orbiting => Situation::Orbiting,
-        cp::Situation::Escaping => Situation::Escaping,
-    })
-}
-
 fn kinematics_to_proto(k: &Kinematics) -> cp::Kinematics {
     cp::Kinematics {
         body: k.body,
@@ -391,27 +362,6 @@ fn kinematics_to_proto(k: &Kinematics) -> cp::Kinematics {
         angular_velocity: vec3(k.angular_velocity),
         situation: situation_to_proto(k.situation) as i32,
     }
-}
-
-/// `None` if any part of it is missing or not finite. `fallback` supplies the
-/// situation when the client leaves it unspecified.
-fn kinematics_from_proto(k: &cp::Kinematics, fallback: Situation) -> Option<Kinematics> {
-    let rotation = match &k.rotation {
-        Some(q) if [q.x, q.y, q.z, q.w].iter().all(|x| x.is_finite()) => [q.x, q.y, q.z, q.w],
-        Some(_) => return None,
-        None => [0.0, 0.0, 0.0, 1.0],
-    };
-    Some(Kinematics {
-        body: k.body,
-        position: arr3(&k.position)?,
-        velocity: arr3(&k.velocity)?,
-        rotation,
-        angular_velocity: match &k.angular_velocity {
-            Some(_) => arr3(&k.angular_velocity)?,
-            None => [0.0; 3],
-        },
-        situation: situation_from_proto(k.situation).unwrap_or(fallback),
-    })
 }
 
 /// What the client applies to a part: its mass ramp anchored at `ut`, its
@@ -732,9 +682,8 @@ pub struct Core {
     /// what the CRAFT_FILES topic serves.
     craft_files: Vec<cp::CraftSummary>,
 
-    /// Separations the client has not yet carried out, oldest first.
-    pending_separations: Vec<PendingSeparation>,
-    /// The id of the last Separate directive sent; ids are never reused.
+    /// The id of the last structure directive (Separate, DestroyParts)
+    /// sent; ids are never reused.
     last_separation: u32,
 
     /// Debug connections (proto/nova_debug.proto): whether each has said
@@ -867,7 +816,6 @@ impl Core {
             saved: None,
             unsaved_at: std::cell::Cell::new(None),
             craft_files: Vec::new(),
-            pending_separations: Vec::new(),
             last_separation: 0,
             debug_conns: BTreeMap::new(),
             announcement: String::new(),
@@ -973,9 +921,20 @@ impl Core {
         self.sims.fan_outs()
     }
 
-    /// Separate directives the client has not yet said it carried out.
-    pub fn separations_pending(&self) -> usize {
-        self.pending_separations.len()
+    /// TESTS ONLY: break `part`'s joint to its parent as the physics does
+    /// when the joint's load passes its strength (VES-1): the split and its
+    /// `Separate` directive, as from a step. For tests of what follows a
+    /// break-up that need no load to cause it.
+    #[doc(hidden)]
+    pub fn break_joint_for_test(&mut self, part: PartId) {
+        self.separate_at(part, 0.0, cp::SeparationReason::Broke);
+    }
+
+    /// TESTS ONLY: destroy `parts` of `vessel` as the physics does in a
+    /// crash (VES-1, CREW-5), with its `DestroyParts` directive.
+    #[doc(hidden)]
+    pub fn destroy_parts_for_test(&mut self, vessel: VesselId, parts: &[PartId]) {
+        self.destroy_parts(vessel, parts);
     }
 
     /// The announcement the server made of itself (JSON), which a debug
@@ -1752,9 +1711,7 @@ impl Core {
             self.directive_sent = None;
         }
         if scene != Scene::Flight {
-            // Nothing is materialised outside flight: there is no joint
-            // left for the client to break.
-            self.pending_separations.clear();
+            // Nothing is materialised outside flight.
             self.bubble.clear();
         }
         self.bubble.retain(|id| self.world.vessels.contains_key(id));
@@ -1855,8 +1812,6 @@ impl Core {
             v.attitude.told = Allocation::default();
             v.attitude.applied = Allocation::default();
         }
-        // Directives of the timeline that is gone; the client drops them too.
-        self.pending_separations.clear();
         self.split_from.clear();
         self.osculating.clear();
         self.end_flight = None;
@@ -2403,7 +2358,6 @@ impl Core {
         self.directive_sent = None;
         self.client_scene = None;
         self.client_active = None;
-        self.pending_separations.clear();
         self.hold_clock();
         // On a normal non-dev Goodbye, net::run saves right after exiting the loop.
         // Save immediately on unexpected disconnects or in dev mode where the server stays up.
@@ -2521,14 +2475,6 @@ impl Core {
         // carries the player's input and the client's events, and moves no
         // time. Kinematics and poses in it are not read.
 
-        // Separations the client had not carried out when it sent this
-        // frame.
-        for note in &frame.separation_notes {
-            log::info!(target: "control", "separation {}: {}", note.id, note.note.chars().take(300).collect::<String>());
-        }
-        self.pending_separations.retain(|p| p.id > frame.separations_applied);
-        self.hold_separated();
-
         // The player's input, for the vessel flown (CTL-6): held for each
         // step until the next frame; a frame with no controls has none.
         self.input = [0.0; 6];
@@ -2568,7 +2514,6 @@ impl Core {
 
         let event_results: Vec<cp::EventResult> = frame.events.iter().map(|e| self.on_event(e)).collect();
 
-        self.hold_separated();
         self.proximity();
         self.solve_dirty();
 
@@ -2784,13 +2729,16 @@ impl Core {
         self.advance_to(to);
         self.propagate();
         let stepped = self.physics.step(&mut self.world, &self.bodies, &self.aero, ut);
-        for id in stepped.situation {
-            self.pending.summary.insert(id);
-            self.pending.orbit.insert(id);
-            if let Some(v) = self.world.vessels.get_mut(&id) {
+        for id in &stepped.situation {
+            self.pending.summary.insert(*id);
+            self.pending.orbit.insert(*id);
+            if let Some(v) = self.world.vessels.get_mut(id) {
                 v.dirty = true;
             }
         }
+        // After the step's other news: a vessel that ends here is forgotten
+        // last.
+        self.carry_out_breakage(&stepped);
         self.observe_science();
         self.proximity();
         self.watch_physics();
@@ -2935,10 +2883,7 @@ impl Core {
             let d = if b == body { distance(p, at) } else { f64::INFINITY };
             if self.bubble.contains(&v.id) {
                 let flying = v.kinematics.situation == Situation::Flying && !v.on_rails();
-                // A piece the client has not yet been told to separate is
-                // still part of its vessel there.
-                let held = self.pending_separations.iter().any(|s| s.new == v.id || s.original == v.id);
-                if !held && d > if flying { BUBBLE_LEAVE_FLYING } else { BUBBLE_LEAVE } {
+                if d > if flying { BUBBLE_LEAVE_FLYING } else { BUBBLE_LEAVE } {
                     leave.push((v.id, d));
                 }
             } else if d < BUBBLE_ENTER {
@@ -3059,31 +3004,6 @@ impl Core {
         }
     }
 
-    /// Keep every vessel of a pending separation at its rest pose relative
-    /// to the vessel it was separated from, oldest first (a piece of a
-    /// piece follows its own parent).
-    fn hold_separated(&mut self) {
-        for p in &self.pending_separations {
-            // A piece the server's physics holds moves by itself.
-            if self.physics.holds(p.new) {
-                continue;
-            }
-            let Some(k) = self.world.vessels.get(&p.original).map(|v| world::carried(&v.kinematics, &p.pose)) else {
-                continue;
-            };
-            if let Some(v) = self.world.vessels.get_mut(&p.new) {
-                v.kinematics = k;
-            }
-        }
-    }
-
-    /// Whether `vessel` is one the server has separated by a directive the
-    /// client has not yet carried out: what the client says about its
-    /// structure is about a vessel that is no longer that.
-    fn superseded(&self, vessel: VesselId) -> Option<u32> {
-        self.pending_separations.iter().find(|p| p.original == vessel || p.new == vessel).map(|p| p.id)
-    }
-
     fn identity(&self, vessel: VesselId) -> Option<cp::VesselIdentity> {
         let v = self.world.vessels.get(&vessel)?;
         Some(cp::VesselIdentity {
@@ -3121,120 +3041,12 @@ impl Core {
 
     fn on_event(&mut self, event: &cp::Event) -> cp::EventResult {
         use cp::event::Kind;
+        // No event changes structure: that is the server's (D19, §5.5).
         let fail = |o: Outcome| cp::EventResult { status: o.status as i32, message: o.message, vessels: vec![] };
-        let ok = |vessels: Vec<cp::VesselIdentity>| cp::EventResult {
-            status: cp::Status::Ok as i32,
-            message: String::new(),
-            vessels,
-        };
         let Some(kind) = &event.kind else {
             return fail(Outcome::new(cp::Status::InvalidArgument, "empty event"));
         };
-        // Structure events and directives can cross on the wire: see "Who
-        // changes a vessel's structure" in proto/nova_control.proto.
-        let named: &[VesselId] = match kind {
-            Kind::PartDestroyed(e) => &[e.vessel],
-            Kind::VesselSplit(e) => &[e.vessel],
-            Kind::VesselsDocked(e) => &[e.a, e.b],
-            Kind::VesselDestroyed(e) => &[e.vessel],
-            _ => &[],
-        };
-        if let Some((vessel, id)) = named.iter().find_map(|v| self.superseded(*v).map(|id| (*v, id))) {
-            log::info!(target: "control", "an event about vessel {vessel} crossed separation {id}; not applied");
-            return fail(Outcome::new(
-                cp::Status::Superseded,
-                format!("vessel {vessel} was separated by directive {id}, which this event does not know of"),
-            ));
-        }
         match kind {
-            Kind::PartDestroyed(e) => {
-                let before = self.world.vessels.get(&e.vessel).map(|v| v.part_ids()).unwrap_or_default();
-                let was_active = self.world.active_vessel == e.vessel;
-                match self.world.destroy_part(e.vessel, e.part) {
-                    Ok(true) => ok(self.after_split(e.vessel, &before, &[], true)),
-                    Ok(false) => {
-                        self.forget_vessel(e.vessel, tp::AbsentReason::Destroyed, 0);
-                        if was_active {
-                            self.choose_active_after(e.vessel, "was destroyed");
-                        }
-                        ok(vec![])
-                    }
-                    Err(err) => {
-                        // A protocol error for this event: the client is to
-                        // say where every surviving piece went.
-                        log::warn!(target: "control", "PartDestroyed(vessel {}, part {}) refused: {err}", e.vessel, e.part);
-                        fail(err.into())
-                    }
-                }
-            }
-            Kind::VesselSplit(e) => {
-                let before = self.world.vessels.get(&e.vessel).map(|v| v.part_ids()).unwrap_or_default();
-                let fallback =
-                    self.world.vessels.get(&e.vessel).map_or(Situation::Flying, |v| v.kinematics.situation);
-                let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = e
-                    .new_vessels
-                    .iter()
-                    .map(|s| (s.parts.clone(), s.kinematics.as_ref().and_then(|k| kinematics_from_proto(k, fallback))))
-                    .collect();
-                if sets.is_empty() {
-                    return fail(Outcome::new(cp::Status::InvalidArgument, "a split with no part sets"));
-                }
-                match self.world.split(e.vessel, &sets) {
-                    Ok(new) => ok(self.after_split(e.vessel, &before, &new, true)),
-                    Err(err) => fail(err.into()),
-                }
-            }
-            Kind::VesselsDocked(e) => {
-                let arriving = self.world.vessels.get(&e.b).map(|v| v.part_ids()).unwrap_or_default();
-                let active_before = self.world.active_vessel;
-                match self.world.dock(e.a, e.port_a, e.b, e.port_b) {
-                    Ok(()) => {
-                        self.forget_vessel(e.b, tp::AbsentReason::Merged, e.a);
-                        self.pending.structure.insert(e.a);
-                        self.pending.tanks_changed(e.a, arriving.iter().copied());
-                        self.pending.power_changed(e.a, arriving);
-                        self.out_full.insert(e.a);
-                        if self.world.active_vessel != active_before {
-                            self.pending.session = true;
-                        }
-                        ok(self.identity(e.a).into_iter().collect())
-                    }
-                    Err(err) => fail(err.into()),
-                }
-            }
-            Kind::SituationChanged(e) => {
-                let Some(s) = situation_from_proto(e.situation) else {
-                    return fail(Outcome::new(cp::Status::InvalidArgument, "unknown situation"));
-                };
-                let held = self.physics.holds(e.vessel);
-                match self.world.vessels.get_mut(&e.vessel) {
-                    Some(v) => {
-                        // A vessel on rails has the situation its rails give
-                        // it, and one the server's physics holds the one its
-                        // physics gives it (D30): KSP's word is not taken.
-                        if !held && !v.on_rails() && v.kinematics.situation != s {
-                            v.kinematics.situation = s;
-                            self.pending.summary.insert(e.vessel);
-                            self.pending.orbit.insert(e.vessel);
-                        }
-                        ok(vec![])
-                    }
-                    None => fail(WorldError::UnknownVessel(e.vessel).into()),
-                }
-            }
-            Kind::VesselDestroyed(e) => {
-                let was_active = self.world.active_vessel == e.vessel;
-                match self.world.remove_vessel(e.vessel) {
-                    Ok(_) => {
-                        self.forget_vessel(e.vessel, tp::AbsentReason::Destroyed, 0);
-                        if was_active {
-                            self.choose_active_after(e.vessel, "was destroyed");
-                        }
-                        ok(vec![])
-                    }
-                    Err(err) => fail(err.into()),
-                }
-            }
             Kind::CrewEva(_) | Kind::CrewBoard(_) | Kind::CrewTransfer(_) => {
                 fail(Outcome::new(cp::Status::Unimplemented, "crew events are not implemented"))
             }
@@ -3293,6 +3105,7 @@ impl Core {
                 Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
             }
             Op::DevPlace(p) => self.op_dev_place(&p),
+            Op::DevOverloadJoint(o) => self.op_dev_overload_joint(&o),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
             Op::SetWarp(w) => {
@@ -4686,7 +4499,7 @@ impl Core {
                 .and_then(|d| d.decoupler.as_ref())
                 .map_or(0.0, |d| d.ejection_impulse);
             match cuts.get(&decoupler) {
-                Some(part) => self.separate_at(*part, impulse),
+                Some(part) => self.separate_at(*part, impulse, cp::SeparationReason::Staged),
                 None => log::info!(target: "control", "decoupler {decoupler} has nothing attached where it releases: nothing separates"),
             }
         }
@@ -4694,18 +4507,18 @@ impl Core {
     }
 
     /// Separate the vessel holding `part` at the joint between `part` and
-    /// its parent: the server's own decision (staging now; undocking and
-    /// action groups later come through here too). The world is split
-    /// before anything is sent, and the directive carries the result.
-    fn separate_at(&mut self, part: PartId, impulse: f64) {
-        // An earlier separation in the same stage may have moved it.
+    /// its parent: a decoupler staged (undocking and action groups later
+    /// come through here too), or a joint physics broke (VES-1, AERO-17).
+    /// The world and its physics are split before anything is sent, and
+    /// the directive carries the result (design §5.5).
+    fn separate_at(&mut self, part: PartId, impulse: f64, reason: cp::SeparationReason) {
+        // An earlier separation in the same stage or step may have moved it.
         let Some(vessel) = self.world.find_part(part) else { return };
         let Some(v) = self.world.vessels.get(&vessel) else { return };
         if v.root() == part {
             log::info!(target: "control", "part {part} is the root of vessel {vessel}: nothing to separate it from");
             return;
         }
-        let Some(pose) = world::relative_pose(v, part) else { return };
         let before = v.part_ids();
         let new = match self.world.separate(vessel, part) {
             Ok(new) => new,
@@ -4714,25 +4527,131 @@ impl Core {
                 return;
             }
         };
-        let result = self.after_split(vessel, &before, &[new], false);
+        let broke = reason == cp::SeparationReason::Broke;
+        self.physics.split(&mut self.world, vessel, &[new], if broke { 0.0 } else { impulse });
+        let result = self.after_split(vessel, &before, &[new], broke);
         self.last_separation = self.last_separation.wrapping_add(1).max(1);
         let id = self.last_separation;
-        log::info!(target: "control", "separation {id}: vessel {vessel} at part {part}; the piece is vessel {new}");
+        log::info!(target: "control", "separation {id} ({reason:?}): vessel {vessel} at part {part}; the piece is vessel {new}");
         if self.control.is_some() && self.world.scene == Scene::Flight {
-            self.pending_separations.push(PendingSeparation { id, original: vessel, new, pose });
-            // Both vessels' models, built at once whatever the interval
-            // (aero Decision 11): what has been built before is kept.
-            let ut = self.world.ut;
-            self.aero.build_now(self.sims.pool(), &self.world, &[vessel, new], ut);
-            let mut aero = Vec::with_capacity(2);
-            for of in [vessel, new] {
-                self.aero_pending.remove(&of);
-                if let (Some(v), Some((model, serial))) = (self.world.vessels.get(&of), self.aero.get(of)) {
-                    aero.push(crate::aero::model_to_proto(v, serial, model));
+            let aero = self.models_now(&[vessel, new]);
+            let impulse = if broke { 0.0 } else { impulse };
+            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result, aero, reason: reason as i32 }));
+        }
+    }
+
+    /// Physics destroyed `parts` of `vessel` (VES-1): the world and its
+    /// physics lose them, their kerbals die, what hung from them is a
+    /// vessel of its own, and the client is told the result
+    /// (`DestroyParts`). The active vessel ending, the server chooses the
+    /// next.
+    fn destroy_parts(&mut self, vessel: VesselId, parts: &[PartId]) {
+        let Some(v) = self.world.vessels.get(&vessel) else { return };
+        let before = v.part_ids();
+        let names: Vec<String> = parts.iter().filter_map(|p| v.part(*p)).map(|p| p.def().map_or(p.name.clone(), |d| d.title.clone())).collect();
+        let was_active = self.world.active_vessel == vessel;
+        let broke = match self.world.destroy_parts(vessel, parts) {
+            Ok(b) => b,
+            Err(e) => {
+                log::error!(target: "physics", "could not destroy parts {parts:?} of vessel {vessel}: {e}");
+                return;
+            }
+        };
+        log::info!(target: "physics", "vessel {vessel}: {} destroyed; {} piece(s) came off{}", names.join(", "), broke.new.len(), if broke.survives { "" } else { "; the vessel has ended" });
+        self.physics.split(&mut self.world, vessel, &broke.new, 0.0);
+        let result = self.after_split(vessel, &before, &broke.new, true);
+        if !broke.survives {
+            self.physics.forget(vessel);
+            self.forget_vessel(vessel, tp::AbsentReason::Destroyed, 0);
+        }
+        self.pending.session = true;
+        if self.control.is_some() && self.world.scene == Scene::Flight {
+            let mut of: Vec<VesselId> = broke.new.clone();
+            if broke.survives {
+                of.insert(0, vessel);
+            }
+            let aero = self.models_now(&of);
+            self.last_separation = self.last_separation.wrapping_add(1).max(1);
+            let id = self.last_separation;
+            self.send_control(cp::server_to_client::Kind::DestroyParts(cp::DestroyParts { id, vessel, parts: parts.to_vec(), result, aero }));
+        }
+        if was_active && !broke.survives {
+            self.choose_active_after(vessel, "was destroyed");
+            // Nothing left to fly: the flight ends, after the directive.
+            self.finish_flight();
+        }
+    }
+
+    /// The aerodynamic models of `vessels`, built at once whatever the
+    /// interval (aero Decision 11; what has been built before is kept), for
+    /// a directive that carries them.
+    fn models_now(&mut self, vessels: &[VesselId]) -> Vec<cp::AeroModel> {
+        let ut = self.world.ut;
+        self.aero.build_now(self.sims.pool(), &self.world, vessels, ut);
+        let mut aero = Vec::with_capacity(vessels.len());
+        for &of in vessels {
+            self.aero_pending.remove(&of);
+            if let (Some(v), Some((model, serial))) = (self.world.vessels.get(&of), self.aero.get(of)) {
+                aero.push(crate::aero::model_to_proto(v, serial, model));
+            }
+        }
+        aero
+    }
+
+    /// What the step just taken broke, destroyed or tore off, carried out
+    /// (design §5.5): parts destroyed first (a joint of a destroyed part
+    /// has nothing left to break), then broken joints, then each parachute
+    /// out in air too fast for its canopy (AERO-17).
+    fn carry_out_breakage(&mut self, stepped: &crate::physics::Stepped) {
+        for (vessel, parts) in &stepped.crashed {
+            self.destroy_parts(*vessel, parts);
+        }
+        for (_, parts) in &stepped.broken {
+            for part in parts {
+                self.separate_at(*part, 0.0, cp::SeparationReason::Broke);
+            }
+        }
+        for part in self.overloaded_chutes() {
+            log::info!(target: "physics", "parachute {part} is out in air too fast for its canopy: it breaks off (AERO-17)");
+            self.separate_at(part, 0.0, cp::SeparationReason::Broke);
+        }
+    }
+
+    /// Each parachute out (semi- or fully deployed) on a vessel the
+    /// physics holds, in dynamic pressure above its canopy's
+    /// `max_deploy_q_pa` (AERO-17), that is not its vessel's root.
+    fn overloaded_chutes(&self) -> Vec<PartId> {
+        let mut out = Vec::new();
+        for v in self.world.vessels.values() {
+            let open = |p: &world::Part| matches!(p.chute, Some(world::ChuteState::Semi | world::ChuteState::Full { .. }));
+            if !v.parts.iter().skip(1).any(open) {
+                continue;
+            }
+            let Some(q) = self.physics.dynamic_pressure(v.id, &self.bodies) else { continue };
+            for p in v.parts.iter().skip(1).filter(|p| open(p)) {
+                let limit = p.def().and_then(|d| d.parachute.as_ref()).and_then(|c| c.max_deploy_q_pa);
+                if limit.is_some_and(|l| q > l) {
+                    out.push(p.id);
                 }
             }
-            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result, aero }));
         }
+        out
+    }
+
+    /// DEVELOPMENT AND TESTS ONLY (proto/nova_control.proto,
+    /// DevOverloadJoint): a joint made weak enough to break.
+    fn op_dev_overload_joint(&mut self, o: &cp::DevOverloadJoint) -> Outcome {
+        if !(self.cfg.dev || self.cfg.dev_commands) {
+            return Outcome::new(cp::Status::Refused, "development commands are off: start nova-server with --dev-commands");
+        }
+        if !(o.factor.is_finite() && o.factor > 0.0) {
+            return Outcome::new(cp::Status::InvalidArgument, "the factor must be a number above 0");
+        }
+        if !self.physics.overload_joint(o.vessel, o.part, o.factor) {
+            return Outcome::new(cp::Status::InvalidArgument, format!("vessel {} is not in the server's physics, or part {} has no joint in it", o.vessel, o.part));
+        }
+        log::info!(target: "physics", "development: vessel {}'s joint above part {} scaled to {} of its strength", o.vessel, o.part, o.factor);
+        Outcome { vessel: o.vessel, ..Outcome::ok() }
     }
 
     // ---- Debug channel (proto/nova_debug.proto; development only) ----------

@@ -2915,7 +2915,7 @@ mod tests {
         // the cooler, and the tank loses what its insulation lets through.
         let (mut w, v) = launched("two-stage");
         let rtg = part(&w, v, "rtg").id;
-        w.destroy_part(v, rtg).unwrap();
+        w.destroy_parts(v, &[rtg]).unwrap();
         part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
@@ -3105,7 +3105,7 @@ mod tests {
         // The RTG is knocked off. Tanks and engine are unaffected: their
         // segments are the same to the bit and nothing is reported for them.
         let rtg = part(&w, v, "rtg").id;
-        w.destroy_part(v, rtg).unwrap();
+        w.destroy_parts(v, &[rtg]).unwrap();
         let changes = sims.sync(&mut w, &bodies());
         let c = &changes[&v];
         assert!(c.tanks.is_empty() && c.output.is_empty(), "{c:?}");
@@ -3466,7 +3466,7 @@ mod tests {
 
         // A structure change builds a new simulation from what is left.
         let rtg = part(&w, v, "rtg").id;
-        w.destroy_part(v, rtg).unwrap();
+        w.destroy_parts(v, &[rtg]).unwrap();
         let changes = sims.sync(&mut w, &bodies());
         assert!(w.vessels[&v].fault.is_none());
         assert!(changes[&v].summary);

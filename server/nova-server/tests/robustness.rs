@@ -147,21 +147,9 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
 
     // Unknown vessels and parts, non-finite numbers, impossible structure.
     let nan = Some(cp::Vec3d { x: f64::NAN, y: 0.0, z: 0.0 });
+    // No event changes structure (design §5.5); the crew events are not
+    // built.
     let events: Vec<cp::event::Kind> = vec![
-        cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: 999, part: 1 }),
-        cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: 999 }),
-        // The root part, with the whole vessel hanging from it: the server
-        // does not decide what becomes of the rest (part ids start at 1).
-        cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: 1 }),
-        cp::event::Kind::VesselSplit(cp::VesselSplit { vessel: v, new_vessels: vec![] }),
-        cp::event::Kind::VesselSplit(cp::VesselSplit {
-            vessel: v,
-            new_vessels: vec![cp::PartSet { parts: vec![1, 1, 999], kinematics: None }],
-        }),
-        cp::event::Kind::VesselsDocked(cp::VesselsDocked { a: v, port_a: 1, b: v, port_b: 2 }),
-        cp::event::Kind::VesselsDocked(cp::VesselsDocked { a: v, port_a: 1, b: 77, port_b: 2 }),
-        cp::event::Kind::SituationChanged(cp::SituationChanged { vessel: v, situation: 99 }),
-        cp::event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: 4_000_000_000 }),
         cp::event::Kind::CrewEva(Default::default()),
     ];
     let n = events.len();

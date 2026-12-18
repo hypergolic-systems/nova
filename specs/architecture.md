@@ -174,7 +174,7 @@ Flight: `Launch(craft, site, crew)` (crew seat by seat; none: the server's sugge
 
 - `Recover`: the vessel must be standing (landed, splashed, on its launch site) on the body the launch sites are on; it is removed, and the answer says what came back (parts, dry mass, each resource). What it is worth is open (§13 item 8). Anything else is refused. `Terminate` removes any vessel.
 
-Development and tests: `DevPlace(craft, orbit or place on a surface)` puts a new vessel straight onto rails. Refused unless the server runs with `--dev`, `--dev-commands` or `NOVA_DEV_COMMANDS=1`.
+Development and tests: `DevPlace(craft, orbit or place on a surface)` puts a new vessel straight onto rails; `DevOverloadJoint(vessel, part, factor)` scales the strength of a joint in the server's physics so that a load breaks it (§5.5). Refused unless the server runs with `--dev`, `--dev-commands` or `NOVA_DEV_COMMANDS=1`.
 
 Start-up: `ReportInstall(parts with their attach nodes, bodies, launch sites)`, once, at the first main menu (§5.6).
 
@@ -201,7 +201,7 @@ Every change is the server's (D19). The server makes it in its own world in the 
 - **Destruction**: a part that meets something faster than its crash tolerance, or a vessel found below its ground (§5.10), is destroyed; the kerbals in a destroyed part die.
 - Undocking, action groups and editor-defined sequences use the same directives. Docking is the server's too, when its physics brings two ports together.
 
-Each new piece's body starts with the old body's velocity at its own centre of mass and the old body's angular velocity, and the snapshot after the change marks each piece `cut`. Which piece keeps the vessel's id is decided once, by the server, as it makes the change: a vessel is its root part, so the piece holding the root keeps the id and every other piece is a new vessel; when the root part is destroyed every piece is new and the old id ends (`design/vessels.md` VES-1).
+Each new piece's body starts with the old body's velocity at its own centre of mass and the old body's angular velocity (a decoupler's ejection impulse then pushes the two apart along the line between their centres of mass), and the snapshot after the change marks each piece `cut`. The pieces were one body: where their colliders overlap they do not collide with each other until they have come apart. Which piece keeps the vessel's id is decided once, by the server, as it makes the change: a vessel is its root part, so the piece holding the root keeps the id and every other piece is a new vessel; when the root part is destroyed every piece is new and the old id ends (`design/vessels.md` VES-1).
 
 The window. A directive takes a frame or more to be carried out, and snapshots already sent describe the vessel as it was. Each snapshot names the structure revision of each vessel it describes, so the client never places a part tree from a snapshot of another structure. A directive belongs to its timeline: a load or revert drops it on both sides. A desired world names the last directive it includes, so the two are applied in the order they were sent.
 
@@ -299,7 +299,7 @@ Every materialised vessel is a rigid body in the server's physics (D3, D30), ada
 
 - *Loads.* Each joint's force and moment are worked out by inverse dynamics over the part tree: the mass times acceleration of the parts beyond the joint, less the known forces on them, with moments about the vessel's centre of mass. The vessel's contact load is its motion less every known force, never the physics solver's contact impulses; it is split among the touching parts by least complementary energy.
 - *Strength.* KJR's rule, from the joint's section (its area and second moment of area, from the attach node's size in KSP's report) and the weaker of its two parts' stock `breakingForce` (their definitions): against force (tension and shear) `max(1500 · area^1.5, breakingForce) × 50 × 1000` N, against torque (bending and torsion) `max(6000 · MOI^1.5, breakingForce) × 50 × 1000` N·m. Compression never breaks a joint.
-- *Breaking.* A joint breaks when its load, smoothed over 40 ms, passes its strength; the vessel splits there (§5.5).
+- *Breaking.* A joint breaks when its load, smoothed over 40 ms, passes its strength; the vessel splits there (§5.5). One load solution can overload a whole chain that the first break would unload, so along each path from a part to the root only the most overloaded joint breaks in a tick (the one nearer the load on a tie), and the next tick's loads, on the vessel as it then is, decide the rest.
 - *Crash.* A part whose first contact is faster than its crash tolerance is destroyed (§5.5).
 - *Stress for the player.* Each joint's load as a share of its strength, force and torque, smoothed over 0.1 s, is served on the topic `VESSEL_STRESS` (event-driven, at a capped rate while it changes, only joints above 10 %), and KSP draws it on the parts as stock draws its thermal bars: two bars, force and torque, hidden below 10 %.
 

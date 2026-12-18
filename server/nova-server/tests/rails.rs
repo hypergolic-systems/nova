@@ -244,7 +244,6 @@ impl Rig {
             epoch: self.core.epoch(),
             vessels,
             events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            separations_applied: u32::MAX,
             ..Default::default()
         };
         let framed = self.control(cp::client_to_server::Kind::Frame(frame));

@@ -156,8 +156,10 @@ pub struct VesselReport {
     /// One per part with a joint, in part order.
     pub joints: Vec<JointGauge>,
     /// Parts whose joint to their parent broke in this step: its load,
-    /// smoothed over `BREAK_TAU_S`, passed its strength. Each joint is
-    /// reported once; the vessel stays whole until it is rebuilt.
+    /// smoothed over `BREAK_TAU_S`, passed its strength, and no joint on
+    /// the same path to the root is more overloaded (progressive failure:
+    /// one per path per step). Each joint is reported once; the vessel
+    /// stays whole until it is rebuilt.
     pub broken: Vec<usize>,
     /// Parts destroyed in this step: their first contact with anything
     /// outside the vessel was faster than their crash tolerance. Each part
