@@ -51,13 +51,10 @@ fn subscribe(sub: u32, kind: TopicKind, id: u32) -> Input {
     topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub, topic: Some(tp::TopicRef { kind: kind as i32, id }) }))
 }
 
-fn frame(seq: u64, epoch: u32, events: Vec<cp::event::Kind>) -> Input {
-    control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-        seq,
-        epoch,
-        events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-        ..Default::default()
-    }))
+/// KSP's controls for the next tick on the real-time channel: the
+/// throttle at 0.8.
+fn frame(c: &Core) -> Input {
+    common::controls(c, [0.0; 6], 0.8)
 }
 
 /// Both clients connected, a new game, and the given crafts launched.
@@ -107,7 +104,7 @@ fn topic_events(out: &Output) -> Vec<&tp::ServerEvent> {
 
 /// Everything a run of the core sent, as comparable text.
 fn transcript(outs: &[Output]) -> String {
-    outs.iter().map(|o| format!("{:?}\n{:?}\n{:?}\n{:?}\n", o.control, o.topics, o.close_control, o.close_topics)).collect()
+    outs.iter().map(|o| format!("{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n", o.control, o.topics, o.close_control, o.close_topics, o.realtime)).collect()
 }
 
 fn scripted_run(name: &str) -> String {
@@ -123,22 +120,22 @@ fn scripted_run(name: &str) -> String {
     outs.push(feed(&mut c, &mut now, command(20, cp::command::Op::SwitchTo(cp::SwitchTo { vessel: v }))));
     outs.push(feed(&mut c, &mut now, command(21, cp::command::Op::Stage(cp::Stage {}))));
     outs.push(tick_to(&mut c, &mut now, 0.02));
-    let mut input = cp::FrameInput { seq: 1, epoch: 2, ..Default::default() };
-    input.controls = Some(cp::Controls { vessel: v, throttle: 0.8, ..Default::default() });
-    outs.push(feed(&mut c, &mut now, control(cp::client_to_server::Kind::Frame(input))));
-    for i in 2..400u64 {
+    for i in 1..400u64 {
+        let f = frame(&c);
+        outs.push(feed(&mut c, &mut now, f));
         outs.push(tick_to(&mut c, &mut now, 0.37 * i as f64));
-        outs.push(feed(&mut c, &mut now, frame(i, 2, vec![])));
     }
     outs.push(feed(&mut c, &mut now, command(22, cp::command::Op::Quicksave(cp::Quicksave {}))));
     outs.push(tick_to(&mut c, &mut now, 150.0));
-    outs.push(feed(&mut c, &mut now, frame(400, 2, vec![])));
+    let f = frame(&c);
+    outs.push(feed(&mut c, &mut now, f));
     outs.push(tick_to(&mut c, &mut now, 160.0));
-    outs.push(feed(&mut c, &mut now, frame(401, 2, vec![])));
     outs.push(feed(&mut c, &mut now, command(23, cp::command::Op::Quickload(cp::Quickload {}))));
-    outs.push(feed(&mut c, &mut now, frame(402, 3, vec![])));
+    let f = frame(&c);
+    outs.push(feed(&mut c, &mut now, f));
     outs.push(feed(&mut c, &mut now, command(24, cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}))));
-    outs.push(feed(&mut c, &mut now, frame(403, 4, vec![])));
+    let f = frame(&c);
+    outs.push(feed(&mut c, &mut now, f));
     let end = c.ut() + 1.0;
     outs.push(tick_to(&mut c, &mut now, end));
     transcript(&outs)
@@ -149,7 +146,9 @@ fn the_core_is_deterministic() {
     let a = scripted_run("det-a");
     let b = scripted_run("det-b");
     assert!(a.len() > 10_000, "the run did something");
-    assert!(a.contains("Reconcile") && a.contains("stale: false") && a.contains("epoch: 4"));
+    for word in ["Reconcile", "PartUpdates", "Snapshot", "epoch: 4"] {
+        assert!(a.contains(word), "{word}");
+    }
     assert_eq!(a, b, "same inputs at the same times, same outputs");
 }
 
@@ -941,7 +940,8 @@ fn clock_advances_only_on_ticks() {
     let mut now = 1.0;
     // Messages from the client move nothing, whatever time they arrive at.
     now += 5.0;
-    c.handle(now, frame(1, c.epoch(), vec![]));
+    let f = frame(&c);
+    c.handle(now, f);
     c.handle(now + 5.0, command(30, cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v[0] })));
     assert_eq!((c.ut(), c.tick()), (ut0, tick0), "only a tick moves the clock");
     // Each tick is one step of 0.02 s at real time: 1000 are 20 s, exactly.

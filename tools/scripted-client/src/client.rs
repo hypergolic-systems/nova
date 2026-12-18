@@ -4,7 +4,9 @@
 //! materialised (as point masses that also turn as rigid bodies), the last
 //! `PartOutput` the server sent for each part, the UT, and the player's
 //! controls. Each [`ScriptedClient::step`] is one physics frame: integrate,
-//! send `FrameInput`, receive `FrameOutput`. It applies directives the way
+//! send the controls on the real-time channel, wait for the server's next
+//! snapshot, and take what the control channel brought meanwhile
+//! (directives, `PartUpdates`). It applies directives the way
 //! the architecture describes them; in particular
 //! [`ScriptedClient::reconcile`] is the table in §7.
 
@@ -17,7 +19,9 @@ use nova_aero::eval::{evaluate_part, PartFlow, WingState};
 use nova_aero::frame::Pose;
 use nova_aero::model::Model;
 use nova_proto::control as cp;
-use nova_proto::control::{client_to_server, command, event, server_to_client};
+use nova_proto::control::{client_to_server, command, server_to_client};
+use nova_proto::realtime as rp;
+use prost::Message as _;
 
 use crate::control::Connection;
 use crate::physics::{self, Body, Quat, V3, KERBIN};
@@ -102,18 +106,6 @@ impl SimVessel {
         out
     }
 
-    fn kinematics(&self, _body: &Body) -> cp::Kinematics {
-        let q = self.rotation;
-        cp::Kinematics {
-            body: self.body,
-            position: Some(v3(self.position)),
-            velocity: Some(v3(self.velocity)),
-            rotation: Some(cp::Quatd { x: q[0], y: q[1], z: q[2], w: q[3] }),
-            angular_velocity: Some(v3(self.angular_velocity)),
-            situation: self.situation as i32,
-        }
-    }
-
     /// `part`'s rest pose relative to this vessel's root part, root axes
     /// (protocol).
     pub fn rest_pose(&self, part: &SimPart) -> (V3, Quat) {
@@ -158,10 +150,6 @@ fn ksp_pose(position: V3, rotation: Quat) -> Pose {
 
 fn quat(q: &Option<cp::Quatd>) -> Quat {
     q.as_ref().map_or(physics::IDENTITY, |q| physics::quat_unit([q.x, q.y, q.z, q.w]))
-}
-
-fn v3(a: V3) -> cp::Vec3d {
-    cp::Vec3d { x: a[0], y: a[1], z: a[2] }
 }
 
 fn arr(v: &Option<cp::Vec3d>) -> V3 {
@@ -300,12 +288,20 @@ pub struct ScriptedClient {
     /// Last output per part.
     pub outputs: BTreeMap<u32, cp::PartOutput>,
 
+    /// Steps taken: what PartUpdates are applied by (`answer_delay`).
     seq: u64,
     next_command: u32,
+    /// The real-time channel (proto/nova_realtime.proto): the socket, the
+    /// server's address on it, the newest snapshot, and the samples sent
+    /// last (each packet repeats three).
+    realtime: Option<(std::net::UdpSocket, std::net::SocketAddr)>,
+    pub last_snapshot: Option<rp::Snapshot>,
+    /// Snapshots received.
+    pub snapshots: u64,
+    sent_samples: VecDeque<rp::ControlSample>,
     /// The world was replaced: the next frame reports state without
     /// integrating, as KSP's first frame after a load does.
     needs_sync: bool,
-    pending_events: Vec<cp::Event>,
     /// Separate directives received and not yet carried out, in order.
     pending_separations: Vec<cp::Separate>,
     /// The id of the last Separate directive carried out.
@@ -320,17 +316,18 @@ pub struct ScriptedClient {
     pub stats: ReconcileStats,
     /// Every Reconcile received, in order.
     pub reconciles: Vec<cp::Reconcile>,
-    /// Every event result that is neither OK nor superseded.
-    pub event_failures: Vec<cp::EventResult>,
-    /// Events answered STATUS_SUPERSEDED: they crossed a directive.
-    pub superseded: Vec<cp::EventResult>,
+    /// There are no events any more (structure is the server's, crew are
+    /// commands): always empty, kept for the tests that say so until the
+    /// client is rewritten for the real-time channel.
+    pub event_failures: Vec<String>,
+    pub superseded: Vec<String>,
     /// Every Separate directive received, in order.
     pub separations: Vec<cp::Separate>,
     /// Every DestroyParts directive received, in order.
     pub destructions: Vec<cp::DestroyParts>,
     /// Every event sent, with its result, in order.
-    pub event_log: Vec<(cp::Event, cp::EventResult)>,
-    /// Frames the server answered as stale.
+    pub event_log: Vec<(String, String)>,
+    /// PartUpdates from another timeline than the client's, ignored.
     pub stale_frames: u32,
     pub frames: u64,
     /// Number of PartOutput entries received, over all frames.
@@ -394,8 +391,11 @@ impl ScriptedClient {
             outputs: BTreeMap::new(),
             seq: 0,
             next_command: 1,
+            realtime: None,
+            last_snapshot: None,
+            snapshots: 0,
+            sent_samples: VecDeque::new(),
             needs_sync: true,
-            pending_events: Vec::new(),
             pending_separations: Vec::new(),
             separations_applied: 0,
             hold_separations: false,
@@ -420,6 +420,17 @@ impl ScriptedClient {
             rails_warp: 0.0,
             bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
         };
+        // The real-time channel: the server's address is the control
+        // connection's host at the port Welcome gives.
+        if client.welcome.realtime_port != 0 {
+            if let Ok(server) = client.conn.peer_addr() {
+                let local = client.conn.local_addr()?;
+                let socket = std::net::UdpSocket::bind((local.ip(), 0))?;
+                socket.set_read_timeout(Some(Duration::from_millis(5)))?;
+                let to = std::net::SocketAddr::new(server.ip(), client.welcome.realtime_port as u16);
+                client.realtime = Some((socket, to));
+            }
+        }
         // The server follows Welcome with the scene and the desired world.
         while client.reconciles.is_empty() {
             let msg = client.conn.recv()?;
@@ -458,10 +469,16 @@ impl ScriptedClient {
 
     // ---- Directives --------------------------------------------------------
 
-    fn on_message(&mut self, msg: cp::ServerToClient) -> Result<Option<cp::FrameOutput>> {
+    fn on_message(&mut self, msg: cp::ServerToClient) -> Result<()> {
         use server_to_client::Kind;
         match msg.kind {
-            Some(Kind::Frame(f)) => return Ok(Some(f)),
+            Some(Kind::PartUpdates(u)) => {
+                if u.epoch != self.epoch && self.epoch != 0 {
+                    self.stale_frames += 1;
+                } else {
+                    self.apply_output(u);
+                }
+            }
             Some(Kind::Result(r)) => {
                 self.results.insert(r.id, r);
             }
@@ -549,7 +566,7 @@ impl ScriptedClient {
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Architecture §7: compare the desired world with the live scene.
@@ -561,7 +578,6 @@ impl ScriptedClient {
             self.epoch = r.epoch;
             self.ut = r.ut;
             self.needs_sync = true;
-            self.pending_events.clear();
             self.pending_separations.clear();
             self.outputs.clear();
             self.waiting.clear();
@@ -1050,63 +1066,24 @@ impl ScriptedClient {
             self.ride_rails(0.0);
             self.pack_and_unpack();
         }
-        let body = self.body;
-        let actuated = physics::actuators();
         self.seq += 1;
-        let seq = self.seq;
-        let events = std::mem::take(&mut self.pending_events);
-        let frame = cp::FrameInput {
-            seq,
-            epoch: self.epoch,
-            // The server's clock is its own (architecture §6); this frame
-            // loop is rewritten for it with the real-time channel.
-            vessels: self
-                .vessels
-                .values()
-                .map(|v| cp::VesselInput {
-                    vessel: v.id,
-                    kinematics: Some(v.kinematics(&body)),
-                    packed: v.packed,
-                    // The actuators' poses: at rest, nothing flexes here.
-                    poses: v
-                        .parts
-                        .iter()
-                        .filter(|p| actuated.iter().any(|a| a.part == p.name))
-                        .map(|p| {
-                            let (at, q) = v.rest_pose(p);
-                            cp::PartPose { part: p.id, position: Some(v3(at)), rotation: Some(cp::Quatd { x: q[0], y: q[1], z: q[2], w: q[3] }) }
-                        })
-                        .collect(),
-                })
-                .collect(),
-            controls: Some(cp::Controls {
-                vessel: self.active_vessel,
-                throttle: self.throttle,
-                pitch: self.input[0],
-                yaw: self.input[1],
-                roll: self.input[2],
-                rcs_translation: Some(v3([self.input[3], self.input[4], self.input[5]])),
-            }),
-            events: events.clone(),
-            applied: self.applied,
-        };
-        self.conn.send(client_to_server::Kind::Frame(frame))?;
+        self.send_controls()?;
         self.frames += 1;
-
-        // Lockstep: wait for this frame's output, applying whatever else
-        // arrives first.
-        let output = loop {
-            let msg = self.conn.recv()?;
-            if let Some(f) = self.on_message(msg)? {
-                if f.seq == seq {
-                    break f;
-                }
+        // Until the server's next snapshot (or a moment, while its clock
+        // holds), taking whatever the control channel brings meanwhile.
+        let before = self.last_snapshot.as_ref().map_or(0, |s| s.tick);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        loop {
+            while let Some(msg) = self.conn.try_recv()? {
+                self.on_message(msg)?;
             }
-        };
-        if output.stale {
-            self.stale_frames += 1;
-        } else {
-            self.apply_output(&events, output);
+            self.receive_snapshots();
+            if self.last_snapshot.as_ref().is_some_and(|s| s.tick > before) || Instant::now() > deadline {
+                break;
+            }
+        }
+        while let Some(msg) = self.conn.try_recv()? {
+            self.on_message(msg)?;
         }
         // KSP carries a directive out in the physics frame after the one it
         // arrived during: the frame just sent still described the vessel as
@@ -1119,23 +1096,66 @@ impl ScriptedClient {
         Ok(())
     }
 
-    fn apply_output(&mut self, events: &[cp::Event], output: cp::FrameOutput) {
-        self.simulated_through_ut = output.simulated_through_ut;
-        debug_assert_eq!(events.len(), output.event_results.len(), "one result per event");
-        for (event, result) in events.iter().zip(&output.event_results) {
-            self.event_log.push((event.clone(), result.clone()));
-            if result.status == cp::Status::Superseded as i32 {
-                // It crossed a Separate directive. The pieces it made are
-                // given their identities by that directive, or reported
-                // again.
-                self.superseded.push(result.clone());
-                continue;
-            }
-            if result.status != cp::Status::Ok as i32 {
-                self.event_failures.push(result.clone());
-                continue;
-            }
+    /// The player's controls for the active vessel on the real-time
+    /// channel: a sample for two ticks past the newest snapshot, with the
+    /// three before it repeated. Before the first snapshot, a packet with
+    /// no sample: the server sends snapshots to where the last one came
+    /// from.
+    fn send_controls(&mut self) -> Result<()> {
+        let Some((socket, to)) = &self.realtime else { return Ok(()) };
+        let Some(snapshot) = &self.last_snapshot else {
+            let packet = rp::ClientPacket { session_key: self.welcome.session_key, epoch: self.epoch, samples: vec![] };
+            let _ = socket.send_to(&packet.encode_to_vec(), to);
+            return Ok(());
+        };
+        let f = |x: f64| x as f32;
+        let sample = rp::ControlSample {
+            tick: snapshot.tick + 2,
+            pitch: f(self.input[0]),
+            yaw: f(self.input[1]),
+            roll: f(self.input[2]),
+            x: f(self.input[3]),
+            y: f(self.input[4]),
+            z: f(self.input[5]),
+            throttle: f(self.throttle),
+        };
+        if self.sent_samples.back().is_some_and(|s| s.tick == sample.tick) {
+            self.sent_samples.pop_back();
         }
+        self.sent_samples.push_back(sample);
+        while self.sent_samples.len() > 4 {
+            self.sent_samples.pop_front();
+        }
+        let packet = rp::ClientPacket {
+            session_key: self.welcome.session_key,
+            epoch: self.epoch,
+            samples: self.sent_samples.iter().rev().cloned().collect(),
+        };
+        let _ = socket.send_to(&packet.encode_to_vec(), to);
+        Ok(())
+    }
+
+    /// Take every snapshot waiting on the real-time channel; the newest of
+    /// the client's timeline is kept.
+    fn receive_snapshots(&mut self) {
+        let Some((socket, _)) = &self.realtime else {
+            std::thread::sleep(Duration::from_millis(1));
+            return;
+        };
+        let mut buf = vec![0u8; 65_536];
+        while let Ok(n) = socket.recv(&mut buf) {
+            let Ok(s) = rp::Snapshot::decode(&buf[..n]) else { continue };
+            self.snapshots += 1;
+            if self.last_snapshot.as_ref().is_none_or(|l| s.tick > l.tick || s.epoch != l.epoch) {
+                self.last_snapshot = Some(s);
+            }
+            socket.set_nonblocking(true).ok();
+        }
+        socket.set_nonblocking(false).ok();
+    }
+
+    fn apply_output(&mut self, output: cp::PartUpdates) {
+        self.simulated_through_ut = output.simulated_through_ut;
         let mut settings = Vec::new();
         for vo in output.vessels {
             if vo.full {
@@ -1152,7 +1172,7 @@ impl ScriptedClient {
                 self.outputs.insert(po.part, po);
             }
         }
-        self.waiting.push_back((output.seq, settings));
+        self.waiting.push_back((self.seq, settings));
     }
 
     /// Report KSP's measure of the fixture parts' actuators
@@ -1185,11 +1205,6 @@ impl ScriptedClient {
     /// Whether a Separate directive has been received and not carried out.
     pub fn separations_waiting(&self) -> usize {
         self.pending_separations.len()
-    }
-
-    /// Queue an event for the next frame.
-    pub fn push_event(&mut self, kind: event::Kind) {
-        self.pending_events.push(cp::Event { kind: Some(kind) });
     }
 
     // ---- Commands ----------------------------------------------------------
@@ -1225,9 +1240,7 @@ impl ScriptedClient {
                 bail!("no result for command {id}");
             }
             let msg = self.conn.recv()?;
-            if self.on_message(msg)?.is_some() {
-                bail!("unexpected FrameOutput while waiting for a command result");
-            }
+            self.on_message(msg)?;
         }
     }
 

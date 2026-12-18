@@ -389,3 +389,62 @@ pub fn ground_under(core: &mut nova_server::core::Core, now: f64, body: u32, pos
     let ok = answer.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.id == id && r.status == cp::Status::Ok as i32));
     assert!(ok, "the server took the ground");
 }
+
+/// The player's controls as KSP sends them on the real-time channel
+/// (proto/nova_realtime.proto), for the tick after the one `core` has run:
+/// `axes` `[pitch, yaw, roll, x, y, z]` and the throttle. Applied at that
+/// tick and in force until another is.
+#[allow(dead_code)]
+pub fn controls(core: &nova_server::core::Core, axes: [f64; 6], throttle: f64) -> nova_server::core::Input {
+    let f = |x: f64| x as f32;
+    let sample = nova_proto::realtime::ControlSample {
+        tick: core.tick() + 1,
+        pitch: f(axes[0]),
+        yaw: f(axes[1]),
+        roll: f(axes[2]),
+        x: f(axes[3]),
+        y: f(axes[4]),
+        z: f(axes[5]),
+        throttle: f(throttle),
+    };
+    nova_server::core::Input::Realtime(nova_proto::realtime::ClientPacket {
+        session_key: core.session_key().unwrap_or(0),
+        epoch: core.epoch(),
+        samples: vec![sample],
+    })
+}
+
+/// Several PartUpdates as one, as the client holds them: each vessel once,
+/// its parts' latest outputs, full if any was, its control the latest; the
+/// tick and figures of the last. Empty for none.
+pub fn merge_updates(updates: &[nova_proto::control::PartUpdates]) -> nova_proto::control::PartUpdates {
+    use nova_proto::control as cp;
+    let mut out = cp::PartUpdates::default();
+    for u in updates {
+        out.tick = u.tick;
+        out.epoch = u.epoch;
+        out.simulated_through_ut = u.simulated_through_ut;
+        for v in &u.vessels {
+            let i = match out.vessels.iter().position(|o| o.vessel == v.vessel) {
+                Some(i) => i,
+                None => {
+                    out.vessels.push(cp::VesselOutput { vessel: v.vessel, ..Default::default() });
+                    out.vessels.len() - 1
+                }
+            };
+            let o = &mut out.vessels[i];
+            if v.full {
+                o.full = true;
+                o.parts.clear();
+            }
+            if v.control.is_some() {
+                o.control = v.control.clone();
+            }
+            for p in &v.parts {
+                o.parts.retain(|q| q.part != p.part);
+                o.parts.push(p.clone());
+            }
+        }
+    }
+    out
+}

@@ -554,8 +554,9 @@ fn dart_after_burn(c: &mut ScriptedClient, seconds: f64) -> u32 {
     c.stage().unwrap();
     c.run_for(seconds).unwrap();
     c.throttle = 0.0;
-    c.run_for(2.0 * DT).unwrap();
-    assert_eq!(c.thrust(&c.vessels[&v]), 0.0);
+    // The cut goes on the real-time channel for a tick ahead; the thrust
+    // that follows comes back on the control channel.
+    c.run_until(1.0, |c| c.thrust(&c.vessels[&v]) == 0.0).unwrap();
     v
 }
 

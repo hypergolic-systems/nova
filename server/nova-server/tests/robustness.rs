@@ -13,21 +13,6 @@ use nova_scripted_client::TopicProbe;
 use prost::Message as _;
 use tp::TopicKind;
 
-/// A frame that would have been at `_ut`: the server's clock is its own now
-/// (architecture §6); the scripted client's frame loop is rewritten for it
-/// in Task 11.
-fn frame(seq: u64, epoch: u32, _ut: f64) -> cp::client_to_server::Kind {
-    cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, ..Default::default() })
-}
-
-fn expect_frame(conn: &mut Connection) -> cp::FrameOutput {
-    loop {
-        if let Some(cp::server_to_client::Kind::Frame(f)) = conn.recv().unwrap().kind {
-            return f;
-        }
-    }
-}
-
 fn expect_result(conn: &mut Connection) -> cp::CommandResult {
     loop {
         if let Some(cp::server_to_client::Kind::Result(r)) = conn.recv().unwrap().kind {
@@ -75,7 +60,7 @@ fn control_channel_survives_garbage_and_protocol_violations() {
 
     // A message before Hello.
     let mut conn = Connection::open(&a.control).unwrap();
-    conn.send(frame(1, 1, 0.0)).unwrap();
+    conn.send(cp::client_to_server::Kind::Command(cp::Command { id: 1, op: Some(cp::command::Op::Stage(cp::Stage {})) })).unwrap();
     assert!(conn.recv_or_eof().unwrap().is_none());
 
     // Wrong token, wrong protocol: a Reject that says why, then closed.
@@ -129,55 +114,6 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
     let launch = cp::Launch { craft: "two-stage".into(), site: "LaunchPad".into(), crew: vec![] };
     let v = send_command(&mut conn, 2, Some(cp::command::Op::Launch(launch))).vessel;
     assert_ne!(v, 0);
-    let epoch = 2; // NewGame replaced the initial world
-
-    // A frame from a timeline that no longer exists: answered stale, ignored.
-    conn.send(frame(1, epoch - 1, 1.0e9)).unwrap();
-    let out = expect_frame(&mut conn);
-    assert!(out.stale && out.seq == 1 && out.epoch == epoch && out.simulated_through_ut == 0.0);
-
-    // Not-a-number and backwards UT: the world does not move.
-    conn.send(frame(2, epoch, 10.0)).unwrap();
-    assert_eq!(expect_frame(&mut conn).simulated_through_ut, 10.0);
-    for (seq, ut) in [(3, f64::NAN), (4, f64::INFINITY), (5, 5.0), (6, -1.0)] {
-        conn.send(frame(seq, epoch, ut)).unwrap();
-        let out = expect_frame(&mut conn);
-        assert_eq!((out.seq, out.simulated_through_ut), (seq, 10.0), "UT {ut}");
-    }
-
-    // Unknown vessels and parts, non-finite numbers, impossible structure.
-    let nan = Some(cp::Vec3d { x: f64::NAN, y: 0.0, z: 0.0 });
-    // No event changes structure (design §5.5); the crew events are not
-    // built.
-    let events: Vec<cp::event::Kind> = vec![
-        cp::event::Kind::CrewEva(Default::default()),
-    ];
-    let n = events.len();
-    let mut input = cp::FrameInput { seq: 7, epoch, ..Default::default() };
-    input.events = events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect();
-    input.events.push(cp::Event { kind: None });
-    input.vessels = vec![
-        cp::VesselInput { vessel: 12345, ..Default::default() },
-        cp::VesselInput {
-            vessel: v,
-            kinematics: Some(cp::Kinematics { position: nan, ..Default::default() }),
-            packed: false,
-            poses: vec![
-                cp::PartPose { part: 1, position: nan, rotation: None },
-                cp::PartPose { part: 999, position: Some(cp::Vec3d::default()), rotation: Some(cp::Quatd::default()) },
-            ],
-        },
-    ];
-    input.applied = u64::MAX;
-    input.controls = Some(cp::Controls { vessel: v, throttle: f64::NAN, ..Default::default() });
-    conn.send(cp::client_to_server::Kind::Frame(input)).unwrap();
-    let out = expect_frame(&mut conn);
-    assert_eq!(out.event_results.len(), n + 1, "one result per event, in order");
-    for (i, r) in out.event_results.iter().enumerate() {
-        assert_ne!(r.status, cp::Status::Ok as i32, "event {i} should have been refused");
-        assert!(!r.message.is_empty());
-    }
-    assert_eq!(out.event_results[n - 1].status, cp::Status::Unimplemented as i32, "crew events");
 
     // Commands: no operation, unknown targets, bad names, nothing to revert to
     // beyond the launch, editor operations.
@@ -192,20 +128,18 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
         (cp::command::Op::Quickload(cp::Quickload {}), cp::Status::Unavailable),
         (cp::command::Op::RequestScene(cp::RequestScene { scene: 42 }), cp::Status::InvalidArgument),
         (cp::command::Op::Undo(cp::Undo {}), cp::Status::Unavailable),
+        (cp::command::Op::CrewEva(Default::default()), cp::Status::Unimplemented),
         (cp::command::Op::OpenCraft(cp::OpenCraft { name: "../../etc/passwd".into() }), cp::Status::Unavailable),
     ] {
         let r = send_command(&mut conn, 11, Some(op.clone()));
         assert_eq!(r.status, status as i32, "{op:?}: {}", r.message);
     }
 
-    // After all that the world is what it was: one intact vessel at UT 11.
-    conn.send(frame(8, epoch, 12.0)).unwrap();
-    assert_eq!(expect_frame(&mut conn).simulated_through_ut, 12.0);
+    // After all that the world is what it was: one intact vessel.
     drop(conn);
     let mut c = server.client();
     assert_eq!(c.vessels.keys().copied().collect::<Vec<_>>(), vec![v], "the world survived, and a reconnect is told about it");
     assert_eq!(c.vessels[&v].parts.len(), 8);
-    assert_eq!(c.ut, 12.0);
     c.run_for(0.1).unwrap();
     assert!(!server.process.log_text().contains("panic"));
 }

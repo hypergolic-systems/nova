@@ -35,6 +35,7 @@ pub fn merge(into: &mut Output, out: Output) {
     into.debug.extend(out.debug);
     into.close_debug.extend(out.close_debug);
     into.goodbye |= out.goodbye;
+    into.realtime.extend(out.realtime);
 }
 
 /// The clock moves only on the server's ticks (architecture §6): tick

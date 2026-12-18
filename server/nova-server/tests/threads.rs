@@ -67,7 +67,6 @@ struct Rig {
     now: f64,
     /// The warp last asked for (SetWarp).
     asked: f64,
-    seq: u64,
     next_command: u32,
     next_sub: u32,
     record: Record,
@@ -93,6 +92,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -116,7 +116,7 @@ impl Rig {
             log_path: String::new(),
         });
         core.set_sim_workers(workers);
-        let mut rig = Rig { core, now: 0.0, asked: 1.0, seq: 0, next_command: 1, next_sub: 1, record: Record::default() };
+        let mut rig = Rig { core, now: 0.0, asked: 1.0, next_command: 1, next_sub: 1, record: Record::default() };
         rig.feed("open", Input::ControlOpened(KSP));
         rig.control("hello", cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed("ui", Input::TopicOpened(UI));
@@ -195,36 +195,23 @@ impl Rig {
         .vessel
     }
 
-    /// A frame at `ut` and warp `rate`, `wall` seconds of real time after
+    /// The clock at `ut` and warp `rate`, `wall` seconds of real time after
     /// the last input.
     fn frame(&mut self, ut: f64, rate: f64, wall: f64) -> Output {
-        self.seq += 1;
         self.now += wall - 0.02;
         if rate != self.asked {
             self.asked = rate;
             self.command("warp", cp::command::Op::SetWarp(cp::SetWarp { rate }));
         }
-        self.tick_to(ut);
-        let frame = cp::FrameInput { seq: self.seq, epoch: self.core.epoch(), ..Default::default() };
-        self.control("frame", cp::client_to_server::Kind::Frame(frame))
+        self.tick_to(ut)
     }
 
-    /// A physics frame in flight at `ut`: `vessels` in the bubble, the
-    /// player's `controls`, `events`, and the answers up to `lag` frames
-    /// back applied.
-    fn fly(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: cp::Controls, events: Vec<cp::Event>, lag: u64) -> Output {
-        self.seq += 1;
-        self.tick_to(ut);
-        let frame = cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            vessels,
-            controls: Some(controls),
-            events,
-            applied: self.seq.saturating_sub(1 + lag),
-            ..Default::default()
-        };
-        self.control("fly", cp::client_to_server::Kind::Frame(frame))
+    /// In flight to `ut`, the player's controls `axes` (`[pitch, yaw, roll,
+    /// x, y, z]`) sent on the real-time channel for the first tick.
+    fn fly(&mut self, ut: f64, axes: [f64; 6]) -> Output {
+        let sample = common::controls(&self.core, axes, 0.0);
+        self.feed("controls", sample);
+        self.tick_to(ut)
     }
 
     fn look(&mut self, label: &str) {
@@ -239,8 +226,7 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
     let ids: Vec<u32> = (0..vessels).map(|i| rig.place(crafts[i % crafts.len()], i)).collect();
     let mut ut = 0.0;
     // Attitude control: the `attitude` craft flown with SAS and RCS on,
-    // spinning, pitched and translated by the player, its answers applied
-    // zero to two frames late.
+    // pitched and translated by the player.
     rig.command("geometry", cp::command::Op::ReportPartGeometry(nova_scripted_client::physics::geometry_report()));
     let flown = rig
         .command(
@@ -256,8 +242,6 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
     rig.command("flight", cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
     rig.command("sas", cp::command::Op::ToggleSas(cp::ToggleSas { vessel: flown }));
     rig.command("rcs", cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: flown }));
-    let k = rig.core.world().vessels[&flown].kinematics;
-    let v3 = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
     let hydrazine = |rig: &Rig| -> f64 {
         let w = rig.core.world();
         w.vessels[&flown].parts.iter().flat_map(|p| &p.tanks).filter(|t| t.resource == "Hydrazine").map(|t| t.level.at(w.ut, t.capacity)).sum()
@@ -265,24 +249,9 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
     let full = hydrazine(&rig);
     for i in 0..60u64 {
         ut += 0.02;
-        let spin = [0.3 - 0.005 * i as f64, -0.2, 0.1];
-        let input = cp::VesselInput {
-            vessel: flown,
-            kinematics: Some(cp::Kinematics {
-                body: k.body,
-                position: v3(k.position),
-                velocity: v3(k.velocity),
-                rotation: Some(cp::Quatd { x: k.rotation[0], y: k.rotation[1], z: k.rotation[2], w: k.rotation[3] }),
-                angular_velocity: v3(spin),
-                situation: cp::Situation::Orbiting as i32,
-            }),
-            ..Default::default()
-        };
         let pitch = if i < 30 { 1.0 } else { 0.0 };
-        let controls = cp::Controls { vessel: flown, pitch, rcs_translation: v3([0.0, 0.5, 0.0]), ..Default::default() };
         // The server's physics takes it off rails at its first tick.
-        let events = vec![];
-        rig.fly(ut, vec![input], controls, events, i % 3);
+        rig.fly(ut, [pitch, 0.0, 0.0, 0.0, 0.5, 0.0]);
     }
     rig.look("after attitude control");
     assert!(hydrazine(&rig) < full, "RCS was meant to fire and be booked");

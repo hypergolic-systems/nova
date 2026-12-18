@@ -3,6 +3,8 @@
 //! threshold alarm, a year of warp in one frame, and a quickload in the
 //! middle of all of it.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -25,7 +27,6 @@ const VESSELS: u32 = 4;
 struct Rig {
     core: Core,
     now: f64,
-    seq: u64,
     ut: f64,
     next_command: u32,
     /// The UI's state of the power and tank topics, merged by the protocol's
@@ -35,7 +36,10 @@ struct Rig {
     clock: Option<tp::Clock>,
     messages: Vec<tp::ServerMessage>,
     results: Vec<tp::CommandResult>,
-    last_frame: Option<cp::FrameOutput>,
+    /// What PartUpdates brought by the last `frame`, merged.
+    last_frame: Option<cp::PartUpdates>,
+    /// PartUpdates since the last `frame`.
+    updates: Vec<cp::PartUpdates>,
 }
 
 /// What the cryocooler of the fixture's 2000 L hydrogen tank draws
@@ -79,6 +83,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -113,7 +118,6 @@ impl Rig {
         let mut rig = Rig {
             core,
             now: 0.0,
-            seq: 0,
             ut: 0.0,
             next_command: 1,
             power: BTreeMap::new(),
@@ -122,6 +126,7 @@ impl Rig {
             messages: Vec::new(),
             results: Vec::new(),
             last_frame: None,
+            updates: Vec::new(),
         };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
@@ -139,8 +144,8 @@ impl Rig {
             self.apply(message);
         }
         for (_, message) in &out.control {
-            if let Some(cp::server_to_client::Kind::Frame(f)) = &message.kind {
-                self.last_frame = Some(f.clone());
+            if let Some(cp::server_to_client::Kind::PartUpdates(f)) = &message.kind {
+                self.updates.push(f.clone());
             }
         }
         out
@@ -225,27 +230,17 @@ impl Rig {
         }));
     }
 
-    /// One frame from KSP at `ut`, with events.
-    fn frame_with(&mut self, ut: f64, events: Vec<cp::event::Kind>) -> Output {
-        self.seq += 1;
-        self.ut = ut;
-        self.tick_to(ut);
-        let out = self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            ..Default::default()
-        }));
-        let frame = self.last_frame.as_ref().expect("a FrameOutput");
-        assert!(!frame.stale);
-        for r in &frame.event_results {
-            assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
-        }
-        out
-    }
-
+    /// The clock to `ut`; what KSP was sent of the parts since the last
+    /// is `last_frame`.
     fn frame(&mut self, ut: f64) -> Output {
-        self.frame_with(ut, vec![])
+        self.ut = ut;
+        let mut out = self.tick_to(ut);
+        // An input with nothing in it: what the core does after any.
+        let more = self.feed(Input::Realtime(Default::default()));
+        out.control.extend(more.control);
+        out.topics.extend(more.topics);
+        self.last_frame = Some(common::merge_updates(&std::mem::take(&mut self.updates)));
+        out
     }
 
     /// Frames every `dt` up to `until`; returns the number sent.

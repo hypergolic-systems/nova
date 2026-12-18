@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use nova_proto::control as cp;
+use nova_proto::realtime as rp;
 use nova_server::attitude;
 use nova_server::catalog::{Catalog, CraftDef, CraftPart, Placement};
 use nova_server::core::{Config, Core, Input, Output};
@@ -100,7 +101,6 @@ fn geometry() -> cp::ReportPartGeometry {
 struct Rig {
     core: Core,
     now: f64,
-    seq: u64,
     ut: f64,
     next_command: u32,
 }
@@ -123,7 +123,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, seq: 0, ut: 0.0, next_command: 1 };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, ut: 0.0, next_command: 1 };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
@@ -162,18 +162,13 @@ impl Rig {
 
     /// One frame with the player's input, and the tick (one physics step)
     /// it acts in; the vessel held where `place` says.
-    fn fly(&mut self, place: Option<(u32, nova_server::world::Kinematics)>, controls: Option<cp::Controls>) {
+    fn fly(&mut self, place: Option<(u32, nova_server::world::Kinematics)>, controls: Option<rp::ControlSample>) {
         if let Some((v, k)) = place {
             self.core.set_motion_for_test(v, k);
         }
-        self.seq += 1;
         self.ut += DT;
-        self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            controls,
-            ..Default::default()
-        }));
+        let sample = rp::ControlSample { tick: self.core.tick() + 1, ..controls.unwrap_or_default() };
+        self.feed(Input::Realtime(rp::ClientPacket { session_key: self.core.session_key().unwrap_or(0), epoch: self.core.epoch(), samples: vec![sample] }));
         self.feed(Input::Tick);
     }
 }
@@ -194,15 +189,17 @@ fn unpacked(vessel: u32) -> Option<(u32, nova_server::world::Kinematics)> {
 }
 
 /// A different mix of the six axes each frame.
-fn input(i: usize) -> cp::Controls {
-    let t = i as f64 * 0.37;
-    cp::Controls {
-        vessel: 0,
+fn input(i: usize) -> rp::ControlSample {
+    let t = i as f32 * 0.37;
+    rp::ControlSample {
+        tick: 0,
         throttle: 0.0,
         pitch: t.sin(),
         yaw: (t * 1.3).cos(),
         roll: (t * 0.7).sin() * 0.5,
-        rcs_translation: Some(cp::Vec3d { x: (t * 0.9).sin(), y: (t * 1.7).cos() * 0.5, z: (t * 0.4).sin() * 0.3 }),
+        x: (t * 0.9).sin(),
+        y: (t * 1.7).cos() * 0.5,
+        z: (t * 0.4).sin() * 0.3,
     }
 }
 

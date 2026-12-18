@@ -37,7 +37,6 @@ struct Rig {
     core: Core,
     data_dir: PathBuf,
     now: f64,
-    seq: u64,
     ut: f64,
     next_command: u32,
     vessel: u32,
@@ -65,6 +64,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -114,14 +114,14 @@ impl Rig {
             },
             catalog,
         );
-        let mut rig = Rig { core, data_dir, now: 0.0, seq: 0, ut: 0.0, next_command: 1, vessel: 0, parts: vec![] };
+        let mut rig = Rig { core, data_dir, now: 0.0, ut: 0.0, next_command: 1, vessel: 0, parts: vec![] };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
         rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
         let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), ..Default::default() }));
         rig.vessel = result(&out).vessel;
         rig.parts = rig.core.world().vessels[&rig.vessel].part_ids();
-        rig.frame(&[], vec![]);
+        rig.frame();
         rig
     }
 
@@ -144,32 +144,10 @@ impl Rig {
         self.command(cp::command::Op::Stage(cp::Stage {}))
     }
 
-    fn input(&mut self, vessels: &[(u32, cp::Kinematics)], events: Vec<cp::event::Kind>) -> cp::FrameInput {
-        self.seq += 1;
-        cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            vessels: vessels
-                .iter()
-                .map(|(vessel, k)| cp::VesselInput { vessel: *vessel, kinematics: Some(k.clone()), ..Default::default() })
-                .collect(),
-            events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            ..Default::default()
-        }
-    }
-
-    /// The clock ticked on a step, then a frame from the client: all that
-    /// was sent, in order.
-    fn frame(&mut self, vessels: &[(u32, cp::Kinematics)], events: Vec<cp::event::Kind>) -> Output {
+    /// The clock ticked on a step: all that was sent, in order.
+    fn frame(&mut self) -> Output {
         self.ut += 0.02;
-        let mut all = self.tick_to(self.ut);
-        let input = self.input(vessels, events);
-        let out = self.control(cp::client_to_server::Kind::Frame(input));
-        all.control.extend(out.control);
-        all.close_control.extend(out.close_control);
-        all.topics.extend(out.topics);
-        all.close_topics.extend(out.close_topics);
-        all
+        self.tick_to(self.ut)
     }
 
     fn world(&self) -> &World {
@@ -197,14 +175,14 @@ fn result(out: &Output) -> &cp::CommandResult {
         .expect("a CommandResult")
 }
 
-fn frame_output(out: &Output) -> &cp::FrameOutput {
+fn part_updates(out: &Output) -> &cp::PartUpdates {
     out.control
         .iter()
         .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::Frame(f)) => Some(f),
+            Some(cp::server_to_client::Kind::PartUpdates(f)) => Some(f),
             _ => None,
         })
-        .expect("a FrameOutput")
+        .expect("a PartUpdates")
 }
 
 fn separations(outs: &[&Output]) -> Vec<cp::Separate> {
@@ -251,10 +229,11 @@ fn staging_a_decoupler_splits_the_servers_world_at_once_and_the_directive_carrie
         .map(|(_, m)| match &m.kind {
             Some(cp::server_to_client::Kind::Separate(_)) => "separate",
             Some(cp::server_to_client::Kind::Result(_)) => "result",
+            Some(cp::server_to_client::Kind::PartUpdates(_)) => "parts",
             _ => "other",
         })
         .collect();
-    assert_eq!(kinds, vec!["separate", "result"]);
+    assert_eq!(kinds, vec!["separate", "result", "parts"]);
     assert_eq!(result(&out).status, cp::Status::Ok as i32);
     let d = &separations(&[&out])[0];
     assert_eq!((d.id, d.vessel, d.part), (1, v, decoupler));
@@ -282,9 +261,8 @@ fn staging_a_decoupler_splits_the_servers_world_at_once_and_the_directive_carrie
     let mass = |w: &World| w.vessels.keys().map(|id| w.vessel_mass(*id)).sum::<f64>();
     assert!((mass(rig.world()) - mass(&world_before)).abs() < 1e-9);
 
-    // The next frame output restates both vessels in full.
-    let out = rig.frame(&[], vec![]);
-    let full: Vec<(u32, bool, usize)> = frame_output(&out).vessels.iter().map(|x| (x.vessel, x.full, x.parts.len())).collect();
+    // The parts' state that follows restates both vessels in full.
+    let full: Vec<(u32, bool, usize)> = part_updates(&out).vessels.iter().map(|x| (x.vessel, x.full, x.parts.len())).collect();
     assert_eq!(full, vec![(v, true, 4), (new, true, 3)]);
 }
 
@@ -344,7 +322,7 @@ fn separations_are_numbered_once_and_a_desired_world_says_which_it_includes() {
 
     // Ids go on from there after a revert: none is reused by this server.
     rig.command(cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}));
-    rig.frame(&[], vec![]);
+    rig.frame();
     rig.stage();
     let ds = separations(&[&rig.stage()]);
     assert_eq!(ds.iter().map(|d| d.id).collect::<Vec<_>>(), vec![3, 4]);
@@ -357,7 +335,7 @@ fn a_decoupler_that_is_its_vessels_root_separates_nothing() {
     rig.stage();
     let d = separations(&[&rig.stage()])[0].clone();
     let new = d.result[1].vessel;
-    rig.frame(&[], vec![]);
+    rig.frame();
     // The piece's root is the decoupler. Staging the piece again (it has no
     // stages left) is refused; nothing is sent.
     rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: new }));
@@ -379,7 +357,7 @@ fn separate_carries_both_models_inside_the_rebuild_window() {
     let v = rig.vessel;
     let (_, launched) = rig.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("built at launch");
     while rig.ut < 0.1 - 1e-9 {
-        rig.frame(&[], vec![]);
+        rig.frame();
     }
     assert!(rig.ut < nova_server::aero::REBUILD_INTERVAL_S, "inside the interval since the launch's build");
     // The booster engine, then the decoupler.
@@ -400,7 +378,7 @@ fn separate_carries_both_models_inside_the_rebuild_window() {
     // The frames after send nothing more for them.
     let mut set = 0;
     for _ in 0..100 {
-        let out = rig.frame(&[], vec![]);
+        let out = rig.frame();
         set += out.control.iter().filter(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::SetAeroModel(_)))).count();
     }
     assert_eq!(set, 0, "nothing to rebuild: the Separate's models are of the shapes as they are");
@@ -428,14 +406,13 @@ fn a_broken_joint_is_a_separate_directive_whose_reason_is_a_break() {
     let (v, parts) = (rig.vessel, rig.parts.clone());
     let next = rig.world().next_vessel_id;
     rig.core.break_joint_for_test(parts[6]);
-    let out = rig.frame(&[], vec![]);
+    let out = rig.frame();
     let d = separations(&[&out]).pop().expect("a Separate");
     assert_eq!(d.reason, cp::SeparationReason::Broke as i32);
     assert_eq!((d.vessel, d.part, d.impulse), (v, parts[6], 0.0));
     assert_eq!(d.result.iter().map(|i| i.vessel).collect::<Vec<_>>(), vec![v, next], "the root's side keeps the id; the piece's is the server's");
     assert_eq!(d.result[1].parts, parts[6..].to_vec());
     assert_eq!(rig.vessel(v).part_ids(), parts[..6].to_vec());
-    assert!(frame_output(&out).event_results.is_empty(), "nothing is asked of the client");
 }
 
 /// VES-1: the root part destroyed, every piece is a new vessel and the
@@ -447,7 +424,7 @@ fn a_destroyed_root_ends_the_vessel_and_every_piece_is_a_new_one() {
     let mut rig = Rig::new("root", "two-stage");
     let (v, parts) = (rig.vessel, rig.parts.clone());
     rig.core.destroy_parts_for_test(v, &[parts[0]]);
-    let out = rig.frame(&[], vec![]);
+    let out = rig.frame();
     let d = destructions(&out).pop().expect("a DestroyParts");
     assert_eq!((d.vessel, d.parts.clone()), (v, vec![parts[0]]));
     let pieces: Vec<Vec<u32>> = d.result.iter().map(|i| i.parts.clone()).collect();
@@ -550,10 +527,11 @@ fn a_switch_is_asked_of_the_server_and_granted_with_a_directive_not_a_desired_wo
     assert!(active_directives(&out).is_empty());
     assert_eq!(rig.world().active_vessel, v);
 
-    // The controls a frame carries do not choose the active vessel either.
-    let mut input = rig.input(&[], vec![]);
-    input.controls = Some(cp::Controls { vessel: probe, throttle: 0.5, ..Default::default() });
-    let out = rig.control(cp::client_to_server::Kind::Frame(input));
+    // The controls on the real-time channel do not choose the active
+    // vessel either.
+    let sample = common::controls(&rig.core, [0.0; 6], 0.5);
+    rig.feed(sample);
+    let out = rig.frame();
     assert_eq!(rig.world().active_vessel, v);
     assert!(active_directives(&out).is_empty());
 }
@@ -579,7 +557,7 @@ fn when_the_active_vessel_ends_the_server_chooses_the_next_by_rule_and_tells_the
     // vessel that can be controlled and is stable is, which is the probe
     // standing beside it.
     rig.core.destroy_parts_for_test(a, &[parts[0]]);
-    let out = rig.frame(&[], vec![]);
+    let out = rig.frame();
     let d = destructions(&out).pop().expect("a DestroyParts");
     let (small, large) = (d.result[0].vessel, d.result[1].vessel);
     assert!(rig.world().vessel_mass(large) > rig.world().vessel_mass(probe));
@@ -631,7 +609,7 @@ fn choose_active_skips_an_empty_pod() {
     // The active vessel's root is destroyed: neither piece can be
     // controlled. The empty pod stands as near as the probe; the probe is flown.
     rig.core.destroy_parts_for_test(a, &[parts[0]]);
-    let out = rig.frame(&[], vec![]);
+    let out = rig.frame();
     assert_eq!(destructions(&out).len(), 1);
     assert_eq!(rig.world().active_vessel, probe);
     assert_eq!(active_directives(&out), vec![probe]);
@@ -646,14 +624,14 @@ fn the_choice_of_active_vessel_is_the_servers_on_every_timeline() {
     rig.stage();
     let out = rig.stage();
     let booster = separations(&[&out])[0].result[1].vessel;
-    rig.frame(&[], vec![]);
+    rig.frame();
     let out = rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     assert_eq!(result(&out).status, cp::Status::Ok as i32);
     let out = rig.command(cp::command::Op::Quickload(cp::Quickload {}));
     assert_eq!(reconciles(&out).pop().unwrap().active_vessel, a, "a save holds which vessel was flown");
     rig.ut = rig.world().ut;
     rig.core.destroy_parts_for_test(a, &[parts[0]]);
-    let out = rig.frame(&[], vec![]);
+    let out = rig.frame();
     let d = destructions(&out).pop().expect("a DestroyParts");
     assert_eq!(d.result.iter().map(|i| i.parts.clone()).collect::<Vec<_>>(), vec![vec![parts[1]], parts[2..5].to_vec()]);
     // Nothing left can be controlled: not the pieces of this break-up, and

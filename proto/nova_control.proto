@@ -21,8 +21,10 @@
 // 1. The client sends Hello. The server answers Welcome, or Reject and closes.
 // 2. After Welcome the server sends the state the client must show:
 //    EnterScene, then Reconcile. It sends them again whenever they change.
-// 3. In flight the client sends one FrameInput per physics frame and never
-//    waits for an answer. The server answers each with one FrameOutput.
+// 3. Motion and the player's input travel on the real-time channel (UDP,
+//    proto/nova_realtime.proto) at the port and with the session key the
+//    Welcome gives. The parts' state that is not motion comes here, in
+//    PartUpdates, as it changes, keyed by the server's tick.
 // 4. Commands are answered by exactly one CommandResult each, in order.
 //
 // There is one control client at a time. A second connection is rejected.
@@ -63,7 +65,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 30;
+  PROTOCOL_VERSION_CURRENT = 31;
 }
 
 // ---------------------------------------------------------------------------
@@ -73,7 +75,6 @@ enum ProtocolVersion {
 message ClientToServer {
   oneof kind {
     Hello hello = 1;
-    FrameInput frame = 2;
     Command command = 3;
     // Polite close. The server stops waiting for this client to come back.
     Goodbye goodbye = 4;
@@ -93,7 +94,7 @@ message ServerToClient {
   oneof kind {
     Welcome welcome = 1;
     Reject reject = 2;
-    FrameOutput frame = 3;
+    PartUpdates part_updates = 3;
     CommandResult result = 4;
     // Directives (architecture §5.4).
     EnterScene enter_scene = 10;
@@ -145,6 +146,11 @@ message Welcome {
   // NOVA_DEV_COMMANDS=1). Only then does the client answer DevEval and
   // DevScreenshot; otherwise it answers each with an error.
   bool dev_commands = 7;
+  // The real-time channel (proto/nova_realtime.proto): its UDP port on the
+  // host the control connection reached, and the key every datagram the
+  // client sends carries. A new key with every Welcome.
+  uint32 realtime_port = 8;
+  fixed64 session_key = 9;
 }
 
 enum RejectReason {
@@ -316,78 +322,22 @@ message Orbit {
 }
 
 // ---------------------------------------------------------------------------
-// Per-frame exchange (architecture §5.1)
+// Parts' state (architecture §5.1)
 // ---------------------------------------------------------------------------
 
-message FrameInput {
-  // Chosen by the client, increasing. Echoed in the FrameOutput.
-  uint64 seq = 1;
-  // CHOICE: the timeline the client is on, from the last Reconcile it
-  // applied. After a quickload or revert the server's world is on a new
-  // timeline; frames still in flight from the old one carry the old epoch and
-  // are answered with an empty FrameOutput { stale = true } and otherwise
-  // ignored. This is what makes a non-blocking exchange safe across a load.
+// The parts' state that is not motion (motion is the real-time channel's),
+// sent at the end of a tick, or after a command, in which some of it
+// changed, and never otherwise: during a steady burn nothing is sent.
+// CHOICE: event-driven, like the topic channel. A vessel appears here only
+// when one of its parts' outputs changed; a part appears only when its
+// output changed. The client keeps the last PartOutput per part.
+message PartUpdates {
+  // The server's tick these are as of (nova_realtime.proto Snapshot.tick):
+  // what changed in that tick, and in the commands since it.
+  uint64 tick = 1;
   uint32 epoch = 2;
-  repeated VesselInput vessels = 6;  // every vessel in the bubble
-  Controls controls = 7;             // for the active vessel
-  // Events since the previous frame, in the order they happened. The server's
-  // clock moves on its own ticks (architecture §6), never on a frame.
-  repeated Event events = 8;
-  // The `seq` of the FrameOutput whose attitude settings (PartOutput gimbal,
-  // rcs_throttles, wheel_torque) KSP applied during the physics step this
-  // frame ends; 0 if none yet. The server books the step's RCS propellant
-  // and wheel energy from that answer, and counts the answers after it as
-  // still in flight when it predicts the vessel's attitude
-  // (specs/design/control.md CTL-10, CTL-22).
-  uint64 applied = 12;
-}
-
-message VesselInput {
-  uint32 vessel = 1;
-  Kinematics kinematics = 2;
-  // On rails (packed). The kinematics of a packed vessel are informational;
-  // the server's orbit is authoritative.
-  bool packed = 4;
-  // The flexed pose, now, of every part that carries an actuator (engine,
-  // RCS, reaction wheel) and of the control point (CTL-21): position and
-  // rotation in the root part's axes, protocol convention. A part not
-  // listed is taken at its rest pose.
-  repeated PartPose poses = 5;
-}
-
-message PartPose {
-  uint32 part = 1;
-  Vec3d position = 2;
-  Quatd rotation = 3;
-}
-
-message Controls {
-  uint32 vessel = 1;
-  double throttle = 2;  // 0..1
-  // Attitude demand, each -1..1, in the control point's axes (CTL-6): each
-  // a fraction of the vessel's attitude authority on that axis, that way.
-  double pitch = 3;
-  double yaw = 4;
-  double roll = 5;
-  // Each -1..1, along the control reference's protocol axes (the rows of
-  // the server's control axes, in that order): x along +x (right), y along
-  // +y (the reference's ventral side: KSP's "down" translation is +y, its
-  // "up" -y), z along +z (forward).
-  Vec3d rcs_translation = 6;
-}
-
-message FrameOutput {
-  uint64 seq = 1;  // the FrameInput this answers
-  uint32 epoch = 2;
-  bool stale = 3;  // the input was from an old timeline and was ignored
-  double simulated_through_ut = 4;
-  // CHOICE: event-driven, like the topic channel. A vessel appears here only
-  // when one of its parts' outputs changed; a part appears only when its
-  // output changed. The client keeps the last PartOutput per part. During a
-  // steady burn this list is empty.
-  repeated VesselOutput vessels = 5;
-  // One per event in the FrameInput, same order.
-  repeated EventResult event_results = 6;
+  double simulated_through_ut = 3;
+  repeated VesselOutput vessels = 4;
 }
 
 message VesselOutput {
@@ -415,8 +365,7 @@ message PartOutput {
   // events. The client evaluates it at its own UT.
   Ramp mass = 2;
   // Engines: fraction of maximum thrust, 0..1, and the same thing in
-  // newtons. The client applies `thrust`; the server burns propellant for
-  // exactly this, so impulse and mass agree.
+  // newtons, for effects: the server's physics applies it.
   double thrust_fraction = 3;
   double thrust = 4;
   // Attitude control's settings (specs/design/control.md §4), applied as
@@ -449,6 +398,19 @@ message PartOutput {
   // `max_deploy_q_pa` (AERO-17). Unset for a part with no parachute.
   Ramp chute = 10;
   ChuteState chute_state = 11;
+  // The load on the joint to the part's parent, as shares of its strength
+  // (design §5.6; the gauge smoothed over 0.1 s): sent while either is at
+  // least 0.1, when either moves by more than 0.02, and once unset when
+  // both drop below 0.1 (the client hides the gauge). Unset for a part
+  // whose joint is under 0.1 or that has none.
+  JointGauge gauge = 12;
+}
+
+// A joint's force and torque, each a share of its strength (1: it breaks).
+// Compression is not counted.
+message JointGauge {
+  float force = 1;
+  float torque = 2;
 }
 
 // Where a parachute is in its deployment (aero.md AERO-16).
@@ -461,18 +423,10 @@ enum ChuteState {
 }
 
 // ---------------------------------------------------------------------------
-// Events (architecture §5.2), carried in FrameInput.events
+// Crew (architecture §5.3): commands, defined for shape only; the server
+// answers UNIMPLEMENTED.
 // ---------------------------------------------------------------------------
 
-message Event {
-  oneof kind {
-    CrewEva crew_eva = 8;
-    CrewBoard crew_board = 9;
-    CrewTransfer crew_transfer = 10;
-  }
-}
-
-// Crew events are defined for shape only; the server answers UNIMPLEMENTED.
 message CrewEva {
   uint32 vessel = 1;
   uint32 part = 2;
@@ -503,17 +457,13 @@ enum Status {
   STATUS_SUPERSEDED = 8;
 }
 
-message EventResult {
-  Status status = 1;
-  string message = 2;
-  // Unused: no event changes a vessel's structure.
-  repeated VesselIdentity vessels = 3;
-}
-
 // A vessel's id, its parts and the hash the next Reconcile will carry for it.
 message VesselIdentity {
   uint32 vessel = 1;
   bytes structure_hash = 2;
+  // What the real-time channel's VesselMotion.structure_revision says for
+  // this structure.
+  uint64 structure_revision = 5;
   uint32 root_part = 3;
   repeated uint32 parts = 4;  // root first, parents before children
 }
@@ -559,6 +509,10 @@ message Command {
     TerrainPatch terrain_patch = 60;
     Scenery scenery = 61;
     BelowTerrain below_terrain = 62;
+    // Crew, for shape only.
+    CrewEva crew_eva = 70;
+    CrewBoard crew_board = 71;
+    CrewTransfer crew_transfer = 72;
     // Editor (see "The editor" below).
     OpenCraft open_craft = 40;
     NewCraft new_craft = 41;
@@ -645,7 +599,7 @@ message SwitchTo {
   uint32 vessel = 1;
 }
 // Fire the active vessel's next stage. Engines in it ignite (visible in the
-// next FrameOutput). For each decoupler in it the server separates the
+// next PartUpdates). For each decoupler in it the server separates the
 // vessel in its own world and sends a Separate directive, before the
 // CommandResult.
 message Stage {}
@@ -1529,8 +1483,8 @@ message EnterScene {
 // places kept vessels.
 message Reconcile {
   // The timeline this world is on. When it differs from the client's, the
-  // client sets KSP's UT to `ut` and uses the new epoch in its FrameInputs
-  // from then on. Equal to Clock.epoch on the topic channel.
+  // client sets KSP's UT to `ut` and uses the new epoch on the real-time
+  // channel from then on. Equal to Clock.epoch on the topic channel.
   uint32 epoch = 1;
   double ut = 2;
   // The vessel the player flies in this world; 0 for none. Between desired
@@ -1564,6 +1518,9 @@ enum VesselKind {
 message DesiredVessel {
   uint32 vessel = 1;
   bytes structure_hash = 2;
+  // What the real-time channel's VesselMotion.structure_revision says for
+  // this structure.
+  uint64 structure_revision = 10;
   // CHOICE: always sent, so the client never has to ask for a definition.
   // Part ids are PartStructure.id. Revisit if quickload on a large save
   // shows it matters.
@@ -1575,8 +1532,8 @@ message DesiredVessel {
   // CHOICE: every part's output as of Reconcile.ut, so that the client has
   // the vessel's mass and thrust from the frame it places the vessel in. A
   // quickload mid-burn would otherwise fly one frame with no thrust and dry
-  // masses, until the first FrameOutput of the new timeline. That
-  // FrameOutput restates the vessel in full all the same.
+  // masses, until the first PartUpdates of the new timeline. That
+  // PartUpdates restates the vessel in full all the same.
   repeated PartOutput outputs = 7;
   VesselKind kind = 8;
   // The vessel's aerodynamic model, always set: the client adopts it when

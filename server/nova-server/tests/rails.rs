@@ -52,7 +52,6 @@ struct Rig {
     now: f64,
     /// The warp last asked for.
     rate: f64,
-    seq: u64,
     ut: f64,
     next_command: u32,
     next_sub: u32,
@@ -131,6 +130,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -153,7 +153,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         });
-        let mut rig = Rig { core, now: 0.0, rate: 1.0, seq: 0, ut: 0.0, next_command: 1, next_sub: 1, topic_frames: Vec::new(), topic_messages: 0 };
+        let mut rig = Rig { core, now: 0.0, rate: 1.0, ut: 0.0, next_command: 1, next_sub: 1, topic_frames: Vec::new(), topic_messages: 0 };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -232,22 +232,12 @@ impl Rig {
         r.vessel
     }
 
-    /// A frame at `ut` reporting `vessels` and `events`, at warp `rate`.
-    fn frame_at(&mut self, ut: f64, rate: f64, vessels: Vec<cp::VesselInput>, events: Vec<cp::event::Kind>) -> Output {
-        self.seq += 1;
+    /// The clock to `ut` at warp `rate`.
+    fn frame_at(&mut self, ut: f64, rate: f64) -> Output {
         self.ut = ut;
         let mut out = self.warp(rate);
         let ticked = self.ticks_to(ut);
         merge(&mut out, ticked);
-        let frame = cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            vessels,
-            events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            ..Default::default()
-        };
-        let framed = self.control(cp::client_to_server::Kind::Frame(frame));
-        merge(&mut out, framed);
         out
     }
 
@@ -291,7 +281,7 @@ impl Rig {
     }
 
     fn frame(&mut self, ut: f64) -> Output {
-        self.frame_at(ut, 1.0, vec![], vec![])
+        self.frame_at(ut, 1.0)
     }
 
     fn scene(&mut self, scene: cp::Scene) -> Output {
@@ -424,7 +414,7 @@ fn a_flyby_of_the_mun_changes_body_twice_and_the_client_is_told_each_time_whatev
         while ut < end {
             ut = (ut + step).min(end);
             let before = rig.frames_of(orbit_sub);
-            let out = rig.frame_at(ut, step / 0.02, vec![], vec![]);
+            let out = rig.frame_at(ut, step / 0.02);
             let sets = set_orbits(&out);
             for s in &sets {
                 assert_eq!(s.vessel, v);
@@ -504,7 +494,7 @@ fn the_flown_vessel_reaching_the_surface_at_rails_warp_is_destroyed_and_the_flig
     let mut ut = 0.0;
     while ut < end + 100.0 && rig.core.world().vessels.contains_key(&v) {
         ut += 500.0;
-        let out = rig.frame_at(ut, 1_000.0, vec![], vec![]);
+        let out = rig.frame_at(ut, 1_000.0);
         assert!(rig.core.world().vessels.get(&v).is_none_or(|w| w.on_rails()), "on rails at rails warp");
         said.extend(notices(&out));
     }
@@ -630,7 +620,7 @@ fn rails_warp_puts_a_flown_vessel_on_rails_in_the_server_and_physics_warp_takes_
     assert!(!o.on_rails);
 
     // Rails warp: on rails, on the orbit of its centre of mass's state.
-    let out = rig.frame_at(600.0, 100.0, vec![], vec![]);
+    let out = rig.frame_at(600.0, 100.0);
     assert!(set_orbits(&out).is_empty(), "a materialised vessel's orbit is not sent");
     assert!(!rig.core.physics().holds(v));
     let o = rig.core.world().vessels[&v].orbit.expect("on rails");
@@ -641,7 +631,7 @@ fn rails_warp_puts_a_flown_vessel_on_rails_in_the_server_and_physics_warp_takes_
     // A parking orbit sends nothing, at any warp.
     let frames_before = rig.frames_of(orbit_sub);
     for i in 1..=50 {
-        let out = rig.frame_at(600.0 + i as f64 * 2_000.0, 100_000.0, vec![], vec![]);
+        let out = rig.frame_at(600.0 + i as f64 * 2_000.0, 100_000.0);
         assert!(set_orbits(&out).is_empty());
     }
     assert_eq!(rig.frames_of(orbit_sub), frames_before);
@@ -650,9 +640,9 @@ fn rails_warp_puts_a_flown_vessel_on_rails_in_the_server_and_physics_warp_takes_
     assert!((dist(p, [0.0; 3]) - 700_000.0).abs() < 20.0);
 
     // Physics warp again: its centre of mass is where the orbit has it.
-    rig.frame_at(ut, 1.0, vec![], vec![]);
+    rig.frame_at(ut, 1.0);
     let el = rig.core.world().vessels[&v].orbit.expect("on rails until the next tick").elements;
-    rig.frame_at(rig.core.ut() + 0.02, 1.0, vec![], vec![]);
+    rig.frame_at(rig.core.ut() + 0.02, 1.0);
     assert!(rig.core.physics().holds(v));
     assert!(!rig.core.world().vessels[&v].on_rails());
     let com = rig.core.physics().centre_of_mass(v).unwrap();
@@ -664,9 +654,9 @@ fn rails_warp_puts_a_flown_vessel_on_rails_in_the_server_and_physics_warp_takes_
     rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: pad }));
     assert!(rig.core.bubble().contains(&pad));
     let ut = rig.core.ut();
-    rig.frame_at(ut + 1.0, 1.0, vec![], vec![]);
+    rig.frame_at(ut + 1.0, 1.0);
     assert!(rig.core.physics().holds(pad));
-    let out = rig.frame_at(ut + 100.0, 100.0, vec![], vec![]);
+    let out = rig.frame_at(ut + 100.0, 100.0);
     assert!(set_orbits(&out).is_empty(), "no orbit for a vessel on the ground");
     assert!(rig.core.world().vessels[&pad].surface.is_some());
 }
@@ -708,7 +698,7 @@ fn a_vessel_is_materialised_when_it_comes_within_range_of_the_active_one_and_a_g
     while ut < 40_000.0 && left.is_none() {
         ut += 5.0;
         let d_before = separation(&rig, ut);
-        let out = rig.frame_at(ut, 250.0, vec![], vec![]);
+        let out = rig.frame_at(ut, 250.0);
         for world in reconciles(&out) {
             worlds += 1;
             assert_eq!(world.epoch, rig.core.epoch(), "the same timeline: kept vessels are not placed again");
@@ -769,7 +759,7 @@ fn a_dozen_vessels_live_through_a_year_of_day_and_night_at_full_warp_quickly_and
     while ut < year {
         ut += 2_000.0;
         frames += 1;
-        let out = rig.frame_at(ut, 100_000.0, vec![], vec![]);
+        let out = rig.frame_at(ut, 100_000.0);
         limits.extend(warp_limits(&out));
     }
     let elapsed = wall.elapsed();
@@ -815,7 +805,7 @@ fn when_the_background_cannot_keep_up_the_client_is_told_to_slow_down_and_told_w
     for _ in 0..400 {
         ut += 20_000.0;
         rig.now += 1.0;
-        let out = rig.frame_at(ut, 1_000_000.0, vec![], vec![]);
+        let out = rig.frame_at(ut, 1_000_000.0);
         if let Some(l) = warp_limits(&out).pop() {
             limited = Some(l);
             break;
@@ -831,7 +821,7 @@ fn when_the_background_cannot_keep_up_the_client_is_told_to_slow_down_and_told_w
     for _ in 0..50 {
         ut += 1.0;
         rig.now += 1.0;
-        let out = rig.frame_at(ut, 50.0, vec![], vec![]);
+        let out = rig.frame_at(ut, 50.0);
         if warp_limits(&out).iter().any(|l| l.max_rate == 0.0) {
             lifted = true;
             break;
@@ -951,7 +941,7 @@ fn the_scripted_client_warps_on_rails_for_many_orbits_and_comes_off_where_the_se
     let predicted = orbit::state_at(KERBIN_MU, &el, c.ut).unwrap().0;
     assert!(dist(c.vessels[&v].position, predicted) < 50.0, "one physics step from where the orbit had it");
     c.run_for(1.0).unwrap();
-    assert_eq!(c.event_failures, vec![]);
+    assert!(c.event_failures.is_empty());
     ui.sync().unwrap();
     assert!(!ui.vessels[&v].on_rails);
     let log = server.process.log_text();
@@ -990,7 +980,7 @@ fn the_scripted_client_meets_another_vessel_which_is_materialised_in_range_and_t
     assert_eq!(c.ghosts.keys().copied().collect::<Vec<_>>(), vec![b]);
     assert!(c.ghosts[&b].orbit.is_some(), "the vessel that left is on rails, on an orbit derived from where physics had it");
     c.run_for(1.0).unwrap();
-    assert_eq!(c.event_failures, vec![]);
+    assert!(c.event_failures.is_empty());
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Vessels, 0).unwrap();
     ui.sync().unwrap();

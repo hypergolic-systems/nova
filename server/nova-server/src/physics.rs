@@ -95,6 +95,9 @@ pub struct Stepped {
     /// Parts destroyed by striking something faster than their crash
     /// tolerance (VES-1), per vessel, in part order.
     pub crashed: Vec<(VesselId, Vec<PartId>)>,
+    /// Every joint's gauge after the step (design §5.6), by the part on
+    /// the child's side: force and torque, shares of its strength.
+    pub gauges: BTreeMap<PartId, (f32, f32)>,
 }
 
 /// The physics of every vessel the core holds in it.
@@ -116,6 +119,54 @@ pub struct Physics {
     /// body (a launch, a split, off rails) or an impact. A viewer does not
     /// interpolate across it.
     cut: BTreeSet<VesselId>,
+    /// The vessels that touched anything at the end of the last step.
+    touching: BTreeSet<VesselId>,
+}
+
+/// What a held vessel's next step starts from (design §5.4, the response
+/// model): its root's motion, its mass properties with its parts' masses
+/// now (what the step sets), its centre of mass in the world, and whether
+/// it touched anything in the last step.
+#[derive(Clone, Copy, Debug)]
+pub struct Rigid {
+    pub state: RigidState,
+    pub mass: nova_physics::MassProps,
+    pub com: V3,
+    pub contact: bool,
+}
+
+/// The air's force and torque on a held vessel as its next step would
+/// have them, and how they change with its velocity and attitude (design
+/// §5.4): world axes, the torque about the centre of mass. Row `j` of
+/// `d_force_d_velocity` is the change per m/s along axis `j`; of
+/// `d_torque_d_attitude`, per radian of turn about axis `j`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AirResponse {
+    pub force: [f64; 3],
+    pub torque: [f64; 3],
+    pub d_force_d_velocity: [[f64; 3]; 3],
+    pub d_torque_d_attitude: [[f64; 3]; 3],
+}
+
+/// The steps the air's derivatives are taken over: m/s, and radians.
+const AIR_DV_M_S: f64 = 0.01;
+const AIR_DTHETA_RAD: f64 = 1.0e-4;
+
+/// The force and the torque about `com`, world axes, of `loads` (the root's
+/// axes, as [`crate::attitude::actuators::applied_loads`] gives them) on a
+/// vessel whose root is at `state`.
+pub fn world_wrench(state: &RigidState, com: V3, loads: &[crate::attitude::actuators::Load]) -> (V3, V3) {
+    let (mut force, mut torque) = (V3::ZERO, V3::ZERO);
+    for l in loads {
+        if !(finite3(l.at) && finite3(l.force) && finite3(l.torque)) {
+            continue;
+        }
+        let f = state.rotation * v3(l.force);
+        let at = state.position + state.rotation * v3(l.at);
+        force += f;
+        torque += (at - com).cross(f) + state.rotation * v3(l.torque);
+    }
+    (force, torque)
 }
 
 fn v3(a: [f64; 3]) -> V3 {
@@ -295,6 +346,70 @@ impl Physics {
         Some(arr(w.centre_of_mass_velocity(h.handle) * w.mass(h.handle)))
     }
 
+    /// What `vessel`'s next step starts from ([`Rigid`]), its parts'
+    /// masses those of the world at `ut`.
+    pub fn rigid(&self, world: &World, vessel: VesselId, ut: f64) -> Option<Rigid> {
+        let h = self.held.get(&vessel)?;
+        let w = self.worlds.get(&h.body)?;
+        let v = world.vessels.get(&vessel)?;
+        let kg = masses(v, ut, world.kerbal_mass_kg);
+        let kg = if kg.len() == h.parts.len() { kg } else { Vec::new() };
+        let mass = w.mass_properties_at(h.handle, &kg);
+        let state = w.state(h.handle);
+        let com = state.position + state.rotation * mass.local_com;
+        Some(Rigid { state, mass, com, contact: self.touching.contains(&vessel) })
+    }
+
+    /// The air on `vessel` as its next step would have it at `rigid`
+    /// ([`AirResponse`]), by differences of the model's evaluation; zero
+    /// with no model of it, or no air.
+    pub fn air_response(&self, world: &World, bodies: &nova_sim::Ephemeris, models: &AeroModels, vessel: VesselId, rigid: &Rigid, ut: f64) -> AirResponse {
+        let mut out = AirResponse::default();
+        let (Some(h), Some(v)) = (self.held.get(&vessel), world.vessels.get(&vessel)) else { return out };
+        let Some(b) = crate::trajectory::body(bodies, h.body) else { return out };
+        let Some((model, _)) = models.get(vessel).filter(|(m, _)| crate::aero::model_is_of(m, v)) else { return out };
+        let (_, spin) = planet(b, ut);
+        let com = rigid.com;
+        let wrench = |state: &RigidState| -> (V3, V3) {
+            let mut wings = h.wings.clone();
+            let mut force = V3::ZERO;
+            let mut torque = V3::ZERO;
+            for l in air_loads(model, b, v, state, com, spin, ut, &mut wings) {
+                force += l.force;
+                torque += (l.at - com).cross(l.force) + l.torque;
+            }
+            (force, torque)
+        };
+        let s = rigid.state;
+        let (f, t) = wrench(&s);
+        out.force = arr(f);
+        out.torque = arr(t);
+        let axes = [V3::X, V3::Y, V3::Z];
+        for (j, e) in axes.iter().enumerate() {
+            let moved = |d: f64| RigidState { velocity: s.velocity + *e * d, ..s };
+            let (fp, _) = wrench(&moved(AIR_DV_M_S));
+            let (fm, _) = wrench(&moved(-AIR_DV_M_S));
+            out.d_force_d_velocity[j] = arr((fp - fm) / (2.0 * AIR_DV_M_S));
+            // Turned about the centre of mass, which stays where it is and
+            // moves as it did.
+            let v_com = s.velocity + s.angular_velocity.cross(com - s.position);
+            let turned = |d: f64| {
+                let turn = Q::from_scaled_axis(*e * d);
+                let position = com + turn * (s.position - com);
+                RigidState {
+                    position,
+                    velocity: v_com + s.angular_velocity.cross(position - com),
+                    rotation: (turn * s.rotation).normalize(),
+                    angular_velocity: s.angular_velocity,
+                }
+            };
+            let (_, tp) = wrench(&turned(AIR_DTHETA_RAD));
+            let (_, tm) = wrench(&turned(-AIR_DTHETA_RAD));
+            out.d_torque_d_attitude[j] = arr((tp - tm) / (2.0 * AIR_DTHETA_RAD));
+        }
+        out
+    }
+
     /// Whether the last step cut `vessel`'s motion (a new body: a launch, a
     /// split, off rails; or an impact): the snapshot after it is marked so
     /// (design §5.4, §5.5).
@@ -369,6 +484,10 @@ impl Physics {
             if let Some(v) = world.vessels.get_mut(&id) {
                 v.kinematics = kinematics_of(h.body, &w.state(handle), v.kinematics.situation);
             }
+            // The pieces' motion is not the whole's from before the split
+            // (an impulse, new bodies): a snapshot taken now is cut, as the
+            // first step of each new body is (design §5.5).
+            self.cut.insert(id);
         }
     }
 
@@ -408,6 +527,8 @@ impl Physics {
     pub fn clear(&mut self) {
         self.waiting.clear();
         self.shapes.clear();
+        self.cut.clear();
+        self.touching.clear();
         for (_, h) in std::mem::take(&mut self.held) {
             if let Some(w) = self.worlds.get_mut(&h.body) {
                 w.remove_vessel(h.handle);
@@ -801,6 +922,7 @@ impl Physics {
     pub fn step(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, models: &AeroModels, ut: f64) -> Stepped {
         let mut stepped = Stepped::default();
         self.cut.clear();
+        self.touching.clear();
         // What waits for its ground turns with its body, its motion over
         // the ground kept (architecture §5.10).
         for id in &self.waiting {
@@ -853,6 +975,14 @@ impl Physics {
                 let ids = |indices: &[usize]| indices.iter().filter_map(|i| h.parts.get(*i).copied()).collect::<Vec<PartId>>();
                 if r.cut {
                     self.cut.insert(id);
+                }
+                if !r.touching.is_empty() {
+                    self.touching.insert(id);
+                }
+                for g in &r.joints {
+                    if let Some(&part) = h.parts.get(g.part) {
+                        stepped.gauges.insert(part, (g.force, g.torque));
+                    }
                 }
                 if !r.broken.is_empty() {
                     stepped.broken.push((id, ids(&r.broken)));

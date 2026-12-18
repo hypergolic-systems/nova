@@ -60,6 +60,29 @@ impl Connection {
             .ok_or_else(|| anyhow!("nova-server closed the control connection"))
     }
 
+    /// A message if one has arrived, without waiting for one.
+    pub fn try_recv(&mut self) -> Result<Option<ServerToClient>> {
+        self.stream.set_nonblocking(true)?;
+        let mut head = [0u8; 4];
+        let ready = self.stream.peek(&mut head);
+        self.stream.set_nonblocking(false)?;
+        match ready {
+            // The server writes whole frames: the rest follows at once.
+            Ok(n) if n > 0 => self.recv().map(Some),
+            Ok(_) => bail!("nova-server closed the control connection"),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e).context("reading from nova-server"),
+        }
+    }
+
+    pub fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.stream.peer_addr()
+    }
+
+    pub fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.stream.local_addr()
+    }
+
     /// `Ok(None)` when the server closed the connection.
     pub fn recv_or_eof(&mut self) -> Result<Option<ServerToClient>> {
         match framing::read(&mut self.stream) {

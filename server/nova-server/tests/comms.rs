@@ -1,6 +1,8 @@
 //! Integration tests for the communications system (specs/design/comms.md,
 //! COMM-1..COMM-18; specs/design/power.md, POW-18, POW-24, POW-28).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +35,6 @@ fn data_dir(name: &str) -> PathBuf {
 struct Rig {
     core: Core,
     now: f64,
-    seq: u64,
     ut: f64,
     next_cmd: u32,
     comms: BTreeMap<u32, tp::VesselComms>,
@@ -41,7 +42,10 @@ struct Rig {
     editor: Option<tp::EditorCraft>,
     catalog: Option<tp::Catalog>,
     results: Vec<tp::CommandResult>,
-    last_frame: Option<cp::FrameOutput>,
+    /// What PartUpdates brought by the last `frame`, merged.
+    last_frame: Option<cp::PartUpdates>,
+    /// PartUpdates' vessels since the last `frame`.
+    updates: Vec<cp::VesselOutput>,
     last_directive: u32,
 }
 
@@ -82,7 +86,6 @@ impl Rig {
         let mut rig = Rig {
             core: Core::with_catalog(cfg, catalog),
             now: 0.0,
-            seq: 0,
             ut: 0.0,
             next_cmd: 1,
             comms: BTreeMap::new(),
@@ -91,6 +94,7 @@ impl Rig {
             catalog: None,
             results: Vec::new(),
             last_frame: None,
+            updates: Vec::new(),
             last_directive: 0,
         };
         rig.feed(Input::ControlOpened(KSP));
@@ -134,7 +138,7 @@ impl Rig {
         }
         for (_, msg) in &out.control {
             match &msg.kind {
-                Some(cp::server_to_client::Kind::Frame(f)) => self.last_frame = Some(f.clone()),
+                Some(cp::server_to_client::Kind::PartUpdates(f)) => self.updates.extend(f.vessels.iter().cloned()),
                 Some(cp::server_to_client::Kind::SetEditorCraft(d)) => self.last_directive = d.directive,
                 _ => {}
             }
@@ -178,30 +182,23 @@ impl Rig {
         self.ut = world.ut;
     }
 
+    /// The clock to `ut`; what KSP was sent of the parts since the last.
     fn frame(&mut self, ut: f64) {
-        self.seq += 1;
         self.ut = ut;
         self.tick_to(ut);
-        let frame = cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            ..Default::default()
-        };
-        self.control(cp::client_to_server::Kind::Frame(frame));
+        // An input with nothing in it: what the core does after any.
+        self.feed(Input::Realtime(Default::default()));
+        self.last_frame = Some(cp::PartUpdates { vessels: std::mem::take(&mut self.updates), ..Default::default() });
     }
 
-    /// A frame with KSP's throttle for the active vessel.
+    /// The clock to `ut`, then KSP's throttle for the active vessel, sent
+    /// on the real-time channel and taken at `ut` by the next tick.
     fn frame_throttle(&mut self, ut: f64, throttle: f64) {
-        self.seq += 1;
-        self.ut = ut;
         self.tick_to(ut);
-        let frame = cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            controls: Some(cp::Controls { vessel: 0, throttle, ..Default::default() }),
-            ..Default::default()
-        };
-        self.control(cp::client_to_server::Kind::Frame(frame));
+        let sample = common::controls(&self.core, [0.0; 6], throttle);
+        self.feed(sample);
+        self.feed(Input::Tick);
+        self.frame(ut);
     }
 
     fn step_to(&mut self, target_ut: f64, dt: f64) {
@@ -503,7 +500,7 @@ fn comm3_comm17_deployable_antenna_starts_folded_and_animates() {
     assert_eq!(rig.comms[&v].antennas[0].deploy.as_ref().unwrap().state, DeployState::Extending as i32);
     assert!(!rig.comms[&v].has_path, "must not link while still extending");
 
-    // KSP gets the deploy ramp in FrameOutput.
+    // KSP gets the deploy ramp in PartUpdates.
     rig.frame(1.0);
     let out_part = rig
         .last_frame
@@ -512,7 +509,8 @@ fn comm3_comm17_deployable_antenna_starts_folded_and_animates() {
         .vessels
         .iter()
         .flat_map(|vo| &vo.parts)
-        .find(|p| p.part == ret_dish);
+        .filter(|p| p.part == ret_dish)
+        .last();
     let dep = out_part.and_then(|p| p.deploy.as_ref()).expect("KSP receives antenna deploy ramp");
     assert_eq!((dep.ut, dep.value, dep.rate), (0.0, 0.0, 0.25));
 

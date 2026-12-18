@@ -2,6 +2,8 @@
 //! from the UI and from KSP's keys, saved with the vessel, shown on
 //! VESSEL_CONTROL and told to KSP; the control point.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -21,12 +23,14 @@ const CONTROL: u32 = 1;
 struct Rig {
     core: Core,
     now: f64,
-    seq: u64,
     ut: f64,
     next_command: u32,
     control: BTreeMap<u32, tp::VesselControl>,
     results: Vec<tp::CommandResult>,
-    last_frame: Option<cp::FrameOutput>,
+    /// What PartUpdates brought since the frame before the last, merged.
+    last_frame: Option<cp::PartUpdates>,
+    /// PartUpdates since the last frame.
+    updates: Vec<cp::PartUpdates>,
     /// What KSP holds of each part's output: the last PartOutput sent.
     outputs: BTreeMap<u32, cp::PartOutput>,
 }
@@ -131,6 +135,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -160,12 +165,12 @@ impl Rig {
         let mut rig = Rig {
             core: Core::with_catalog(config, catalog),
             now: 0.0,
-            seq: 0,
             ut: 0.0,
             next_command: 1,
             control: BTreeMap::new(),
             results: Vec::new(),
             last_frame: None,
+            updates: Vec::new(),
             outputs: BTreeMap::new(),
         };
         rig.feed(Input::ControlOpened(KSP));
@@ -195,11 +200,11 @@ impl Rig {
         }
         for (_, message) in &out.control {
             match &message.kind {
-                Some(cp::server_to_client::Kind::Frame(f)) => {
+                Some(cp::server_to_client::Kind::PartUpdates(f)) => {
                     for p in f.vessels.iter().flat_map(|v| &v.parts) {
                         self.outputs.insert(p.part, p.clone());
                     }
-                    self.last_frame = Some(f.clone());
+                    self.updates.push(f.clone());
                 }
                 Some(cp::server_to_client::Kind::Reconcile(r)) => {
                     for p in r.vessels.iter().flat_map(|v| &v.outputs) {
@@ -262,7 +267,7 @@ impl Rig {
     /// something had moved it (the server's physics holds every vessel;
     /// a frame's kinematics are not read): the ticks that follow start
     /// from it.
-    fn place(&mut self, vessels: &[cp::VesselInput]) {
+    fn place(&mut self, vessels: &[VesselAt]) {
         for vi in vessels {
             if let Some(k) = vi.kinematics.as_ref().and_then(kinematics) {
                 self.core.set_motion_for_test(vi.vessel, k);
@@ -270,25 +275,18 @@ impl Rig {
         }
     }
 
-    fn frame_with(&mut self, ut: f64, vessels: Vec<cp::VesselInput>) {
-        self.seq += 1;
+    fn frame_with(&mut self, ut: f64, vessels: Vec<VesselAt>) {
         self.ut = ut;
         self.place(&vessels);
         self.tick_to(ut);
-        self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            vessels,
-            ..Default::default()
-        }));
-        assert!(!self.last_frame.as_ref().expect("a FrameOutput").stale);
+        self.raw_frame(None);
     }
 
     fn frame(&mut self, ut: f64) {
         self.frame_with(ut, vec![]);
     }
 
-    /// What `VesselOutput.control` said in the last FrameOutput, if it did.
+    /// What `VesselOutput.control` said in the last PartUpdates, if it did.
     fn told_ksp(&self, vessel: u32) -> Option<cp::VesselControlState> {
         self.last_frame.as_ref()?.vessels.iter().find(|v| v.vessel == vessel)?.control.clone()
     }
@@ -351,7 +349,7 @@ fn ctl_9_switching_sas_on_holds_the_attitude_the_vessel_has_and_off_lets_go() {
         situation: cp::Situation::Flying as i32,
         ..Default::default()
     };
-    rig.frame_with(1.4, vec![cp::VesselInput { vessel: v, kinematics: Some(k), ..Default::default() }]);
+    rig.frame_with(1.4, vec![VesselAt { vessel: v, kinematics: Some(k), ..Default::default() }]);
     assert_eq!(rig.core.world().vessels[&v].attitude.hold, None);
     rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
     assert_eq!(rig.core.world().vessels[&v].attitude.hold, Some(rig.core.world().vessels[&v].kinematics.rotation));
@@ -445,20 +443,23 @@ fn kinematics(k: &cp::Kinematics) -> Option<nova_server::world::Kinematics> {
     out.position.iter().chain(&out.velocity).chain(&out.angular_velocity).chain(&out.rotation).all(|x| x.is_finite()).then_some(out)
 }
 
-fn unpacked(vessel: u32, spin: [f64; 3]) -> cp::VesselInput {
-    cp::VesselInput { vessel, kinematics: Some(kin(spin, 0.0)), ..Default::default() }
+/// A vessel put somewhere ([`Rig::place`]).
+#[derive(Clone, Debug, Default)]
+struct VesselAt {
+    vessel: u32,
+    kinematics: Option<cp::Kinematics>,
 }
 
-/// The player's input for the active vessel: `[pitch, yaw, roll, x, y, z]`.
-fn input(axes: [f64; 6], throttle: f64) -> cp::Controls {
-    cp::Controls {
-        vessel: 0,
-        throttle,
-        pitch: axes[0],
-        yaw: axes[1],
-        roll: axes[2],
-        rcs_translation: Some(cp::Vec3d { x: axes[3], y: axes[4], z: axes[5] }),
-    }
+/// The player's input for the active vessel, `[pitch, yaw, roll, x, y,
+/// z]`, and the throttle.
+type Controls = ([f64; 6], f64);
+
+fn unpacked(vessel: u32, spin: [f64; 3]) -> VesselAt {
+    VesselAt { vessel, kinematics: Some(kin(spin, 0.0)) }
+}
+
+fn input(axes: [f64; 6], throttle: f64) -> Controls {
+    (axes, throttle)
 }
 
 /// What a nozzle of each RCS block reports: one at its centre each way
@@ -500,12 +501,12 @@ impl Rig {
     /// physics had it there, [`Rig::place`]), the player's `controls`
     /// given in a frame, the ticks to `ut` (the input held for each), and
     /// a frame that brings back what they told KSP.
-    fn fly(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: Option<cp::Controls>) {
+    fn fly(&mut self, ut: f64, vessels: Vec<VesselAt>, controls: Option<Controls>) {
         self.place(&vessels);
-        self.raw_frame(controls, vessels.clone());
+        self.raw_frame(controls);
         self.ut = ut;
         self.tick_to(ut);
-        self.raw_frame(None, vec![]);
+        self.raw_frame(None);
     }
 
     /// Ask for warp at `rate` (SetWarp).
@@ -513,16 +514,15 @@ impl Rig {
         self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
     }
 
-    fn raw_frame(&mut self, controls: Option<cp::Controls>, vessels: Vec<cp::VesselInput>) {
-        self.seq += 1;
-        self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            vessels,
-            controls,
-            ..Default::default()
-        }));
-        assert!(!self.last_frame.as_ref().expect("a FrameOutput").stale);
+    /// The player's controls on the real-time channel, for the ticks from
+    /// the next (none: the stick let go, the throttle where it is); what
+    /// KSP was sent of the parts since the last is `last_frame`.
+    fn raw_frame(&mut self, controls: Option<Controls>) {
+        let throttle = self.core.world().vessels.get(&self.core.world().active_vessel).map_or(0.0, |v| v.throttle);
+        let (axes, throttle) = controls.unwrap_or(([0.0; 6], throttle));
+        let sample = common::controls(&self.core, axes, throttle);
+        self.feed(sample);
+        self.last_frame = Some(common::merge_updates(&std::mem::take(&mut self.updates)));
     }
 
     fn part_named(&self, v: u32, name: &str) -> Vec<u32> {
@@ -730,7 +730,7 @@ fn background_vessel_acts_only_with_sas() {
     assert_eq!(rig.try_command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
     let b = *rig.core.world().vessels.keys().find(|id| **id != a).expect("the piece");
     assert_eq!(rig.core.world().active_vessel, a);
-    let both = |spin: [f64; 3]| vec![unpacked(a, [0.0; 3]), cp::VesselInput { vessel: b, kinematics: Some(kin(spin, 5.0)), ..Default::default() }];
+    let both = |spin: [f64; 3]| vec![unpacked(a, [0.0; 3]), VesselAt { vessel: b, kinematics: Some(kin(spin, 5.0)), ..Default::default() }];
     rig.fly(0.72, both([0.1, 0.0, 0.0]), Some(input([0.0; 6], 0.0)));
     rig.fly(0.74, both([0.1, 0.0, 0.0]), Some(input([0.0; 6], 0.0)));
     assert!(all_idle(&rig, b), "SAS off: idle");
@@ -767,32 +767,21 @@ fn no_actuators_no_nan() {
 #[test]
 fn hostile_controls_and_reports_ignored() {
     // Nothing KSP sends may make the server panic or act on what is not
-    // input: the player's axes are clamped and numbers only, and the
-    // kinematics and poses a frame carries are not read (D30).
+    // input: the player's axes are clamped and numbers only.
     let (mut rig, v) = Rig::launched("hostile", "ctl-rcs");
     rig.fly(0.72, vec![unpacked(v, [0.0; 3])], None);
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
-    let core = rig.part_named(v, "wheelCore")[0];
-    let pose = |part: u32, p: f64, q: f64| cp::PartPose {
-        part,
-        position: Some(cp::Vec3d { x: p, y: 0.0, z: 0.0 }),
-        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: q }),
-    };
-    let mut vi = cp::VesselInput { vessel: v, kinematics: Some(cp::Kinematics { body: 1, position: Some(cp::Vec3d { x: f64::NAN, y: 0.0, z: f64::INFINITY }), ..Default::default() }), ..Default::default() };
-    vi.poses = vec![pose(core, f64::NAN, 1.0), pose(core, 0.0, f64::INFINITY), pose(9999, 0.0, 1.0), pose(core, 0.0, 0.0)];
-    let before = rig.core.world().vessels[&v].kinematics;
-    let wild = input([f64::NAN, f64::INFINITY, -1e300, f64::NEG_INFINITY, 7.0, f64::NAN], f64::NAN);
-    rig.raw_frame(Some(wild.clone()), vec![vi.clone()]);
-    assert_eq!(rig.core.world().vessels[&v].kinematics, before, "a frame's kinematics are not read");
+    let wild = input([f64::NAN, f64::INFINITY, -1e30, f64::NEG_INFINITY, 7.0, f64::NAN], f64::NAN);
+    rig.raw_frame(Some(wild));
     rig.ut = 0.74;
     rig.tick_to(0.74);
-    rig.raw_frame(Some(wild), vec![vi]);
+    rig.raw_frame(Some(wild));
     let att = rig.core.world().vessels[&v].attitude.clone();
     for s in att.applied.parts.values().chain(att.told.parts.values()) {
         assert!(s.gimbal.iter().chain(&s.wheel).chain(&s.rcs).all(|x| x.is_finite()));
     }
     assert!(rig.core.world().vessels[&v].kinematics.position.iter().all(|x| x.is_finite()));
-    // Clamped to -1..1: 7 is full up translation, -1e300 full roll down.
+    // Clamped to -1..1: 7 is full up translation, -1e30 full roll down.
     let authority = att.authority;
     let (torque, force) = rig.effect(v);
     assert!(torque.iter().chain(&force).all(|x| x.is_finite()));
@@ -906,7 +895,7 @@ fn rcs_runs_dry_in_step() {
     rig.fly(0.7, vec![unpacked(v, [0.0; 3])], None);
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
     let full_x = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    rig.raw_frame(Some(input(full_x, 0.0)), vec![]);
+    rig.raw_frame(Some(input(full_x, 0.0)));
     let held = rig.hydrazine(v);
     assert!(held > 0.0);
     let (k0, m0) = (rig.core.world().vessels[&v].kinematics, rig.core.world().vessel_mass(v));
@@ -932,7 +921,7 @@ fn rcs_runs_dry_in_step() {
     let step = asked * RCS_THRUST * 0.02;
     assert!(impulse >= booked * (1.0 - 1e-3) && impulse <= step * (1.0 + 1e-3), "{impulse} N s for {held} kg burnt ({booked} N s), a step at full {step} N s");
     rig.step();
-    rig.raw_frame(None, vec![]);
+    rig.raw_frame(None);
     let w = rig.core.world();
     for t in w.vessels[&v].parts.iter().flat_map(|p| &p.tanks) {
         assert_eq!(t.level.rate, 0.0, "nothing drains an empty tank: {t:?}");
@@ -985,7 +974,7 @@ fn pow_22_wheel_store_drains_and_refills() {
         let share: f64 = a.parts.values().map(|s| s.wheel.iter().map(|t| t.abs() / WHEEL_TORQUE).sum::<f64>()).sum();
         drawn += share * WHEEL_POWER * 0.02;
     };
-    rig.raw_frame(Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)), vec![]);
+    rig.raw_frame(Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
     let pitched = rig.core.ut();
     let mut fell = None;
     for _ in 0..750 {
@@ -1003,7 +992,7 @@ fn pow_22_wheel_store_drains_and_refills() {
     // Recharged at the rating while the wheel draws it: it stays there.
     let s = rig.wheel_store(v);
     assert!(s.refilling && (s.level.at(rig.core.ut(), capacity) - 0.1 * capacity).abs() <= 1e-6 * capacity, "{s:?}");
-    rig.raw_frame(Some(input([0.0; 6], 0.0)), vec![]);
+    rig.raw_frame(Some(input([0.0; 6], 0.0)));
     for _ in 0..600 {
         step(&mut rig);
     }
@@ -1033,7 +1022,7 @@ fn pow_22_an_empty_wheel_store_holds_a_hundredth_before_it_is_charged() {
     let mut seen: Vec<(bool, f64)> = Vec::new();
     for i in 1..=400 {
         let axes = if i < 80 || i % 2 == 0 { all } else { little };
-        rig.raw_frame(Some(input(axes, 0.0)), vec![]);
+        rig.raw_frame(Some(input(axes, 0.0)));
         for _ in 0..3 {
             let before = rig.wheel_store(v).level.at(rig.core.ut(), capacity);
             rig.step();

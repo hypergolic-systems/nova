@@ -4,6 +4,8 @@
 //! - [`control`]: `proto/nova_control.proto`, KSP client <-> server.
 //! - [`topics`]: `proto/nova_topics.proto`, UI <-> server.
 //! - [`debug`]: `proto/nova_debug.proto`, a development tool <-> server.
+//! - [`realtime`]: `proto/nova_realtime.proto`, KSP client <-> server over
+//!   UDP (snapshots and input).
 //!
 //! With the `json` feature every generated type is also `Serialize` and
 //! `Deserialize` in protobuf's JSON mapping (pbjson), keeping the `.proto`
@@ -51,6 +53,15 @@ pub mod debug {
 
     /// Numeric protocol version both ends must agree on.
     pub const PROTOCOL: u32 = ProtocolVersion::Current as u32;
+}
+
+/// The real-time channel's messages. Its version is the control channel's
+/// (`control::PROTOCOL`).
+#[allow(clippy::all)] // generated
+pub mod realtime {
+    include!(concat!(env!("OUT_DIR"), "/nova.realtime.rs"));
+    #[cfg(feature = "json")]
+    include!(concat!(env!("OUT_DIR"), "/nova.realtime.serde.rs"));
 }
 
 pub mod framing;

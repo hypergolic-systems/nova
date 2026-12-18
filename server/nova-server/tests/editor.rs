@@ -864,21 +864,10 @@ fn launching_a_document_gives_the_same_vessel_as_the_equivalent_fixture() {
     // batteries, stages, where it stands.
     assert_eq!(renumbered(b), renumbered(a));
     // And the simulation makes the same of it.
-    let frame = |s: &mut Session, seq: u64, ut: f64| {
-        let epoch = s.core.epoch();
-        let vessel = s.core.world().active_vessel;
-        s.tick_to(ut);
-        s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-            seq,
-            epoch,
-            controls: Some(cp::Controls { vessel, throttle: 1.0, ..Default::default() }),
-            ..Default::default()
-        }));
-    };
     for s in [&mut fixture, &mut built] {
-        frame(s, 1, 0.02);
+        frame_at(s, 0.02, 1.0);
         s.command(cp::command::Op::Stage(cp::Stage {}));
-        frame(s, 2, 5.0);
+        frame_at(s, 5.0, 1.0);
     }
     let a = &fixture.core.world().vessels[&fv];
     let b = &built.core.world().vessels[&bv];
@@ -907,16 +896,13 @@ fn the_same_editor_session_gives_the_same_bytes() {
 
 // ---- What the editor loads is what the flight burns ---------------------------
 
-fn frame_at(s: &mut Session, seq: u64, ut: f64, throttle: f64) {
-    let epoch = s.core.epoch();
-    let vessel = s.core.world().active_vessel;
+/// The clock to `ut` with KSP's throttle on the real-time channel: a new
+/// throttle is taken by the last tick before `ut`.
+fn frame_at(s: &mut Session, ut: f64, throttle: f64) {
+    s.tick_to(ut - 0.02);
+    let sample = common::controls(&s.core, [0.0; 6], throttle);
+    s.feed(sample);
     s.tick_to(ut);
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-        seq,
-        epoch,
-        controls: Some(cp::Controls { vessel, throttle, ..Default::default() }),
-        ..Default::default()
-    }));
 }
 
 #[test]
@@ -946,13 +932,13 @@ fn an_engine_left_burning_empties_exactly_the_tanks_the_editor_loaded_for_it_and
     assert!(doc.parts.iter().all(|p| !p.uninitialised()));
 
     let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
-    frame_at(&mut s, 1, 0.02, 1.0);
+    frame_at(&mut s, 0.02, 1.0);
     s.command(cp::command::Op::Stage(cp::Stage {}));
-    frame_at(&mut s, 2, 1.0, 1.0);
+    frame_at(&mut s, 1.0, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert!(vessel.parts[7].thrust() > 0.0, "the booster burns");
     // Long after it has burnt out.
-    frame_at(&mut s, 3, 2_000.0, 1.0);
+    frame_at(&mut s, 2_000.0, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert_eq!(vessel.parts[7].thrust(), 0.0);
     for (i, part) in vessel.parts.iter().enumerate() {
@@ -987,7 +973,7 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
             .iter()
             .flat_map(|o| &o.control)
             .filter_map(|(_, m)| match &m.kind {
-                Some(cp::server_to_client::Kind::Frame(f)) => Some(f),
+                Some(cp::server_to_client::Kind::PartUpdates(f)) => Some(f),
                 _ => None,
             })
             .flat_map(|f| f.vessels.iter().flat_map(|v| &v.parts))
@@ -998,13 +984,13 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
     };
 
     // Not staged: nothing burns, at any throttle.
-    frame_at(&mut s, 1, 0.02, 1.0);
+    frame_at(&mut s, 0.02, 1.0);
     assert!(solids.iter().all(|id| find(&s, *id).1.thrust() == 0.0));
     // Staged with the throttle shut: the liquid engine idles, the solids
     // burn at full.
-    frame_at(&mut s, 2, 0.04, 0.0);
+    frame_at(&mut s, 0.04, 0.0);
     s.command(cp::command::Op::Stage(cp::Stage {}));
-    frame_at(&mut s, 3, 1.0, 0.0);
+    frame_at(&mut s, 1.0, 0.0);
     assert_eq!(find(&s, liquid).1.thrust(), 0.0);
     let full = find(&s, solids[0]).1.def().unwrap().engine.as_ref().unwrap().clone();
     for id in &solids {
@@ -1013,14 +999,14 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
         assert_eq!(sent_thrust(&s, *id), full.max_thrust);
     }
     // Half throttle changes the liquid engine and not the solids.
-    frame_at(&mut s, 4, 2.0, 0.5);
+    frame_at(&mut s, 2.0, 0.5);
     assert_eq!(find(&s, liquid).1.thrust_fraction, 0.5);
     assert!(solids.iter().all(|id| find(&s, *id).1.thrust_fraction == 1.0));
 
     // Dropped with most of the grain left: each is a vessel of its own
     // now, nobody's throttle reaches it, and it goes on burning.
     s.command(cp::command::Op::Stage(cp::Stage {}));
-    frame_at(&mut s, 5, 3.0, 0.0);
+    frame_at(&mut s, 3.0, 0.0);
     assert_eq!(s.core.world().vessels.len(), 3);
     for id in &solids {
         let (vessel, part) = find(&s, *id);
@@ -1036,14 +1022,14 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
     let flow = full.max_volume_flows()[0].1;
     let capacity = find(&s, solids[0]).1.tanks[0].capacity;
     let burn = capacity / flow;
-    frame_at(&mut s, 6, 0.04 + burn - 0.5, 0.0);
+    frame_at(&mut s, 0.04 + burn - 0.5, 0.0);
     for id in &solids {
         let (_, part) = find(&s, *id);
         assert_eq!(part.thrust_fraction, 1.0);
         let left = part.tanks[0].level.at(0.04 + burn - 0.5, capacity);
         assert!((left - 0.5 * flow).abs() < 1e-6 * capacity, "{left} L left half a second before burn-out; {} expected", 0.5 * flow);
     }
-    frame_at(&mut s, 7, 0.04 + burn + 0.5, 0.0);
+    frame_at(&mut s, 0.04 + burn + 0.5, 0.0);
     for id in &solids {
         let (_, part) = find(&s, *id);
         assert_eq!((part.thrust(), part.tanks[0].level.at(0.04 + burn + 0.5, capacity)), (0.0, 0.0));
@@ -1586,14 +1572,14 @@ fn a_craft_is_launched_with_its_starting_amounts_and_its_engine_burns_exactly_th
     // stops with nothing left.
     let flow = vessel.parts[2].def.as_ref().unwrap().engine.as_ref().unwrap().max_mass_flow();
     let ignition = 0.02;
-    frame_at(&mut s, 1, ignition, 1.0);
+    frame_at(&mut s, ignition, 1.0);
     s.command(cp::command::Op::Stage(cp::Stage {}));
     let burnout = ignition + propellant / flow;
-    frame_at(&mut s, 2, burnout - 0.1, 1.0);
+    frame_at(&mut s, burnout - 0.1, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert!(vessel.parts[2].thrust() > 0.0, "still burning a tenth of a second before the predicted burn-out");
     assert!((vessel.mass(burnout - 0.1, s.core.world().kerbal_mass_kg) - (dry + 0.1 * flow)).abs() < 0.05, "a tenth of a second of propellant is left");
-    frame_at(&mut s, 3, burnout + 0.1, 1.0);
+    frame_at(&mut s, burnout + 0.1, 1.0);
     let vessel = &s.core.world().vessels[&v];
     assert_eq!(vessel.parts[2].thrust(), 0.0, "burnt out a tenth of a second after it");
     assert!(vessel.parts[1].tanks.iter().all(|t| t.level.at(burnout + 0.1, t.capacity) < 1e-6), "nothing is left");
@@ -2090,7 +2076,7 @@ fn a_decoupler_cuts_the_joint_at_its_explosive_node_and_stays_if_that_faces_away
         assert_eq!(dropped, expected, "{what}: what the document says leaves");
 
         let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
-        frame_at(&mut s, 1, 0.02, 0.0);
+        frame_at(&mut s, 0.02, 0.0);
         // The decoupler's stage, whichever comes first.
         let before = s.outs.len();
         while !s.core.world().vessels[&v].stages.is_empty() {
@@ -2180,9 +2166,8 @@ fn stage29_a_staged_craft_gives_per_stage_what_a_burn_of_it_in_flight_gives() {
 
     // Fly it.
     let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
-    let mut seq = 1;
     let mut ut = 0.02;
-    frame_at(&mut s, seq, ut, 1.0);
+    frame_at(&mut s, ut, 1.0);
     let dt = 0.25;
     for (_, p) in &previews {
         s.command(cp::command::Op::Stage(cp::Stage {}));
@@ -2195,8 +2180,7 @@ fn stage29_a_staged_craft_gives_per_stage_what_a_burn_of_it_in_flight_gives() {
             let next = (ut + dt).min(start + p.burn_time);
             let step = if next > ut { next - ut } else { dt };
             let next = ut + step;
-            seq += 1;
-            frame_at(&mut s, seq, next, 1.0);
+            frame_at(&mut s, next, 1.0);
             let m1 = s.core.world().vessels[&v].mass(next, s.core.world().kerbal_mass_kg);
             if f > 0.0 {
                 dv += if rate > 0.0 && m0 > m1 { f / rate * (m0 / m1).ln() } else { f / m0 * step };
@@ -2671,7 +2655,7 @@ fn the_editor_and_flight_see_the_same_aerodynamics() {
 
     let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
     let ut = s.core.world().ut;
-    frame_at(&mut s, 1, ut, 0.0);
+    frame_at(&mut s, ut, 0.0);
     let (model, _) = s.core.aero_models().get(v).expect("the launched vessel's model");
     let site = s.core.catalog().site("LaunchPad").unwrap().body;
     let body = s.core.bodies().bodies().iter().find(|b| b.id.0 == site).unwrap();

@@ -27,7 +27,6 @@ const BOOSTER_ISP_S: f64 = 300.0;
 struct Rig {
     core: Core,
     now: f64,
-    seq: u64,
     next_command: u32,
     /// Answer the server's `TerrainWanted` as KSP would, with flat ground
     /// `ground_m` above the body's radius (architecture §5.10).
@@ -83,7 +82,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, seq: 0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -147,16 +146,14 @@ impl Rig {
         r.vessel
     }
 
-    /// A frame from KSP: the player's controls and events, no kinematics.
-    fn frame(&mut self, controls: Option<cp::Controls>, events: Vec<cp::event::Kind>) {
-        self.seq += 1;
-        self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            controls,
-            events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            ..Default::default()
-        }));
+    /// The player's controls from KSP for the next tick, on the real-time
+    /// channel: `[pitch, yaw, roll, x, y, z]` and the throttle; none: the
+    /// stick let go, the throttle where it is.
+    fn frame(&mut self, controls: Option<([f64; 6], f64)>) {
+        let throttle = self.core.world().vessels.get(&self.core.world().active_vessel).map_or(0.0, |v| v.throttle);
+        let (axes, throttle) = controls.unwrap_or(([0.0; 6], throttle));
+        let input = common::controls(&self.core, axes, throttle);
+        self.feed(input);
     }
 
     fn tick(&mut self) {
@@ -220,8 +217,8 @@ impl Rig {
     }
 }
 
-fn controls(throttle: f64, pitch: f64) -> cp::Controls {
-    cp::Controls { vessel: 0, throttle, pitch, yaw: 0.0, roll: 0.0, rcs_translation: Some(cp::Vec3d::default()) }
+fn controls(throttle: f64, pitch: f64) -> ([f64; 6], f64) {
+    ([pitch, 0.0, 0.0, 0.0, 0.0, 0.0], throttle)
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -281,7 +278,7 @@ fn burn_lifts_off_and_books_propellant() {
         rig.tick();
     }
     rig.command(cp::command::Op::Stage(cp::Stage {}));
-    rig.frame(Some(controls(1.0, 0.0)), vec![]);
+    rig.frame(Some(controls(1.0, 0.0)));
     let body = kerbin(&rig.core);
     let up = |k: &nova_server::world::Kinematics| {
         let r = norm(k.position);
@@ -448,7 +445,7 @@ fn rcs_impulse_is_what_the_hydrazine_booked_gives() {
     for i in 0..50 {
         // A different translation every few steps.
         let axis = [1.0, -0.6, 0.3].map(|x: f64| x * if (i / 7) % 2 == 0 { 1.0 } else { -0.5 });
-        rig.frame(Some(cp::Controls { vessel: 0, throttle: 0.0, rcs_translation: Some(cp::Vec3d { x: axis[0], y: axis[1], z: axis[2] }), ..Default::default() }), vec![]);
+        rig.frame(Some(([0.0, 0.0, 0.0, axis[0], axis[1], axis[2]], 0.0)));
         let k0 = rig.kinematics(v);
         let (v0, com) = rig.com_velocity(v);
         let m0 = rig.core.world().vessel_mass(v);
@@ -488,7 +485,7 @@ fn wheel_torque_is_what_the_body_receives_and_what_is_booked() {
     let (mut given, mut l0) = ([0.0; 3], None);
     for i in 0..20 {
         let pitch = if i < 10 { 0.8 } else { -0.3 };
-        rig.frame(Some(controls(0.0, pitch)), vec![]);
+        rig.frame(Some(controls(0.0, pitch)));
         let k0 = rig.kinematics(v);
         l0.get_or_insert(rig.core.physics().angular_momentum(v).unwrap());
         rig.tick();
@@ -702,7 +699,7 @@ fn quicksave_quickload_restores_motion() {
     rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     let saved = record(&mut rig, v);
     rig.command(cp::command::Op::Quickload(cp::Quickload {}));
-    rig.frame(Some(controls(1.0, 0.05)), vec![]);
+    rig.frame(Some(controls(1.0, 0.05)));
     let loaded = record(&mut rig, v);
     assert_eq!(first_difference(&saved, &unsaved), None, "saving changed nothing");
     assert_eq!(first_difference(&loaded, &unsaved), None, "the loaded run is the run that was never saved");
@@ -723,7 +720,7 @@ fn a_new_server_loading_a_quicksave_steps_on_as_the_saved_game() {
     let mut rig = Rig::open(dir, nova_server::catalog::Catalog::builtin().clone());
     rig.command(cp::command::Op::Quickload(cp::Quickload {}));
     assert!(rig.core.tick() < 300, "a fresh clock, behind the saved game's anchor: {}", rig.core.tick());
-    rig.frame(Some(controls(1.0, 0.05)), vec![]);
+    rig.frame(Some(controls(1.0, 0.05)));
     let loaded = record(&mut rig, v);
     assert_eq!(first_difference(&loaded, &unsaved), None, "the new server's run is the run that was never saved");
 }
@@ -736,7 +733,7 @@ fn ascent(mut rig: Rig) -> (Rig, u32) {
         rig.tick();
     }
     rig.command(cp::command::Op::Stage(cp::Stage {}));
-    rig.frame(Some(controls(1.0, 0.05)), vec![]);
+    rig.frame(Some(controls(1.0, 0.05)));
     for _ in 0..150 {
         rig.tick();
     }
@@ -1071,7 +1068,7 @@ fn dev_overload_joint_is_refused_where_it_cannot_act() {
         topics_url: String::new(),
         log_path: String::new(),
     };
-    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, seq: 0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
+    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
     off.feed(Input::ControlOpened(KSP));
     off.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
     let (r, _) = off.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: 1, part: 2, factor: 0.5 }));
@@ -1893,7 +1890,7 @@ fn nothing_burns_while_a_vessel_waits_for_ground() {
     let out = rig.tick_out();
     let wanted = wanted_in(&out);
     assert!(rig.core.physics().waiting(v));
-    rig.frame(Some(controls(1.0, 0.0)), vec![]);
+    rig.frame(Some(controls(1.0, 0.0)));
     rig.command(cp::command::Op::Stage(cp::Stage {}));
     let motor = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "solidBooster").expect("the motor").id;
     assert!(rig.core.world().vessels[&v].part(motor).unwrap().ignited, "staged");

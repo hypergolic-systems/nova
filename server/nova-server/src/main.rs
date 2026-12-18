@@ -6,8 +6,9 @@
 //! nova-server --data-dir <dir> --gamedata <KSP>/GameData --definitions <KSP>/GameData/Nova/Data
 //! ```
 //!
-//! - It binds two ports (three with development commands: the debug
-//!   channel, proto/nova_debug.proto) of its own choosing on `--listen` (default
+//! - It binds two TCP ports (three with development commands: the debug
+//!   channel, proto/nova_debug.proto) and one UDP port (the real-time
+//!   channel, proto/nova_realtime.proto) of its own choosing on `--listen` (default
 //!   `127.0.0.1`; never every interface) and **announces** them as one line
 //!   of JSON on standard output, which the parent reads:
 //!   `{"nova_server":{"control":"127.0.0.1:41873","topics":"ws://127.0.0.1:38211/topics","token":"…","log":"…",…}}`
@@ -54,6 +55,8 @@ const DEV_CONTROL_PORT: u16 = 47600;
 const DEV_TOPICS_PORT: u16 = 47601;
 /// 47602 is the scripted client's command port.
 const DEV_DEBUG_PORT: u16 = 47603;
+/// The real-time channel's UDP port with --dev.
+const DEV_REALTIME_PORT: u16 = 47604;
 /// Where in the data directory the announcement is written.
 const SERVER_JSON: &str = "server.json";
 
@@ -103,6 +106,10 @@ struct Args {
     /// development commands. Default: any free port (47603 with --dev).
     #[arg(long)]
     debug_port: Option<u16>,
+    /// Real-time channel's UDP port on the listen address. Default: any
+    /// free port (47604 with --dev).
+    #[arg(long)]
+    realtime_port: Option<u16>,
     /// Token both channels require. Default: random.
     #[arg(long)]
     token: Option<String>,
@@ -184,16 +191,18 @@ fn main() -> ExitCode {
             log::error!(target: "server", "cannot listen on {listen}: that is every interface; give one address of this machine");
             return ExitCode::from(2);
         }
-        let listeners = match Listeners::bind(listen, control_port, topics_port, debug_port).await {
+        let realtime_port = args.realtime_port.unwrap_or(if args.dev { DEV_REALTIME_PORT } else { 0 });
+        let listeners = match Listeners::bind(listen, control_port, topics_port, debug_port, realtime_port).await {
             Ok(l) => l,
             Err(e) => {
                 let (control, topics) = (SocketAddr::new(listen, control_port), SocketAddr::new(listen, topics_port));
                 let debug = debug_port.map_or(String::new(), |p| format!(" / {}", SocketAddr::new(listen, p)));
-                log::error!(target: "server", "cannot bind {control} / {topics}{debug}: {e}");
+                log::error!(target: "server", "cannot bind {control} / {topics}{debug} / UDP {}: {e}", SocketAddr::new(listen, realtime_port));
                 return ExitCode::from(2);
             }
         };
         let debug_addr = listeners.debug.as_ref().and_then(|l| l.local_addr().ok());
+        let Ok(realtime_addr) = listeners.realtime.local_addr() else { return ExitCode::from(2) };
         let (control_addr, topics_addr) = match (listeners.control.local_addr(), listeners.topics.local_addr()) {
             (Ok(c), Ok(t)) => (c, t),
             _ => return ExitCode::from(2),
@@ -212,6 +221,7 @@ fn main() -> ExitCode {
             "nova_server": {
                 "control": control,
                 "topics": topics_url,
+                "realtime": format!("{host}:{}", realtime_addr.port()),
                 "token": token,
                 "pid": std::process::id(),
                 "log": log_path.display().to_string(),
@@ -232,7 +242,7 @@ fn main() -> ExitCode {
 
         log::info!(
             target: "server",
-            "nova-server {} started: listening on {control_addr} and {topics_addr}{}, control {control}, topics {topics_url}, data {}, dev {}",
+            "nova-server {} started: listening on {control_addr} and {topics_addr}{}, real-time UDP on {realtime_addr}, control {control}, topics {topics_url}, data {}, dev {}",
             nova_server::BUILD,
             debug_addr.map_or(String::new(), |a| format!(", debug channel on {a}")),
             args.data_dir.display(),
@@ -308,6 +318,7 @@ fn main() -> ExitCode {
             catalog,
         );
         core.set_announcement(announcement.clone());
+        core.set_realtime_port(realtime_addr.port());
         core.set_sim_workers(args.sim_threads);
         log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());
         let opts = Options {

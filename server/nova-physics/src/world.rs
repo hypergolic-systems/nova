@@ -297,6 +297,26 @@ impl World {
         b.recompute_mass_properties_from_colliders(&self.rapier.colliders);
     }
 
+    /// The vessel's mass properties with its parts at `kg` (part order),
+    /// as [`World::set_part_masses`] would give its body, without changing
+    /// it: what the next step moves it with. Panics on a handle not in
+    /// this world.
+    pub fn mass_properties_at(&self, h: VesselHandle, kg: &[f64]) -> MassProps {
+        let v = self.vessel(h);
+        let mp = v.mass_properties(
+            v.parts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| kg.get(i).copied().unwrap_or(p.spec.mass_kg)),
+        );
+        MassProps {
+            mass: mp.mass(),
+            local_com: mp.local_com,
+            principal: mp.principal_inertia(),
+            principal_frame: mp.principal_inertia_local_frame,
+        }
+    }
+
     /// The motion of the vessel's root part frame. Panics on a handle not
     /// in this world.
     pub fn state(&self, h: VesselHandle) -> RigidState {

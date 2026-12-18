@@ -37,7 +37,7 @@ started=0
 
 start() {
     "$bin" --listen "$ip" --advertise "$ip" --control-port 47600 --topics-port 47601 --token "$token" \
-        --debug-port 47603 --no-parent-watch --linger-secs 86400 --dev-commands --data-dir "$data_dir" \
+        --debug-port 47603 --realtime-port 47604 --no-parent-watch --linger-secs 86400 --dev-commands --data-dir "$data_dir" \
         --gamedata "$gamedata" --definitions data &
     server=$!
     started=$(date +%s)

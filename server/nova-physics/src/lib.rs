@@ -86,6 +86,18 @@ pub struct JointSpec {
     pub surface: bool,
 }
 
+/// A vessel's mass properties in its root part's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MassProps {
+    pub mass: f64,
+    /// The centre of mass, root frame.
+    pub local_com: V3,
+    /// The principal moments of inertia about the centre of mass.
+    pub principal: V3,
+    /// The principal axes: a rotation taking them into the root frame.
+    pub principal_frame: Q,
+}
+
 /// The motion of a vessel's root part frame, in the world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RigidState {

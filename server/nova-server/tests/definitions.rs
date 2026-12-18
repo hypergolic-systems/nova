@@ -918,7 +918,7 @@ fn a_craft_of_parts_from_definition_files_is_launched_placed_and_flown_to_exact_
     let parts = &debris.definition.as_ref().unwrap().structure.as_ref().unwrap().parts;
     assert_eq!(parts.iter().map(|p| p.part_name.as_str()).collect::<Vec<_>>(), vec!["Decoupler.1", "fuelTank", "liquidEngine2.v2"]);
     assert!(close(parts[0].org_pos.as_ref().unwrap().y as f64, STACK_Y[4], 1e-6), "poses are not re-based by the server");
-    assert_eq!(c.event_failures, vec![]);
+    assert!(c.event_failures.is_empty());
     no_warnings(&server);
 }
 

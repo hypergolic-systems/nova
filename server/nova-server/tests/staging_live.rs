@@ -32,7 +32,6 @@ struct Rig {
     core: Core,
     data_dir: PathBuf,
     now: f64,
-    seq: u64,
     ut: f64,
     next: u32,
     next_sub: u32,
@@ -62,6 +61,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -88,7 +88,7 @@ impl Rig {
             },
             Catalog::builtin().clone(),
         );
-        let mut rig = Rig { core, data_dir, now: 0.0, seq: 0, ut: 0.0, next: 1, next_sub: 1, vessel: 0, parts: vec![], staging: vec![] };
+        let mut rig = Rig { core, data_dir, now: 0.0, ut: 0.0, next: 1, next_sub: 1, vessel: 0, parts: vec![], staging: vec![] };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -97,7 +97,7 @@ impl Rig {
         let out = rig.command(cp::command::Op::Launch(cp::Launch { craft: "two-stage".into(), ..Default::default() }));
         rig.vessel = out.vessel;
         rig.parts = rig.core.world().vessels[&rig.vessel].part_ids();
-        rig.frame(vec![]);
+        rig.frame();
         rig
     }
 
@@ -141,22 +141,15 @@ impl Rig {
         result
     }
 
-    fn frame(&mut self, events: Vec<cp::event::Kind>) -> Output {
-        self.seq += 1;
+    /// One tick of 0.02 s on.
+    fn frame(&mut self) -> Output {
         self.ut += 0.02;
-        self.tick_to(self.ut);
-        let input = cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            ..Default::default()
-        };
-        self.control(cp::client_to_server::Kind::Frame(input))
+        self.tick_to(self.ut)
     }
 
     fn stage(&mut self) {
         self.command(cp::command::Op::Stage(cp::Stage {}));
-        self.frame(vec![]);
+        self.frame();
     }
 
     /// Subscribe to a vessel's staging; the frame it answers with.
@@ -341,7 +334,7 @@ fn stage_40_a_vessel_that_breaks_up_serves_each_pieces_own_stages() {
 
     // Physics breaks the stack at the decoupler (VES-1): the server splits it.
     rig.core.break_joint_for_test(p[5]);
-    rig.frame(vec![]);
+    rig.frame();
     let piece = *rig.core.world().vessels.keys().find(|id| **id != v).expect("the piece");
 
     let core = rig.last(v);
@@ -508,7 +501,7 @@ fn stage_41_an_empty_stage_added_in_flight_stays_through_a_separation_and_a_brea
 
     // Physics breaks off the RTG: the empty stage stays still.
     rig.core.break_joint_for_test(p[1]);
-    rig.frame(vec![]);
+    rig.frame();
     let now = rig.last(v);
     assert_eq!(ids_of(&now), vec![now.stages[0].id, added]);
     let piece = *rig.core.world().vessels.keys().find(|id| **id != v && **id != debris).unwrap();

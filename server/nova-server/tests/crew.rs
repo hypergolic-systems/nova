@@ -112,6 +112,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -195,17 +196,13 @@ impl Rig {
         self.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), site: String::new(), crew }))
     }
 
-    /// A frame at `ut` with KSP's throttle for the active vessel.
+    /// The clock to `ut`, then KSP's throttle for the active vessel on the
+    /// real-time channel, which the next tick takes.
     fn frame_throttle(&mut self, ut: f64, throttle: f64) {
-        self.next += 1;
         self.tick_to(ut);
-        let frame = cp::FrameInput {
-            seq: self.next as u64,
-            epoch: self.core.epoch(),
-            controls: Some(cp::Controls { vessel: 0, throttle, ..Default::default() }),
-            ..Default::default()
-        };
-        self.control(cp::client_to_server::Kind::Frame(frame));
+        let sample = common::controls(&self.core, [0.0; 6], throttle);
+        self.feed(sample);
+        self.feed(Input::Tick);
     }
 
     fn subscribe_crew(&mut self, vessel: u32) -> tp::VesselCrew {
@@ -719,7 +716,7 @@ fn sent_masses(outs: &[&Output]) -> BTreeMap<u32, f64> {
         for (_, m) in &out.control {
             let parts: Vec<&cp::PartOutput> = match &m.kind {
                 Some(cp::server_to_client::Kind::Reconcile(r)) => r.vessels.iter().flat_map(|v| &v.outputs).collect(),
-                Some(cp::server_to_client::Kind::Frame(f)) => f.vessels.iter().flat_map(|v| &v.parts).collect(),
+                Some(cp::server_to_client::Kind::PartUpdates(f)) => f.vessels.iter().flat_map(|v| &v.parts).collect(),
                 _ => Vec::new(),
             };
             for p in parts {
@@ -903,11 +900,9 @@ fn stage_29_a_vessel_with_no_authority_has_figures_and_its_engine_no_throttle() 
 
     assert_eq!(s.command(cp::command::Op::Stage(cp::Stage {})).status, cp::Status::Ok as i32);
     let ut = s.core.world().ut;
-    let epoch = s.core.epoch();
-    s.next += 1;
+    let sample = common::controls(&s.core, [0.0; 6], 1.0);
+    s.feed(sample);
     s.tick_to(ut + 0.02);
-    let frame = cp::FrameInput { seq: s.next as u64, epoch, controls: Some(cp::Controls { vessel: 0, throttle: 1.0, ..Default::default() }), ..Default::default() };
-    s.control(cp::client_to_server::Kind::Frame(frame));
     let w = s.core.world();
     let vessel = &w.vessels[&v];
     assert_eq!(vessel.throttle, 1.0, "KSP's throttle is open");

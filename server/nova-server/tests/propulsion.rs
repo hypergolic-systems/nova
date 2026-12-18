@@ -4,6 +4,8 @@
 //! `VESSEL_PROPULSION`, and what is burning now on `VESSEL_STAGING`, worked
 //! out again while it burns.
 
+mod common;
+
 use std::path::PathBuf;
 
 use nova_proto::control as cp;
@@ -24,7 +26,6 @@ struct Rig {
     core: Core,
     data_dir: PathBuf,
     now: f64,
-    seq: u64,
     ut: f64,
     next: u32,
     vessel: u32,
@@ -53,6 +54,7 @@ impl Rig {
             all.close_control.extend(out.close_control);
             all.topics.extend(out.topics);
             all.close_topics.extend(out.close_topics);
+            all.realtime.extend(out.realtime);
             if self.core.tick() == tick {
                 break;
             }
@@ -81,7 +83,7 @@ impl Rig {
             Catalog::builtin().clone(),
         );
         let mut rig =
-            Rig { core, data_dir, now: 0.0, seq: 0, ut: 0.0, next: 1, vessel: 0, throttle: 0.0, propulsion: vec![], staging: vec![] };
+            Rig { core, data_dir, now: 0.0, ut: 0.0, next: 1, vessel: 0, throttle: 0.0, propulsion: vec![], staging: vec![] };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -143,20 +145,17 @@ impl Rig {
         result
     }
 
-    /// One KSP frame `dt` seconds after the last, in game time and in real
-    /// time, at the rig's throttle.
+    /// `dt` seconds on, in game time and in real time, at the rig's
+    /// throttle (sent on the real-time channel for the first tick).
     fn frame(&mut self, dt: f64) -> Output {
-        self.seq += 1;
         self.ut += dt;
         self.now += dt;
-        self.tick_to(self.ut);
-        let input = cp::FrameInput {
-            seq: self.seq,
-            epoch: self.core.epoch(),
-            controls: Some(cp::Controls { vessel: self.vessel, throttle: self.throttle, ..Default::default() }),
-            ..Default::default()
-        };
-        self.control(cp::client_to_server::Kind::Frame(input))
+        let sample = common::controls(&self.core, [0.0; 6], self.throttle);
+        let mut out = self.feed(sample);
+        let ticked = self.tick_to(self.ut);
+        out.control.extend(ticked.control);
+        out.topics.extend(ticked.topics);
+        out
     }
 
     fn stage(&mut self) {

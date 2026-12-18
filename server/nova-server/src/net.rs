@@ -1,6 +1,6 @@
 //! IO at the edge: the listeners (control, topics, and with development
-//! commands the debug channel), one task per connection, and the single
-//! loop that feeds [`Core`]. Nothing here knows what the messages mean,
+//! commands the debug channel), the real-time channel's UDP socket, one
+//! task per connection, and the single loop that feeds [`Core`]. Nothing here knows what the messages mean,
 //! except the two things handled outside the core: KSP's log, and the
 //! debug channel's relays of evaluation and screenshots to KSP.
 //!
@@ -15,10 +15,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use nova_proto::{control as cp, debug as dp, framing, topics as tp};
+use nova_proto::{control as cp, debug as dp, framing, realtime as rp, topics as tp};
 use prost::Message as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
@@ -45,6 +45,9 @@ const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 /// Relays waiting for KSP at once, over every debug connection.
 const RELAYS_MAX: usize = 256;
+/// The largest datagram the real-time channel takes from a client
+/// (proto/nova_realtime.proto); anything larger is dropped.
+pub const REALTIME_MAX_DATAGRAM: usize = 1024;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -114,21 +117,38 @@ pub struct Listeners {
     /// The debug channel (proto/nova_debug.proto): only with development
     /// commands on.
     pub debug: Option<TcpListener>,
+    /// The real-time channel (proto/nova_realtime.proto).
+    pub realtime: UdpSocket,
 }
 
 impl Listeners {
     /// Bind the listeners on the one address `ip`, never on every
     /// interface. Port 0 picks a free one. `debug_port` is `None` when
     /// development commands are off: then there is no debug listener.
-    pub async fn bind(ip: std::net::IpAddr, control_port: u16, topics_port: u16, debug_port: Option<u16>) -> std::io::Result<Self> {
+    pub async fn bind(ip: std::net::IpAddr, control_port: u16, topics_port: u16, debug_port: Option<u16>, realtime_port: u16) -> std::io::Result<Self> {
         let control = TcpListener::bind(SocketAddr::from((ip, control_port))).await?;
         let topics = TcpListener::bind(SocketAddr::from((ip, topics_port))).await?;
         let debug = match debug_port {
             Some(port) => Some(TcpListener::bind(SocketAddr::from((ip, port))).await?),
             None => None,
         };
-        Ok(Listeners { control, topics, debug })
+        let realtime = UdpSocket::bind(SocketAddr::from((ip, realtime_port))).await?;
+        Ok(Listeners { control, topics, debug, realtime })
     }
+}
+
+/// A real-time datagram, if the core is to see it: one of at most
+/// [`REALTIME_MAX_DATAGRAM`] bytes that decodes as a `ClientPacket` and
+/// carries `key`, the key of the welcomed control client's session. Anything
+/// else (no session, another key, bytes that are not one, too many) is
+/// `None`: dropped without a word, never a panic.
+pub fn accept_datagram(bytes: &[u8], key: Option<u64>) -> Option<rp::ClientPacket> {
+    let key = key?;
+    if bytes.len() > REALTIME_MAX_DATAGRAM {
+        return None;
+    }
+    let packet = rp::ClientPacket::decode(bytes).ok()?;
+    (packet.session_key == key).then_some(packet)
 }
 
 async fn accept_debug(listener: &Option<TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
@@ -591,6 +611,14 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
         });
     }
 
+    // The real-time channel: the welcomed control connection's session key,
+    // and where its datagrams last came from (architecture §4).
+    let mut realtime_key: Option<(ConnId, u64)> = None;
+    let mut realtime_peer: Option<SocketAddr> = None;
+    // Larger than any datagram a client may send, so a larger one is seen
+    // for what it is and not cut to size.
+    let mut datagram = vec![0u8; 65_536];
+
     let mut had_control = false;
     let mut deadline: Option<tokio::time::Instant> = None;
     let reason = loop {
@@ -656,6 +684,17 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
                 Some(Event::Stop(reason)) => break reason,
                 None => break "event channel closed".to_string(),
             },
+            received = listeners.realtime.recv_from(&mut datagram) => {
+                let Ok((n, from)) = received else { continue };
+                match accept_datagram(&datagram[..n.min(datagram.len())], realtime_key.map(|(_, k)| k)) {
+                    Some(packet) => {
+                        // Snapshots go where the last good datagram came from.
+                        realtime_peer = Some(from);
+                        vec![Input::Realtime(packet)]
+                    }
+                    None => continue,
+                }
+            }
             _ = linger => break "the KSP client did not come back".to_string(),
         };
 
@@ -720,6 +759,10 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
                         log_conn = None;
                         queue.extend(relays.abandon(&mut router));
                     }
+                    if realtime_key.is_some_and(|(c, _)| c == *id) {
+                        realtime_key = None;
+                        realtime_peer = None;
+                    }
                 }
                 Input::TopicClosed(id) => {
                     router.topics.remove(id);
@@ -730,11 +773,20 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
                 }
                 _ => {}
             }
-            let out = core.handle(start.elapsed().as_secs_f64(), input);
+            let mut out = core.handle(start.elapsed().as_secs_f64(), input);
             for (conn, msg) in &out.control {
-                if matches!(msg.kind, Some(cp::server_to_client::Kind::Welcome(_))) {
+                if let Some(cp::server_to_client::Kind::Welcome(w)) = &msg.kind {
                     log_conn = Some(*conn);
                     ksp_log.start();
+                    realtime_key = Some((*conn, w.session_key));
+                    realtime_peer = None;
+                }
+            }
+            for snapshot in std::mem::take(&mut out.realtime) {
+                if let Some(peer) = realtime_peer {
+                    // Nothing on this channel needs to arrive: a datagram
+                    // the socket cannot take now is dropped.
+                    let _ = listeners.realtime.try_send_to(&snapshot.encode_to_vec(), peer);
                 }
             }
             for (conn, msg) in &out.debug {

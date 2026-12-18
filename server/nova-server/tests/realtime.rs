@@ -1,0 +1,763 @@
+//! The real-time channel (architecture §4, §5.1, §5.11; design
+//! `docs/superpowers/specs/2026-12-17-server-physics-design.md` §5.4;
+//! `proto/nova_realtime.proto`): the player's input tagged by tick and kept
+//! in a buffer, applied at its tick; snapshots every tick, with the `cut`
+//! mark and the flown vessel's response model; the parts' state that is not
+//! motion as PartUpdates on the control channel, joint gauges among it; and
+//! the UDP socket, which drops what is not the session's.
+//!
+//! The core in-process on the fixture catalogue, and, for the socket, a
+//! real server process.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use nova_physics::{Q, V3};
+use nova_proto::control as cp;
+use nova_proto::realtime as rp;
+use nova_server::catalog::{Catalog, CraftDef, CraftPart, Placement};
+use nova_server::core::{Config, Core, Input, Output};
+use prost::Message as _;
+
+mod common;
+use common::flat_patch;
+
+const KSP: u64 = 1;
+const KERBIN: u32 = 1;
+const DT: f64 = 0.02;
+
+fn data_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("nova-realtime-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A craft of the fixture's parts at rest poses (`[x, y]` in the craft's
+/// frame, KSP's axes).
+fn placed_craft(name: &str, parts: &[(&str, Option<usize>, Option<usize>, [f32; 2])]) -> CraftDef {
+    use nova_proto::save as pb;
+    CraftDef {
+        name: name.into(),
+        title: name.into(),
+        root_height: 0.0,
+        parts: parts
+            .iter()
+            .map(|&(part, parent, stage, [x, y])| CraftPart {
+                part: part.into(),
+                parent,
+                stage,
+                feeds: vec![],
+                placement: Placement { org_pos: Some(pb::Vec3 { x, y, z: 0.0 }), org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }), attachment: None },
+                tanks: None,
+                antenna_relay: false,
+                shape: Default::default(),
+                seat_titles: Vec::new(),
+                source: (0, 0),
+            })
+            .collect(),
+    }
+}
+
+/// The fixture catalogue with test crafts:
+/// - `wheel`: the reaction-wheel core (5000 N m each way on each axis) on
+///   a full tank: a vessel whose answer to its stick is its wheel's, heavy
+///   enough to turn a little each step;
+/// - `stack`: a probe core on a tank, a decoupler (the first stage), a
+///   tank and an engine.
+fn catalog() -> Catalog {
+    let mut catalog = Catalog::builtin().clone();
+    catalog.insert_craft_for_test(placed_craft("wheel", &[("wheelCore", None, None, [0.0, 0.0]), ("boosterTank", Some(0), None, [0.0, -1.7])]));
+    catalog.insert_craft_for_test(placed_craft(
+        "stack",
+        &[
+            ("probeCore", None, None, [0.0, 0.0]),
+            ("boosterTank", Some(0), None, [0.0, -1.7]),
+            ("decoupler", Some(1), Some(0), [0.0, -3.3]),
+            ("boosterTank", Some(2), None, [0.0, -4.9]),
+            ("boosterEngine", Some(3), Some(1), [0.0, -7.0]),
+        ],
+    ));
+    catalog
+}
+
+struct Rig {
+    core: Core,
+    now: f64,
+    next_command: u32,
+    /// Every snapshot, oldest first.
+    snapshots: Vec<rp::Snapshot>,
+    /// Every PartUpdates, oldest first.
+    updates: Vec<cp::PartUpdates>,
+}
+
+impl Rig {
+    fn new(name: &str) -> Rig {
+        let config = Config {
+            data_dir: data_dir(name),
+            dev: true,
+            dev_commands: true,
+            token: String::new(),
+            build: "b".into(),
+            instance: format!("realtime-{name}"),
+            topics_url: String::new(),
+            log_path: String::new(),
+        };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog()), now: 0.0, next_command: 1, snapshots: Vec::new(), updates: Vec::new() };
+        rig.feed(Input::ControlOpened(KSP));
+        rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
+        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        rig.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::physics::geometry_report()));
+        rig
+    }
+
+    /// `craft` in a 700 km orbit, flown, held by the server's physics,
+    /// still.
+    fn in_orbit(name: &str, craft: &str) -> (Rig, u32) {
+        let mut rig = Rig::new(name);
+        let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
+        let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: craft.into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
+        rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        rig.tick();
+        rig.tick();
+        assert!(rig.core.physics().holds(v), "held by the server's physics");
+        (rig, v)
+    }
+
+    fn feed(&mut self, input: Input) -> Output {
+        self.now += 0.001;
+        let out = self.core.handle(self.now, input);
+        for (_, m) in &out.control {
+            match &m.kind {
+                Some(cp::server_to_client::Kind::TerrainWanted(w)) => {
+                    let patch = flat_patch(w, 0.0);
+                    let id = self.next_command;
+                    self.next_command += 1;
+                    let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::TerrainPatch(patch)) })) }));
+                    self.snapshots.extend(out.realtime);
+                }
+                Some(cp::server_to_client::Kind::PartUpdates(u)) => self.updates.push(u.clone()),
+                _ => {}
+            }
+        }
+        self.snapshots.extend(out.realtime.iter().cloned());
+        out
+    }
+
+    fn command(&mut self, op: cp::command::Op) -> u32 {
+        let id = self.next_command;
+        self.next_command += 1;
+        let out = self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })) }));
+        let r = out
+            .control
+            .iter()
+            .find_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Result(r)) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("a result");
+        assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+        r.vessel
+    }
+
+    /// One tick; its snapshot.
+    fn tick(&mut self) -> rp::Snapshot {
+        let before = self.core.tick();
+        let out = self.feed(Input::Tick);
+        assert_eq!(self.core.tick(), before + 1, "the clock runs");
+        out.realtime.last().cloned().expect("a snapshot every tick")
+    }
+
+    /// A datagram from KSP carrying `samples`, with the session's key and
+    /// timeline.
+    fn send(&mut self, samples: Vec<rp::ControlSample>) -> Output {
+        let packet = rp::ClientPacket { session_key: self.core.session_key().expect("a session"), epoch: self.core.epoch(), samples };
+        self.feed(Input::Realtime(packet))
+    }
+
+    fn angular_velocity(&self, v: u32) -> [f64; 3] {
+        self.core.world().vessels[&v].kinematics.angular_velocity
+    }
+}
+
+fn stick(tick: u64, pitch: f32) -> rp::ControlSample {
+    rp::ControlSample { tick, pitch, ..Default::default() }
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// The change of a vessel's rate over each of the next `n` ticks.
+fn rate_changes(rig: &mut Rig, v: u32, n: usize) -> Vec<f64> {
+    (0..n)
+        .map(|_| {
+            let before = rig.angular_velocity(v);
+            rig.tick();
+            norm(sub(rig.angular_velocity(v), before))
+        })
+        .collect()
+}
+
+// ---- The input buffer ---------------------------------------------------------
+
+/// Architecture §5.1: the sample tagged for tick t is applied at tick t,
+/// and at no other: the wheel turns the vessel in that tick's step and not
+/// in the one before. Released for t+1, it stops turning it at t+1.
+#[test]
+fn input_applies_on_its_tick() {
+    let (mut rig, v) = Rig::in_orbit("on-its-tick", "wheel");
+    let t = rig.core.tick() + 3;
+    rig.send(vec![stick(t, 1.0), stick(t + 1, 0.0)]);
+    let changes = rate_changes(&mut rig, v, 4);
+    // Ticks t-2, t-1, t, t+1.
+    assert_eq!(changes[0], 0.0, "nothing before its tick");
+    assert_eq!(changes[1], 0.0, "nothing the tick before (t-1)");
+    assert!(changes[2] > 1e-4, "the step of tick t turns it: {changes:?}");
+    assert!(changes[3] < 1e-9 * changes[2], "and the stick released for t+1 turns it no more: {changes:?}");
+    assert_eq!(rig.snapshots.last().unwrap().last_input_tick, t + 1);
+}
+
+/// Architecture §5.1: a sample sent again (each packet repeats the three
+/// before it) changes nothing: the same inputs once or many times give the
+/// same world and the same snapshots, bit for bit.
+#[test]
+fn repeated_samples_are_idempotent() {
+    let run = |name: &str, repeats: usize| -> (Vec<u8>, Vec<rp::Snapshot>) {
+        let (mut rig, _) = Rig::in_orbit(name, "wheel");
+        let t0 = rig.core.tick();
+        let samples: Vec<rp::ControlSample> = (1..=12u64).map(|i| stick(t0 + i, if i % 4 < 2 { 0.5 } else { -0.25 })).collect();
+        rig.snapshots.clear();
+        for i in 0..samples.len() {
+            // As KSP sends them: each packet the newest and the three
+            // before it, `repeats` times over.
+            let packet: Vec<rp::ControlSample> = samples[i.saturating_sub(3)..=i].iter().rev().cloned().collect();
+            for _ in 0..repeats {
+                rig.send(packet.clone());
+            }
+            rig.tick();
+        }
+        (nova_server::save::encode(rig.core.world()), rig.snapshots.clone())
+    };
+    let (once, snaps_once) = run("once", 1);
+    let (thrice, snaps_thrice) = run("thrice", 3);
+    assert!(snaps_once.iter().any(|s| s.response.as_ref().is_some_and(|r| r.controls.as_ref().is_some_and(|c| c.pitch != 0.0))), "the samples were applied");
+    assert_eq!(once, thrice, "the same world");
+    assert_eq!(snaps_once, snaps_thrice, "the same snapshots");
+}
+
+/// Architecture §5.1: a sample that arrives after its tick is dropped, and
+/// the latest earlier input stays in force.
+#[test]
+fn late_sample_dropped() {
+    let (mut rig, v) = Rig::in_orbit("late", "wheel");
+    let t = rig.core.tick() + 1;
+    rig.send(vec![stick(t, 0.5)]);
+    let held = rate_changes(&mut rig, v, 1)[0];
+    assert!(held > 0.0);
+    // Too late: for the tick just run, and for the one before.
+    rig.send(vec![stick(t, -1.0), stick(t - 1, 1.0)]);
+    let snap = rig.tick();
+    assert_eq!(snap.last_input_tick, t, "the late samples were not applied");
+    // The half stick still holds: each step turns it by as much.
+    let after = rate_changes(&mut rig, v, 3);
+    for d in after {
+        assert!((d - held).abs() < 1e-9 * held.max(1.0), "{d} against {held}");
+    }
+    let r = rig.snapshots.last().unwrap().response.clone().expect("a response model");
+    assert_eq!(r.controls.unwrap().pitch, 0.5);
+}
+
+/// Architecture §4, §5.1 (Review Focus 3): a datagram with a wrong key,
+/// from another timeline, with no session, with samples beyond what is
+/// kept, or with numbers that are not numbers moves nothing it should not
+/// and never panics: the world after is the one a run without them makes.
+#[test]
+fn bad_key_or_epoch_or_garbage_ignored() {
+    let run = |name: &str, hostile: bool| -> Vec<u8> {
+        let (mut rig, _) = Rig::in_orbit(name, "wheel");
+        let t = rig.core.tick();
+        let key = rig.core.session_key().unwrap();
+        let epoch = rig.core.epoch();
+        if hostile {
+            // For a tick the sane sample below does not overwrite.
+            let wild = rp::ControlSample { tick: t + 2, pitch: 1.0, yaw: 1.0, roll: 1.0, x: 1.0, y: 1.0, z: 1.0, throttle: 1.0 };
+            for packet in [
+                rp::ClientPacket { session_key: key.wrapping_add(1), epoch, samples: vec![wild] },
+                rp::ClientPacket { session_key: 0, epoch, samples: vec![wild] },
+                rp::ClientPacket { session_key: key, epoch: epoch.wrapping_sub(1), samples: vec![wild] },
+                rp::ClientPacket { session_key: key, epoch: epoch + 1, samples: vec![wild] },
+                // Far ahead (more than 10 s of ticks), and at the ends of
+                // the range.
+                rp::ClientPacket { session_key: key, epoch, samples: vec![rp::ControlSample { tick: t + 100_000, ..wild }, rp::ControlSample { tick: u64::MAX, ..wild }, rp::ControlSample { tick: 0, ..wild }] },
+                // Beyond the eight a packet may carry: the ninth on is
+                // never read.
+                rp::ClientPacket { session_key: key, epoch, samples: (0..1000).map(|i| rp::ControlSample { tick: if i < 8 { 0 } else { t + 2 }, ..wild }).collect() },
+            ] {
+                rig.feed(Input::Realtime(packet));
+            }
+            // With no control client at all, nothing either.
+            let _ = rig.feed(Input::ControlClosed(99));
+        }
+        // Then what a sane client sends, in both runs: numbers that are
+        // not numbers are no input.
+        let nan = rp::ControlSample { tick: t + 1, pitch: f32::NAN, yaw: f32::INFINITY, roll: f32::NEG_INFINITY, x: f32::NAN, y: 0.0, z: 0.0, throttle: f32::NAN };
+        rig.feed(Input::Realtime(rp::ClientPacket { session_key: key, epoch, samples: vec![nan] }));
+        for _ in 0..5 {
+            rig.tick();
+        }
+        nova_server::save::encode(rig.core.world())
+    };
+    let calm = run("calm", false);
+    let hostile = run("hostile", true);
+    assert_eq!(calm, hostile, "nothing hostile reached the world");
+
+    // No session: a datagram before any Welcome, and after the client has
+    // gone, is dropped.
+    let (mut rig, v) = Rig::in_orbit("gone", "wheel");
+    let key = rig.core.session_key().unwrap();
+    let (t, epoch) = (rig.core.tick(), rig.core.epoch());
+    rig.feed(Input::ControlClosed(KSP));
+    assert_eq!(rig.core.session_key(), None, "the session ends with its client");
+    rig.feed(Input::Realtime(rp::ClientPacket { session_key: key, epoch, samples: vec![stick(t + 1, 1.0)] }));
+    rig.feed(Input::ControlOpened(KSP));
+    rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
+    assert_ne!(rig.core.session_key(), Some(key), "a new Welcome, a new key");
+    rig.feed(Input::Realtime(rp::ClientPacket { session_key: key, epoch, samples: vec![stick(rig.core.tick() + 1, 1.0)] }));
+    let before = rig.angular_velocity(v);
+    rig.tick();
+    assert_eq!(rig.angular_velocity(v), before, "the old key moves nothing");
+}
+
+/// The network layer's filter (net.rs): only a datagram of at most 1024
+/// bytes that decodes and carries the session's key gets through, whatever
+/// the bytes.
+#[test]
+fn the_socket_takes_only_the_sessions_datagrams() {
+    use nova_server::net::{accept_datagram, REALTIME_MAX_DATAGRAM};
+    let key = 0x1234_5678_9abc_def0;
+    let good = rp::ClientPacket { session_key: key, epoch: 2, samples: vec![stick(10, 0.5)] };
+    let bytes = good.encode_to_vec();
+    assert_eq!(accept_datagram(&bytes, Some(key)), Some(good.clone()));
+    assert_eq!(accept_datagram(&bytes, Some(key + 1)), None, "another key");
+    assert_eq!(accept_datagram(&bytes, None), None, "no session");
+    let big = rp::ClientPacket { samples: vec![stick(10, 0.5); 200], ..good.clone() }.encode_to_vec();
+    assert!(big.len() > REALTIME_MAX_DATAGRAM);
+    assert_eq!(accept_datagram(&big, Some(key)), None, "too large");
+    // Bytes of every kind, never a panic.
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    for n in 0..2000usize {
+        let len = n % 64;
+        let junk: Vec<u8> = (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        if let Some(p) = accept_datagram(&junk, Some(key)) {
+            assert_eq!(p.session_key, key);
+        }
+    }
+    // Cut short: never a partial packet with the key.
+    for cut in 0..bytes.len() {
+        if let Some(p) = accept_datagram(&bytes[..cut], Some(key)) {
+            assert_eq!(p.session_key, key);
+        }
+    }
+}
+
+// ---- Snapshots -----------------------------------------------------------------
+
+/// Design §5.4, §5.5: the snapshot after a split marks both pieces cut, and
+/// the one after that neither; coasting is never cut. Each vessel's motion
+/// is the world's, and the snapshot names every materialised vessel.
+#[test]
+fn snapshot_carries_cut_after_a_split() {
+    let (mut rig, v) = Rig::in_orbit("cut", "stack");
+    for _ in 0..3 {
+        let s = rig.tick();
+        let m = s.vessels.iter().find(|m| m.vessel == v).expect("the vessel's motion");
+        assert!(!m.cut, "coasting is not cut");
+        let k = rig.core.world().vessels[&v].kinematics;
+        let p = m.position.as_ref().unwrap();
+        assert_eq!([p.x, p.y, p.z], k.position, "the motion is the world's");
+        assert_eq!(m.structure_revision, rig.core.world().vessels[&v].revision);
+    }
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    let new = *rig.core.world().vessels.keys().find(|id| **id != v).expect("two vessels");
+    let s = rig.tick();
+    let ids: Vec<u32> = s.vessels.iter().map(|m| m.vessel).collect();
+    assert_eq!(ids, vec![v, new], "every materialised vessel, ascending");
+    assert!(s.vessels.iter().all(|m| m.cut), "the split is cut for both: {:?}", s.vessels);
+    assert!(s.vessels.iter().all(|m| m.acceleration == Some(rp::Vec3f::default())), "no acceleration across a cut");
+    let s = rig.tick();
+    assert!(s.vessels.iter().all(|m| !m.cut), "and then neither");
+}
+
+/// Design §5.5: a break-up inside a tick (a joint the physics breaks after
+/// its step) is cut in the snapshot of that very tick, for the piece that
+/// keeps the id as for the new one.
+#[test]
+fn a_break_inside_a_tick_is_cut_in_its_snapshot() {
+    let (mut rig, v) = Rig::in_orbit("break-cut", "stack");
+    // Spinning end over end, the joint under the decoupler made weak: it
+    // breaks in tension.
+    let k = rig.core.world().vessels[&v].kinematics;
+    let across = Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]) * V3::X;
+    rig.core.set_motion_for_test(v, nova_server::world::Kinematics { angular_velocity: [across.x, across.y, across.z], ..k });
+    for _ in 0..3 {
+        rig.tick();
+    }
+    let parts = rig.core.world().vessels[&v].part_ids();
+    rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: parts[3], factor: 1e-9 }));
+    let before = rig.core.world().vessels.len();
+    for _ in 0..10 {
+        let s = rig.tick();
+        if rig.core.world().vessels.len() > before {
+            assert_eq!(s.vessels.len(), 2);
+            assert!(s.vessels.iter().all(|m| m.cut), "both pieces cut in the tick of the break: {:?}", s.vessels);
+            return;
+        }
+        assert!(s.vessels.iter().all(|m| !m.cut));
+    }
+    panic!("the joint was meant to break");
+}
+
+/// The clock in every snapshot: its tick, server time as tick times the
+/// step, the world's UT and timeline, the rate.
+#[test]
+fn snapshots_carry_the_clock() {
+    let (mut rig, _) = Rig::in_orbit("clock", "wheel");
+    let mut last = rig.tick();
+    for _ in 0..5 {
+        let s = rig.tick();
+        assert_eq!(s.tick, last.tick + 1);
+        assert_eq!(s.server_time, s.tick as f64 * DT);
+        assert_eq!(s.ut, rig.core.ut());
+        assert!((s.ut - last.ut - DT).abs() < 1e-9);
+        assert_eq!((s.epoch, s.warp_rate), (rig.core.epoch(), 1.0));
+        last = s;
+    }
+}
+
+// ---- The response model ----------------------------------------------------------
+
+/// Substeps of a server step (`num_solver_iterations`, design §5.2).
+const SUBSTEPS: usize = 8;
+
+/// One tick of the flown vessel's rotation from a snapshot and its response
+/// model, as the client predicts it (architecture §5.11): Euler's equations
+/// integrated as the server's physics integrates them, the torque the model
+/// gives for the sample `u` held over the step (its rate of change of
+/// angular momentum fixed in the inertial frame, through the inertia the
+/// vessel starts the step with), the gyroscopic term and the turn of the
+/// principal axes taken in eight substeps, each keeping the angular
+/// momentum's size as it was.
+fn predict_rate(snapshot: &rp::Snapshot, u: [f64; 7]) -> [f64; 3] {
+    let r = snapshot.response.as_ref().expect("a response model");
+    let m = snapshot.vessels.iter().find(|m| m.vessel == r.vessel).expect("its motion");
+    let q = m.rotation.unwrap();
+    let a = r.inertia_axes.unwrap();
+    let axes = Q::from_xyzw(a.x as f64, a.y as f64, a.z as f64, a.w as f64).normalize();
+    let mut rotation = Q::from_xyzw(q.x, q.y, q.z, q.w);
+    let f = |v: &rp::Vec3f| V3::new(v.x as f64, v.y as f64, v.z as f64);
+    let inertia = f(r.inertia.as_ref().unwrap());
+    let mut w = f(m.angular_velocity.as_ref().unwrap());
+    let c = r.controls.unwrap();
+    let u0 = [c.pitch, c.yaw, c.roll, c.x, c.y, c.z, c.throttle].map(|x| x as f64);
+    let mut torque = f(r.torque.as_ref().unwrap());
+    for i in 0..7 {
+        torque += f(&r.d_torque_d_control[i]) * (u[i] - u0[i]);
+    }
+    let h = DT / SUBSTEPS as f64;
+    let start = rotation * axes;
+    let dw = start * ((start.inverse() * torque) / inertia * h);
+    for _ in 0..SUBSTEPS {
+        w += dw;
+        // The gyroscopic term, explicit, the momentum's size kept.
+        let principal = rotation * axes;
+        let wp = principal.inverse() * w;
+        let momentum = inertia * wp;
+        let total = momentum - wp.cross(momentum) * h;
+        if total.length_squared() != 0.0 {
+            w = principal * (total * (momentum.length_squared() / total.length_squared()).sqrt() / inertia);
+        }
+        rotation = (Q::from_scaled_axis(w * h) * rotation).normalize();
+    }
+    [w.x, w.y, w.z]
+}
+
+/// Design §5.4: integrating the response model one tick from a snapshot
+/// gives the next snapshot's angular velocity within 1e-6 rad/s, under a
+/// stick step and while the stick is held, out of contact: on the wheel,
+/// and on the RCS of the `attitude` craft. With SAS on as well, its
+/// steadying of the axes let go in the model's torque: there the steps keep
+/// every rotation axis in hand, since SAS (CTL-9) switches between leaving
+/// an axis alone and steadying it as the axis's input leaves or reaches
+/// zero, which no derivative follows.
+#[test]
+fn response_model_predicts_next_tick() {
+    let mut worst: f64 = 0.0;
+    for (craft, sas, rcs) in [("wheel", false, false), ("wheel", true, false), ("attitude", false, true)] {
+        let (mut rig, v) = Rig::in_orbit(&format!("predict-{craft}-{sas}"), craft);
+        if sas {
+            rig.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
+        }
+        if rcs {
+            rig.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
+        }
+        let plan: Vec<[f64; 6]> = if sas {
+            (0..40)
+                .map(|i| match i / 10 {
+                    0 => [0.5, 0.2, -0.1, 0.0, 0.0, 0.0],
+                    1 => [0.5, -0.3, 0.1, 0.0, 0.0, 0.0],
+                    2 => [-0.2, 0.1, 0.4, 0.0, 0.0, 0.0],
+                    _ => [0.3, 0.3, -0.3, 0.0, 0.0, 0.0],
+                })
+                .collect()
+        } else {
+            // A step on each axis in turn, held, then let go; translation
+            // too.
+            (0..40)
+                .map(|i| match i / 8 {
+                    0 => [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    1 => [0.5, -0.3, 0.0, 0.0, 0.0, 0.0],
+                    2 => [0.0, 0.0, 0.4, 0.0, if rcs { 0.6 } else { 0.0 }, 0.0],
+                    3 => [0.0; 6],
+                    _ => [-0.2, 0.1, 0.0, if rcs { -0.5 } else { 0.0 }, 0.0, 0.0],
+                })
+                .collect()
+        };
+        if sas {
+            // Every rotation axis in hand from the start.
+            let first = plan[0];
+            rig.send(vec![rp::ControlSample { tick: rig.core.tick() + 1, pitch: first[0] as f32, yaw: first[1] as f32, roll: first[2] as f32, ..Default::default() }]);
+        }
+        let mut snap = rig.tick();
+        for axes in plan {
+            let r = snap.response.clone().expect("the flown vessel has a response model");
+            assert_eq!(r.vessel, v);
+            assert!(!r.contact, "in orbit, touching nothing");
+            assert_eq!((r.d_force_d_control.len(), r.d_torque_d_control.len()), (7, 7));
+            let u = [axes[0], axes[1], axes[2], axes[3], axes[4], axes[5], 0.0];
+            let predicted = predict_rate(&snap, u);
+            rig.send(vec![rp::ControlSample {
+                tick: rig.core.tick() + 1,
+                pitch: axes[0] as f32,
+                yaw: axes[1] as f32,
+                roll: axes[2] as f32,
+                x: axes[3] as f32,
+                y: axes[4] as f32,
+                z: axes[5] as f32,
+                throttle: 0.0,
+            }]);
+            snap = rig.tick();
+            let m = snap.vessels.iter().find(|m| m.vessel == v).unwrap();
+            let w = m.angular_velocity.as_ref().unwrap();
+            let err = norm(sub(predicted, [w.x as f64, w.y as f64, w.z as f64]));
+            worst = worst.max(err);
+            assert!(err < 1e-6, "{craft} SAS {sas}: predicted {predicted:?}, the server gave {w:?} ({err:e} rad/s)");
+        }
+        assert!(norm(rig.angular_velocity(v)) > 1e-3, "the vessel was turned");
+    }
+    eprintln!("response model: worst angular velocity error over a tick {worst:e} rad/s");
+}
+
+/// Design §5.4: the model's mass, centre of mass and inertia are the body's
+/// that the next step moves, and its force out of the air with the stick
+/// let go is none on a vessel with nothing firing.
+#[test]
+fn the_response_model_is_the_bodys() {
+    let (mut rig, v) = Rig::in_orbit("model-body", "wheel");
+    let s = rig.tick();
+    // One flown vessel's snapshot fits a datagram with room to spare.
+    let motion = s.vessels[0].encoded_len();
+    let model = s.response.as_ref().unwrap().encoded_len();
+    eprintln!("snapshot: {} bytes ({motion} the vessel's motion, {model} its response model)", s.encoded_len());
+    assert!(s.encoded_len() < 1200);
+    let r = s.response.unwrap();
+    let mass = rig.core.physics().mass(v).unwrap();
+    assert!((r.mass - mass).abs() < 1e-9 * mass, "{} against {mass}", r.mass);
+    let com = rig.core.physics().centre_of_mass(v).unwrap();
+    let k = rig.core.world().vessels[&v].kinematics;
+    let q = Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]);
+    let c = r.centre_of_mass.unwrap();
+    let world = V3::new(k.position[0], k.position[1], k.position[2]) + q * V3::new(c.x as f64, c.y as f64, c.z as f64);
+    assert!((world - V3::new(com[0], com[1], com[2])).length() < 1e-4, "the centre of mass, root frame");
+    let i = r.inertia.unwrap();
+    assert!(i.x > 0.0 && i.y > 0.0 && i.z > 0.0);
+    let f = r.force.unwrap();
+    assert_eq!((f.x, f.y, f.z), (0.0, 0.0, 0.0), "nothing fires");
+    // Pitch moves torque, not force: the wheel's torque per unit of stick
+    // is its rating (5000 N m) about the pitch axis.
+    let d = &r.d_torque_d_control[0];
+    let per = (d.x as f64).hypot(d.y as f64).hypot(d.z as f64);
+    assert!((per - 5000.0).abs() < 1.0, "{per}");
+    let df = &r.d_force_d_control[0];
+    assert_eq!((df.x, df.y, df.z), (0.0, 0.0, 0.0));
+}
+
+/// No response model for a vessel the physics does not hold, or outside
+/// flight; snapshots outside flight carry the clock and no vessel.
+#[test]
+fn no_response_model_off_the_physics() {
+    let (mut rig, _) = Rig::in_orbit("no-model", "wheel");
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::TrackingStation as i32 }));
+    let s = rig.tick();
+    assert!(s.response.is_none() && s.vessels.is_empty());
+}
+
+// ---- Joint gauges in PartUpdates ----------------------------------------------------
+
+/// Design §5.6: a joint's gauge goes to KSP in PartUpdates only from 0.1 of
+/// its strength, again only when it moves past the deadband, and once unset
+/// when it drops back under 0.1; a steady load sends nothing more.
+#[test]
+fn gauges_in_part_updates_only_above_a_tenth_and_on_change() {
+    let (mut rig, v) = Rig::in_orbit("gauges", "stack");
+    // Spinning end over end: the lower half pulls on the joints.
+    let k = rig.core.world().vessels[&v].kinematics;
+    let q = Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]);
+    let across = q * V3::X;
+    rig.core.set_motion_for_test(v, nova_server::world::Kinematics { angular_velocity: [across.x * 0.5, across.y * 0.5, across.z * 0.5], ..k });
+    for _ in 0..30 {
+        rig.tick();
+    }
+    let parts = rig.core.world().vessels[&v].part_ids();
+    let joint = parts[3];
+    let (f, t) = rig.core.joint_gauges()[&joint];
+    let load = f.max(t) as f64;
+    assert!(load > 0.0 && load < 0.1, "a light load to start from: {load}");
+    rig.updates.clear();
+    // Weakened so that its load is 0.5 of what is left.
+    rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: joint, factor: load / 0.5 }));
+    for _ in 0..150 {
+        rig.tick();
+    }
+    let gauge = rig.core.joint_gauges()[&joint];
+    assert!(gauge.0.max(gauge.1) > 0.4, "the joint is loaded: {gauge:?}");
+
+    // What KSP was told of every part, in order.
+    let mut told: BTreeMap<u32, Vec<Option<cp::JointGauge>>> = BTreeMap::new();
+    for u in &rig.updates {
+        for p in u.vessels.iter().flat_map(|v| &v.parts) {
+            told.entry(p.part).or_default().push(p.gauge);
+        }
+    }
+    let sent: Vec<cp::JointGauge> = told.get(&joint).into_iter().flatten().flatten().copied().collect();
+    assert!(!sent.is_empty(), "the loaded joint's gauge was sent");
+    for g in told.values().flatten().flatten() {
+        assert!(g.force.max(g.torque) >= 0.1, "only from a tenth: {g:?}");
+    }
+    for pair in sent.windows(2) {
+        let moved = (pair[1].force - pair[0].force).abs().max((pair[1].torque - pair[0].torque).abs());
+        assert!(moved > 0.02, "only on a change past the deadband: {pair:?}");
+    }
+    // Steady now: nothing more is sent.
+    rig.updates.clear();
+    for _ in 0..50 {
+        rig.tick();
+    }
+    let again = rig.updates.iter().flat_map(|u| u.vessels.iter().flat_map(|v| &v.parts)).filter(|p| p.part == joint).count();
+    assert_eq!(again, 0, "a steady load sends nothing");
+    // Stopped, the load goes: the gauge is unset once.
+    let k = rig.core.world().vessels[&v].kinematics;
+    rig.core.set_motion_for_test(v, nova_server::world::Kinematics { angular_velocity: [0.0; 3], ..k });
+    rig.tick();
+    rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: joint, factor: load / 0.5 }));
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let last: Vec<Option<cp::JointGauge>> = rig.updates.iter().flat_map(|u| u.vessels.iter().flat_map(|v| &v.parts)).filter(|p| p.part == joint).map(|p| p.gauge).collect();
+    assert_eq!(last.last(), Some(&None), "unset when it drops under a tenth: {last:?}");
+    assert_eq!(last.iter().filter(|g| g.is_none()).count(), 1, "once");
+}
+
+// ---- PartUpdates ----------------------------------------------------------------------
+
+/// Architecture §5.1: the parts' state goes as it changes and is keyed by
+/// tick; a coasting vessel with nothing changing sends none.
+#[test]
+fn part_updates_are_keyed_by_tick_and_sent_on_change() {
+    let (mut rig, v) = Rig::in_orbit("updates", "wheel");
+    for _ in 0..5 {
+        rig.tick();
+    }
+    rig.updates.clear();
+    for _ in 0..20 {
+        rig.tick();
+    }
+    assert!(rig.updates.is_empty(), "nothing changes, nothing is sent: {:?}", rig.updates);
+    rig.send(vec![stick(rig.core.tick() + 1, 1.0)]);
+    rig.tick();
+    let u = rig.updates.last().expect("the wheel's new setting");
+    assert_eq!(u.tick, rig.core.tick());
+    assert_eq!(u.epoch, rig.core.epoch());
+    assert!(u.vessels.iter().any(|o| o.vessel == v));
+}
+
+// ---- The socket -------------------------------------------------------------------------
+
+/// Architecture §4 (Review Focus 3): a real server's real-time socket. The
+/// Welcome gives its port and the session's key; a datagram with another
+/// key gets no snapshot back, nor do bytes that are not one; one with the
+/// key makes the server send its snapshots to where it came from, each
+/// one tick on from the last.
+#[test]
+fn the_udp_channel_answers_only_the_sessions_key() {
+    let server = common::TestServer::start(&[]);
+    let a = server.process.announcement.clone();
+    let (mut conn, welcome) = nova_scripted_client::control::Connection::connect(&a.control, &a.token, "").expect("connect");
+    assert_ne!(welcome.realtime_port, 0, "the Welcome gives the port");
+    assert_ne!(welcome.session_key, 0, "and a key");
+    let host = conn.peer_addr().unwrap().ip();
+    let to = std::net::SocketAddr::new(host, welcome.realtime_port as u16);
+    let socket = std::net::UdpSocket::bind((host, 0)).unwrap();
+    socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let epoch = loop {
+        if let Some(cp::server_to_client::Kind::Reconcile(r)) = conn.recv().unwrap().kind {
+            break r.epoch;
+        }
+    };
+    let receive = |within: Duration| -> Vec<rp::Snapshot> {
+        let mut out = Vec::new();
+        let until = Instant::now() + within;
+        let mut buf = vec![0u8; 65_536];
+        while Instant::now() < until {
+            if let Ok(n) = socket.recv(&mut buf) {
+                out.push(rp::Snapshot::decode(&buf[..n]).expect("a snapshot"));
+            }
+        }
+        out
+    };
+    // Another key, garbage, too large: nothing comes back.
+    let wrong = rp::ClientPacket { session_key: welcome.session_key ^ 1, epoch, samples: vec![] };
+    socket.send_to(&wrong.encode_to_vec(), to).unwrap();
+    socket.send_to(b"\xff\xff\xff\xff garbage", to).unwrap();
+    socket.send_to(&vec![0u8; 4000], to).unwrap();
+    assert!(receive(Duration::from_millis(400)).is_empty(), "no snapshot for a datagram without the key");
+    // The key: snapshots every tick, to here.
+    let good = rp::ClientPacket { session_key: welcome.session_key, epoch, samples: vec![] };
+    socket.send_to(&good.encode_to_vec(), to).unwrap();
+    let snaps = receive(Duration::from_millis(500));
+    assert!(snaps.len() >= 10, "about 50 a second: {}", snaps.len());
+    for pair in snaps.windows(2) {
+        assert!(pair[1].tick > pair[0].tick, "in tick order here, on loopback");
+    }
+    assert!(snaps.iter().all(|s| s.epoch == epoch));
+    // The server still serves its control client.
+    conn.send(cp::client_to_server::Kind::Command(cp::Command { id: 1, op: Some(cp::command::Op::NewGame(Default::default())) })).unwrap();
+    let r = loop {
+        if let Some(cp::server_to_client::Kind::Result(r)) = conn.recv().unwrap().kind {
+            break r;
+        }
+    };
+    assert_eq!(r.status, cp::Status::Ok as i32);
+    assert!(!server.process.log_text().contains("panic"));
+}

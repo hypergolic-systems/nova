@@ -1,0 +1,215 @@
+// Nova real-time channel: KSP mod (client) <-> nova-server, over UDP.
+//
+// STATUS: the normative definition of the real-time channel, implemented by
+// server/nova-server (net.rs, core.rs). specs/architecture.md §4, §5.1 and
+// §5.11 summarise it.
+//
+// Transport
+// ---------
+// UDP on the address the control channel's peer reached the server at, on
+// the port `Welcome.realtime_port` gives. One message per datagram, no
+// length prefix: the server sends Snapshot, the client sends ClientPacket.
+// Nothing on this channel needs to arrive: a lost snapshot is covered by
+// the next, and every client packet repeats the samples before it.
+//
+// The client's datagrams carry the session key `Welcome.session_key` gave
+// (a new key with every Welcome). The server drops, without a word, a
+// datagram that does not parse, is larger than 1024 bytes, carries another
+// key, or is from another timeline (`epoch`); it sends its snapshots to the
+// address the last datagram with the right key came from, and to nobody
+// before one has.
+//
+// Version: this file changes with nova_control.proto's
+// PROTOCOL_VERSION_CURRENT, which the handshake compares; it has no version
+// of its own.
+//
+// Frames of reference and units
+// -----------------------------
+// As the control channel: SI; positions and velocities relative to the
+// centre of the vessel's body, in that body's inertial (non-rotating)
+// frame, right-handed with +Z along the body's north pole (KSP swaps Y and
+// Z at its boundary). A rotation takes the root part's axes (protocol
+// convention) into that frame. "Root frame" is the root part's own axes.
+
+syntax = "proto3";
+package nova.realtime;
+option csharp_namespace = "Nova.Protocol.Realtime";
+
+message Vec3d {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+message Vec3f {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+message Quatd {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+  double w = 4;
+}
+
+message Quatf {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+  float w = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Server to client: one Snapshot every tick (architecture §5.1)
+// ---------------------------------------------------------------------------
+
+message Snapshot {
+  // The tick this snapshot ends: the server's step counter. Server time is
+  // tick times the step, 0.02 s.
+  uint64 tick = 1;
+  double server_time = 2;
+  // The world's UT at the end of the tick.
+  double ut = 3;
+  // The timeline (as Reconcile.epoch): a snapshot from an earlier epoch
+  // than the client's is ignored.
+  uint32 epoch = 4;
+  // UT seconds per server-time second: the clock's rate now (1 real time;
+  // above 4 every vessel is on rails). A paused clock does not tick, and
+  // sends no snapshots.
+  double warp_rate = 5;
+  // The last tick whose ControlSample the server applied (the sample for
+  // that tick arrived in time); 0 if none yet. Prediction replays the
+  // samples the client sent for the ticks after it.
+  uint64 last_input_tick = 6;
+  // Every materialised vessel, ascending id.
+  repeated VesselMotion vessels = 7;
+  // The vessel the player flies, while the server's physics holds it;
+  // absent otherwise.
+  ResponseModel response = 8;
+}
+
+// Where a vessel's root part is at the end of the tick.
+message VesselMotion {
+  uint32 vessel = 1;
+  // The structure revision this motion is of (Reconcile's, Separate's):
+  // a client holding another structure for the vessel waits for the
+  // directive that brings it this one.
+  uint64 structure_revision = 2;
+  uint32 body = 3;
+  // The root part's origin, m (f64: f32 resolves 6 cm at 600 km).
+  Vec3d position = 4;
+  // The root part's origin's velocity, m/s.
+  Vec3d velocity = 5;
+  // Its acceleration over the tick, m/s²: the change of `velocity` since
+  // the last snapshot over the step (gravity included); 0 after a cut.
+  Vec3f acceleration = 6;
+  // The root part's axes in the inertial frame.
+  Quatd rotation = 7;
+  // rad/s, inertial frame, right-handed.
+  Vec3f angular_velocity = 8;
+  // The motion is discontinuous since the last snapshot (a new body, a
+  // split, a contact impulse past the threshold): the viewer does not
+  // interpolate across it.
+  bool cut = 9;
+}
+
+// How the flown vessel answers its controls in the next tick (architecture
+// §5.11): enough for the client to step its rotation (Euler's equations)
+// and translation from the snapshot over the samples the server has not
+// applied yet. Every force here is the server's but gravity, which the
+// client computes itself; contact forces are not in it (`contact`).
+//
+// The figures are for the next tick from the state in the snapshot, with
+// the controls `controls`: what the server would apply if the sample stays
+// as it is. For another sample u the force is
+//   force + Σ_i d_force_d_control[i] · (u_i − controls_i)
+// and the torque likewise; for a velocity v' and attitude q' = exp(θ)·q
+// (θ a small rotation vector, inertial frame) the air adds
+//   Σ_j d_force_d_velocity[j] · (v' − v)_j and
+//   Σ_j d_torque_d_attitude[j] · θ_j.
+// The control derivatives are from the attitude allocation the server
+// solves (SAS, and the share among gimbals, wheels and RCS, are in them),
+// worked out by differences about `controls` (centred, 0.01 each way where
+// the control has room). The allocation is linear in the controls only
+// piecewise: SAS leaves an axis alone while it has input and steadies it
+// when it has none, and a vessel's authority may differ each way along an
+// axis, so a sample that crosses zero on an axis is predicted only
+// approximately. The throttle's row is the thrust of the engines that
+// follow it at the share of their asked thrust they get now (all of it for
+// an engine at zero throttle).
+//
+// Integrated as the server's physics integrates (it then matches the next
+// snapshot to rounding): over the tick (0.02 s) the torque changes the
+// angular velocity by inverse inertia times torque, through the inertia at
+// the tick's start, in eight equal substeps; after each, the gyroscopic
+// term −ω × Iω (principal axes as the vessel is turned then) is added for
+// the substep and the angular momentum's size put back to what it was;
+// then the vessel turns by ω times the substep. The force acts likewise on
+// the centre of mass.
+message ResponseModel {
+  uint32 vessel = 1;
+  // kg.
+  double mass = 2;
+  // Principal moments of inertia about the centre of mass, kg m².
+  Vec3f inertia = 3;
+  // The principal axes: a rotation taking them into the root frame.
+  Quatf inertia_axes = 4;
+  // The centre of mass, root frame, m.
+  Vec3f centre_of_mass = 5;
+  // The force and the torque about the centre of mass, inertial frame,
+  // N and N m.
+  Vec3f force = 6;
+  Vec3f torque = 7;
+  // Seven rows, in the order pitch, yaw, roll, x, y, z, throttle (the
+  // ControlSample's): the change of force (N) and torque (N m) per unit of
+  // that control, inertial frame.
+  repeated Vec3f d_force_d_control = 8;
+  repeated Vec3f d_torque_d_control = 9;
+  // The air's: three rows, row j the change of force (N) per m/s of the
+  // centre of mass's velocity along axis j, and of torque (N m) per radian
+  // of rotation about axis j, inertial frame. Zero out of the air.
+  repeated Vec3f d_force_d_velocity = 10;
+  repeated Vec3f d_torque_d_attitude = 11;
+  // The vessel touched something in the last step: forces the model does
+  // not have act on it, and the client draws it from the snapshots.
+  bool contact = 12;
+  // The controls the figures are for (`tick` the last applied sample's).
+  ControlSample controls = 13;
+}
+
+// ---------------------------------------------------------------------------
+// Client to server: input, every frame and at least 50 times a second
+// ---------------------------------------------------------------------------
+
+message ClientPacket {
+  fixed64 session_key = 1;
+  // The timeline the client is on (the last Reconcile's epoch).
+  uint32 epoch = 2;
+  // The newest sample and the three before it (a lost packet costs
+  // nothing). The server keeps up to 8 of a packet.
+  repeated ControlSample samples = 3;
+}
+
+// The player's controls for the flown vessel, for one tick: tagged with the
+// tick it is for, ceil((wall + baseline + lead) / dt) + 1 (architecture
+// §5.11). The server applies the sample for tick t at tick t; the latest
+// that arrived for a tick wins, and one that arrives after its tick is
+// dropped (the last applied stays in force). A sample for more than 10 s
+// of ticks ahead is dropped too.
+message ControlSample {
+  uint64 tick = 1;
+  // Each -1..1, in the control point's axes (CTL-6): read from stock's
+  // input before fly-by-wire, without trim.
+  float pitch = 2;
+  float yaw = 3;
+  float roll = 4;
+  // Each -1..1, along the control reference's +x (right), +y (ventral:
+  // KSP's "down" translation), +z (forward).
+  float x = 5;
+  float y = 6;
+  float z = 7;
+  // 0..1.
+  float throttle = 8;
+}

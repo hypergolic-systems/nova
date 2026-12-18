@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use nova_proto::control as cp;
 use nova_proto::debug as dp;
+use nova_proto::realtime as rp;
 use nova_proto::topics as tp;
 
 use crate::resources::{self, Sims};
@@ -90,6 +91,35 @@ const LAZY_INTERVAL: f64 = 1.0;
 /// The background has fallen behind when a simulation is this many seconds
 /// of real time behind the clock at the current rate; it has caught up
 /// when it is within `LAG_CLEAR`.
+/// The real-time channel (proto/nova_realtime.proto): samples taken from
+/// one packet, and the furthest ahead of the clock a sample may be, ticks
+/// (10 s).
+const MAX_SAMPLES_PER_PACKET: usize = 8;
+const MAX_SAMPLE_LEAD_TICKS: u64 = 500;
+/// A joint's gauge is shown from this share of its strength, and told
+/// again when it moves by more than the deadband (design §5.6).
+const GAUGE_SHOWN: f32 = 0.1;
+const GAUGE_DEADBAND: f32 = 0.02;
+/// The step the response model's control derivatives are taken over, in
+/// the control's units (design §5.4).
+const CONTROL_STEP: f64 = 0.01;
+
+/// The real-time channel's session key for the `n`th Welcome of this
+/// server: from its instance (random at each start) and token, so that
+/// nobody who cannot read the Welcome can guess it, and the same inputs
+/// give the same key.
+fn session_key(instance: &str, token: &str, n: u64) -> u64 {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"nova realtime session\0");
+    h.update(instance.as_bytes());
+    h.update(b"\0");
+    h.update(token.as_bytes());
+    h.update(n.to_le_bytes());
+    let d = h.finalize();
+    u64::from_le_bytes(d[..8].try_into().expect("8 bytes")).max(1)
+}
+
 const LAG_LIMIT: f64 = 3.0;
 const LAG_CLEAR: f64 = 1.5;
 /// How often the orbit of a vessel under physics is looked at for the
@@ -127,6 +157,10 @@ pub enum Input {
     /// The clock a debug peer runs (`Run`): advance the world to where
     /// that clock is at this input's server time.
     Tick,
+    /// A datagram of the real-time channel (proto/nova_realtime.proto),
+    /// decoded and its key checked by the network layer (checked again
+    /// here, with its epoch).
+    Realtime(rp::ClientPacket),
 }
 
 #[derive(Debug, Default)]
@@ -141,6 +175,10 @@ pub struct Output {
     pub close_debug: Vec<ConnId>,
     /// The control client said Goodbye: the server should exit.
     pub goodbye: bool,
+    /// Snapshots for the real-time channel's peer, one per tick, oldest
+    /// first: the network layer sends them to the address of the last
+    /// datagram that carried the session key.
+    pub realtime: Vec<rp::Snapshot>,
 }
 
 /// Who asked for something whose answer may come later.
@@ -353,6 +391,18 @@ fn situation_to_proto(s: Situation) -> cp::Situation {
     }
 }
 
+fn rp_vec3d(v: [f64; 3]) -> rp::Vec3d {
+    rp::Vec3d { x: v[0], y: v[1], z: v[2] }
+}
+
+fn rp_vec3f(v: [f64; 3]) -> rp::Vec3f {
+    rp::Vec3f { x: v[0] as f32, y: v[1] as f32, z: v[2] as f32 }
+}
+
+fn arr3(v: nova_physics::V3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
 fn kinematics_to_proto(k: &Kinematics) -> cp::Kinematics {
     cp::Kinematics {
         body: k.body,
@@ -396,6 +446,8 @@ fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSe
             Some(world::ChuteState::Semi) => cp::ChuteState::Semi,
             Some(world::ChuteState::Full { .. }) => cp::ChuteState::Full,
         } as i32,
+        // Joint gauges are the caller's (`Core::send_part_updates`).
+        gauge: None,
     }
 }
 
@@ -626,8 +678,8 @@ pub struct Core {
     /// Command results to append to a topic connection's next message.
     topic_results: Vec<(ConnId, tp::CommandResult)>,
 
-    /// FrameOutput bookkeeping: vessels owed a full restatement, and parts
-    /// whose output changed since the last FrameOutput.
+    /// PartUpdates bookkeeping: vessels owed a full restatement, and parts
+    /// whose output changed since the last PartUpdates.
     out_full: BTreeSet<VesselId>,
     out_parts: BTreeMap<VesselId, BTreeSet<PartId>>,
     /// What each vessel's `VesselOutput.control` last said, so that it is
@@ -636,10 +688,32 @@ pub struct Core {
     /// The rigid-body physics of the vessels the server holds in it
     /// (architecture D30).
     physics: crate::physics::Physics,
-    /// The player's attitude input for the vessel flown, as the last frame
-    /// gave it, `[pitch, yaw, roll, x, y, z]`: held for every step until the
-    /// next (control.md CTL-6).
+    /// The player's attitude input for the vessel flown, as the last
+    /// sample applied gave it, `[pitch, yaw, roll, x, y, z]`: held for
+    /// every step until the next (control.md CTL-6).
     input: [f64; 6],
+    /// The real-time channel (architecture §4, §5.1): its UDP port, told
+    /// in Welcome; the key of the current session (a new one with every
+    /// Welcome; `None` with no control client); how many Welcomes there
+    /// have been, which the key is made from.
+    realtime_port: u16,
+    session_key: Option<u64>,
+    welcomes: u64,
+    /// Control samples by the tick they are for, not yet applied: the
+    /// latest to arrive for a tick wins.
+    samples: BTreeMap<u64, rp::ControlSample>,
+    /// The last sample applied, which stays in force, and its tick.
+    sample: rp::ControlSample,
+    /// Each vessel's root velocity in the last snapshot: its acceleration
+    /// over the next tick is the change.
+    last_velocity: BTreeMap<VesselId, [f64; 3]>,
+    /// The joint gauge each part was last told (design §5.6), where one
+    /// was shown.
+    gauges: BTreeMap<PartId, (f32, f32)>,
+    /// The joint gauges the last step gave, by part.
+    gauges_now: BTreeMap<PartId, (f32, f32)>,
+    /// The UT of the last snapshot.
+    last_snapshot_ut: f64,
     /// What each part was last told to do by attitude control, as it was
     /// sent ([`on_the_wire`]), where that was not idle: what a new answer is
     /// compared with.
@@ -804,6 +878,15 @@ impl Core {
             out_control: BTreeMap::new(),
             physics: crate::physics::Physics::default(),
             input: [0.0; 6],
+            realtime_port: 0,
+            session_key: None,
+            welcomes: 0,
+            samples: BTreeMap::new(),
+            sample: rp::ControlSample::default(),
+            last_velocity: BTreeMap::new(),
+            gauges: BTreeMap::new(),
+            gauges_now: BTreeMap::new(),
+            last_snapshot_ut: 0.0,
             told: BTreeMap::new(),
             launch_snapshot: None,
             prelaunch_snapshot: None,
@@ -937,6 +1020,25 @@ impl Core {
         self.destroy_parts(vessel, parts);
     }
 
+    /// The real-time channel's UDP port, which Welcome tells the client
+    /// (architecture §4).
+    pub fn set_realtime_port(&mut self, port: u16) {
+        self.realtime_port = port;
+    }
+
+    /// The real-time channel's session key the last Welcome gave, while
+    /// that control client is connected.
+    pub fn session_key(&self) -> Option<u64> {
+        self.session_key
+    }
+
+    /// Each joint's gauge after the last physics step (design §5.6), by
+    /// the part on its child's side: force and torque, shares of its
+    /// strength. Empty off the physics.
+    pub fn joint_gauges(&self) -> &BTreeMap<PartId, (f32, f32)> {
+        &self.gauges_now
+    }
+
     /// The announcement the server made of itself (JSON), which a debug
     /// peer's Status repeats.
     pub fn set_announcement(&mut self, announcement: String) {
@@ -1005,12 +1107,14 @@ impl Core {
                 self.debug_conns.remove(&conn);
             }
             Input::Tick => self.on_tick(),
+            Input::Realtime(packet) => self.on_realtime(packet),
         }
         self.solve_dirty();
         self.send_editor_shapes();
         // After everything else this input caused: a vessel named here is
         // one the client has already been told of.
         self.tell_active();
+        self.send_part_updates();
         self.flush_topics();
         std::mem::take(&mut self.out)
     }
@@ -1755,6 +1859,7 @@ impl Core {
                 reconcile.vessels.push(cp::DesiredVessel {
                     vessel: v.id,
                     structure_hash: definition.structure_hash.clone(),
+                    structure_revision: v.revision,
                     definition: Some(definition),
                     kinematics: Some(kinematics_to_proto(&v.kinematics)),
                     orbit: v.orbit.as_ref().map(orbit_to_proto),
@@ -1807,6 +1912,12 @@ impl Core {
         // held is built again from the world's kinematics.
         self.physics.clear();
         self.input = [0.0; 6];
+        // Samples of the old timeline are not applied to the new one.
+        self.samples.clear();
+        self.sample = rp::ControlSample::default();
+        self.last_velocity.clear();
+        self.gauges.clear();
+        self.gauges_now.clear();
         self.told.clear();
         for v in self.world.vessels.values_mut() {
             v.attitude.told = Allocation::default();
@@ -2354,6 +2465,8 @@ impl Core {
         }
         log::info!(target: "control", "control client {conn} disconnected");
         self.control = None;
+        self.session_key = None;
+        self.samples.clear();
         self.control_client.clear();
         self.directive_sent = None;
         self.client_scene = None;
@@ -2384,7 +2497,6 @@ impl Core {
         }
         match kind {
             Kind::Hello(_) => {}
-            Kind::Frame(frame) => self.on_frame(conn, frame),
             Kind::Command(cmd) => self.on_control_command(conn, cmd),
             // KSP's log is IO: the network layer writes it and does not pass
             // it on (net.rs). One that reaches the core changes nothing.
@@ -2442,6 +2554,10 @@ impl Core {
         self.clock.paused = false;
         self.update_warp();
         self.hold_clock();
+        self.welcomes += 1;
+        let key = session_key(&self.cfg.instance, &self.cfg.token, self.welcomes);
+        self.session_key = Some(key);
+        self.samples.clear();
         self.send_control(cp::server_to_client::Kind::Welcome(cp::Welcome {
             protocol: cp::PROTOCOL,
             build: self.cfg.build.clone(),
@@ -2450,79 +2566,111 @@ impl Core {
             topics_token: self.cfg.token.clone(),
             log_path: self.cfg.log_path.clone(),
             dev_commands: self.cfg.dev || self.cfg.dev_commands,
+            realtime_port: self.realtime_port.into(),
+            session_key: key,
         }));
         // The air, once per connection (AERO-2, D29): KSP evaluates it.
         self.send_atmospheres();
         self.send_desired_world(true);
     }
 
-    fn on_frame(&mut self, conn: ConnId, frame: cp::FrameInput) {
-        if frame.epoch != self.epoch {
-            // From before a load or revert the client has not caught up with.
-            self.out.control.push((
-                conn,
-                s2c(cp::server_to_client::Kind::Frame(cp::FrameOutput {
-                    seq: frame.seq,
-                    epoch: self.epoch,
-                    stale: true,
-                    simulated_through_ut: self.world.ut,
-                    ..Default::default()
-                })),
-            ));
+    /// A datagram of the real-time channel (architecture §5.1): its
+    /// samples kept by the tick each is for. One with another key, from
+    /// another timeline, or with no control client is dropped; so is a
+    /// sample for a tick already run (the last applied stays in force) or
+    /// one too far ahead.
+    fn on_realtime(&mut self, packet: rp::ClientPacket) {
+        if self.control.is_none() || Some(packet.session_key) != self.session_key || packet.epoch != self.epoch {
             return;
         }
-
-        // The world is where the server's ticks have brought it (§6), and
-        // its vessels where the server's physics has them (D30): a frame
-        // carries the player's input and the client's events, and moves no
-        // time. Kinematics and poses in it are not read.
-
-        // The player's input, for the vessel flown (CTL-6): held for each
-        // step until the next frame; a frame with no controls has none.
-        self.input = [0.0; 6];
-        if let Some(controls) = &frame.controls {
-            let target = if controls.vessel != 0 { controls.vessel } else { self.world.active_vessel };
-            // Only the flown vessel takes input; what it costs is spent
-            // step by step while physics holds it (CMD-4).
-            if target == self.world.active_vessel {
-                let t = controls.rcs_translation.clone().unwrap_or_default();
-                self.input = attitude::clamp_input([controls.pitch, controls.yaw, controls.roll, t.x, t.y, t.z]);
+        let now = self.clock.tick;
+        for sample in packet.samples.into_iter().take(MAX_SAMPLES_PER_PACKET) {
+            if sample.tick <= now || sample.tick - now > MAX_SAMPLE_LEAD_TICKS {
+                continue;
             }
-            if let Some(v) = self.world.vessels.get_mut(&target) {
-                if controls.throttle.is_finite() {
-                    let throttle = controls.throttle.clamp(0.0, 1.0);
-                    if throttle != v.throttle {
-                        // A change of throttle costs stored commands (CMD-4);
-                        // with too few the store empties and the vessel
-                        // cannot throttle (CMD-5). A pilot at Flight
-                        // Controls spends nothing (CMD-4).
-                        let ut = self.world.ut;
-                        let delta = (throttle - v.throttle).abs();
-                        let from_store = v.authority_source(&self.world.roster, ut) == world::AuthoritySource::Store;
-                        if let Some(p) = v.primary_probe_mut().filter(|_| from_store) {
-                            let cost = p.def().and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.input_cost_bytes) * delta;
-                            if let Some(l) = p.commands.as_mut().filter(|_| cost > 0.0) {
-                                l.spend(ut, cost);
-                                self.pending.comms.insert(target);
-                            }
-                        }
-                        v.throttle = throttle;
-                        v.dirty = true;
-                        self.pending.propulsion.insert(target);
-                    }
-                }
+            // The latest to arrive for its tick wins.
+            self.samples.insert(sample.tick, sample);
+        }
+    }
+
+    /// The sample for the tick being run, if one came in time: it becomes
+    /// the player's input for the vessel flown, held until the next
+    /// (CTL-6), and sets its throttle. Samples for earlier ticks are gone.
+    fn take_sample(&mut self) {
+        let tick = self.clock.tick;
+        let Some(sample) = self.samples.remove(&tick) else {
+            self.samples = self.samples.split_off(&tick);
+            return;
+        };
+        self.samples = self.samples.split_off(&tick);
+        let f = |x: f32| f64::from(x);
+        self.input = attitude::clamp_input([f(sample.pitch), f(sample.yaw), f(sample.roll), f(sample.x), f(sample.y), f(sample.z)]);
+        let throttle = f(sample.throttle);
+        self.sample = rp::ControlSample { tick, ..sample };
+        let target = self.world.active_vessel;
+        let Some(v) = self.world.vessels.get_mut(&target) else { return };
+        if !throttle.is_finite() {
+            return;
+        }
+        let throttle = throttle.clamp(0.0, 1.0);
+        if throttle == v.throttle {
+            return;
+        }
+        // A change of throttle costs stored commands (CMD-4); with too few
+        // the store empties and the vessel cannot throttle (CMD-5). A pilot
+        // at Flight Controls spends nothing (CMD-4).
+        let ut = self.world.ut;
+        let delta = (throttle - v.throttle).abs();
+        let from_store = v.authority_source(&self.world.roster, ut) == world::AuthoritySource::Store;
+        if let Some(p) = v.primary_probe_mut().filter(|_| from_store) {
+            let cost = p.def().and_then(|d| d.probe.as_ref()).map_or(0.0, |d| d.input_cost_bytes) * delta;
+            if let Some(l) = p.commands.as_mut().filter(|_| cost > 0.0) {
+                l.spend(ut, cost);
+                self.pending.comms.insert(target);
             }
         }
+        v.throttle = throttle;
+        v.dirty = true;
+        self.pending.propulsion.insert(target);
+    }
 
-        let event_results: Vec<cp::EventResult> = frame.events.iter().map(|e| self.on_event(e)).collect();
-
-        self.proximity();
-        self.solve_dirty();
-
-        // What changed for the client since the last FrameOutput.
+    /// What changed in the parts' state since it was last sent, as one
+    /// PartUpdates keyed by the tick (architecture §5.1); nothing if
+    /// nothing did. Then each aerodynamic model built since it was last
+    /// sent, ascending id.
+    fn send_part_updates(&mut self) {
+        let Some(conn) = self.control else { return };
+        if self.control_unwelcomed.contains(&conn) {
+            return;
+        }
         let ut = self.world.ut;
         let full = std::mem::take(&mut self.out_full);
-        let parts = std::mem::take(&mut self.out_parts);
+        let mut parts = std::mem::take(&mut self.out_parts);
+        // The joint gauges that moved (design §5.6): shown from 0.1, told
+        // again past the deadband, and unset once when they drop under it.
+        // Only the parts with a gauge shown, or one told: few.
+        let shown: BTreeMap<PartId, (f32, f32)> =
+            self.gauges_now.iter().filter(|(_, g)| g.0.max(g.1) >= GAUGE_SHOWN).map(|(p, g)| (*p, *g)).collect();
+        let named: BTreeSet<PartId> = shown.keys().chain(self.gauges.keys()).copied().collect();
+        for part in named {
+            let (old, new) = (self.gauges.get(&part), shown.get(&part));
+            let moved = match (old, new) {
+                (None, None) => false,
+                (Some(a), Some(b)) => (a.0 - b.0).abs() > GAUGE_DEADBAND || (a.1 - b.1).abs() > GAUGE_DEADBAND,
+                _ => true,
+            };
+            if !moved {
+                continue;
+            }
+            match new {
+                Some(g) => self.gauges.insert(part, *g),
+                None => self.gauges.remove(&part),
+            };
+            // A part no vessel has any more is told nothing.
+            if let Some(vessel) = self.world.find_part(part) {
+                parts.entry(vessel).or_default().insert(part);
+            }
+        }
         let nothing = BTreeSet::new();
         let mut vessels = Vec::new();
         for v in self.world.vessels.values() {
@@ -2537,38 +2685,32 @@ impl Core {
             if !is_full && changed.is_none() && !control_changed {
                 continue;
             }
-            // Only for vessels KSP has; the rest are sent when they appear.
             let control = (is_full || control_changed).then(|| state.clone());
             if let Some(s) = &control {
                 self.out_control.insert(v.id, s.clone());
             }
-            vessels.push(cp::VesselOutput {
-                vessel: v.id,
-                full: is_full,
-                control,
-                parts: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, if is_full { None } else { Some(changed.unwrap_or(&nothing)) }),
-            });
+            let mut outputs = vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, if is_full { None } else { Some(changed.unwrap_or(&nothing)) });
+            for o in &mut outputs {
+                o.gauge = self.gauges.get(&o.part).map(|g| cp::JointGauge { force: g.0, torque: g.1 });
+            }
+            vessels.push(cp::VesselOutput { vessel: v.id, full: is_full, control, parts: outputs });
         }
-        self.out.control.push((
-            conn,
-            s2c(cp::server_to_client::Kind::Frame(cp::FrameOutput {
-                seq: frame.seq,
-                epoch: self.epoch,
-                stale: false,
-                simulated_through_ut: self.sims.simulated_through().map_or(ut, |t| t.min(ut)),
-                vessels,
-                event_results,
-            })),
-        ));
-        // Then each model built since it was last sent, ascending id.
+        if !vessels.is_empty() {
+            self.out.control.push((
+                conn,
+                s2c(cp::server_to_client::Kind::PartUpdates(cp::PartUpdates {
+                    tick: self.clock.tick,
+                    epoch: self.epoch,
+                    simulated_through_ut: self.sims.simulated_through().map_or(ut, |t| t.min(ut)),
+                    vessels,
+                })),
+            ));
+        }
         for id in std::mem::take(&mut self.aero_pending) {
             let (Some(v), Some((model, serial))) = (self.world.vessels.get(&id), self.aero.get(id)) else { continue };
             let model = crate::aero::model_to_proto(v, serial, model);
             self.send_control(cp::server_to_client::Kind::SetAeroModel(cp::SetAeroModel { model: Some(model) }));
         }
-        // After the answer: a scene change the frame's events caused.
-        self.finish_flight();
-        self.update_warp();
     }
 
     /// Build the models of the materialised vessels that are due (aero
@@ -2744,6 +2886,7 @@ impl Core {
         self.advance_to(to);
         self.propagate();
         let stepped = self.physics.step(&mut self.world, &self.bodies, &self.aero, ut);
+        self.gauges_now = stepped.gauges.clone();
         for id in &stepped.situation {
             self.pending.summary.insert(*id);
             self.pending.orbit.insert(*id);
@@ -3047,6 +3190,7 @@ impl Core {
         Some(cp::VesselIdentity {
             vessel,
             structure_hash: save::structure_hash(v),
+            structure_revision: v.revision,
             root_part: v.root(),
             parts: v.part_ids(),
         })
@@ -3075,20 +3219,6 @@ impl Core {
             identities.extend(self.identity(id));
         }
         identities
-    }
-
-    fn on_event(&mut self, event: &cp::Event) -> cp::EventResult {
-        use cp::event::Kind;
-        // No event changes structure: that is the server's (D19, §5.5).
-        let fail = |o: Outcome| cp::EventResult { status: o.status as i32, message: o.message, vessels: vec![] };
-        let Some(kind) = &event.kind else {
-            return fail(Outcome::new(cp::Status::InvalidArgument, "empty event"));
-        };
-        match kind {
-            Kind::CrewEva(_) | Kind::CrewBoard(_) | Kind::CrewTransfer(_) => {
-                fail(Outcome::new(cp::Status::Unimplemented, "crew events are not implemented"))
-            }
-        }
     }
 
     fn on_control_command(&mut self, conn: ConnId, cmd: cp::Command) {
@@ -3192,6 +3322,7 @@ impl Core {
             Op::Undo(_) => self.op_history(true),
             Op::Redo(_) => self.op_history(false),
             Op::SaveCraft(c) => self.op_save_craft(&c.name),
+            Op::CrewEva(_) | Op::CrewBoard(_) | Op::CrewTransfer(_) => Outcome::new(cp::Status::Unimplemented, "crew commands are not implemented"),
             Op::ListCrafts(_) => {
                 self.read_craft_files();
                 Outcome { crafts: Some(cp::CraftList { crafts: self.craft_files.clone() }), ..Outcome::ok() }
@@ -4937,9 +5068,11 @@ impl Core {
             return;
         }
         self.clock.tick += 1;
+        self.take_sample();
         if self.world.scene == Scene::MainMenu {
             self.clock.anchor_ut = self.world.ut;
             self.clock.anchor_tick = self.clock.tick;
+            self.send_snapshot();
             return;
         }
         let rails = self.clock.rate > MAX_PHYSICS_WARP;
@@ -4955,6 +5088,8 @@ impl Core {
         if rails || self.control.is_none() {
             // Out of the physics, nothing waits for its ground.
             self.hold_for_ground(&BTreeSet::new());
+            // No joint carries a load off the physics.
+            self.gauges_now.clear();
             self.advance_without_ksp(to);
         } else {
             self.physics_tick(to);
@@ -4962,6 +5097,9 @@ impl Core {
         if self.world.ut == to {
             self.world.clock_anchor = (self.clock.anchor_ut, self.clock.tick.wrapping_sub(self.clock.anchor_tick));
         }
+        // A flight the tick ended (nothing left to fly) goes to the
+        // tracking station.
+        self.finish_flight();
         self.update_warp();
         // The UI extrapolates the clock at its rate from where it was last
         // told; a game that runs slower (or faster) than that is told again.
@@ -4972,6 +5110,205 @@ impl Core {
             c.time = self.now;
             self.pending.clock = true;
         }
+        self.send_snapshot();
+    }
+
+    /// The tick's snapshot for the real-time channel (architecture §5.1):
+    /// the clock, every materialised vessel's motion, and the flown
+    /// vessel's response model.
+    fn send_snapshot(&mut self) {
+        if self.control.is_none() || self.session_key.is_none() {
+            return;
+        }
+        let ut = self.world.ut;
+        let mut vessels = Vec::new();
+        let mut velocities = BTreeMap::new();
+        if self.world.scene == Scene::Flight {
+            for id in &self.bubble {
+                let Some(v) = self.world.vessels.get(id) else { continue };
+                let Some(k) = self.root_motion(v) else { continue };
+                let cut = self.physics.cut(*id);
+                let acceleration = match self.last_velocity.get(id).filter(|_| !cut) {
+                    Some(prev) if self.last_snapshot_ut < ut => {
+                        let dt = ut - self.last_snapshot_ut;
+                        [(k.velocity[0] - prev[0]) / dt, (k.velocity[1] - prev[1]) / dt, (k.velocity[2] - prev[2]) / dt]
+                    }
+                    _ => [0.0; 3],
+                };
+                velocities.insert(*id, k.velocity);
+                vessels.push(rp::VesselMotion {
+                    vessel: *id,
+                    structure_revision: v.revision,
+                    body: k.body,
+                    position: Some(rp_vec3d(k.position)),
+                    velocity: Some(rp_vec3d(k.velocity)),
+                    acceleration: Some(rp_vec3f(acceleration)),
+                    rotation: Some(rp::Quatd { x: k.rotation[0], y: k.rotation[1], z: k.rotation[2], w: k.rotation[3] }),
+                    angular_velocity: Some(rp_vec3f(k.angular_velocity)),
+                    cut,
+                });
+            }
+        }
+        self.last_velocity = velocities;
+        self.last_snapshot_ut = ut;
+        let response = self.response_model();
+        self.out.realtime.push(rp::Snapshot {
+            tick: self.clock.tick,
+            server_time: self.clock.tick as f64 * TICK_STEP,
+            ut,
+            epoch: self.epoch,
+            warp_rate: self.clock.rate,
+            last_input_tick: self.sample.tick,
+            vessels,
+            response,
+        });
+    }
+
+    /// Where `v`'s root part is now: from the server's physics, or from its
+    /// rails (in orbit those have its centre of mass, D16, which its mass
+    /// properties put back at the root).
+    fn root_motion(&self, v: &Vessel) -> Option<Kinematics> {
+        let ut = self.world.ut;
+        let mut k = match v.rails_kinematics(&self.bodies, ut) {
+            Some(k) => k,
+            None => return Some(v.kinematics),
+        };
+        if v.orbit.is_some() {
+            let com = attitude::mass::mass_props(v, ut, self.world.kerbal_mass_kg).com;
+            let off = world::quat_rotate(k.rotation, com);
+            if off.iter().all(|x| x.is_finite()) {
+                k.position = [k.position[0] - off[0], k.position[1] - off[1], k.position[2] - off[2]];
+            }
+        }
+        Some(k)
+    }
+
+    /// The flown vessel's response model (design §5.4; proto
+    /// nova_realtime.proto `ResponseModel`): how its next tick answers its
+    /// controls, worked out from the state that tick starts from. Its
+    /// control derivatives are differences of the allocation the tick
+    /// would solve (on a copy of the vessel, its loop's memory with it),
+    /// each actuator's supply taken as the solver gives it now where that
+    /// limits it and as unlimited where it does not; the throttle's is
+    /// the thrust of the engines that follow it, at the share of their
+    /// asked thrust they get now. `None` unless the vessel is in the
+    /// server's physics.
+    fn response_model(&self) -> Option<rp::ResponseModel> {
+        let id = self.world.active_vessel;
+        let v = self.world.vessels.get(&id)?;
+        if self.world.scene != Scene::Flight || !self.physics.holds(id) || v.held_for_ground {
+            return None;
+        }
+        let ut = self.world.ut;
+        let roster = &self.world.roster;
+        let kerbal_kg = self.world.kerbal_mass_kg;
+        let rigid = self.physics.rigid(&self.world, id, ut)?;
+        let s = rigid.state;
+        // The vessel as the tick's allocation sees it.
+        let mut base = v.clone();
+        drop_stale_answers(&mut base);
+        for p in &mut base.parts {
+            let Some(def) = p.def() else { continue };
+            let applied = v.attitude.applied.parts.get(&p.id);
+            let wheel_asked = def.wheel.as_ref().map(|w| {
+                applied.map_or(0.0, |a| (0..3).map(|i| if w.torque_nm[i] > 0.0 { (a.wheel[i].abs() / w.torque_nm[i]).min(1.0) } else { 0.0 }).sum::<f64>())
+            });
+            let rcs_asked = def.rcs.as_ref().map(|_| {
+                let n = def.geometry.rcs_nozzles.len().max(1) as f64;
+                applied.map_or(0.0, |a| a.rcs.iter().map(|t| t.clamp(0.0, 1.0)).sum::<f64>() / n)
+            });
+            if wheel_asked.is_some_and(|asked| !(p.devices.wheel < asked)) {
+                p.devices.wheel = 3.0;
+            }
+            if rcs_asked.is_some_and(|asked| !(p.devices.rcs < asked)) {
+                p.devices.rcs = 1.0;
+            }
+        }
+        let authority = v.authority(roster, ut);
+        let u0 = if authority { self.input } else { [0.0; 6] };
+        let (models, bodies) = (&self.aero, &self.bodies);
+        let wrench = |u: &[f64; 6]| -> (nova_physics::V3, nova_physics::V3) {
+            let mut c = base.clone();
+            let alloc = match aero_moment(models, bodies, &c, ut) {
+                Some(moment) => attitude::control_vessel(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &moment),
+                None => attitude::control_vessel(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &|_, _| [0.0; 3]),
+            };
+            c.attitude.applied = alloc.unwrap_or_default();
+            let axes = attitude::actuators::control_axes(&c, roster);
+            crate::physics::world_wrench(&s, rigid.com, &attitude::actuators::applied_loads(&c, &axes))
+        };
+        let (force, torque) = wrench(&u0);
+        let mut d_force = Vec::with_capacity(7);
+        let mut d_torque = Vec::with_capacity(7);
+        for i in 0..6 {
+            if !authority {
+                d_force.push(rp_vec3f([0.0; 3]));
+                d_torque.push(rp_vec3f([0.0; 3]));
+                continue;
+            }
+            // Central where the control has room either side, else inward.
+            let (lo, hi) = ((u0[i] - CONTROL_STEP).max(-1.0), (u0[i] + CONTROL_STEP).min(1.0));
+            let (mut a, mut b) = (u0, u0);
+            a[i] = lo;
+            b[i] = hi;
+            let ((fa, ta), (fb, tb)) = (wrench(&a), wrench(&b));
+            let h = hi - lo;
+            d_force.push(rp_vec3f(arr3((fb - fa) / h)));
+            d_torque.push(rp_vec3f(arr3((tb - ta) / h)));
+        }
+        // The throttle: the engines that follow it, per unit of it.
+        let mut engines = base.clone();
+        let throttle = v.throttle;
+        let liquid = authority || !v.has_command_hardware();
+        for p in &mut engines.parts {
+            let follows = liquid
+                && p.ignited
+                && !p.shut_down
+                && p.def().and_then(|d| d.engine.as_ref()).is_some_and(|e| !e.solid);
+            p.thrust_fraction = if !follows {
+                0.0
+            } else if throttle > 1e-9 {
+                (p.thrust_fraction / throttle).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+        }
+        engines.attitude.applied = Allocation {
+            parts: v.attitude.applied.parts.iter().map(|(id, a)| (*id, PartSetting { gimbal: a.gimbal, ..PartSetting::default() })).collect(),
+        };
+        let axes = attitude::actuators::control_axes(&engines, roster);
+        let (ft, tt) = crate::physics::world_wrench(&s, rigid.com, &attitude::actuators::applied_loads(&engines, &axes));
+        d_force.push(rp_vec3f(arr3(ft)));
+        d_torque.push(rp_vec3f(arr3(tt)));
+        let air = self.physics.air_response(&self.world, bodies, models, id, &rigid, ut);
+        let total_f = [force.x + air.force[0], force.y + air.force[1], force.z + air.force[2]];
+        let total_t = [torque.x + air.torque[0], torque.y + air.torque[1], torque.z + air.torque[2]];
+        let m = &rigid.mass;
+        let f = |x: f64| x as f32;
+        Some(rp::ResponseModel {
+            vessel: id,
+            mass: m.mass,
+            inertia: Some(rp_vec3f(arr3(m.principal))),
+            inertia_axes: Some(rp::Quatf { x: f(m.principal_frame.x), y: f(m.principal_frame.y), z: f(m.principal_frame.z), w: f(m.principal_frame.w) }),
+            centre_of_mass: Some(rp_vec3f(arr3(m.local_com))),
+            force: Some(rp_vec3f(total_f)),
+            torque: Some(rp_vec3f(total_t)),
+            d_force_d_control: d_force,
+            d_torque_d_control: d_torque,
+            d_force_d_velocity: air.d_force_d_velocity.iter().map(|r| rp_vec3f(*r)).collect(),
+            d_torque_d_attitude: air.d_torque_d_attitude.iter().map(|r| rp_vec3f(*r)).collect(),
+            contact: rigid.contact,
+            controls: Some(rp::ControlSample {
+                tick: self.sample.tick,
+                pitch: f(u0[0]),
+                yaw: f(u0[1]),
+                roll: f(u0[2]),
+                x: f(u0[3]),
+                y: f(u0[4]),
+                z: f(u0[5]),
+                throttle: f(throttle),
+            }),
+        })
     }
 
     /// Above physics warp, or with no KSP: every vessel rides its rails

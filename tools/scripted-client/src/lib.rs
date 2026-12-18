@@ -1,7 +1,7 @@
 //! A scripted client for `nova-server` (specs/architecture.md §11).
 //!
 //! It plays the KSP mod's part on the control channel, message for message:
-//! handshake, one `FrameInput` per physics frame, events, commands, and the
+//! handshake, the player's controls on the real-time channel, commands, and the
 //! directives (`Reconcile`, `Separate`, `SetOrbit`, …). In place of
 //! Unity it has [`physics`]: each vessel is a point mass under one body's
 //! gravity plus the thrust the server reports, and a rigid body that turns
@@ -32,10 +32,10 @@
 //! - [`scenario`]: the looping demonstration flight the binary plays for UI
 //!   development.
 //!
-//! Unlike KSP, the scripted client runs in lockstep: it waits for the
-//! `FrameOutput` of each frame before integrating the next. That makes a
-//! flight deterministic, and it is the worst case the protocol allows for
-//! lag (exactly one frame).
+//! Each frame the scripted client sends its controls on the real-time
+//! channel and waits for the server's next snapshot (a moment, while the
+//! server's clock holds), taking what the control channel brought
+//! meanwhile.
 
 pub mod client;
 pub mod control;

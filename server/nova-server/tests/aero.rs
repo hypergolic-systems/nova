@@ -43,13 +43,9 @@ fn session(name: &str, catalog: Catalog) -> Session {
     s
 }
 
-/// A physics frame at `ut`, every separation carried out.
+/// The clock to `ut`.
 fn frame(s: &mut Session, ut: f64) {
-    let seq = s.next as u64;
-    s.next += 1;
-    let epoch = s.core.epoch();
     s.tick_to(ut);
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, ..Default::default() }));
 }
 
 fn launch(s: &mut Session, craft: &str) -> u32 {
@@ -646,10 +642,6 @@ fn fly(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
     // KSP has sent the ground under it.
     common::ground_under(&mut s.core, s.now, body, kinematics.position, 200.0);
     s.tick_to(ut);
-    let seq = s.next as u64;
-    s.next += 1;
-    let epoch = s.core.epoch();
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, ..Default::default() }));
 }
 
 fn chute_state(s: &Session, v: u32, chute: u32) -> Option<ChuteState> {
@@ -661,7 +653,7 @@ fn part_outputs(s: &Session, part: u32) -> Vec<cp::PartOutput> {
     sent(s)
         .into_iter()
         .flat_map(|k| match k {
-            cp::server_to_client::Kind::Frame(f) => f.vessels.into_iter().flat_map(|v| v.parts).collect::<Vec<_>>(),
+            cp::server_to_client::Kind::PartUpdates(f) => f.vessels.into_iter().flat_map(|v| v.parts).collect::<Vec<_>>(),
             _ => Vec::new(),
         })
         .filter(|p| p.part == part)
@@ -891,15 +883,8 @@ fn held_in_air(name: &str, altitude_m: f64, speed: f64, sas: bool, pitch_first: 
     };
     let fly = |s: &mut Session, pitch: Option<f64>| {
         s.core.set_motion_for_test(v, state);
-        let seq = s.next as u64;
-        s.next += 1;
-        let epoch = s.core.epoch();
-        s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-            seq,
-            epoch,
-            controls: pitch.map(|p| cp::Controls { vessel: 0, throttle: 0.0, pitch: p, ..Default::default() }),
-            ..Default::default()
-        }));
+        let sample = common::controls(&s.core, [pitch.unwrap_or(0.0), 0.0, 0.0, 0.0, 0.0, 0.0], 0.0);
+        s.feed(sample);
         let next = s.core.ut() + 0.02;
         s.tick_to(next);
     };
