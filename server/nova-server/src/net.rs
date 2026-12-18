@@ -59,9 +59,6 @@ pub struct Options {
     pub watch_stdin: bool,
     /// The server's data directory: KSP's log is written to `ksp.log` in it.
     pub data_dir: PathBuf,
-    /// KSP's GameData, where the model files KSP's reports name are read
-    /// (`--gamedata`); `None`: the fixture's models compiled into the server.
-    pub gamedata: Option<PathBuf>,
 }
 
 pub struct Listeners {
@@ -488,8 +485,11 @@ impl Relays {
     }
 }
 
-/// Serve until told to stop. Returns the reason.
-pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Instant) -> String {
+/// Serve until told to stop. Returns the reason. `meshes` is the library
+/// the model files KSP's mesh reports name are read through: the one the
+/// catalogue was built with ([`crate::catalog::Catalog::from_dirs_keeping`]),
+/// so that a model is parsed once in the server's life.
+pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes: MeshLibrary, start: Instant) -> String {
     let (events_tx, mut events) = mpsc::channel::<Event>(4096);
     let mut router = Router { control: HashMap::new(), topics: HashMap::new(), debug: HashMap::new() };
     let mut relays = Relays::default();
@@ -501,9 +501,9 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
     // each Welcome.
     let mut ksp_log = KspLogFile::new(&opts.data_dir);
     let mut log_conn: Option<ConnId> = None;
-    // The model files KSP's mesh reports name are read here, before the
-    // core sees the report (plan Decision 20): the core holds triangles only.
-    let mut meshes = MeshLibrary::new(opts.gamedata.as_deref());
+    // The model files KSP's mesh reports name are read here (`meshes`),
+    // before the core sees the report (plan Decision 20): the core holds
+    // triangles only.
 
     if opts.watch_stdin {
         // A plain thread: a blocked read of stdin must not keep the runtime

@@ -605,7 +605,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             None => None,
         };
         // A parachute's deployment (AERO-16); one saved with no state is
-        // stowed.
+        // stowed, one saved with a stage that is none is refused.
         let chute = match def.as_deref().and_then(|d| d.parachute.as_ref()) {
             Some(_) => Some(match st.and_then(|s| s.parachute.as_ref()) {
                 None => crate::world::ChuteState::Stowed,
@@ -613,7 +613,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
                     Ok(pb::ChuteStage::Armed) => crate::world::ChuteState::Armed,
                     Ok(pb::ChuteStage::Semi) => crate::world::ChuteState::Semi,
                     Ok(pb::ChuteStage::Full) => crate::world::ChuteState::Full { since: finite(c.since, "parachute")? },
-                    _ => crate::world::ChuteState::Stowed,
+                    Ok(pb::ChuteStage::Stowed) => crate::world::ChuteState::Stowed,
+                    Ok(pb::ChuteStage::Unspecified) | Err(_) => return Err(SaveError::Invalid(format!("parachute stage {} is not one", c.stage))),
                 },
             }),
             None => None,

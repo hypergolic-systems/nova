@@ -843,6 +843,32 @@ fn the_chute_state_survives_a_save_and_load() {
     assert_eq!(chute_state(&s, v, chute), open, "the save's");
 }
 
+/// A saved chute stage that is none is a damaged save, refused like any
+/// other value that is not one; a chute saved with no state at all is
+/// stowed.
+#[test]
+fn a_chute_stage_that_is_none_refuses_the_save() {
+    use nova_proto::save as pb;
+    let (mut s, v, chute, body) = chute_probe("chute-stage", Catalog::builtin().clone());
+    fly(&mut s, v, body, 0.0, 40_000.0);
+    s.command(cp::command::Op::Stage(cp::Stage {}));
+    fly(&mut s, v, body, 0.02, 500.0);
+    let catalog = s.core.catalog().clone();
+    let saved = nova_server::save::to_proto(s.core.world());
+    let with = |stage: Option<i32>| {
+        let mut file = saved.clone();
+        let pv = file.vessels.iter_mut().find(|pv| pv.structure.as_ref().is_some_and(|s| s.persistent_id == v)).expect("the vessel saved");
+        let st = pv.state.as_mut().unwrap().parts.iter_mut().find(|p| p.id == chute).expect("the chute's state");
+        st.parachute = stage.map(|stage| pb::ParachuteState { stage, since: 0.02 });
+        nova_server::save::from_proto_with(&catalog, &file)
+    };
+    let stage_of = |w: &nova_server::world::World| w.vessels[&v].part(chute).and_then(|p| p.chute);
+    assert_eq!(stage_of(&with(Some(pb::ChuteStage::Full as i32)).unwrap()), Some(ChuteState::Full { since: 0.02 }));
+    assert_eq!(stage_of(&with(None).unwrap()), Some(ChuteState::Stowed), "no state: stowed");
+    assert!(with(Some(pb::ChuteStage::Unspecified as i32)).is_err(), "an unspecified stage");
+    assert!(with(Some(99)).is_err(), "a stage that is none");
+}
+
 /// AERO-17: a canopy's strength travels in the model it is flown with
 /// (`Canopy.max_deploy_q_pa`, the definition's); 0 for a definition that
 /// gives none.

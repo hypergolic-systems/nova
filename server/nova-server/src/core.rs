@@ -4645,7 +4645,11 @@ impl Core {
             self.redefine(&redefined, true);
             self.comms.invalidate();
         }
-        log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
+        // A report of meshes only describes no part's geometry: said only
+        // for one that does.
+        if !report.parts.is_empty() {
+            log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
+        }
         if !report.meshes.is_empty() {
             log::info!(
                 target: "install",

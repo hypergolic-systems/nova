@@ -174,11 +174,6 @@ pub fn atmosphere_from_proto(p: &cp::BodyAtmosphere) -> Option<Atmosphere> {
 }
 
 // ---------------------------------------------------------------------------
-// Models: the world and the editor's document as the build sees them, and
-// each materialised vessel's model, built on the worker pool.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Models on the control channel (`AeroModel`: Reconcile, Separate,
 // SetAeroModel).
 // ---------------------------------------------------------------------------
@@ -407,6 +402,10 @@ pub fn model_from_proto(p: &cp::AeroModel) -> Option<Model> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Models: the world and the editor's document as the build sees them, and
+// each materialised vessel's model, built on the worker pool.
+// ---------------------------------------------------------------------------
 
 /// A part by itself is the same for every part of one definition in one
 /// shape state (`nova_aero::build::alone` depends on the shape only): the
@@ -529,12 +528,16 @@ pub fn vessel_shape(v: &Vessel) -> VesselShape {
 
 /// The editor's document as the build sees it, as [`vessel_shape`] sees
 /// the vessel it launches (AERO-15): the craft's parts (loose ones left
-/// out), relative to the first, each in the state it is launched in; a
-/// procedural part's shape from its configured dimensions
-/// ([`crate::shape::aero_mesh`]). A document with no craft part has no
-/// part and no command part.
+/// out, and a Payload Adapter, which a payload craft goes up without:
+/// [`crate::compose::is_adapter`]), relative to the first, each in the
+/// state it is launched in; a procedural part's shape from its configured
+/// dimensions ([`crate::shape::aero_mesh`]). An adapter at the root hands
+/// it to the part it holds, as the launch re-roots the craft there. A
+/// document with no craft part has no part and no command part.
 pub fn doc_shape(doc: &CraftDoc) -> VesselShape {
-    let craft: Vec<&crate::craft::DocPart> = doc.parts.iter().filter(|p| !p.loose).collect();
+    let adapter = |p: &crate::craft::DocPart| p.def.as_deref().is_some_and(crate::compose::is_adapter);
+    let adapters: BTreeMap<PartId, PartId> = doc.parts.iter().filter(|p| !p.loose && adapter(p)).map(|p| (p.id, p.parent)).collect();
+    let craft: Vec<&crate::craft::DocPart> = doc.parts.iter().filter(|p| !p.loose && !adapter(p)).collect();
     let origin = craft.first().map_or(Pose::IDENTITY, |p| rest_pose(&p.placement)).inverse();
     let parts = craft
         .iter()
@@ -544,7 +547,8 @@ pub fn doc_shape(doc: &CraftDoc) -> VesselShape {
                 Some(procedural) => Some((Arc::new(crate::shape::aero_mesh(procedural, &p.config.shape)), None)),
                 None => d.shape(doc_shape_key(d)).map(|s| (s.clone(), None)),
             });
-            take(p.id, p.parent, def, origin.then(&rest_pose(&p.placement)), shape).part
+            let parent = adapters.get(&p.parent).copied().unwrap_or(p.parent);
+            take(p.id, parent, def, origin.then(&rest_pose(&p.placement)), shape).part
         })
         .collect();
     let controlled = crate::catalog::has_command_part(craft.iter().map(|p| p.def.as_deref()));

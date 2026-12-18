@@ -350,16 +350,12 @@ impl std::fmt::Display for MeshesRefused {
     }
 }
 
-/// The animation a part's shape is reported at both ends of (a solar
-/// panel's, else an antenna's, else a radiator's), `None` for a part that
-/// does not change shape: it is reported `FIXED` only (Decision 12).
+/// The animation a part's shape is reported at both ends of (its solar
+/// panel's or folding radiator's, else its antenna's: the order of
+/// `world::Part::deploy_ramp`), `None` for a part that does not change
+/// shape: it is reported `FIXED` only (Decision 12).
 pub fn deploy_animation(def: &crate::catalog::PartDef) -> Option<&str> {
-    def.solar
-        .as_ref()
-        .and_then(|s| s.deploy.as_ref())
-        .or_else(|| def.antenna.as_ref().and_then(|a| a.deploy.as_ref()))
-        .or_else(|| def.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
-        .map(|d| d.animation.as_str())
+    def.panel_deploy().or(def.antenna_deploy()).map(|d| d.animation.as_str())
 }
 
 /// One placement of a report, checked (Decision 19): a known kind; either

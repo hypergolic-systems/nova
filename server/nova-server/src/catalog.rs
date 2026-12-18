@@ -1167,6 +1167,13 @@ impl Catalog {
     /// configs; optional) and Nova's definitions. A directory that cannot
     /// be read is a problem, not a failure.
     pub fn from_dirs(gamedata: Option<&Path>, definitions: &[PathBuf]) -> Catalog {
+        Catalog::from_dirs_keeping(gamedata, definitions).0
+    }
+
+    /// [`Catalog::from_dirs`], and the model files it read, parsed, for the
+    /// network's edge to resolve KSP's reports from without reading them
+    /// again (`net::run`).
+    pub fn from_dirs_keeping(gamedata: Option<&Path>, definitions: &[PathBuf]) -> (Catalog, MeshLibrary) {
         let mut unreadable = Vec::new();
         let configs = gamedata.and_then(|dir| match ksp_cfg::read_gamedata(dir) {
             Ok(files) => Some(files),
@@ -1194,7 +1201,7 @@ impl Catalog {
         let mut c = Catalog::from_sources_with(configs.as_deref(), &sources, &origin, &mut library);
         unreadable.append(&mut c.problems);
         c.problems = unreadable;
-        c
+        (c, library)
     }
 
     /// The catalogue of the fixture compiled into the server
