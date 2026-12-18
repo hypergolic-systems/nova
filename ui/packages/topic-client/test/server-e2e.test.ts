@@ -199,24 +199,29 @@ describe.skipIf(!available)('client against the real nova-server', () => {
       return sum;
     };
 
-    // On the pad, full.
+    // On the pad, full. (The craft is the scripted flight's fixture, whose
+    // size is its own: every part is counted against the first structure.)
     await until('tanks', () => tanks.state.status === 'live' && structure.state.status === 'live');
-    expect(structure.state.data!.parts).toHaveLength(8);
+    expect(structure.state.data!.parts.length).toBeGreaterThan(1);
     expect(structure.state.data!.parts[0].parent).toBe(0);
     const epoch1 = client.clock.epoch!;
     const firstParts = structure.state.data!.parts.map((p) => p.id);
-    expect(new Set(firstParts).size).toBe(8);
+    expect(new Set(firstParts).size).toBe(firstParts.length);
     for (const id of firstParts) expect(Number.isInteger(id) && id > 0 && id < 2 ** 32).toBe(true);
 
+    const rp1AtLaunch = total('RP-1');
+    const hydrogenAtLaunch = total('Liquid Hydrogen');
+    expect(rp1AtLaunch).toBeGreaterThan(50);
+
     // The burn: the level the UI shows moves, though almost nothing is sent.
-    await until('the burn', () => total('RP-1') < 1300 && total('RP-1') > 0);
+    await until('the burn', () => total('RP-1') < rp1AtLaunch - 50 && total('RP-1') > 0);
+    // The pilot runs the server's clock in lockstep (as fast as the server
+    // computes, at a warp rate of 1): UT passes faster than the wall.
     expect(client.clock.paused).toBe(false);
-    expect(client.clock.rate).toBeGreaterThan(1);
     const messagesAtBurn = tankEventsPerMessage.length;
     const tankFramesAtBurn = tankEventsPerMessage.filter((n) => n > 0).length;
     const before = total('RP-1');
-    await new Promise((r) => setTimeout(r, 300));
-    expect(total('RP-1')).toBeLessThan(before - 50); // ~6 s of UT at 20x
+    await until('the level to move', () => total('RP-1') < before - 50);
     expect(tankEventsPerMessage.filter((n) => n > 0).length).toBe(tankFramesAtBurn);
 
     // Burn-out: exactly empty, at a UT that is not on the frame grid.
@@ -224,19 +229,26 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     expect(total('RP-1')).toBe(0);
     expect(Math.abs(burnOutUt! / 0.02 - Math.round(burnOutUt! / 0.02))).toBeGreaterThan(1e-6);
 
-    // Staging: the booster leaves this vessel and becomes another.
+    // Staging: the booster leaves this vessel and becomes another, and
+    // every part is in exactly one of the two.
     await until('staging', () => vessels.state.data!.size === 2);
-    await until('structure', () => structure.state.data!.parts.length === 5);
+    await until('structure', () => structure.state.data!.parts.length < firstParts.length);
     expect(structure.state.data!.revision).toBe(2n);
     expect([...tanks.state.data!.values()].flatMap((e) => e.tanks).some((s) => s.resource === 'RP-1')).toBe(false);
     const debrisId = [...vessels.state.data!.keys()].find((id) => id !== v)!;
+    const debrisStructure = client.subscribe(VesselStructureTopic, debrisId, () => {});
+    await until('debris structure', () => debrisStructure.state.status === 'live');
+    const split = [...structure.state.data!.parts, ...debrisStructure.state.data!.parts].map((p) => p.id);
+    expect(new Set(split).size).toBe(split.length);
+    expect([...split].sort((a, b) => a - b)).toEqual([...firstParts].sort((a, b) => a - b));
+    debrisStructure.unsubscribe();
     const debris = client.subscribe(VesselTanksTopic, debrisId, () => {});
     await until('debris tanks', () => debris.state.status === 'live');
     expect([...debris.state.data!.values()].flatMap((e) => e.tanks).map((s) => s.resource).sort())
       .toEqual(['Liquid Oxygen', 'RP-1']);
 
     // Upper stage burning.
-    await until('upper stage', () => total('Liquid Hydrogen') < 1990);
+    await until('upper stage', () => total('Liquid Hydrogen') < hydrogenAtLaunch - 10);
 
     // Revert to launch: a new timeline, in one step.
     await until('revert', () => client.clock.epoch !== epoch1);
@@ -244,8 +256,10 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     expect(debris.state.status).toBe('absent');  // that vessel is not in the restored world
     expect(vessels.state.data!.size).toBe(1);
     expect(structure.state.data!.parts.map((p) => p.id)).toEqual(firstParts);
-    // Back on the pad with full tanks and nothing burning.
-    expect(firstRp1.get(client.clock.epoch!)).toEqual([1350, 0]);
+    // Back on the pad with the tanks as they were at launch, nothing
+    // burning.
+    expect(firstRp1.get(client.clock.epoch!)).toEqual(firstRp1.get(epoch1));
+    expect(firstRp1.get(epoch1)![1]).toBe(0);
 
     // Second pass: the subscription to the debris vessel comes back by
     // itself when staging recreates it, with the same id.
