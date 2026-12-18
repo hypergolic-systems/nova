@@ -116,6 +116,10 @@ required-features = [
 name = "issue_396_halfspace_broad_phase"
 path = "tests/issue_396_halfspace_broad_phase.rs"
 
+[[test]]
+name = "kinematic_turning_ground"
+path = "tests/kinematic_turning_ground.rs"
+
 [dependencies.approx]
 version = "0.5"
 default-features = false

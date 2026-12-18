@@ -113,7 +113,7 @@ pub(super) fn process_pair(
     // last full update, skip contact determination entirely. Must run before the
     // `has_any_active_contact` walk below (whose result recycling cannot change).
     if contact_recycle_distance > 0.0 {
-        if let Some(state) = pair.rigid().and_then(|r| r.recycle_state.as_ref()) {
+        if let Some(state) = pair.rigid().and_then(|r| r.recycle_state) {
             // Anything beyond a position change (shape, groups, type,
             // enabled flag, ...) requires a full update, as do pairs
             // relying on per-step user hooks.
@@ -135,14 +135,40 @@ pub(super) fn process_pair(
                 // The solver arms and normal are frozen in world space while
                 // recycled, so each body's *absolute* rotation since the
                 // freeze must stay small too (bound: cos Δθ > 0.98).
-                let rot_cos =
-                    crate::geometry::contact_pair::relative_rot_cos(&state.rot1, &co1.pos.rotation)
-                        .min(crate::geometry::contact_pair::relative_rot_cos(
-                            &state.rot2,
-                            &co2.pos.rotation,
-                        ));
+                //
+                // Except for a kinematic body's own rotation: the frozen data is
+                // carried along with it (`kinematic_turn`), so it is frozen in that
+                // body's frame rather than the world's, and only the other body's
+                // rotation relative to that frame is bounded. A planet's ground
+                // turning under a vessel resting on it 600 km from the ground body's
+                // centre otherwise drives the contact with a stale lever arm (its
+                // velocity off by the planet's surface speed times the angle turned
+                // since the freeze) and a stale normal.
+                #[cfg_attr(feature = "dim2", allow(unused_variables))]
+                let (turn, rot1, rot2) = kinematic_turn(bodies, co1, co2, &state);
+                let rot_cos = crate::geometry::contact_pair::relative_rot_cos(&rot1, &co1.pos.rotation)
+                    .min(crate::geometry::contact_pair::relative_rot_cos(
+                        &rot2,
+                        &co2.pos.rotation,
+                    ));
 
                 if drift <= state.max_drift && rot_cos > 0.98 {
+                    #[cfg(feature = "dim3")]
+                    if let Some(turn) = turn {
+                        let rigid = pair.rigid_mut().expect("a rigid pair has rigid contacts");
+                        for manifold in rigid.manifolds.iter_mut().chain(rigid.solver_clusters.iter_mut()) {
+                            manifold.data.normal = turn * manifold.data.normal;
+                            for point in &mut manifold.points {
+                                point.data.solver_dp1 = turn * point.data.solver_dp1;
+                                point.data.solver_dp2 = turn * point.data.solver_dp2;
+                                point.data.warmstart_tangent_world = turn * point.data.warmstart_tangent_world;
+                            }
+                        }
+                        if let Some(state) = rigid.recycle_state.as_mut() {
+                            state.rot1 = rot1;
+                            state.rot2 = rot2;
+                        }
+                    }
                     // Recycling can't change the qualified-manifold count: only recompute
                     // a count-cleared hint (pair slept, or state was deserialized).
                     // SAFETY: each pair is processed at most once per update (disjoint slots).
@@ -802,4 +828,52 @@ pub(super) fn process_pair(
         return OUTCOME_FULL_CLEAN;
     }
     outcome
+}
+
+/// How far a recycled pair's kinematic side turned since its frozen solver data was
+/// last oriented (`None` if neither side is kinematic or it did not turn), and the
+/// reference rotations of both colliders with that turn applied: the kinematic side's
+/// is its current rotation, the other side's is carried along with it.
+#[cfg(feature = "dim3")]
+fn kinematic_turn(
+    bodies: &RigidBodySet,
+    co1: &crate::geometry::Collider,
+    co2: &crate::geometry::Collider,
+    state: &crate::geometry::contact_pair::ContactRecycleState,
+) -> (
+    Option<crate::math::Rotation>,
+    crate::math::Rotation,
+    crate::math::Rotation,
+) {
+    let kinematic = |co: &crate::geometry::Collider| {
+        co.parent
+            .is_some_and(|p| bodies.get(p.handle).is_some_and(|rb| rb.is_kinematic()))
+    };
+    // A pair of two kinematic bodies is never solved; either side will do.
+    let turn = if kinematic(co2) {
+        co2.pos.rotation * state.rot2.inverse()
+    } else if kinematic(co1) {
+        co1.pos.rotation * state.rot1.inverse()
+    } else {
+        return (None, state.rot1, state.rot2);
+    };
+    if turn == crate::math::Rotation::IDENTITY {
+        return (None, state.rot1, state.rot2);
+    }
+    let turn = turn.normalize();
+    (Some(turn), (turn * state.rot1).normalize(), (turn * state.rot2).normalize())
+}
+
+#[cfg(feature = "dim2")]
+fn kinematic_turn(
+    _bodies: &RigidBodySet,
+    _co1: &crate::geometry::Collider,
+    _co2: &crate::geometry::Collider,
+    state: &crate::geometry::contact_pair::ContactRecycleState,
+) -> (
+    Option<crate::math::Rotation>,
+    crate::math::Rotation,
+    crate::math::Rotation,
+) {
+    (None, state.rot1, state.rot2)
 }
