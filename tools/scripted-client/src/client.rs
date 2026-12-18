@@ -271,6 +271,11 @@ pub struct ScriptedClient {
     pub refused_models: BTreeSet<(u32, u64)>,
     /// Each wing's stall, by part id, kept between steps.
     pub wings: BTreeMap<u32, WingState>,
+    /// Chutes that broke off (AERO-17), until their canopy is stowed again:
+    /// a chute breaks once, as KSP's `AeroForces.BreakUnderLoad` latches it,
+    /// so the piece that broke away, rooted at the chute, is not broken
+    /// again.
+    broken_chutes: BTreeSet<u32>,
     pub throttle: f64,
     /// The player's attitude input for the active vessel, each -1..1:
     /// pitch, yaw, roll, then translation along the control reference's
@@ -384,6 +389,7 @@ impl ScriptedClient {
             aero_parts: BTreeMap::new(),
             refused_models: BTreeSet::new(),
             wings: BTreeMap::new(),
+            broken_chutes: BTreeSet::new(),
             throttle: 0.0,
             input: [0.0; 6],
             answer_delay: 0,
@@ -568,6 +574,7 @@ impl ScriptedClient {
             self.models.clear();
             self.aero_parts.clear();
             self.wings.clear();
+            self.broken_chutes.clear();
         } else if !self.hold_separations {
             // Directives and desired worlds are applied in the order they
             // were sent: this world includes these separations.
@@ -874,6 +881,19 @@ impl ScriptedClient {
         self.models.insert(p.vessel, HeldModel { serial: p.serial, model });
     }
 
+    /// How far a part's canopy is out at the client's UT, 0 to 1: its
+    /// `chute` ramp from the server, 0 for a part with none.
+    fn chute_share(&self, part: u32) -> f64 {
+        self.outputs.get(&part).and_then(|o| o.chute.as_ref()).map_or(0.0, |r| {
+            let c = r.value + r.rate * (self.ut - r.ut);
+            if c > 0.0 {
+                c.min(1.0)
+            } else {
+                0.0
+            }
+        })
+    }
+
     /// A vessel has ended: its models go.
     fn drop_models(&mut self, vessel: u32) {
         self.models.remove(&vessel);
@@ -915,14 +935,7 @@ impl ScriptedClient {
             let inv = pose.inverse();
             let at_origin = physics::add(velocity, physics::cross(spin, physics::sub(pose.position, com)));
             let output = self.outputs.get(&p.id);
-            let chute = output.and_then(|o| o.chute.as_ref()).map_or(0.0, |r| {
-                let c = r.value + r.rate * (self.ut - r.ut);
-                if c > 0.0 {
-                    c.min(1.0)
-                } else {
-                    0.0
-                }
-            });
+            let chute = self.chute_share(p.id);
             let alone = held.vessel != v.id;
             let flow = PartFlow {
                 velocity: inv.rotate(at_origin),
@@ -941,7 +954,7 @@ impl ScriptedClient {
             // AERO-17: a canopy out in dynamic pressure above its strength
             // (none where it is not a positive number) breaks off.
             let q = 0.5 * air.density_kg_m3 * physics::dot(flow.velocity, flow.velocity);
-            if chute > 0.0 && part.canopy.is_some() && held.max_deploy_q_pa > 0.0 && q > held.max_deploy_q_pa {
+            if chute > 0.0 && !self.broken_chutes.contains(&p.id) && part.canopy.is_some() && held.max_deploy_q_pa > 0.0 && q > held.max_deploy_q_pa {
                 breaks.push(p.id);
             }
         }
@@ -1064,8 +1077,13 @@ impl ScriptedClient {
         self.pending_events.append(&mut new_events);
         // AERO-17: an overloaded canopy breaks its part off, reported as any
         // break-up; a chute that is its vessel's root breaks off everything
-        // attached to it.
+        // attached to it. Once, until the canopy is stowed again.
+        let stowed: Vec<u32> = self.broken_chutes.iter().copied().filter(|&c| self.chute_share(c) <= 0.0).collect();
+        for c in stowed {
+            self.broken_chutes.remove(&c);
+        }
         for (vessel, part) in breaks {
+            self.broken_chutes.insert(part);
             let Some(v) = self.vessels.get(&vessel) else { continue };
             if v.parts.first().is_some_and(|r| r.id == part) {
                 let children: Vec<u32> = v.parts.iter().filter(|p| p.parent == part).map(|p| p.id).collect();

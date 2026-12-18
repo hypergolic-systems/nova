@@ -27,6 +27,9 @@
 //! only stage (aero.md AERO-16). Its parts are at the rest poses their
 //! fixture models give them ([`placed`]).
 //!
+//! `chute-stack`: `chute-probe` with a nose cone on the parachute, so that
+//! a chute that breaks off takes a part with it (AERO-17).
+//!
 //! `dart`: a stable rocket for flying in air (aero.md AERO-14): a nose cone
 //! on a monopropellant tank (ballast forward, never drawn on) on a probe
 //! core, on a kerolox tank and engine, with four fins at right angles round
@@ -331,6 +334,15 @@ pub fn add_known(catalog: &mut Catalog) {
             placed("fixtureChute", Some(0), Some(0), [0.0, 0.35, 0.0]),
         ],
     );
+    let chute_stack = (
+        "chute-stack",
+        "Nova Chute Stack",
+        vec![
+            placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+            placed("fixtureChute", Some(0), Some(0), [0.0, 0.35, 0.0]),
+            placed("fixtureNoseCone", Some(1), None, [0.0, 0.8, 0.0]),
+        ],
+    );
     // A fin's span is along its −X: one as it is on the −X side, the
     // others turned about Y so that the span points out of the engine.
     let half = std::f32::consts::FRAC_1_SQRT_2;
@@ -349,7 +361,7 @@ pub fn add_known(catalog: &mut Catalog) {
             placed_turned("fixtureFin", Some(4), None, [0.0, -4.0, -0.625], [0.0, -half, 0.0, half]),
         ],
     );
-    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe, dart]) {
+    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe, chute_stack, dart]) {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
             // Each part is new: its seats are titled from their consoles.
             for p in &mut parts {

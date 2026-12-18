@@ -736,6 +736,25 @@ fn a_chute_opened_too_fast_breaks_off() {
     assert_eq!(ui.vessels.keys().copied().collect::<BTreeSet<_>>(), c.vessels.keys().copied().collect());
 }
 
+/// AERO-17: a chute breaks off once, until its canopy is stowed: the piece
+/// that broke away, rooted at the chute, keeps the part above it.
+#[test]
+fn a_chute_breaks_off_once() {
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = placed_in_orbit(&server, "chute-stack");
+    let radius = c.body.radius;
+    put(&mut c, v, [0.0, 0.0, radius + 8000.0], [0.0, 0.0, -400.0], physics::IDENTITY);
+    let chute = c.vessels[&v].parts.iter().find(|p| p.name == "fixtureChute").unwrap().id;
+    c.stage().unwrap();
+    c.run_until(5.0, |c| c.vessels.len() == 2).unwrap();
+    c.run_for(1.0).unwrap();
+    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
+    assert_eq!(c.vessels.len(), 2, "one break-up");
+    let away = c.vessels.values().find(|s| s.has_part(chute)).unwrap();
+    let names: Vec<&str> = away.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["fixtureChute", "fixtureNoseCone"], "the chute and the part above it");
+}
+
 /// AERO-5: a vessel on rails moves as its orbit says, air or no air; off
 /// rails, at the same place, the air takes energy from it.
 #[test]
