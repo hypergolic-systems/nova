@@ -20,7 +20,8 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 
 impl TestServer {
     /// Start the server as the mod would (no `--dev`, random token, random
-    /// ports, a pipe on stdin), with `--lockstep`: its clock moves only for
+    /// ports, a pipe on stdin), with `--lockstep` (and so
+    /// `--dev-commands`): its clock moves only for
     /// the scripted client's samples, so that a flight runs as fast as the
     /// server computes it and lands on the same ticks every time.
     pub fn start(extra_args: &[&str]) -> Self {
@@ -38,7 +39,11 @@ impl TestServer {
         let _ = std::fs::remove_dir_all(&data_dir);
         let mut args = vec!["--data-dir", data_dir.to_str().expect("utf-8 temp dir")];
         if lockstep {
+            // A test mode: it comes with the development commands.
             args.push("--lockstep");
+            if !extra_args.iter().any(|a| *a == "--dev-commands" || *a == "--dev") {
+                args.push("--dev-commands");
+            }
         }
         args.extend_from_slice(extra_args);
         let process = ServerProcess::spawn(Path::new(env!("CARGO_BIN_EXE_nova-server")), &args).expect("start nova-server");

@@ -7,11 +7,14 @@
 //! scale stick steps every 0.4 s on three axes, spinning it up and back. The
 //! client runs at 60 frames a second in wall time, tags each sample with
 //! `ceil((wall + baseline + lead) / dt) + 1` and repeats the three before
-//! it; each frame it predicts the vessel to the tick at its prediction
-//! clock (`wall + baseline + lead`) from the newest snapshot. Every such
-//! prediction is compared with the server's snapshot of that tick when it
-//! comes: within 0.01° and 5 cm, at 100 ms and at 200 ms round trip, 1 %
-//! of the datagrams lost each way.
+//! it. Each frame, `Viewer::predict_tick` predicts the vessel to the tick
+//! boundary at or before its prediction clock (`wall + baseline + lead`),
+//! from the newest snapshot and the samples sent since; every such
+//! prediction is compared with the server's snapshot of that tick: within
+//! 0.01° and 5 cm, at 100 ms and at 200 ms round trip, 1 % of the datagrams
+//! lost each way. What is measured is the model and its integration at tick
+//! boundaries, not the drawn pose (the sub-tick extrapolation and the
+//! decaying corrections are not in it).
 //!
 //! The 200 ms run is also written to `tmp/viewer-cases/stream.bin` (format
 //! in `src/recording.rs`) for the C# viewer's replay.
@@ -82,9 +85,10 @@ fn run(rtt: f64, record: Option<&std::path::Path>) -> Option<Outcome> {
     let mu = c.mu(1);
     let mut predicted: BTreeMap<u64, Vec<Pose>> = BTreeMap::new();
     let start = Instant::now();
-    // Within the wheel's store (POW-22: it gives its rating for 10 s of
-    // one axis, so a little over 3 s of all three): past it the wheel gives
-    // what the bus keeps up with, which no derivative follows.
+    // The bound holds only while no actuator is supply-limited: the wheel's
+    // store (POW-22) runs dry after a little over 3 s of all three axes at
+    // full, and the response model does not yet flag that, so the program
+    // stops before it (issue #222).
     let length = 3.0;
     while start.elapsed().as_secs_f64() < length {
         c.input = keys(start.elapsed().as_secs_f64());
@@ -139,8 +143,9 @@ fn run(rtt: f64, record: Option<&std::path::Path>) -> Option<Outcome> {
     Some(Outcome { worst_deg, worst_m, compared, max_spin })
 }
 
-/// Design §8: the drawn pose of the flown vessel is the server's later
-/// truth, within 0.01° and 5 cm, at 100 and 200 ms round trip with loss.
+/// Design §8: the flown vessel predicted to a tick is the server's later
+/// truth of it, within 0.01° and 5 cm, at 100 and 200 ms round trip with
+/// loss.
 #[test]
 fn predicted_attitude_within_bound() {
     let stream = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tmp/viewer-cases/stream.bin");

@@ -194,6 +194,11 @@ enum Origin {
 /// The launch site the editor's craft is analysed at (its body's air and
 /// gravity): the one a craft launched from the editor goes to.
 const EDITOR_SITE: &str = "LaunchPad";
+/// The most DevSetMotion takes: a position (from the body's centre), a
+/// velocity and a spin beyond these are no state a test means.
+const DEV_MAX_POSITION_M: f64 = 1e12;
+const DEV_MAX_VELOCITY_M_S: f64 = 1e6;
+const DEV_MAX_SPIN_RAD_S: f64 = 1e3;
 
 /// Which document something worked out from the editor's document is of
 /// (the previews, EDITOR_AERO). Not its revision alone: a new or opened
@@ -2939,6 +2944,10 @@ impl Core {
             self.spend_on_input(active, &mut input, dt);
         }
         self.update_chutes(&held);
+        // The engines' thrust this tick will have (a throttle the tick's
+        // sample changed, an engine just lit), before the allocation cancels
+        // their lean with it (CTL-15); then what the allocation asks for.
+        self.solve_dirty();
         self.control_attitude(&held, &input, dt);
         self.solve_dirty();
         let ut = self.world.ut;
@@ -4902,6 +4911,13 @@ impl Core {
         let n = (r.iter().map(|x| x * x).sum::<f64>()).sqrt();
         if !(position.iter().chain(&velocity).chain(&angular_velocity).chain(&r).all(|x| x.is_finite()) && n > 0.0) {
             return Outcome::new(cp::Status::InvalidArgument, "every number must be one, and the rotation not zero");
+        }
+        let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if length(position) > DEV_MAX_POSITION_M || length(velocity) > DEV_MAX_VELOCITY_M_S || length(angular_velocity) > DEV_MAX_SPIN_RAD_S {
+            return Outcome::new(
+                cp::Status::InvalidArgument,
+                format!("a position within {DEV_MAX_POSITION_M:e} m, a velocity within {DEV_MAX_VELOCITY_M_S:e} m/s and a spin within {DEV_MAX_SPIN_RAD_S:e} rad/s"),
+            );
         }
         if self.world.scene != Scene::Flight || !self.bubble.contains(&m.vessel) {
             return Outcome::new(cp::Status::UnknownTarget, format!("vessel {} is not materialised in flight", m.vessel));

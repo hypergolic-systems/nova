@@ -68,7 +68,9 @@ pub struct Options {
     /// it asked for (tests: the scripted client moves the clock itself, so
     /// that what it sends between ticks lands between the same ticks on
     /// every run). With no control client (the debug channel's `Run`) the
-    /// clock is paced as without it.
+    /// clock is paced as without it. A request for ground left unanswered
+    /// (or answered and refused) freezes the clock: requests expire by
+    /// ticks. Tests only: main refuses it without development commands.
     pub lockstep: bool,
 }
 

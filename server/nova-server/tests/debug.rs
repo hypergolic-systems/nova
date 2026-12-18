@@ -64,7 +64,7 @@ impl Running {
 fn the_debug_channel_exists_only_with_development_commands_and_is_announced() {
     // A player's server: no debug listener, nothing announced, and the
     // mod is told development commands are off.
-    let server = TestServer::start(&[]);
+    let server = TestServer::start_wall(&[]);
     assert_eq!(server.process.announcement.debug, None);
     let json = std::fs::read_to_string(server.data_dir.join("server.json")).expect("server.json");
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();

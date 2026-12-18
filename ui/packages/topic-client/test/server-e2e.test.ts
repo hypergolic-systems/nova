@@ -70,7 +70,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     dataDir = mkdtempSync(join(tmpdir(), 'nova-ui-e2e-'));
     // stdin is a pipe we keep open: the server exits when its parent goes.
     // --lockstep: the pilot moves the server's clock, at its own pace.
-    server = spawn(serverBin, ['--lockstep', '--data-dir', dataDir, '--linger-secs', '600'], {
+    server = spawn(serverBin, ['--lockstep', '--dev-commands', '--data-dir', dataDir, '--linger-secs', '600'], {
       stdio: ['pipe', 'pipe', 'inherit'],
     });
     const line = await new Promise<string>((resolve, reject) => {

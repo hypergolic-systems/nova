@@ -186,28 +186,23 @@ fn rcs_turn_and_translate() {
 fn gimbal_burn_straight() {
     // ENG-17, CTL-15: the engine is mounted off the stack's axis; with SAS
     // off and no input, its gimbal stands off centre to cancel its own
-    // lean, and the vessel burns without being turned. RCS is on, and never
-    // fires to cancel.
+    // lean from the first tick of the burn, and the vessel burns straight.
+    // RCS is on, and never fires to cancel.
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
     toggle_rcs(&mut c, v);
+    let start = c.vessels[&v].rotation;
     c.throttle = 1.0;
     c.stage().unwrap();
     let engine = part_named(&c, v, "gimbalEngine")[0];
     let tank = part_named(&c, v, "monoTank")[0];
     let hydrazine = part_mass(&c, tank);
-    // The gimbal swings to its trim in the first moments of the burn, the
-    // lean turning the vessel a little meanwhile; then nothing turns it:
-    // its spin stays what that left.
-    c.run_for(1.0).unwrap();
-    let settled = c.vessels[&v].angular_velocity;
-    assert!(norm(settled) < 0.05, "the lean before the gimbal trimmed left {settled:?} rad/s");
-    c.run_for(9.0).unwrap();
+    c.run_for(10.0).unwrap();
     assert!(c.outputs[&engine].thrust > 0.0, "the engine burns");
     let g = c.outputs[&engine].gimbal.unwrap_or_default();
     assert!(g.x.hypot(g.y) > 1e-3, "the gimbal is off centre: {g:?}");
-    let drift = norm(sub(c.vessels[&v].angular_velocity, settled));
-    assert!(drift < 1e-4, "the burn turns it: its spin changed by {drift} rad/s in 9 s");
+    let turned = quat_angle_between(start, c.vessels[&v].rotation).to_degrees();
+    assert!(turned < 1.0, "turned {turned} degrees under thrust");
     assert!((part_mass(&c, tank) - hydrazine).abs() < 1e-9, "RCS fired to cancel: {} kg -> {} kg", hydrazine, part_mass(&c, tank));
 }
 

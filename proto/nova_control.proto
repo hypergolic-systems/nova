@@ -648,8 +648,10 @@ message DevOverloadJoint {
 // root position, velocity, attitude and spin (the frames of Kinematics), as
 // if it had arrived there: its rigid body is made again from it (the next
 // snapshot is a cut). STATUS_INVALID_ARGUMENT for a number that is not
-// one; STATUS_UNKNOWN_TARGET for a vessel that does not exist or is not
-// materialised in the flight scene.
+// one, a zero rotation, or a position beyond 1e12 m, a velocity beyond
+// 1e6 m/s or a spin beyond 1e3 rad/s; STATUS_UNKNOWN_TARGET for a vessel
+// that does not exist or is not materialised in the flight scene;
+// STATUS_REFUSED without development commands.
 message DevSetMotion {
   uint32 vessel = 1;
   Vec3d position = 2;

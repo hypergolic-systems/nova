@@ -69,7 +69,7 @@ export async function startFlight(craft = 'power'): Promise<FlightSession> {
   const server: ChildProcess = spawn(
     serverBin,
     [
-      '--lockstep', '--data-dir', dataDir, '--linger-secs', '600',
+      '--lockstep', '--dev-commands', '--data-dir', dataDir, '--linger-secs', '600',
       '--gamedata', join(repo, 'tools/scripted-client/fixtures/power/GameData'),
       '--definitions', join(repo, 'data'),
     ],

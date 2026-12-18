@@ -76,9 +76,13 @@ struct Args {
     /// wall clock's pace (tests and the harness).
     #[arg(long)]
     fast_clock: bool,
-    /// Tick only for the client's samples: one tick for each tick it has
-    /// sent a sample for and not yet run, at once (tests and the scripted
-    /// client: the clock moves when the client moves it).
+    /// TESTS ONLY (needs --dev or --dev-commands). Tick only for the
+    /// client's samples: one tick for each tick it has sent a sample for and
+    /// not yet run, at once, and none while ground the server asked for has
+    /// not come (the clock moves when the client moves it). A client that
+    /// leaves a request for ground unanswered, or whose answer is refused,
+    /// freezes the clock until the request expires, which it never does
+    /// without ticks.
     #[arg(long)]
     lockstep: bool,
     /// Where saves and the log live.
@@ -190,6 +194,12 @@ fn main() -> ExitCode {
         let topics_port = args.topics_port.unwrap_or(if args.dev { DEV_TOPICS_PORT } else { 0 });
         let listen = args.listen;
         let dev_commands = args.dev || args.dev_commands || std::env::var("NOVA_DEV_COMMANDS").is_ok_and(|v| v == "1");
+        // The lockstep clock is for tests: a player's server never has it.
+        if args.lockstep && !dev_commands {
+            log::error!(target: "server", "--lockstep needs --dev or --dev-commands: it is for tests");
+            eprintln!("nova-server: --lockstep needs --dev or --dev-commands");
+            return ExitCode::from(2);
+        }
         // The debug channel exists only with development commands.
         let debug_port = dev_commands.then(|| args.debug_port.unwrap_or(if args.dev { DEV_DEBUG_PORT } else { 0 }));
         if listen.is_unspecified() {

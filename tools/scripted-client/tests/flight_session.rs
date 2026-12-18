@@ -29,7 +29,7 @@ fn the_power_craft_reaches_every_state_the_power_view_is_tested_in() {
     let gamedata = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/power/GameData");
     let server = ServerProcess::spawn(
         &bin,
-        &["--lockstep", "--data-dir", data.to_str().unwrap(), "--gamedata", gamedata.to_str().unwrap(), "--definitions", definitions.to_str().unwrap()],
+        &["--lockstep", "--dev-commands", "--data-dir", data.to_str().unwrap(), "--gamedata", gamedata.to_str().unwrap(), "--definitions", definitions.to_str().unwrap()],
     )
     .unwrap();
     let a = server.announcement.clone();

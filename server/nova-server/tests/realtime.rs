@@ -89,6 +89,8 @@ struct Rig {
     snapshots: Vec<rp::Snapshot>,
     /// Every PartUpdates, oldest first.
     updates: Vec<cp::PartUpdates>,
+    /// Control messages KSP has been sent, its Welcome the first.
+    received: u64,
 }
 
 impl Rig {
@@ -103,7 +105,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, catalog()), now: 0.0, next_command: 1, snapshots: Vec::new(), updates: Vec::new() };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog()), now: 0.0, next_command: 1, snapshots: Vec::new(), updates: Vec::new(), received: 0 };
         rig.feed(Input::ControlOpened(KSP));
         rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
         rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
@@ -127,6 +129,7 @@ impl Rig {
     fn feed(&mut self, input: Input) -> Output {
         self.now += 0.001;
         let out = self.core.handle(self.now, input);
+        self.received += out.control.iter().filter(|(c, _)| *c == KSP).count() as u64;
         for (_, m) in &out.control {
             match &m.kind {
                 Some(cp::server_to_client::Kind::TerrainWanted(w)) => {
@@ -134,6 +137,7 @@ impl Rig {
                     let id = self.next_command;
                     self.next_command += 1;
                     let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::TerrainPatch(patch)) })) }));
+                    self.received += out.control.iter().filter(|(c, _)| *c == KSP).count() as u64;
                     self.snapshots.extend(out.realtime);
                 }
                 Some(cp::server_to_client::Kind::PartUpdates(u)) => self.updates.push(u.clone()),
@@ -830,14 +834,102 @@ fn a_sample_for_another_vessel_is_dropped() {
 
 /// The echo the client measures its lead by: each snapshot carries the
 /// newest packet's client time and the ticks the server had run when it
-/// came.
+/// came. And each counts the control messages the client had been sent by
+/// then, those of its own tick included: on a tick that sends a directive
+/// (a request for ground) too.
 #[test]
-fn snapshots_echo_the_newest_packet() {
-    let (mut rig, _) = Rig::in_orbit("echo", "wheel");
+fn snapshots_echo_the_newest_packet_and_count_the_control_messages() {
+    let (mut rig, v) = Rig::in_orbit("echo", "wheel");
     let before = rig.core.tick();
     let packet = rp::ClientPacket { client_time: 12.5, session_key: rig.core.session_key().unwrap(), epoch: rig.core.epoch(), samples: vec![] };
     rig.feed(Input::Realtime(packet));
     let s = rig.tick();
     assert_eq!((s.echo_client_time, s.echo_arrived_tick), (12.5, before));
-    assert!(s.control_messages > 0, "the snapshot counts the control messages before it");
+    assert_eq!(s.control_messages, rig.received, "every message before it, and none after");
+    // Low over the ground: the next tick asks for it.
+    let k = rig.core.world().vessels[&v].kinematics;
+    let low = [0.0, 0.0, 600_000.0 + 1_500.0];
+    let d = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel: v,
+        position: d(low),
+        velocity: d([0.0, 0.0, -100.0]),
+        rotation: Some(cp::Quatd { x: k.rotation[0], y: k.rotation[1], z: k.rotation[2], w: k.rotation[3] }),
+        angular_velocity: d([0.0; 3]),
+        translation_only: false,
+    }));
+    let received = rig.received;
+    let out = rig.feed(Input::Tick);
+    assert!(out.control.iter().any(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::TerrainWanted(_)))), "the tick sent a directive");
+    let tick_messages = out.control.iter().filter(|(c, _)| *c == KSP).count() as u64;
+    let s = out.realtime.last().expect("a snapshot");
+    assert_eq!(s.control_messages, received + tick_messages, "the tick's own messages are counted in its snapshot");
+}
+
+/// DevSetMotion (development and tests) refuses what is no motion: a number
+/// that is not one, a zero rotation, a position beyond 1e12 m, a velocity
+/// beyond 1e6 m/s, a spin beyond 1e3 rad/s; a vessel that does not exist or
+/// is not materialised; and anything at all without development commands.
+/// What it refuses changes nothing.
+#[test]
+fn dev_set_motion_refuses_what_is_no_motion() {
+    let (mut rig, v) = Rig::in_orbit("set-motion", "wheel");
+    let k = rig.core.world().vessels[&v].kinematics;
+    let d = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    let set = |vessel: u32, position: [f64; 3], velocity: [f64; 3], rotation: [f64; 4], spin: [f64; 3]| {
+        cp::command::Op::DevSetMotion(cp::DevSetMotion {
+            vessel,
+            position: d(position),
+            velocity: d(velocity),
+            rotation: Some(cp::Quatd { x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] }),
+            angular_velocity: d(spin),
+            translation_only: false,
+        })
+    };
+    let status = |rig: &mut Rig, op: cp::command::Op| {
+        let id = rig.next_command;
+        rig.next_command += 1;
+        let out = rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })) }));
+        out.control.iter().find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Result(r)) => Some(r.status),
+            _ => None,
+        })
+    };
+    let (p, w, q) = (k.position, k.velocity, k.rotation);
+    let invalid = cp::Status::InvalidArgument as i32;
+    for (what, op) in [
+        ("NaN", set(v, [f64::NAN, 0.0, 0.0], w, q, [0.0; 3])),
+        ("infinite spin", set(v, p, w, q, [f64::INFINITY, 0.0, 0.0])),
+        ("zero rotation", set(v, p, w, [0.0; 4], [0.0; 3])),
+        ("far", set(v, [2e12, 0.0, 0.0], w, q, [0.0; 3])),
+        ("fast", set(v, p, [0.0, 2e6, 0.0], q, [0.0; 3])),
+        ("spinning", set(v, p, w, q, [0.0, 0.0, 2e3])),
+    ] {
+        assert_eq!(status(&mut rig, op), Some(invalid), "{what}");
+    }
+    assert_eq!(status(&mut rig, set(v + 1000, p, w, q, [0.0; 3])), Some(cp::Status::UnknownTarget as i32), "no such vessel");
+    assert_eq!(rig.core.world().vessels[&v].kinematics, k, "nothing refused moved it");
+    // Within the bounds it is taken.
+    assert_eq!(status(&mut rig, set(v, p, w, q, [0.0, 0.0, 999.0])), Some(cp::Status::Ok as i32));
+    // Not materialised: outside the flight scene.
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::TrackingStation as i32 }));
+    assert_eq!(status(&mut rig, set(v, p, w, q, [0.0; 3])), Some(cp::Status::UnknownTarget as i32), "not materialised");
+
+    // Without development commands, refused whatever it says.
+    let config = Config {
+        data_dir: data_dir("set-motion-off"),
+        dev: false,
+        dev_commands: false,
+        token: String::new(),
+        build: "b".into(),
+        instance: "set-motion-off".into(),
+        topics_url: String::new(),
+        log_path: String::new(),
+    };
+    let mut core = Core::with_catalog(config, catalog());
+    core.handle(0.0, Input::ControlOpened(KSP));
+    core.handle(0.0, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
+    let out = core.handle(0.0, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: 1, op: Some(set(1, p, w, q, [0.0; 3])) })) }));
+    let refused = out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.status == cp::Status::Refused as i32));
+    assert!(refused, "refused without development commands");
 }
