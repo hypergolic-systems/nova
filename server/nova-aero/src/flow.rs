@@ -106,6 +106,14 @@ pub fn stagnation_pressure_coefficient(mach: f64, adiabatic_index: f64) -> f64 {
     }
 }
 
+/// FAR's transonic blend, `s(M)` from Mach 0.8 to 1.4 (audit row 21;
+/// study §5.B.3): of a wing's lift, induced drag and aerodynamic centre.
+pub const TRANSONIC_FROM: f64 = 0.8;
+pub const TRANSONIC_TO: f64 = 1.4;
+/// A wing's profile drag is this times its skin friction: two faces and
+/// FAR's 1.1 for thickness (study §5.D.1).
+pub const PROFILE_SKIN_FACTOR: f64 = 2.2;
+
 /// The cubic smooth step: 0 at and below `x0`, 1 at and above `x1`, with zero
 /// slope at both ends. With `x1 ≤ x0` it is a step at `x0`.
 pub fn smoothstep(x0: f64, x1: f64, x: f64) -> f64 {

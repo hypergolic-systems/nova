@@ -529,12 +529,6 @@ fn canopy_drag_is_q_times_area_times_cd_times_share() {
     }
 }
 
-/// The wing's profile skin factor is the build's (study §5.D.1).
-#[test]
-fn the_profile_skin_factor_is_the_wing_s() {
-    assert_eq!(PROFILE_SKIN_FACTOR, crate::wing::PROFILE_SKIN_FACTOR);
-}
-
 /// Decision 11: a part flown alone uses its `alone` coefficients.
 #[test]
 fn a_part_flown_alone_uses_its_alone_coefficients() {

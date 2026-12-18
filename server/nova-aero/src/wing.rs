@@ -12,7 +12,7 @@
 
 use crate::build::{AeroPart, VesselShape, WingPlanform};
 use crate::curve::MachCurve;
-use crate::flow::{skin_friction, smoothstep};
+use crate::flow::{skin_friction, smoothstep, PROFILE_SKIN_FACTOR, TRANSONIC_FROM, TRANSONIC_TO};
 use crate::geometry::{add, dot, scale, sub, unit, V3};
 use crate::model::WingCoeffs;
 use crate::voxel::Exposure;
@@ -36,10 +36,6 @@ const FROZEN_BETA_SQUARED: f64 = 0.19;
 const FROZEN_FROM_MACH: f64 = 0.9;
 /// `√(M² − 1)` is floored at its Mach 1.2 value, √0.44 (study §5.B.4).
 const MIN_BETA_SQUARED: f64 = 0.44;
-/// The transonic blend of lift and induced drag runs between these
-/// (FAR's cubic `s(M)`, study §5.B.3; the same cubic as `smoothstep`).
-const TRANSONIC_FROM: f64 = 0.8;
-const TRANSONIC_TO: f64 = 1.4;
 /// `4τ²` of FAR's fixed 4.8 % diamond section (audit row 19; study §5.D.2).
 const DIAMOND_WAVE_DRAG: f64 = 0.009216;
 /// Nita–Scholz's fuselage interference `1 − 2(d/b)²` at FAR's mean
@@ -48,9 +44,6 @@ const FUSELAGE_INTERFERENCE: f64 = 0.974008;
 /// The Reynolds number the Oswald factor's profile drag is taken at, so
 /// that `e` stays a curve in Mach (audit row 25).
 const OSWALD_REYNOLDS: f64 = 1e7;
-/// The profile drag's skin friction: two faces, 1.1 for thickness (study
-/// §5.D.1).
-pub const PROFILE_SKIN_FACTOR: f64 = 2.2;
 /// A group of panels is a whole wing when its ends reach past the vessel's
 /// centre on both sides by this share of its span, and by at least
 /// [`WHOLE_WING_MARGIN_M`]: a root that sits a little across the

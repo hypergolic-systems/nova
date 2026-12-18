@@ -25,7 +25,10 @@
 //!   `cos` are `Math`'s.
 
 use crate::curve::MachCurve;
-use crate::flow::{reference_temperature_k, skin_friction, smoothstep, viscosity_pa_s};
+use crate::flow::{
+    reference_temperature_k, skin_friction, smoothstep, viscosity_pa_s, PROFILE_SKIN_FACTOR,
+    TRANSONIC_FROM, TRANSONIC_TO,
+};
 use crate::frame::{add, cross, dot, norm, scale, sub, unit, V3};
 use crate::model::{BodyCoeffs, Canopy, Model, PartModel, WingCoeffs};
 use std::collections::BTreeMap;
@@ -78,13 +81,6 @@ const ROLL_DAMPING_MIN_SPEED2: f64 = 0.001;
 pub const DIAMOND_HALF_ANGLE_RAD: f64 = 0.05;
 /// The lowest Mach the supersonic lift is taken at (study §5.B.3).
 const SUPERSONIC_LIFT_MIN_MACH: f64 = 1.2;
-/// FAR's transonic blend of wing lift and aerodynamic centre, `s(M)` from
-/// 0.8 to 1.4 (audit row 21).
-const TRANSONIC_FROM: f64 = 0.8;
-const TRANSONIC_TO: f64 = 1.4;
-/// A wing's profile drag is this times its skin friction: two faces and
-/// FAR's 1.1 for thickness (study §5.D.1; as `wing::PROFILE_SKIN_FACTOR`).
-const PROFILE_SKIN_FACTOR: f64 = 2.2;
 /// FAR's stall (study §5.C.2–§5.C.3, audit row 24): the stall grows by 10
 /// per radian past the stall angle, recovers 25 per radian below it, takes
 /// 0.769 of the lift off and adds 3 times the drag when full, and is 0
