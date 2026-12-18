@@ -454,6 +454,23 @@ impl World {
         self.insert_ground(id, ColliderBuilder::new(shape).position(centre));
     }
 
+    /// Where a ray from `from` along the unit `direction`, both in the
+    /// planet's body-fixed axes, first meets the ground or scenery, as the
+    /// distance along it, within `max_m`. `None`: nothing there.
+    pub fn cast_ground(&self, from: V3, direction: V3, max_m: f64) -> Option<f64> {
+        if !(from.is_finite() && direction.is_finite() && max_m > 0.0) {
+            return None;
+        }
+        let ray = rapier3d_f64::parry::query::Ray::new(from, direction);
+        self.ground
+            .values()
+            .filter_map(|&c| {
+                let c = &self.rapier.colliders[c];
+                c.shape().cast_ray(c.position_wrt_parent()?, &ray, max_m, true)
+            })
+            .min_by(f64::total_cmp)
+    }
+
     pub fn remove_ground(&mut self, id: u64) {
         if let Some(c) = self.ground.remove(&id) {
             self.rapier.remove_collider(c);
