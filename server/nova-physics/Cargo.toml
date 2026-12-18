@@ -1,0 +1,15 @@
+[package]
+name = "nova-physics"
+description = "Nova's rigid-body physics: one Rapier body per vessel, the forces the server computes, and the ground turned with its planet (docs/superpowers/specs/2026-12-17-server-physics-design.md §5.2). Pure: no IO, no protocol."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "nova_physics"
+path = "src/lib.rs"
+
+[dependencies]
+# The vendored fork (server/vendor, [patch.crates-io] in the workspace).
+rapier3d-f64 = { version = "0.36", features = ["enhanced-determinism"] }

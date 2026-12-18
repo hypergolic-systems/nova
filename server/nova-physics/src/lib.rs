@@ -1,0 +1,136 @@
+//! Nova's rigid-body physics (design `docs/superpowers/specs/2026-12-17-server-physics-design.md`
+//! §5.2): every vessel is one rigid body on Rapier with a collider per
+//! convex hull of its parts, moved by the forces the server computes
+//! (applied at their points) and gravity at its centre of mass, against
+//! ground that turns with its planet.
+//!
+//! The frame is the planet's: body-centred, non-rotating, f64, +Z north
+//! (Nova's protocol frame). Terrain and scenery are given in body-fixed axes
+//! and carried by one kinematic body that `World::set_planet_rotation`
+//! turns, so a landed vessel rides its pad with no Coriolis or centrifugal
+//! term to integrate.
+//!
+//! Pure and deterministic: no IO, no clock; the same calls give the same
+//! bytes (Rapier and parry with `enhanced-determinism`, vendored).
+
+mod vessel;
+mod world;
+
+pub use world::World;
+
+/// Rapier's vector and rotation (glam's `DVec3`, `DQuat`).
+pub type V3 = rapier3d_f64::math::Vector;
+pub type Q = rapier3d_f64::math::Rotation;
+
+/// The step's settings.
+#[derive(Clone, Copy, Debug)]
+pub struct Params {
+    /// Seconds per step (Nova: 0.02; physics warp takes more steps, never a
+    /// larger one).
+    pub dt: f64,
+    /// Rapier's solver iterations (Nova: 8; 4 leave a tall stack rocking).
+    pub solver_iterations: usize,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            dt: 0.02,
+            solver_iterations: 8,
+        }
+    }
+}
+
+/// A vessel in a `World`: stable while it is in it, never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VesselHandle(pub(crate) u32);
+
+/// One part of a vessel.
+#[derive(Clone, Debug)]
+pub struct PartSpec {
+    /// Nova's part id.
+    pub id: u32,
+    /// The parent part, an index into the vessel's parts (parents come
+    /// before their children); `None` for the root.
+    pub parent: Option<usize>,
+    /// The part's frame in the vessel root's frame.
+    pub pose: (V3, Q),
+    /// Convex hulls (point clouds) in the part's frame; none: the part has
+    /// mass but no collider. A hull whose points span no volume is ignored.
+    pub hulls: Vec<Vec<V3>>,
+    pub mass_kg: f64,
+    /// The joint to its parent.
+    pub joint: Option<JointSpec>,
+    pub crash_tolerance_m_s: f64,
+}
+
+/// A part's joint to its parent (loads and breakage are worked out on it;
+/// the vessel is rigid).
+#[derive(Clone, Copy, Debug)]
+pub struct JointSpec {
+    /// Where, in the root's frame.
+    pub at: V3,
+    /// From the child toward the parent, root frame.
+    pub axis: V3,
+    pub node_size: u8,
+    pub breaking_force_kn: f64,
+    pub breaking_torque_knm: f64,
+    /// A surface (radial) attachment rather than a stack node.
+    pub surface: bool,
+}
+
+/// The motion of a vessel's root part frame, in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidState {
+    pub position: V3,
+    /// The velocity of the root frame's origin.
+    pub velocity: V3,
+    pub rotation: Q,
+    pub angular_velocity: V3,
+}
+
+/// A force (at a world point) and a pure torque on one part, for one step.
+#[derive(Clone, Copy, Debug)]
+pub struct PartLoad {
+    pub part: usize,
+    pub force: V3,
+    pub at: V3,
+    pub torque: V3,
+}
+
+/// What acts on a vessel during one step. A vessel given no input in a step
+/// feels nothing, not even gravity.
+#[derive(Clone, Debug)]
+pub struct VesselInput {
+    pub handle: VesselHandle,
+    pub loads: Vec<PartLoad>,
+    /// Gravitational acceleration at the centre of mass, m/s².
+    pub gravity: V3,
+}
+
+/// What one step did.
+#[derive(Clone, Debug, Default)]
+pub struct StepReport {
+    /// Every vessel in the world, in handle order.
+    pub vessels: Vec<VesselReport>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VesselReport {
+    pub handle: VesselHandle,
+    /// Parts touching anything outside the vessel after the step.
+    pub touching: Vec<usize>,
+    /// The motion is discontinuous over this step: a new body, or a contact
+    /// impulse that changed its velocity by more than `CUT_DV_M_S` (or its
+    /// rate by more than `CUT_DW_RAD_S`) beyond what the known forces
+    /// explain. A viewer does not interpolate across it.
+    pub cut: bool,
+}
+
+/// A velocity change in one step, beyond the known forces', that cuts the
+/// motion (50 m/s² over 0.02 s: an impact, never resting support).
+pub const CUT_DV_M_S: f64 = 1.0;
+/// The same for the rate.
+pub const CUT_DW_RAD_S: f64 = 0.5;
+/// Seconds over which gravity eases in on a vessel spawned on the ground.
+pub const GRAVITY_EASE_S: f64 = 1.0;

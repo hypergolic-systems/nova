@@ -39,6 +39,15 @@ uuid = { version = "1", features = ["v4"] }
 [profile.dev.package.nova-aero]
 opt-level = 3
 
+# The same for the rigid-body physics: its tests step a vessel for minutes
+# of game time and an orbit for ten revolutions (a million steps).
+[profile.dev.package.nova-physics]
+opt-level = 3
+[profile.dev.package.rapier3d-f64]
+opt-level = 3
+[profile.dev.package.parry3d-f64]
+opt-level = 3
+
 # Rapier and parry, forked: each change to them is its own commit on top of
 # the published copy, so it can be sent upstream.
 [patch.crates-io]
