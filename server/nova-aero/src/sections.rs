@@ -903,16 +903,18 @@ fn von_karman(d2: &[f64], dx: f64) -> Vec<f64> {
 /// from the padding to a pointed tip), and it counts any slope, so that a
 /// Sears–Haack body begins its rise well before a flat-ended cylinder.
 /// Nova's `c` comes from the body's shoulders alone, [`largest_step_up`]:
-/// the largest rise in faired area over a short length, along the flow, the
-/// front face included, as a share of the largest area. Below
-/// [`STEP_FORGIVEN`] (stock's nose cones and fairing adapters, a step
-/// between parts of similar size) `c` is 1 and costs nothing; from there
-/// it falls along a smoothstep to [`C_OF_FULL_STEP`] at a full step (a
-/// flat front face). `c` is set from the reading directly, not through
+/// the abrupt rise in faired area (the share of it made where the surface
+/// turns more steeply than about 45°, the front face included) gathered
+/// over about three quarters of a diameter along the flow, as a share of
+/// the largest area. Up to [`STEP_FORGIVEN`] (stock's nose cones and
+/// fairing adapters, a step between parts of similar size) `c` is 1 and
+/// costs nothing; from there it falls along a smoothstep to
+/// [`C_OF_FULL_STEP`] at a whole face (a flat top, or a probe core sitting
+/// on a wider tank). `c` is set from the reading directly, not through
 /// FAR's `c(ρ)`, which is at its steepest at `ρ = 0`: a small change in the
-/// reading is then a small change in the critical Mach. Steps down, a boat-tail and the base are
-/// not shoulders: the flow separates behind them, which is the base drag's
-/// cost.
+/// reading is then a small change in the critical Mach. Steps down, a
+/// boat-tail and the base are not shoulders: the flow separates behind
+/// them, which is the base drag's cost.
 pub fn critical_mach(s: &Sections, forward: bool) -> f64 {
     let a_max = s.max_area_m2;
     if a_max.is_nan() || a_max <= 0.0 {
@@ -943,103 +945,138 @@ pub fn critical_mach(s: &Sections, forward: bool) -> f64 {
     base * factor
 }
 
-/// The length a shoulder is measured over, in equivalent diameters of the
-/// largest section. How abrupt a rise in area is is the turn the surface
-/// makes, a change of radius over a length set by the radius, so a cone's
-/// reading does not change with the fineness of the body behind it. It is
-/// short enough that stock's bluntest nose cone (the Aerodynamic Nose Cone,
-/// about half a diameter long) reads about a third of a step, while a flat
-/// face, or a probe core sitting on a wider tank, reads as the step it is;
-/// and long enough to span two slices or more at a controlled vessel's
-/// budget, so that the reading is the body's and not the voxels'.
-const SHOULDER_WINDOW_DIAMETERS: f64 = 0.15;
-/// The rise in area over the window, as a share of the largest area, below
-/// which it is no shoulder (AERO-1's forgiveness: the stock part that fairs
-/// a step is the fix, and costs nothing). Measured on stock's parts,
-/// voxelised from their models on 1.25 m and 2.5 m stacks: the nose cones
-/// read up to 0.37 (the Aerodynamic Nose Cone; the Advanced, Small, Mk7,
-/// Mk12A and CH-J3 0.17 to 0.27), the Mk1-3 pod 0.32, the C7 and FL-A10
-/// adapters, narrow end forward, up to 0.30; a cone two diameters long
-/// reads 0.14. A flat top reads 1, a probe core on a 1.25 m tank 0.65 to 1,
-/// an unfaired step from 0.625 m or 1.25 m to the next size 0.74, and the
-/// FL-A5 adapter, a turn of about 60° in 0.16 m, 0.6 to 0.7: it is a
-/// shoulder.
-const STEP_FORGIVEN: f64 = 0.42;
+/// Where a rise in section begins to count as abrupt, and where it counts
+/// whole: the surface's slope, the change of radius per length (the
+/// tangent of its half-angle: 1 at 45°, 1.5 at 56°). Below the first it is
+/// a fairing, above the second a face, along a smoothstep between. Stock's
+/// nose cones and fairing adapters turn the flow more gently than 45° over
+/// all but the very tip of the bluntest (the Aerodynamic Nose Cone's).
+const ABRUPT_SLOPE_FROM: f64 = 1.0;
+const ABRUPT_SLOPE_TO: f64 = 1.5;
+/// How far along the body abrupt rises are added together, in equivalent
+/// diameters: a blunt nose built of steps (a probe core on a wider tank, a
+/// stack of narrower parts) is one blunt nose.
+const SHOULDER_REACH_DIAMETERS: f64 = 0.75;
+/// The abrupt rise, as a share of the largest area, up to which it costs
+/// nothing (AERO-1's forgiveness: the stock part that fairs a step is the
+/// fix). Measured on stock's parts voxelised from their models, at a
+/// controlled vessel's budget (and on the debris budget): the Aerodynamic
+/// Nose Cone reads 0.27 (0.40; its blunt tip), the Mk1 pod 0.28 and the
+/// Mk1-3 pod 0.24, the Mk7 and Mk12A cones 0.13 to 0.14, the Advanced cones
+/// 0.07, the Small Nose Cone, the CH-J3 and the C7, FL-A10 and ADTP-2-3
+/// adapters (narrow end forward) nothing. A flat top reads 1, as does a
+/// probe core (OKTO2, OKTO, HECS) on a 1.25 m tank; an unfaired step to the
+/// next size 0.74 to 0.75 (0.54 from 2.5 m to 3.75 m), and the FL-A5
+/// adapter, a turn of about 60° in 0.16 m, 0.74: it is a shoulder.
+const STEP_FORGIVEN: f64 = 0.35;
 /// FAR's `c` for a full step (a flat front face): 0.5, where FAR's
 /// `c = 0.5 + (A_max − 0.5R)/(2A_max + 5R)` has `R = 2A_max` and its
 /// numerator vanishes (FAR's own `c` falls on toward 0.4 for a very rough
 /// body).
 const C_OF_FULL_STEP: f64 = 0.5;
 
-/// A running mean of `width` samples (centred, one more ahead for an even
-/// width), the samples before the first taken as 0 and after the last as
-/// the last: a staircase of steps `width` long becomes the line through
-/// their middles.
-fn smooth_box(v: &[f64], width: usize) -> Vec<f64> {
-    let n = v.len() as isize;
-    let width = width.max(1) as isize;
-    let at = |i: isize| {
-        if i < 0 {
-            0.0
-        } else if i >= n {
-            v[v.len() - 1]
-        } else {
-            v[i as usize]
-        }
-    };
-    let lo = -(width / 2);
-    (0..n)
-        .map(|i| (lo..lo + width).map(|k| at(i + k)).sum::<f64>() / width as f64)
-        .collect()
-}
-
-/// The largest rise in faired area over [`SHOULDER_WINDOW_DIAMETERS`],
-/// read along the flow (nose to tail when `forward`, else tail to nose), as
-/// a share of the largest area (0 to 1). Ahead of the end that meets the
-/// flow there is no area, so a blunt front face is a rise from nothing;
-/// behind the other end its last section is held, so the base is not one
-/// (nor is any fall in area). The faired area is FAR's forgiveness
-/// (AERO-1): a dip between wider parts is filled and is no shoulder.
+/// The body's shoulders: the largest abrupt rise in faired area within
+/// [`SHOULDER_REACH_DIAMETERS`], read along the flow (nose to tail when
+/// `forward`, else tail to nose), as a share of the largest area (0 to 1).
 ///
-/// The window and the share are of the largest area of the whole
+/// Each rise in area from one slice to the next (and from no area into the
+/// first slice: a blunt front face) counts by the surface's slope there,
+/// its change of radius over the slice's thickness: not at all below
+/// [`ABRUPT_SLOPE_FROM`], whole above [`ABRUPT_SLOPE_TO`]. A run of one or
+/// two rises with none on either side is a face and counts whole: the
+/// voxels can split a face between two slices, and its slope is then not
+/// theirs to say. So a nose cone or an adapter whose surface stays gentler
+/// than the first counts nothing however much area it adds, and its reading
+/// is its slope's, the same at any cell size. The rises are added over the
+/// reach, so steps one behind the other read as the one blunt nose they
+/// make, and a blunt column no taller than the reach reads as a flat face.
+///
+/// The limit is the slice: a feature shorter than about two slices (a
+/// short blunt column, the FL-A5) is read by the voxels' smearing of it,
+/// and reads lower on a coarser grid. A controlled vessel's budget resolves
+/// stock's parts; debris is read as coarsely as it is voxelised.
+///
+/// Behind the other end its last section is held, so the base is not a
+/// rise, nor is any fall in area. The faired area is FAR's forgiveness
+/// (AERO-1): a dip between wider parts is filled and is no shoulder. The
+/// diameter and the share are of the largest area of the whole
 /// cross-section, wings and fins included where they are in the sections:
-/// a winged body's window is the longer, and its steps read the smaller.
+/// a winged body's reach is the longer, and its rises read the smaller.
 pub fn largest_step_up(s: &Sections, forward: bool) -> f64 {
-    largest_step_up_over(s, forward, SHOULDER_WINDOW_DIAMETERS)
+    abrupt_rise(
+        s,
+        forward,
+        ABRUPT_SLOPE_FROM,
+        ABRUPT_SLOPE_TO,
+        SHOULDER_REACH_DIAMETERS,
+    )
 }
 
-/// [`largest_step_up`] over a window of `window_diameters` equivalent
-/// diameters.
-pub fn largest_step_up_over(s: &Sections, forward: bool, window_diameters: f64) -> f64 {
-    let body = body_samples(s, forward);
-    // The staircase of slices made a line between the slices' middles (a
-    // box of one slice's width), so that the rise over the window is the
-    // body's and not however many slice edges the window happens to span.
-    let a = &smooth_box(&body.area, body.per_slice);
-    let a_max = a.iter().cloned().fold(0.0f64, f64::max);
-    if a.is_empty() || a_max <= 0.0 || body.dx.is_nan() || body.dx <= 0.0 {
+/// [`largest_step_up`] with its slopes and reach given.
+fn abrupt_rise(
+    s: &Sections,
+    forward: bool,
+    slope_from: f64,
+    slope_to: f64,
+    reach_diameters: f64,
+) -> f64 {
+    let along: Vec<f64> = if forward {
+        s.faired.iter().map(|a| a.max(0.0)).collect()
+    } else {
+        s.faired.iter().rev().map(|a| a.max(0.0)).collect()
+    };
+    let a_max = along.iter().cloned().fold(0.0f64, f64::max);
+    if along.is_empty() || a_max <= 0.0 || s.dx.is_nan() || s.dx <= 0.0 {
         return 0.0;
     }
     let diameter = 2.0 * (a_max / PI).sqrt();
-    // At least two slices and a sample: a step inside a slice is a line
-    // over two slices, and is then read whole.
-    let w = ((window_diameters * diameter / body.dx).round() as usize).max(2 * body.per_slice + 1);
-    let n = a.len() as isize;
-    let at = |i: isize| {
-        if i < 0 {
-            0.0
-        } else if i >= n {
-            a[a.len() - 1]
-        } else {
-            a[i as usize]
+    let radius = |a: f64| (a / PI).sqrt();
+    // The rise into slice `i` (from no area into the first), in area and
+    // in radius.
+    let n = along.len();
+    let before = |i: usize| if i == 0 { 0.0 } else { along[i - 1] };
+    let rise: Vec<f64> = (0..n).map(|i| (along[i] - before(i)).max(0.0)).collect();
+    // A run of one or two rises with none on either side is a face: the
+    // voxels split a face between two slices at most, so its slope is not
+    // theirs to say. In a longer run each rise has its own slope, the
+    // change of radius over the slice's thickness.
+    let mut counted = vec![0.0; n];
+    let mut i = 0;
+    while i < n {
+        if rise[i] <= 0.0 {
+            i += 1;
+            continue;
         }
-    };
-    let w = w as isize;
-    let mut step = 0.0f64;
-    for i in -w..n {
-        step = step.max(at(i + w) - at(i));
+        let start = i;
+        while i < n && rise[i] > 0.0 {
+            i += 1;
+        }
+        let slope = |j: usize| (radius(along[j]) - radius(before(j))) / s.dx;
+        for j in start..i {
+            let weight = if i - start <= 2 {
+                1.0
+            } else {
+                // The steepest of the rise and its neighbours in the run:
+                // a slice the voxels fill in part beside a face or at the
+                // end of a cone rises less than the surface it holds.
+                let slope = (j.max(start + 1) - 1..=(j + 1).min(i - 1))
+                    .map(slope)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                smoothstep(slope_from, slope_to, slope)
+            };
+            counted[j] = rise[j] / a_max * weight;
+        }
     }
-    step / a_max
+    // The reach, and the two slices a face at either end of it may be
+    // spread over.
+    let reach = ((reach_diameters * diameter / s.dx).round() as usize + 2).clamp(1, counted.len());
+    let mut sum: f64 = counted[..reach].iter().sum();
+    let mut best = sum;
+    for i in reach..counted.len() {
+        sum += counted[i] - counted[i - reach];
+        best = best.max(sum);
+    }
+    best.clamp(0.0, 1.0)
 }
 
 /// Wave drag against Mach, total and per slice: none below the critical
@@ -2090,6 +2127,71 @@ mod tests {
         assert!(tail_first < 0.8 * ahead, "{ahead} vs {tail_first}");
     }
 
+    /// [`body`]'s flat-topped stack (1.25 m, 8 m) with a column of `share`
+    /// of its section and `h` m tall on top, its top flat (`Top::Flat`),
+    /// under a cone two of its diameters long (`Top::Cone`), or flat and
+    /// widening to the stack along a frustum two stack diameters long
+    /// (`Top::Fair`).
+    fn column(share: f64, h: f64, top: Top) -> Vec<(PartShape, Pose)> {
+        let (r, len) = (0.625, 8.0);
+        let rc = r * share.sqrt();
+        let mut parts = body(1.0, Nose::Flat, Tail::Flat);
+        let mut y = len;
+        if let Top::Fair = top {
+            parts.push((frustum(r, rc, y, y + 2.5, 64), Pose::IDENTITY));
+            y += 2.5;
+        }
+        parts.push((cylinder(rc, h, 64), at(y + h / 2.0)));
+        if let Top::Cone = top {
+            parts.push((
+                frustum(rc, 0.0, y + h, y + h + 4.0 * rc, 64),
+                Pose::IDENTITY,
+            ));
+        }
+        parts
+    }
+
+    #[derive(Clone, Copy)]
+    enum Top {
+        Flat,
+        Cone,
+        Fair,
+    }
+
+    /// AERO-1: a blunt nose built of steps (a narrower column on a flat
+    /// top, as a probe core on a tank) is one blunt nose. While the column
+    /// is no taller than the reach (0.75 of a diameter), its two faces read
+    /// as the whole rise they make together, never less than a single face
+    /// of the larger of its steps (that step alone, the other faired), and
+    /// a taller column never begins its drag rise later.
+    #[test]
+    fn a_blunt_nose_of_steps_is_one_blunt_nose() {
+        let reach = 0.75 * 1.25;
+        for share in [0.5, 0.56, 0.3] {
+            // The larger step alone: the column's face, faired behind it;
+            // or the step onto the stack, the column under a cone.
+            let single = |h: f64| {
+                let top = if share > 0.5 { Top::Fair } else { Top::Cone };
+                critical_mach(&build(&column(share, h, top)).1, true)
+            };
+            let mut last = f64::INFINITY;
+            for h in [0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 0.9] {
+                assert!(h <= reach);
+                let (_, s) = build(&column(share, h, Top::Flat));
+                let (reading, m) = (largest_step_up(&s, true), critical_mach(&s, true));
+                let alone = single(h);
+                eprintln!("share {share}, {h} m: reads {reading}, M_crit {m}; the larger step alone {alone}");
+                assert!(reading >= 0.95, "share {share}, {h} m: {reading}");
+                assert!(
+                    m <= alone * (1.0 + 1e-9),
+                    "share {share}, {h} m: {m} against {alone}"
+                );
+                assert!(m <= last * 1.002, "share {share}, {h} m: {m} after {last}");
+                last = m;
+            }
+        }
+    }
+
     /// A test shape at scale `k`.
     type Scaled = fn(f64) -> Vec<(PartShape, Pose)>;
 
@@ -2118,16 +2220,12 @@ mod tests {
     /// Decision 0: the critical Mach does not depend on the voxels' size.
     /// Every test shape on the budgets of debris, 60k and a controlled
     /// vessel (20k, 60k and 250k cells; `build::BUDGET_DEBRIS`,
-    /// `BUDGET_CONTROLLED`) against 250k: within 1 % where its reading is
-    /// forgiven or a full step on both, within 4 % where either is on the
-    /// rise between. Among the shapes are noses whose reading is near
-    /// [`STEP_FORGIVEN`] or on that rise (cones 1.5, 1.25, 0.5 and 0.35
-    /// diameters long, a probe core's cap), where a small change in the
-    /// reading must be a small change in the critical Mach.
-    ///
-    /// 4 %, not 1: a steep shoulder's reading carries the voxels' noise
-    /// (±0.04 for a cone 0.35 diameters long, about 0.64), and the rise
-    /// turns 0.58 of reading into a third of the critical Mach.
+    /// `BUDGET_CONTROLLED`) within 1 % of 250k. Among the shapes are noses
+    /// whose surface is near the slopes where a rise turns abrupt (cones
+    /// 1.5, 1.25, 0.5 and 0.35 diameters long), a probe core's cap, and
+    /// slender bodies (fineness 20 and 30, a slice about a tenth of a
+    /// diameter thick at 20k) with a cone half a diameter long or a flat
+    /// nose.
     #[test]
     fn the_critical_mach_does_not_depend_on_the_budget() {
         let shapes = [
@@ -2139,6 +2237,16 @@ mod tests {
             ("cone 0.5 D", body(1.0, Nose::ConeOf(0.5), Tail::Flat)),
             ("cone 0.35 D", body(1.0, Nose::ConeOf(0.35), Tail::Flat)),
             ("cap", body(1.0, Nose::Cap, Tail::Flat)),
+            (
+                "FR 20, cone 0.5 D",
+                body_of(1.0, 24.4, Nose::ConeOf(0.5), Tail::Flat),
+            ),
+            ("FR 20, flat", body_of(1.0, 25.0, Nose::Flat, Tail::Flat)),
+            (
+                "FR 30, cone 0.5 D",
+                body_of(1.0, 36.9, Nose::ConeOf(0.5), Tail::Flat),
+            ),
+            ("FR 30, flat", body_of(1.0, 37.5, Nose::Flat, Tail::Flat)),
             ("step up", two_widths(1.0, true, false)),
             ("step down", two_widths(1.0, false, false)),
             (
@@ -2155,14 +2263,8 @@ mod tests {
                 eprintln!(
                     "{name}: {budget} {coarse} (step {step}), 250k {fine} (step {fine_step})"
                 );
-                let rising = |x: f64| x > STEP_FORGIVEN && x < 1.0 - 1e-9;
-                let tolerance = if rising(step) || rising(fine_step) {
-                    0.04
-                } else {
-                    0.01
-                };
                 assert!(
-                    close(coarse, fine, tolerance),
+                    close(coarse, fine, 0.01),
                     "{name}: {budget} {coarse}, 250k {fine}"
                 );
             }

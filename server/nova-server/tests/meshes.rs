@@ -843,3 +843,103 @@ fn stock_open_colliders_fill_their_disc_as_their_renderers_do() {
         assert!(ours >= 0.9 * theirs && ours > 0.5, "{file}: {ours} against the renderers' {theirs}");
     }
 }
+
+/// A stock part's shape by name, from its config in a real install.
+fn stock_part(files: &[ksp_cfg::File], library: &mut MeshLibrary, name: &str) -> PartShape {
+    for f in files.iter().filter(|f| !f.path.contains("zDeprecated")) {
+        for node in f.parsed.root.nodes_named("PART") {
+            if node.get("name").map(str::trim) == Some(name) {
+                let dir = f.path.rsplit_once('/').map_or("", |(d, _)| d);
+                let (placements, _) = assemble_from_config(node, dir, &library.models_in(dir), library, None);
+                return choose(&resolve_all(library, &placements)).unwrap();
+            }
+        }
+    }
+    panic!("no part {name}");
+}
+
+/// FAR's base critical Mach by fineness (study §3.6), restated.
+fn far_table(fr: f64) -> f64 {
+    if fr <= 1.5 {
+        0.285
+    } else if fr <= 3.0 {
+        0.33 * fr - 0.21
+    } else if fr <= 4.0 {
+        0.07 * fr + 0.57
+    } else if fr <= 6.0 {
+        0.025 * fr + 0.75
+    } else if fr <= 10.0 {
+        0.00625 * fr + 0.8625
+    } else {
+        0.925
+    }
+}
+
+/// AERO-1: the stock part that fairs a step is the fix, and costs nothing;
+/// a blunt top is a mistake, and costs. Stock's nose cones on their tanks
+/// and its fairing adapters (narrow end forward, under a long cone) begin
+/// their drag rise at FAR's table value for their fineness; a flat-topped
+/// tank, a probe core sitting on one, and the FL-A5 (a turn of about 60°)
+/// well before it. Stacked top to bottom by their meshes' bounds, on a
+/// controlled vessel's budget.
+#[test]
+fn stock_nose_cones_and_adapters_are_forgiven_and_blunt_tops_are_not() {
+    use nova_aero::geometry::{revolve, Pose};
+    use nova_aero::sections::{critical_mach, sections};
+    use nova_aero::voxel::{exposure, voxelise, VoxelPart};
+    let Some(gamedata) = stock_gamedata() else { return };
+    let files = ksp_cfg::read_gamedata(&gamedata).unwrap();
+    let mut library = MeshLibrary::new(Some(&gamedata));
+    let of_table = |names: &[&str], library: &mut MeshLibrary| {
+        let mut placed: Vec<(PartShape, Pose)> = Vec::new();
+        let mut top = 0.0;
+        for n in names {
+            let shape = match n.strip_prefix("cone:") {
+                // A cone four diameters long, `r` at its base.
+                Some(r) => {
+                    let r: f64 = r.parse().unwrap();
+                    revolve(&[(r, 0.0), (0.0, 8.0 * r)], 48)
+                }
+                None => stock_part(&files, library, n),
+            };
+            let (lo, hi) = shape.bounds().unwrap();
+            placed.push((shape, Pose { position: [0.0, top - hi[1], 0.0], ..Pose::IDENTITY }));
+            top -= hi[1] - lo[1];
+        }
+        let parts: Vec<VoxelPart> = placed.iter().enumerate().map(|(index, (shape, pose))| VoxelPart { index, pose: *pose, shape }).collect();
+        let grid = voxelise(&parts, 250_000);
+        let s = sections(&grid, &exposure(&grid, parts.len()), 1);
+        let fr = s.length_m / (2.0 * (s.max_area_m2 / std::f64::consts::PI).sqrt());
+        critical_mach(&s, true) / far_table(fr)
+    };
+    let forgiven: [&[&str]; 10] = [
+        &["noseCone", "fuelTank", "fuelTank"],
+        &["pointyNoseConeA", "fuelTank", "fuelTank"],
+        &["pointyNoseConeB", "fuelTank", "fuelTank"],
+        &["standardNoseCone", "miniFuelTank", "miniFuelTank", "miniFuelTank"],
+        &["avionicsNoseCone", "miniFuelTank", "miniFuelTank", "miniFuelTank"],
+        &["rocketNoseCone_v3", "Rockomax32_BW"],
+        &["rocketNoseConeSize3", "Size3LargeTank"],
+        &["cone:0.625", "fuelTank", "adapterSize2-Size1", "Rockomax32_BW"],
+        &["cone:0.625", "fuelTank", "adapterSize2-Size1Slant", "Rockomax32_BW"],
+        &["cone:0.3125", "miniFuelTank", "miniFuelTank", "adapterSmallMiniTall", "fuelTank", "fuelTank"],
+    ];
+    for names in forgiven {
+        let r = of_table(names, &mut library);
+        println!("{names:?}: {r} of FAR's table");
+        assert!(r >= 0.999, "{names:?}: {r}");
+    }
+    let blunt: [&[&str]; 6] = [
+        &["fuelTank", "fuelTank"],
+        &["probeCoreOcto2_v2", "fuelTank", "fuelTank"],
+        &["probeCoreOcto_v2", "fuelTank", "fuelTank"],
+        &["probeCoreHex_v2", "fuelTank", "fuelTank"],
+        &["cone:0.625", "fuelTank", "Rockomax32_BW"],
+        &["cone:0.3125", "miniFuelTank", "miniFuelTank", "adapterSmallMiniShort", "fuelTank", "fuelTank"],
+    ];
+    for names in blunt {
+        let r = of_table(names, &mut library);
+        println!("{names:?}: {r} of FAR's table");
+        assert!(r <= 0.85, "{names:?}: {r}");
+    }
+}
