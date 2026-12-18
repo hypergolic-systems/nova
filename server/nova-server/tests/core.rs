@@ -1233,3 +1233,98 @@ fn warp_command_clamped_by_warp_limit() {
     }
     assert!(passed, "the clock reached the event");
 }
+
+/// A debug peer (proto/nova_debug.proto) on `core`, welcomed.
+fn debug_peer(c: &mut Core, conn: u64) {
+    c.handle(0.5, Input::DebugOpened(conn));
+    let hello = nova_proto::debug::Hello { protocol: nova_proto::debug::PROTOCOL, token: "t".into(), client: "test".into() };
+    c.handle(0.5, Input::Debug(conn, nova_proto::debug::DebugRequest { id: 1, kind: Some(nova_proto::debug::debug_request::Kind::Hello(hello)) }));
+}
+
+fn debug_run(c: &mut Core, conn: u64, id: u32, rate: f64) -> nova_proto::debug::debug_response::Kind {
+    let out = c.handle(0.6, Input::Debug(conn, nova_proto::debug::DebugRequest { id, kind: Some(nova_proto::debug::debug_request::Kind::Run(nova_proto::debug::Run { rate })) }));
+    out.debug.into_iter().find(|(_, r)| r.id == id).and_then(|(_, r)| r.kind).expect("an answer")
+}
+
+#[test]
+fn tiny_and_huge_warp_rates_are_refused_and_the_clock_keeps_its_rate() {
+    let (mut c, _, _) = session("clock-rates", &["probe"]);
+    let tiny = [1.0e-300, 5.0e-299, f64::MIN_POSITIVE, 1.0e-18, 1.0e-6, nova_server::core::MIN_WARP / 2.0];
+    for (i, rate) in tiny.into_iter().chain([nova_server::core::MAX_WARP * 2.0, f64::MAX]).enumerate() {
+        let out = c.handle(1.0, command(40 + i as u32, cp::command::Op::SetWarp(cp::SetWarp { rate })));
+        assert_eq!(command_result(&out).status, cp::Status::InvalidArgument as i32, "{rate}");
+        assert_eq!(c.warp_rate(), 1.0, "{rate}");
+        assert_eq!(c.ticks_per_second(), Some(50.0), "{rate}");
+    }
+    // The slowest and the fastest it takes are clocks a pacer can keep.
+    for rate in [nova_server::core::MIN_WARP, nova_server::core::MAX_WARP] {
+        ok(&c.handle(1.0, command(50, cp::command::Op::SetWarp(cp::SetWarp { rate }))));
+        let per_second = c.ticks_per_second().unwrap();
+        assert!(per_second.is_finite() && per_second > 0.0 && std::time::Duration::try_from_secs_f64(1.0 / per_second).is_ok(), "{rate}: {per_second}");
+    }
+
+    // The debug channel's Run, with no KSP, takes the same rates.
+    let mut c = core("clock-rates-debug");
+    debug_peer(&mut c, 9);
+    for (i, rate) in tiny.into_iter().enumerate() {
+        let answer = debug_run(&mut c, 9, 10 + i as u32, rate);
+        assert!(matches!(answer, nova_proto::debug::debug_response::Kind::Error(_)), "{rate}: {answer:?}");
+        assert_eq!(c.ticks_per_second(), None, "{rate}: the clock was not started");
+    }
+    assert!(matches!(debug_run(&mut c, 9, 30, 2.0), nova_proto::debug::debug_response::Kind::Clock(_)));
+    assert_eq!(c.ticks_per_second(), Some(100.0));
+}
+
+#[test]
+fn the_ui_clock_is_told_again_when_the_game_runs_slower_than_its_rate() {
+    let (mut c, _, _) = session("clock-slow", &["probe"]);
+    let mut now = 1.0;
+    c.handle(now, subscribe(1, TopicKind::Clock, 0));
+    // Ticks a fifth as fast as real time: a pacer that cannot keep up.
+    let mut told = Vec::new();
+    for _ in 0..100 {
+        now += 5.0 * STEP;
+        let out = c.handle(now, Input::Tick);
+        told.extend(clocks(&out).into_iter().map(|k| (k, c.ut(), now)));
+    }
+    assert!(!told.is_empty(), "the UI's clock was corrected");
+    for (k, ut, _) in &told {
+        assert_eq!(k.ut, *ut, "re-anchored where the world is: {k:?}");
+        assert!(!k.paused && k.rate == 1.0, "{k:?}");
+    }
+    // Never more than the tolerance off between corrections.
+    let (k, _, at) = told.last().unwrap();
+    assert!((k.ut + (now - at) - c.ut()).abs() <= 0.02 + 5.0 * STEP, "{k:?} at {at}, now {now}, UT {}", c.ut());
+}
+
+#[test]
+fn the_clock_holds_when_the_client_is_gone() {
+    let (mut c, _, _) = session("clock-gone", &["probe"]);
+    let mut now = 1.0;
+    c.handle(now, subscribe(1, TopicKind::Clock, 0));
+    tick(&mut c, &mut now);
+    let out = c.handle(now, Input::ControlClosed(KSP));
+    assert!(clocks(&out).last().is_some_and(|k| k.paused), "the UI sees time stop");
+    let (ut, ticks) = (c.ut(), c.tick());
+    assert_eq!(c.ticks_per_second(), None, "the pacer stands");
+    for _ in 0..50 {
+        tick(&mut c, &mut now);
+    }
+    assert_eq!((c.ut(), c.tick()), (ut, ticks), "no client, no time");
+}
+
+#[test]
+fn a_ksp_that_connects_starts_the_clock_at_real_time_unpaused() {
+    let (mut c, _, _) = session("clock-hello", &["probe"]);
+    let mut now = 1.0;
+    ok(&c.handle(now, command(30, cp::command::Op::SetWarp(cp::SetWarp { rate: 100.0 }))));
+    ok(&c.handle(now, command(31, cp::command::Op::SetPaused(cp::SetPaused { paused: true }))));
+    c.handle(now, Input::ControlClosed(KSP));
+    c.handle(now, Input::ControlOpened(KSP));
+    c.handle(now, control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() })));
+    assert_eq!(c.warp_rate(), 1.0);
+    assert_eq!(c.ticks_per_second(), Some(50.0));
+    let ut = c.ut();
+    tick(&mut c, &mut now);
+    assert_eq!(c.ut(), ut + STEP);
+}

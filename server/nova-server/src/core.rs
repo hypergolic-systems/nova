@@ -42,6 +42,13 @@ pub const TICKS_PER_SECOND: f64 = 50.0;
 /// one step; above it every vessel is on rails and a tick moves UT by the
 /// step times the rate (D30).
 pub const MAX_PHYSICS_WARP: f64 = 4.0;
+/// The slowest warp the server takes, times real time: below it the
+/// pacer's period between ticks (20 s at this rate) means nothing.
+pub const MIN_WARP: f64 = 1.0e-3;
+/// How far, in seconds of real time, the UI's clock may run from the
+/// world's UT before it is sent again (a game that runs slower than its
+/// rate: a late pacer, or ticks fed faster or slower than real time).
+const CLOCK_TOLERANCE: f64 = 0.02;
 /// The fastest warp the server takes, times real time: a guard against
 /// nonsense, far above any rate a player picks (a year in a tick is 4.6e8).
 pub const MAX_WARP: f64 = 1.0e9;
@@ -3395,8 +3402,8 @@ impl Core {
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
             Op::SetWarp(w) => {
-                if !(w.rate.is_finite() && w.rate > 0.0 && w.rate <= MAX_WARP) {
-                    Outcome::new(cp::Status::InvalidArgument, format!("cannot warp at {}x: give a rate above 0, at most {MAX_WARP}", w.rate))
+                if !(w.rate.is_finite() && (MIN_WARP..=MAX_WARP).contains(&w.rate)) {
+                    Outcome::new(cp::Status::InvalidArgument, format!("cannot warp at {}x: give a rate from {MIN_WARP} to {MAX_WARP}", w.rate))
                 } else {
                     self.clock.nominal = w.rate;
                     self.update_warp();
@@ -4991,8 +4998,8 @@ impl Core {
         if let Some(why) = self.debug_clock_refusal() {
             return Err(why);
         }
-        if !(rate.is_finite() && rate > 0.0 && rate <= MAX_DEBUG_RATE) {
-            return Err(format!("cannot run at {rate}x: give a rate above 0, at most {MAX_DEBUG_RATE}"));
+        if !(rate.is_finite() && (MIN_WARP..=MAX_DEBUG_RATE).contains(&rate)) {
+            return Err(format!("cannot run at {rate}x: give a rate from {MIN_WARP} to {MAX_DEBUG_RATE}"));
         }
         self.run = Some(rate);
         self.clock.nominal = rate;
@@ -5034,6 +5041,15 @@ impl Core {
             self.propagate();
         }
         self.update_warp();
+        // The UI extrapolates the clock at its rate from where it was last
+        // told; a game that runs slower (or faster) than that is told again.
+        let c = &mut self.clock;
+        let predicted = c.ut + c.rate * (self.now - c.time);
+        if (predicted - self.world.ut).abs() > CLOCK_TOLERANCE * c.rate.max(1.0) {
+            c.ut = self.world.ut;
+            c.time = self.now;
+            self.pending.clock = true;
+        }
     }
 
     /// With no KSP, move the world to `ut` as a frame would: nothing is

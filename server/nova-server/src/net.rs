@@ -70,6 +70,14 @@ struct Pacer {
     next: Option<tokio::time::Instant>,
 }
 
+/// The wall time between ticks at `per_second`, if it is one.
+fn period(per_second: f64) -> Option<Duration> {
+    if !(per_second.is_finite() && per_second > 0.0) {
+        return None;
+    }
+    Duration::try_from_secs_f64(1.0 / per_second).ok()
+}
+
 impl Pacer {
     /// When the next tick is due, if the clock runs at all.
     fn due(&mut self, per_second: Option<f64>, fast: bool) -> Option<tokio::time::Instant> {
@@ -81,17 +89,22 @@ impl Pacer {
         if fast {
             return Some(now);
         }
-        let period = Duration::from_secs_f64(1.0 / per_second);
-        let next = *self.next.get_or_insert(now + period);
+        // A period that cannot be a Duration, or a time that cannot be an
+        // Instant, is a clock that does not tick.
+        let Some(due) = period(per_second).and_then(|p| now.checked_add(p)) else {
+            self.next = None;
+            return None;
+        };
+        let next = *self.next.get_or_insert(due);
         // A rate that went up must not wait out the old, longer period.
-        Some(next.min(now + period))
+        Some(next.min(due))
     }
 
     /// The tick due at `due` has fired: the next is a period on from it,
     /// or now if the core took longer than that.
     fn fired(&mut self, due: tokio::time::Instant, per_second: Option<f64>) {
         let now = tokio::time::Instant::now();
-        self.next = per_second.filter(|r| r.is_finite() && *r > 0.0).map(|r| (due + Duration::from_secs_f64(1.0 / r)).max(now));
+        self.next = per_second.and_then(period).and_then(|p| due.checked_add(p)).map(|next| next.max(now));
     }
 }
 
@@ -790,5 +803,27 @@ mod tests {
         }
         assert!(origin_allowed(Some("dragonglass://hud"), false, &extra));
         assert!(origin_allowed(Some("https://example.com"), true, &[]));
+    }
+
+    #[test]
+    fn the_pacer_takes_any_rate_without_a_panic() {
+        use super::Pacer;
+        use std::time::Duration;
+        // A rate whose period is no Duration, or no Instant, does not tick.
+        for per_second in [5.0e-299, 1.0e-300, f64::MIN_POSITIVE, 1.0e-18, 1.0e-12, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut pacer = Pacer { next: None };
+            if let Some(due) = pacer.due(Some(per_second), false) {
+                pacer.fired(due, Some(per_second));
+            }
+            pacer.fired(tokio::time::Instant::now(), Some(per_second));
+        }
+        assert!(Pacer { next: None }.due(Some(1.0e-300), false).is_none(), "a period of 1e300 s is no clock");
+        // An ordinary rate ticks one period from now; fast, at once.
+        let mut pacer = Pacer { next: None };
+        let now = tokio::time::Instant::now();
+        let due = pacer.due(Some(50.0), false).unwrap();
+        assert!(due > now && due <= tokio::time::Instant::now() + Duration::from_millis(20));
+        assert!(Pacer { next: None }.due(Some(50.0), true).unwrap() <= tokio::time::Instant::now());
+        assert!(Pacer { next: None }.due(None, false).is_none());
     }
 }

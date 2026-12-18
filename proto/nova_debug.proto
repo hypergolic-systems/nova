@@ -56,7 +56,8 @@ message DebugRequest {
     // Through the control channel to the attached KSP.
     Eval eval = 6;
     Screenshot screenshot = 7;
-    // The clock, only while no KSP is attached (KSP's frames own it then).
+    // The clock, only while no KSP is attached (with one, the clock runs for
+    // it and warp and pause are its commands, SetWarp and SetPaused).
     Advance advance = 8;
     Run run = 9;
     Stop stop = 10;
