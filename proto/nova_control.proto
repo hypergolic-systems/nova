@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 24;
+  PROTOCOL_VERSION_CURRENT = 25;
 }
 
 // ---------------------------------------------------------------------------
@@ -768,6 +768,8 @@ message Stage {}
 // --dev-commands (or NOVA_DEV_COMMANDS=1 in its environment, which is how
 // the KSP harness asks for it). The result names the new vessel.
 message DevPlace {
+  // A fixture craft by name; empty for the document open in the editor,
+  // as Launch takes it (no crew is seated).
   string craft = 1;
   string name = 2;  // the vessel's name; the craft's title if empty
   oneof place {

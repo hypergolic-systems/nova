@@ -2218,8 +2218,21 @@ impl Core {
         if !(self.cfg.dev || self.cfg.dev_commands) {
             return Outcome::new(cp::Status::Refused, "development commands are off: start nova-server with --dev-commands");
         }
-        let Some(craft) = self.catalog.craft(&place.craft) else {
-            return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", place.craft));
+        // The craft: a named fixture, or with no name the document open in
+        // the editor, as `Launch` takes it.
+        let craft: std::sync::Arc<catalog::CraftDef> = if place.craft.is_empty() {
+            if self.world.editor.is_none() {
+                return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+            }
+            match self.mission(&tp::LaunchDraft::default()).craft {
+                Ok(craft) => std::sync::Arc::new(craft),
+                Err(why) => return Outcome::new(cp::Status::Refused, why),
+            }
+        } else {
+            match self.catalog.craft(&place.craft) {
+                Some(craft) => craft.clone(),
+                None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", place.craft)),
+            }
         };
         let ut = self.world.ut;
         let root_height = craft.root_height;
@@ -2261,7 +2274,7 @@ impl Core {
             }
             None => return Outcome::new(cp::Status::InvalidArgument, "DevPlace without a place"),
         };
-        let id = match self.world.launch_from(&self.catalog, &place.craft, kinematics) {
+        let id = match self.world.launch_craft(&self.catalog, &craft, kinematics) {
             Ok(id) => id,
             Err(e) => return e.into(),
         };

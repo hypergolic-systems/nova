@@ -55,7 +55,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "nova-editor-preview",
-        about: "the editor's previews (STAGE-29, POW-28): the slice craft built in the editor has a power budget and a delta-v and thrust-to-weight on each stage from the server; launched and flown at full throttle, staged as each stage's tanks run dry, the delta-v KSP's own thrust and mass give each burning stage is the preview's within 1 %",
+        about: "the editor's previews (STAGE-29, POW-28): the slice craft built in the editor has a power budget and a delta-v and thrust-to-weight on each stage from the server; launched, then placed as the same document in a high orbit (DevPlace) and flown there in vacuum, with SAS off, at full throttle, staged as each stage's tanks run dry, the delta-v KSP's own thrust and mass give each burning stage is the preview's within 1 %",
         run: preview,
     },
     Scenario {
@@ -1780,6 +1780,12 @@ fn burn_out(ctx: &mut Ctx, id: u32, limit_s: u64) -> Result<f64> {
     }
 }
 
+/// Kerbin's index among the bodies KSP reports.
+const KERBIN: u32 = 1;
+/// The orbit nova-editor-preview burns from: 2,400 km up, so that a burn
+/// of the slice's whole delta-v in any direction stays far above the air.
+const VACUUM_ORBIT_RADIUS_M: f64 = 3_000_000.0;
+
 fn preview(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
@@ -1810,14 +1816,25 @@ fn preview(ctx: &mut Ctx) -> Result<()> {
     )?;
     let _ = (core, upper_tank, lower_tank);
 
+    ctx.step("launch it, then put the same document in a high orbit and fly it there");
+    launch(ctx)?;
+    // What is compared is resource flow and mass: KSP's thrust over KSP's
+    // mass against the preview's burn on the solver. Burnt in vacuum, far
+    // above the air, the measure depends on no force but thrust and on no
+    // attitude, so SAS stays off whichever way the craft points.
+    crate::nova_fleet::enter(ctx, "TRACKSTATION")?;
+    let ut = f(&nova(ctx, "bodies", json!({"uts": []}))?["ut"]);
+    let r = command_ok(
+        ctx,
+        "dev_place",
+        "dev_place",
+        json!({"craft": "", "name": "Preview", "body": KERBIN, "activate": true, "sma": VACUUM_ORBIT_RADIUS_M, "ecc": 0.0, "epoch": ut}),
+    )?;
+    let id = f(&r["vessel"]) as u32;
+    crate::nova_fleet::enter(ctx, "FLIGHT")?;
+    wait_vessels(ctx, "the placed craft under physics with the server's masses", 60, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
+
     ctx.step("fly it: full throttle, staging as each stage's tanks run dry");
-    let id = launch(ctx)?;
-    // The slice has no fins: on the server's aerodynamics it is unstable,
-    // as a finless rocket is (AERO-1 keeps FAR's feel, and FAR flips one),
-    // and left to itself it turns over and comes down before its upper
-    // stage has burnt. SAS holds it straight up. What is measured, KSP's
-    // thrust over KSP's mass, is not touched by the air or by the gimbal.
-    crate::nova::switch(ctx, id, "SAS", true)?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
     let first = burn_out(ctx, id, 240)?;

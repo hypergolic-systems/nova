@@ -14,7 +14,7 @@ use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_scripted_client::editor::Editor;
 use nova_server::aero::{aero_key, air_velocity, doc_shape, model_from_proto, model_to_proto, vessel_shape, REBUILD_INTERVAL_S};
-use nova_server::world::ChuteState;
+use nova_server::world::{ChuteState, Situation};
 use nova_server::catalog::{Catalog, DeployDef, PartDef};
 use nova_server::core::{Config, Core, Input};
 use nova_server::meshes::ShapeKey;
@@ -506,6 +506,35 @@ fn nothing_is_built_for_ghosts() {
     frame(&mut s, 4.0);
     assert!(s.core.bubble().is_empty());
     assert!(s.core.aero_models().get(active).is_none() && s.core.aero_models().get(ghost).is_none());
+}
+
+/// DevPlace with no craft named puts the document open in the editor
+/// straight into orbit, as `Launch` would launch it: the same parts, tanks
+/// full; and with no document it is refused and makes nothing.
+#[test]
+fn the_open_document_can_be_placed_in_orbit() {
+    let mut s = session("place-document", dart_catalog());
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 3_000_000.0, ..Default::default() };
+    let place = |orbit: &cp::Orbit| {
+        cp::command::Op::DevPlace(cp::DevPlace { craft: String::new(), name: "Dart".into(), place: Some(cp::dev_place::Place::Orbit(orbit.clone())), activate: true })
+    };
+    assert!(s.core.world().editor.is_none(), "a new game has no document");
+    assert_eq!(s.status(place(&orbit)), cp::Status::Unavailable);
+    assert!(s.core.world().vessels.is_empty());
+    build_dart(&mut s);
+    let doc: Vec<String> = s.doc().parts.iter().map(|p| p.name.clone()).collect();
+    let r = s.command(place(&orbit));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let w = s.core.world();
+    let v = &w.vessels[&r.vessel];
+    let mut flown: Vec<String> = v.parts.iter().map(|p| p.name.clone()).collect();
+    let mut doc = doc;
+    flown.sort();
+    doc.sort();
+    assert_eq!(flown, doc, "the document's parts");
+    assert!(v.on_rails() && v.orbit.is_some() && v.kinematics.situation == Situation::Orbiting);
+    assert_eq!(w.active_vessel, r.vessel);
+    assert!(v.parts.iter().flat_map(|p| &p.tanks).all(|t| t.level.value == t.capacity), "tanks full");
 }
 
 /// What a model build costs, and the models themselves for comparing one
