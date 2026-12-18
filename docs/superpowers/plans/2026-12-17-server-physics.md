@@ -252,6 +252,15 @@ Contact total from motion minus known loads and gravity (never solver impulses);
 - Test: `server/nova-server/tests/topics.rs::stress_topic_only_loaded_joints`
 - [ ] Steps: failing test → implement → pass → commit.
 
+### Task 14b: The ground is KSP's PQS quads, cached by vessel (owner, 2026-12-18)
+
+Design §5.8 as amended in f47e69c; issue #227. Replaces the height samples of Tasks 9 and 14.
+
+**Files:**
+- Modify: `proto/nova_control.proto` (`TerrainWanted` asks for a region; the answer carries the finest-level quads covering it, each keyed by its place in the body's quad lattice (cube face, level, x, y), with vertices body-fixed f64 and the triangle indices stock uses; bump the protocol), `server/nova-server/src/ground.rs` (what is needed becomes the set of lattice quads under each vessel's swept region; a quad is asked for once and kept while any vessel's region covers it, whatever the camera does; held-until-ground unchanged; sea unchanged), `server/nova-physics` (the ground's colliders become triangle meshes per quad on the kinematic ground body, replacing heightfields; contact and the ground-height ray work on them), `plugins/Nova.Client/Terrain.cs` and `Viewer/TerrainGrid.cs` (answer with stock's quads: those stock has built at the finest level, else built by stock's rule at that level: `PQ` placement on the cube-sphere, vertex heights from the PQS, stock's triangulation), `tools/scripted-client/src/ground.rs` (synthetic quads in the same lattice), `specs/architecture.md` D33 and §5.10, CLAUDE.md
+- Test: the server keeps a vessel's quads while the camera (no request from KSP) is elsewhere, and asks for nothing it holds; contact on a triangle mesh rests a vessel as the heightfield did (no creep, support = weight, Review Focus 1); a quad built by the client's rule matches the one stock built at the same place (ViewerCases with a recorded stock quad, or a KSP-in-the-loop check recorded in the report); the vessel on the pad and off it rests on the drawn surface within 1 cm (KSP-in-the-loop, recorded).
+- [ ] Steps: failing tests → implement → pass → commit. Close #227.
+
 ## Phase E: KSP-in-the-loop
 
 ### Task 16: Harness suites rewritten
