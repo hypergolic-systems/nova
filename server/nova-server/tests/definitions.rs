@@ -508,6 +508,11 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
         let (mut real, mut fixture) = ((**c.part(name).unwrap()).clone(), (**shaped.part(name).unwrap()).clone());
         real.file.clear();
         fixture.file.clear();
+        // The shapes are assembled from the install's `.mu` models, which
+        // the stock-shaped fixture (configs only) has none of; what they
+        // are is `tests/meshes.rs`'s to check against the install.
+        real.shapes.clear();
+        fixture.shapes.clear();
         assert_eq!(real, fixture);
     }
     assert_eq!(c.craft("slice").unwrap(), shaped.craft("slice").unwrap());
