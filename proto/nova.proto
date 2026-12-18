@@ -751,6 +751,10 @@ message FlightState {
   // from step to step beyond `kinematics` (architecture §8): with it a load
   // makes the body again and it steps on as it would have. Absent on rails.
   RigidCarried carried = 11;
+  // nova-server: placed by the server (a launch, a development placement)
+  // and not yet in its physics; when it first enters it is stood on the
+  // ground by its colliders (architecture §5.10).
+  bool placed = 12;
 }
 
 message RigidCarried {

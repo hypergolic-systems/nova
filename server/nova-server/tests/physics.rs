@@ -32,6 +32,9 @@ struct Rig {
     /// `ground_m` above the body's radius (architecture §5.10).
     answer_terrain: bool,
     ground_m: f64,
+    /// Ground other than flat: its distance from the body's centre along
+    /// each body-fixed direction.
+    ground: Option<Box<dyn Fn(nova_physics::V3) -> f64>>,
     /// Every `TerrainWanted` the server sent.
     wanted: Vec<cp::TerrainWanted>,
 }
@@ -82,7 +85,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -99,7 +102,10 @@ impl Rig {
             if let Some(cp::server_to_client::Kind::TerrainWanted(w)) = &m.kind {
                 self.wanted.push(w.clone());
                 if self.answer_terrain {
-                    let quads = flat_quads(w, self.core.bodies(), self.ground_m);
+                    let quads = match &self.ground {
+                        Some(g) => common::quads_on(w, self.core.bodies(), g.as_ref()),
+                        None => flat_quads(w, self.core.bodies(), self.ground_m),
+                    };
                     let r = self.send_quads(quads);
                     assert_eq!(r.status, cp::Status::Ok as i32, "the server took the ground it asked for: {}", r.message);
                 }
@@ -1075,7 +1081,7 @@ fn dev_overload_joint_is_refused_where_it_cannot_act() {
         topics_url: String::new(),
         log_path: String::new(),
     };
-    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
+    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
     off.feed(Input::ControlOpened(KSP));
     off.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
     let (r, _) = off.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: 1, part: 2, factor: 0.5 }));
@@ -1627,9 +1633,11 @@ fn driven_off_the_pad_onto_unknown_ground_it_waits() {
     }
     assert!(waited, "it waited at the edge");
     assert!(!rig.wanted.is_empty(), "the ground beyond the pad was asked for");
-    // The ground beyond arrives, level with the pad: it goes on.
-    for w in rig.wanted.clone() {
-        let r = rig.answer(&w, site.altitude);
+    // The ground beyond arrives, level with the pad: it goes on (each
+    // request still outstanding answered).
+    let outstanding: Vec<u32> = rig.core.physics().terrain_asked().iter().map(|w| w.request_id).collect();
+    for w in rig.wanted.clone().iter().filter(|w| outstanding.contains(&w.request_id)) {
+        let r = rig.answer(w, site.altitude);
         assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     }
     rig.answer_terrain = true;
@@ -1740,8 +1748,8 @@ fn below_terrain_destroys() {
 }
 
 /// Nothing a peer sends of the ground may make the server panic: quads
-/// that are not of the body's lattice, or not meshes, or scenery that is
-/// not a mesh, are refused with a status and nothing of them kept
+/// that are not of the body's lattice, or not meshes, or not asked for, or
+/// scenery that is not a mesh, are refused with a status and nothing of them kept
 /// (nova_control.proto, TerrainQuads and Scenery; the checks of each quad
 /// are `ground::tests::a_bad_quad_is_refused`).
 #[test]
@@ -1765,6 +1773,7 @@ fn malformed_ground_refused() {
         ("a good quad with a bad one", cp::TerrainQuads { quads: vec![quad.clone(), cp::TerrainQuad { triangles: vec![], ..quad.clone() }], ..good.clone() }, invalid),
         ("an unknown body", cp::TerrainQuads { body: 999, ..good.clone() }, cp::Status::UnknownTarget as i32),
         ("a body with no terrain", cp::TerrainQuads { body: 0, ..good.clone() }, cp::Status::UnknownTarget as i32),
+        ("a quad nobody asked for", good.clone(), invalid),
     ];
     for (what, quads, status) in cases {
         let r = rig.send_quads(quads);
@@ -1786,7 +1795,9 @@ fn malformed_ground_refused() {
     }
     let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2] }));
     assert_eq!(r.status, cp::Status::UnknownTarget as i32);
-    // The server still runs, and takes a good quad.
+    // The server still runs, and takes a good quad it asked for.
+    let centre = nova_server::ground::quad_centre(&lattice, key).normalize() * body.radius;
+    rig.core.ask_ground_for_test(KERBIN, nova_physics::Q::from_rotation_z(nova_server::world::meridian(&body, rig.core.ut())) .mul_vec3(centre).to_array(), 1.0).expect("asked");
     let r = rig.send_quads(good);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     assert_eq!(rig.core.physics().terrain_quads_held(), 1);
@@ -2092,4 +2103,108 @@ fn a_landed_vessel_off_rails_stands_on_its_colliders() {
     assert_eq!(rig.core.world().vessels[&v].parts.len(), parts, "whole");
     let (lo, hi) = heights[50..].iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
     assert!(hi - lo < 0.001 && lo > 120.5, "standing on the higher ground: {lo} to {hi} m");
+}
+
+/// Architecture §5.10: a vessel on the ground is held where it stands
+/// while on rails and resumes there exactly. A probe set down on ground
+/// sloping 15° (stood on it once, as placed), left to settle, then taken
+/// through rails warp at 100x and back: back in the physics it is within
+/// a centimetre of where it stood, not lifted and dropped again.
+#[test]
+fn a_landed_rails_round_trip_on_a_slope_stays_put() {
+    let mut rig = Rig::new("slope-rails");
+    let body = kerbin(&rig.core);
+    let (lat, lon) = (0.2f64, 1.0f64);
+    let up = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let east = nova_physics::V3::new(-lon.sin(), lon.cos(), 0.0);
+    let (radius, slope) = (body.radius, 15f64.to_radians().tan());
+    // A plane through the point 120 m up, rising east at 15°.
+    rig.ground = Some(Box::new(move |d: nova_physics::V3| {
+        let p = d * radius;
+        radius + 120.0 + slope * (p - up * radius).dot(east)
+    }));
+    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: lat, longitude: lon, altitude: 120.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "probe".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    for _ in 0..500 {
+        rig.tick();
+    }
+    assert!(rig.core.physics().holds(v) && rig.core.world().vessels[&v].landed(), "standing on the slope");
+    let before = rig.on_the_ground(v);
+    rig.warp(100.0);
+    rig.run_for(1000.0);
+    assert!(rig.core.world().vessels[&v].on_rails(), "on rails");
+    rig.warp(1.0);
+    let mut worst: f64 = 0.0;
+    for _ in 0..150 {
+        rig.tick();
+        assert!(rig.core.physics().holds(v) && rig.core.world().vessels[&v].landed());
+        worst = worst.max(norm(sub(rig.on_the_ground(v), before)));
+    }
+    println!("15° slope: the root within {worst:.3e} m of where it stood, over 3 s back in the physics");
+    assert!(worst < 0.01, "{worst} m");
+}
+
+/// Architecture §5.10: a vessel placed under an overhang stands on the
+/// ground under it, not on the roof: the dart launched onto a pad that has
+/// a roof 30 m over it (KSP's scenery for the site) stands on the pad.
+#[test]
+fn a_vessel_under_an_overhang_is_not_put_on_it() {
+    let mut rig = Rig::new("overhang");
+    let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+    rig.ground_m = site.altitude - 2.0;
+    let body = kerbin(&rig.core);
+    let (lat, lon) = (site.latitude, site.longitude);
+    let up = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let east = nova_physics::V3::new(-lon.sin(), lon.cos(), 0.0);
+    let north = up.cross(east);
+    let mut vertices = Vec::new();
+    let mut triangles: Vec<u32> = Vec::new();
+    // A slab 10 m square, 2 m thick, its top `at` above the site's altitude.
+    for at in [0.0, 30.0] {
+        let first = vertices.len() as u32;
+        for depth in [2.0, 0.0] {
+            for e in [-5.0, 5.0] {
+                for n in [-5.0, 5.0] {
+                    let p = up * (body.radius + site.altitude + at - depth) + east * e + north * n;
+                    vertices.push(cp::Vec3d { x: p.x, y: p.y, z: p.z });
+                }
+            }
+        }
+        let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
+        triangles.extend(quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).map(|i| i + first));
+    }
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles }));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    for _ in 0..200 {
+        rig.tick();
+    }
+    assert!(rig.core.physics().holds(v));
+    let height = norm(rig.kinematics(v).position) - body.radius - site.altitude;
+    println!("under the roof: the root {height:.3} m above the pad");
+    assert!(height > 0.0 && height < 28.0, "on the pad, under the roof: {height} m");
+}
+
+/// Design §5.8: a save holds the ground only of vessels that need it. The
+/// dart landed on open ground, then put far off over the sea between two
+/// steps (no step has let its quads go yet), and saved: the save holds no
+/// quad, and the world, quickloaded, keeps none.
+#[test]
+fn a_save_holds_only_the_ground_vessels_need() {
+    let dir = data_dir("save-prunes");
+    let mut rig = Rig::open(dir.clone(), nova_server::catalog::Catalog::builtin().clone());
+    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: 0.2, longitude: 1.0, altitude: 0.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    for _ in 0..50 {
+        rig.tick();
+    }
+    assert!(!rig.core.world().terrain.is_empty());
+    set_over_ground(&mut rig, v, 2.5, 20_000.0, [0.0, 0.0, 0.0]);
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    let saved = nova_server::save::read(&dir.join("saves").join("quicksave.nvs")).expect("the quicksave");
+    assert!(saved.terrain.is_empty(), "{} quads saved that no vessel needs", saved.terrain.len());
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert!(rig.core.world().terrain.is_empty(), "none kept after the load");
 }

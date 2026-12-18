@@ -633,6 +633,11 @@ impl Physics {
             return Err(crate::ground::Refusal::Unknown(format!("{} has no terrain", b.name)));
         };
         let checked = quads.iter().map(|q| crate::ground::check_quad(lattice, b.radius, q)).collect::<Result<Vec<_>, _>>()?;
+        // Only what was asked for and not yet answered: what no vessel
+        // needs would never be let go outside the physics, and be saved.
+        if let Some((key, _)) = checked.iter().find(|(k, _)| !self.ground.asked.values().any(|w| w.body == body && w.quads.contains(k))) {
+            return Err(crate::ground::Refusal::Invalid(format!("the terrain quad {key:?} was not asked for")));
+        }
         for (key, quad) in checked {
             world.terrain.insert((body, key), std::sync::Arc::new(quad));
             for w in self.ground.asked.values_mut().filter(|w| w.body == body) {
@@ -671,6 +676,12 @@ impl Physics {
             self.ground.quads.insert(*k, (id, q.clone()));
             self.ground.generation += 1;
         }
+    }
+
+    /// Ask for the quads under `disc` (tests: [`crate::core::Core::ask_ground_for_test`]).
+    pub fn ask_for_test(&mut self, b: &nova_sim::Body, disc: crate::ground::Disc) -> Option<crate::ground::Wanted> {
+        let quads = crate::ground::quads_under(b.surface.lattice.as_ref()?, &disc, b.radius);
+        Some(self.ground.ask(disc.body, quads, self.syncs))
     }
 
     /// A new client: what was asked of the last is asked again when needed.
@@ -841,12 +852,11 @@ impl Physics {
                 angular_velocity: v3(k.angular_velocity),
             };
             let landed = matches!(k.situation, Situation::Prelaunch | Situation::Landed | Situation::Splashed);
-            // A craft on its launch pad stands on it by its colliders; so
-            // does a landed one coming off rails with no body of its own to
-            // carry on (placed by its attach nodes, which a collider such as
-            // an engine's bell can reach below).
+            // A vessel the server has just placed (a launch, a development
+            // placement) stands on the ground by its colliders; every other
+            // vessel resumes exactly where it stood (architecture §5.10).
             let mut moved = v.on_rails();
-            let stand = k.situation == Situation::Prelaunch || (k.situation == Situation::Landed && v.on_rails() && v.carried.is_none());
+            let stand = v.placed && landed;
             if stand {
                 if let Some(lift) = self.ground_lift(b, &state, &parts, ut) {
                     state.position += lift;
@@ -900,11 +910,34 @@ impl Physics {
                 w.remove_vessel(handle);
                 continue;
             }
+            v.placed = false;
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
             self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings });
         }
         self.evict(world, bodies, keep, regions);
         out
+    }
+
+    /// Let go now of every quad no vessel needs, by the rule each physics
+    /// step applies (a save keeps nothing else, and a load lets go of what
+    /// came with it that nothing needs).
+    pub fn prune_terrain(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris) {
+        let ut = world.ut;
+        let kerbal_kg = world.kerbal_mass_kg;
+        // Every vessel off rails is in the physics, or will be at the next
+        // step.
+        let keep: BTreeSet<VesselId> = world.vessels.iter().filter(|(_, v)| !v.on_rails()).map(|(id, _)| *id).collect();
+        let mut regions = Vec::new();
+        for id in &keep {
+            let Some(v) = world.vessels.get(id) else { continue };
+            let Some(b) = crate::trajectory::body(bodies, v.kinematics.body) else { continue };
+            let shape = self.shape(v, ut, kerbal_kg);
+            let mass = v.mass(ut, kerbal_kg);
+            if let Some(d) = Physics::need(b, &v.kinematics, &shape, mass, ut, crate::ground::HORIZON_S * crate::ground::ASK_AHEAD) {
+                regions.push(crate::ground::Disc { radius_m: d.radius_m + crate::ground::KEEP_MARGIN_M, ..d });
+            }
+        }
+        self.evict(world, bodies, &keep, regions);
     }
 
     /// Let go of every quad no vessel needs: one is kept while it is
@@ -945,25 +978,71 @@ impl Physics {
         }
     }
 
-    /// How far to move a craft standing at `state` so that its lowest
-    /// collider point is [`PAD_CLEARANCE_M`] above the ground under its
-    /// root (the first ground a ray down from [`LIFT_REACH_M`] above it
-    /// meets): `None` with no ground there or no collider.
+    /// How far a held vessel's lowest collider point is above the ground
+    /// under it now, m (negative: in it), each hull point against the
+    /// first ground a ray meets going down from the vessel's top over it;
+    /// and how many points had ground under them. For inspection.
+    pub fn ground_clearance(&self, world: &World, bodies: &nova_sim::Ephemeris, vessel: VesselId) -> Option<(f64, usize)> {
+        let h = self.held.get(&vessel)?;
+        let w = self.worlds.get(&h.body)?;
+        let b = crate::trajectory::body(bodies, h.body)?;
+        let v = world.vessels.get(&vessel)?;
+        let parts = part_specs(v, world.ut, world.kerbal_mass_kg)?;
+        let state = w.state(h.handle);
+        let (turn, _) = planet(b, world.ut);
+        let back = turn.inverse();
+        let up = (back * state.position).normalize_or_zero();
+        let points: Vec<V3> = parts
+            .iter()
+            .flat_map(|p| p.hulls.iter().flatten().map(move |x| back * (state.position + state.rotation * (p.pose.0 + p.pose.1 * *x))))
+            .collect();
+        let top = points.iter().map(|x| x.dot(up)).max_by(f64::total_cmp)?;
+        let mut best: Option<f64> = None;
+        let mut n = 0;
+        for x in &points {
+            let from = *x + up * (top - x.dot(up) + 1.0);
+            let Some(d) = w.cast_ground(from, -up, top - x.dot(up) + 1.0 + LIFT_REACH_M) else { continue };
+            n += 1;
+            let c = x.dot(up) - (from - up * d).dot(up);
+            best = Some(best.map_or(c, |b: f64| b.min(c)));
+        }
+        best.map(|c| (c, n))
+    }
+
+    /// How far to move a craft standing at `state`, along the up at its
+    /// root, so that no collider point is in the ground under it and the
+    /// one deepest in it (or nearest above it) is [`PAD_CLEARANCE_M`] above
+    /// it: each hull point's ground is the first ground a ray meets going
+    /// down from the craft's own top over that point, so that a roof over
+    /// it is never taken for its ground. `None` with no ground under any
+    /// point, or no collider.
     fn ground_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<V3> {
         let (turn, _) = planet(b, ut);
         let w = self.worlds.get(&b.id.0)?;
-        let fixed = turn.inverse() * state.position;
-        let up_fixed = fixed.normalize_or_zero();
-        let from = fixed + up_fixed * LIFT_REACH_M;
-        let d = w.cast_ground(from, -up_fixed, 2.0 * LIFT_REACH_M)?;
-        let up = turn * up_fixed;
-        let top = (from - up_fixed * d).dot(up_fixed);
-        let lowest = parts
+        let back = turn.inverse();
+        let up = (back * state.position).normalize_or_zero();
+        if up == V3::ZERO {
+            return None;
+        }
+        let points: Vec<V3> = parts
             .iter()
-            .flat_map(|p| p.hulls.iter().flatten().map(move |x| state.position + state.rotation * (p.pose.0 + p.pose.1 * *x)))
-            .map(|x| x.dot(up))
-            .min_by(f64::total_cmp)?;
-        Some(up * (top + PAD_CLEARANCE_M - lowest))
+            .flat_map(|p| p.hulls.iter().flatten().map(move |x| back * (state.position + state.rotation * (p.pose.0 + p.pose.1 * *x))))
+            .filter(|x| x.is_finite())
+            .collect();
+        let top = points.iter().map(|x| x.dot(up)).max_by(f64::total_cmp)?;
+        let mut need: Option<f64> = None;
+        for x in &points {
+            let height = x.dot(up);
+            // From just above the craft's top, straight down past the point
+            // and as far again below it as LIFT_REACH_M.
+            let from = *x + up * (top - height + PAD_CLEARANCE_M);
+            let reach = top - height + PAD_CLEARANCE_M + LIFT_REACH_M;
+            let Some(d) = w.cast_ground(from, -up, reach) else { continue };
+            let ground = (from - up * d).dot(up);
+            let lift = ground + PAD_CLEARANCE_M - height;
+            need = Some(need.map_or(lift, |n: f64| n.max(lift)));
+        }
+        need.map(|n| turn * (up * n))
     }
 
     /// One step of [`STEP_S`] from `ut`: the planets turned to `ut`, every

@@ -1751,6 +1751,15 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
                 for (f, out) in l.faces.iter().zip(faces.iter_mut()) {
                     *out = nova_sim::LatticeFace { centre: unit(&f.centre, "face centre")?, axis_x: unit(&f.axis_x, "face x axis")?, axis_z: unit(&f.axis_z, "face z axis")? };
                 }
+                let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                for (i, f) in faces.iter().enumerate() {
+                    if dot(f.axis_x, f.axis_z).abs() > 1e-6 || dot(f.axis_x, f.centre).abs() > 1e-6 || dot(f.axis_z, f.centre).abs() > 1e-6 {
+                        return Err(format!("{}'s face {i} has axes that are not square to each other and its centre", what("quad lattice")));
+                    }
+                    if faces[..i].iter().any(|g| dot(g.centre, f.centre) > 1.0 - 1e-6) {
+                        return Err(format!("{}'s face {i} has the centre of another face", what("quad lattice")));
+                    }
+                }
                 Some(nova_sim::QuadLattice { max_level: l.max_level, faces })
             }
         };

@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 /// Friction and restitution of every collider (the spike's).
 const FRICTION: f64 = 0.8;
 const RESTITUTION: f64 = 0.0;
-/// How far the planet's centre of mass may be from the middle of its
-/// vessels before it is moved there, m ([`World::centre_planet`]): 10 km
-/// off, a resting vessel's ground is off by 2 µm/s.
-const PLANET_CENTRE_SLACK_M: f64 = 1000.0;
+/// The grid the planet's centre of mass is put on, among its vessels, m
+/// ([`World::centre_planet`]): a vessel 10 km from it has its ground off by
+/// 2 µm/s.
+const PLANET_CENTRE_GRID_M: f64 = 1000.0;
 /// A contact point counts as touching within this distance, m.
 const TOUCH_M: f64 = 0.01;
 /// `user_data` of a vessel's collider: this bit, the vessel's handle and
@@ -413,8 +413,8 @@ impl World {
 
     /// Put the planet's centre of mass (it has no mass to speak of: a
     /// kinematic body's only use for one is the point its velocity is
-    /// taken at) among its vessels, if it is more than
-    /// [`PLANET_CENTRE_SLACK_M`] from their middle. Rapier moves a kinematic
+    /// taken at) at the middle of its vessels, to the nearest point of a
+    /// [`PLANET_CENTRE_GRID_M`] grid. Rapier moves a kinematic
     /// body over a step by the straight line its centre of mass travels
     /// and a turn about it: at the centre of mass the ground's velocity is
     /// exactly how it moves over the step, and a point `d` from it is off
@@ -435,9 +435,11 @@ impl World {
         if n == 0.0 {
             return;
         }
-        let middle = sum / n;
+        // On a fixed grid, so that where it is follows from the vessels
+        // now and not from the steps before.
+        let middle = ((sum / n) / PLANET_CENTRE_GRID_M).round() * PLANET_CENTRE_GRID_M;
         let b = &mut self.rapier.bodies[self.planet];
-        if (b.mass_properties().local_mprops.local_com - middle).length() > PLANET_CENTRE_SLACK_M {
+        if b.mass_properties().local_mprops.local_com != middle {
             b.set_additional_mass_properties(MassProperties::new(middle, 1.0, V3::ONE), false);
         }
     }

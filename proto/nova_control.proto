@@ -728,13 +728,14 @@ message TerrainWanted {
 // with between them, three indices each (its full triangulation, with no
 // stitching to a coarser neighbour: every quad the server holds is of the
 // finest level). The sea floor is sent as it is; the sea is the server's.
-// `request_id` is the TerrainWanted it answers, or 0 for quads nobody asked
-// for. Refused (STATUS_INVALID_ARGUMENT, nothing kept) when a quad is not of
-// the body's lattice at its finest level, has fewer than 3 or more than 4096
-// vertices, `triangles` not a multiple of 3 long or indexing past its
-// vertices, no triangles, or a vertex that is not a number or is more than
-// 100 km from the body's radius; STATUS_UNKNOWN_TARGET for a body the server
-// does not know or that has no lattice.
+// `request_id` is the TerrainWanted it answers. Refused
+// (STATUS_INVALID_ARGUMENT, nothing kept) when a quad was not asked for (it
+// is in no request not yet answered or dropped), is not of the body's
+// lattice at its finest level, has fewer than 3 or more than 4096 vertices
+// or more than 8192 triangles, `triangles` not a multiple of 3 long or
+// indexing past its vertices, no triangles, or a vertex that is not a number
+// or is more than 100 km from the body's radius; STATUS_UNKNOWN_TARGET for
+// a body the server does not know or that has no lattice.
 message TerrainQuads {
   uint32 request_id = 1;
   uint32 body = 2;

@@ -1901,7 +1901,8 @@ fn attitude_stock_radial_parts_sit_on_the_tank() {
 
 /// Architecture §5.10: the server asks for ground by each body's highest
 /// ground and lays the sea by whether it has one, so a body table that
-/// leaves either out is refused, naming the body; one that states them is
+/// leaves either out, or gives a quad lattice that is not a cube's, is
+/// refused, naming the body; one that states them is
 /// taken (the scripted client's own table, `ground::body_table`, among them).
 #[test]
 fn an_install_whose_bodies_leave_out_their_surface_is_refused() {
@@ -1909,6 +1910,11 @@ fn an_install_whose_bodies_leave_out_their_surface_is_refused() {
     for (what, strip) in [
         ("whether there is a sea", Box::new(|b: &mut cp::BodyDef| b.ocean = None) as Box<dyn Fn(&mut cp::BodyDef)>),
         ("highest terrain", Box::new(|b: &mut cp::BodyDef| b.highest_terrain_m = None)),
+        // A lattice that is not a cube's (architecture §5.10).
+        ("quad lattice", Box::new(|b: &mut cp::BodyDef| b.lattice.as_mut().unwrap().faces[2].axis_z = b.lattice.as_ref().unwrap().faces[2].axis_x)),
+        ("quad lattice", Box::new(|b: &mut cp::BodyDef| b.lattice.as_mut().unwrap().faces[3].axis_x = b.lattice.as_ref().unwrap().faces[3].centre)),
+        ("quad lattice", Box::new(|b: &mut cp::BodyDef| b.lattice.as_mut().unwrap().faces[5].centre = b.lattice.as_ref().unwrap().faces[4].centre.clone())),
+        ("quad lattice", Box::new(|b: &mut cp::BodyDef| { b.lattice.as_mut().unwrap().faces.pop(); })),
     ] {
         let server = stock_server();
         let mut c = server.client();

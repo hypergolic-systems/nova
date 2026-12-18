@@ -323,6 +323,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 gauges: c.gauges.iter().map(|g| pb::JointGauges { shown_force: g[0], shown_torque: g[1], held_force: g[2], held_torque: g[3] }).collect(),
                 wings: c.wings.iter().map(|(&part_index, &stall)| pb::WingStall { part_index, stall }).collect(),
             }),
+            placed: v.placed,
             ..Default::default()
         }),
         ..Default::default()
@@ -757,6 +758,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         assume_flown: false,
         held_for_ground: false,
         carried: None,
+        placed: flight.placed,
         attitude: crate::world::Attitude {
             sas: control.sas,
             sas_mode: crate::world::SasMode::Hold,

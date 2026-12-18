@@ -51,6 +51,7 @@ pub const KEEP_MARGIN_M: f64 = 500.0;
 /// Limits on what a peer sends (`nova_control.proto`, TerrainQuads and
 /// Scenery).
 pub const MAX_QUAD_VERTICES: usize = 4096;
+pub const MAX_QUAD_TRIANGLES: usize = 2 * MAX_QUAD_VERTICES;
 pub const MAX_HEIGHT_M: f64 = 100_000.0;
 pub const MAX_SCENERY_VERTICES: usize = 1 << 20;
 pub const MAX_SCENERY_TRIANGLES: usize = 1 << 21;
@@ -149,6 +150,10 @@ pub fn quad_of(lattice: &QuadLattice, dir: V3) -> Option<QuadKey> {
     (u.is_finite() && v.is_finite()).then(|| QuadKey { face: face as u32, level, x: cell(u), y: cell(v) })
 }
 
+/// The most samples `quads_under` takes from the middle of a disc to its
+/// edge: a wider disc is sampled coarser (and says so in the log).
+pub const SAMPLE_CAP: f64 = 512.0;
+
 /// Every quad of the lattice's finest level that has a point within the
 /// disc (and a few beyond it): the disc is sampled on a grid a quarter of
 /// the narrowest quad's width apart, reaching that far beyond its edge.
@@ -164,7 +169,11 @@ pub fn quads_under(lattice: &QuadLattice, disc: &Disc, body_radius: f64) -> BTre
     let reach = disc.radius_m.max(0.0) + step;
     let east = V3::Z.cross(centre).try_normalize().unwrap_or(V3::X);
     let north = centre.cross(east);
-    let n = (reach / step).ceil().min(512.0) as i64;
+    let wanted = (reach / step).ceil();
+    if wanted > SAMPLE_CAP {
+        log::warn!(target: "physics", "the ground under a disc of {:.0} m is sampled {SAMPLE_CAP} a side, not {wanted}: quads narrower than {:.0} m may be missed", disc.radius_m, 2.0 * reach / SAMPLE_CAP);
+    }
+    let n = wanted.min(SAMPLE_CAP) as i64;
     let step = if n > 0 { reach / n as f64 } else { step };
     for a in -n..=n {
         for b in -n..=n {
@@ -213,6 +222,9 @@ pub fn check_quad(lattice: &QuadLattice, body_radius: f64, q: &QuadIn) -> Result
     }
     if q.triangles.is_empty() || q.triangles.len() % 3 != 0 {
         return bad(format!("{} indices, not whole triangles", q.triangles.len()));
+    }
+    if q.triangles.len() / 3 > MAX_QUAD_TRIANGLES {
+        return bad(format!("{} triangles (at most {MAX_QUAD_TRIANGLES})", q.triangles.len() / 3));
     }
     if let Some(i) = q.triangles.iter().find(|&&i| i as usize >= q.vertices.len()) {
         return bad(format!("index {i} of {} vertices", q.vertices.len()));
@@ -552,6 +564,7 @@ mod tests {
             ("not whole triangles", quad_in(Some(key), good.vertices.clone(), tris[..4].to_vec())),
             ("no triangles", quad_in(Some(key), good.vertices.clone(), vec![])),
             ("too few vertices", quad_in(Some(key), good.vertices[..2].to_vec(), vec![0, 1, 0])),
+            ("too many triangles", quad_in(Some(key), good.vertices.clone(), [0u32, 1, 2].repeat(MAX_QUAD_TRIANGLES + 1))),
         ];
         for (what, q) in cases {
             assert!(matches!(check_quad(&l, R, &q), Err(Refusal::Invalid(_))), "{what} is refused");

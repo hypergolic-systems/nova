@@ -363,6 +363,14 @@ pub fn composing_catalog(decoupler_size: i32) -> nova_server::catalog::Catalog {
 /// every quad asked for, built as stock builds one
 /// (`nova_server::ground::build_quad`).
 pub fn flat_quads(w: &nova_proto::control::TerrainWanted, bodies: &nova_sim::Ephemeris, height_m: f64) -> nova_proto::control::TerrainQuads {
+    let b = bodies.bodies().iter().find(|b| b.id.0 == w.body).expect("the body");
+    let radius = b.radius;
+    quads_on(w, bodies, &move |_| radius + height_m)
+}
+
+/// KSP's answer to `w` on ground `radius_at` each body-fixed direction
+/// from the body's centre.
+pub fn quads_on(w: &nova_proto::control::TerrainWanted, bodies: &nova_sim::Ephemeris, radius_at: &dyn Fn(nova_physics::V3) -> f64) -> nova_proto::control::TerrainQuads {
     use nova_proto::control as cp;
     let b = bodies.bodies().iter().find(|b| b.id.0 == w.body).expect("the body");
     let lattice = b.surface.lattice.expect("the body's lattice");
@@ -371,7 +379,7 @@ pub fn flat_quads(w: &nova_proto::control::TerrainWanted, bodies: &nova_sim::Eph
         .iter()
         .map(|k| {
             let key = nova_server::ground::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y };
-            quad_to_proto(key, &nova_server::ground::build_quad(&lattice, key, &|_| b.radius + height_m))
+            quad_to_proto(key, &nova_server::ground::build_quad(&lattice, key, radius_at))
         })
         .collect();
     cp::TerrainQuads { request_id: w.request_id, body: w.body, quads }
@@ -403,18 +411,12 @@ pub fn answer_terrain(core: &mut nova_server::core::Core, now: f64, out: &nova_s
 }
 
 /// Flat ground at the body's radius, every quad within `radius_m` of the
-/// point under `position` (world, body-centred) now, sent as KSP sends
-/// terrain nobody asked for: for a test that puts a vessel low over open
-/// ground (architecture §5.10).
+/// point under `position` (world, body-centred) now, asked for and sent
+/// at once: for a test that puts a vessel low over open ground
+/// (architecture §5.10).
 pub fn ground_under(core: &mut nova_server::core::Core, now: f64, body: u32, position: [f64; 3], radius_m: f64) {
     use nova_proto::control as cp;
-    let b = core.bodies().bodies().iter().find(|b| b.id.0 == body).expect("the body").clone();
-    let lattice = b.surface.lattice.expect("the body's lattice");
-    let turn = nova_physics::Q::from_rotation_z(nova_server::world::meridian(&b, core.ut()));
-    let under = (turn.inverse() * nova_physics::V3::from_array(position)).normalize();
-    let disc = nova_server::ground::Disc { body, centre: under, radius_m };
-    let keys = nova_server::ground::quads_under(&lattice, &disc, b.radius);
-    let w = cp::TerrainWanted { request_id: 0, body, quads: keys.iter().map(|k| cp::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y }).collect() };
+    let w = core.ask_ground_for_test(body, position, radius_m).expect("ground to ask for");
     let id = u32::MAX;
     let quads = flat_quads(&w, core.bodies(), 0.0);
     let answer = core.handle(now, nova_server::core::Input::Control(session::KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::TerrainQuads(quads)) })) }));

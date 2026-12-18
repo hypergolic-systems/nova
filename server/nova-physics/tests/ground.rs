@@ -262,15 +262,15 @@ fn slide(seam_m: f64, start_e: f64, seconds: f64) -> (f64, f64, f64, f64) {
 }
 
 /// Design §5.8, quad seams: a cube pushed east across the seam between two
-/// quads (each its own mesh), the seam's vertices shared exactly or a
-/// centimetre higher on the far side (as single precision can put two
-/// quads' copies of an edge apart), and across the quads' internal edges,
-/// slides on without catching: it neither hops (rising at most 5 cm/s, a
-/// centimetre step climbed over a step's time) nor is held back (its speed
-/// east, steady with the push matching friction, varies by under 1 %).
+/// quads (each its own mesh), the seam's vertices shared exactly or 1, 3 or
+/// 5 cm higher on the far side (as single precision can put two quads'
+/// copies of an edge apart), and across the quads' internal edges, slides
+/// on without catching: it neither hops (rising at most 5 cm/s, the step
+/// climbed over about a step's time) nor is held back (its speed east,
+/// steady with the push matching friction, varies by under 1 %).
 #[test]
 fn slides_across_a_seam() {
-    for seam in [0.0, 0.01] {
+    for seam in [0.0, 0.01, 0.03, 0.05] {
         let (rise, slowest, fastest, went) = slide(seam, -20.0, 8.0);
         println!("seam {seam} m: rose at most {rise:.4} m/s, east between {slowest:.3} and {fastest:.3} m/s, {went:.1} m");
         assert!(went > 25.0, "seam {seam}: it crossed the seam (went {went} m)");
@@ -279,33 +279,50 @@ fn slides_across_a_seam() {
     }
 }
 
-/// Design §8 (at rest, no bounce) on sloping ground, found while checking
-/// Task 14b in KSP: a slender body (a uniform 16-sided prism 9.7 m tall,
-/// 0.6 m in radius, its centre of mass 4.85 m up: it tips past 7°) set down
-/// upright on a 1.8° slope should come to lie flush on it and rest there.
-/// It rocks without the rocking dying out and topples within 6 s (the same
-/// on one flat triangle mesh of two triangles, so not the quads'; a 2 m
-/// prism settles at once, and the tall one set down already flush rests).
-/// Ignored until fixed (#228).
+/// Design §8 (at rest, no bounce) on sloping ground (#228): a slender body
+/// (a uniform 16-sided prism 8 m tall, 0.6 m in radius) set down upright on
+/// a 1.8° slope rocks onto it and must come to rest flush. Each impact of a
+/// rocking rigid body on its other edge keeps only part of its energy (by
+/// its angular momentum about the new edge, about 0.97 of its swing for
+/// this one; tipping it over needs 40 % more than its first fall gives), so
+/// the rocking dies out. On one large triangle it grows instead (swings of
+/// 3.9°, 4.3°, then 3.5° to 6.2° over 20 s) and it topples within 35 s,
+/// with or without FIX_INTERNAL_EDGES; on the two-triangle sheet it
+/// settles (a 9.7 m prism, at the edge of what tips, topples on both). With
+/// Rapier's warm start off it dies out (3.9° down to 2.0° and flush), so
+/// the warm start is what puts energy in; with it off a body at rest
+/// creeps (20 cm a minute), so it cannot simply be turned off. Ignored
+/// until fixed.
 #[test]
 #[ignore = "a slender body set upright on a gentle slope rocks and topples: contact solve, #228"]
 fn a_slender_body_set_upright_on_a_gentle_slope_settles() {
-    let mut world = World::new(params());
     let (a, b) = (0.028, 0.015);
     let ground = |e: f64, n: f64| (V3::X * R + V3::Y * e + V3::Z * n).normalize() * (R + a * e + b * n);
-    world.add_terrain(1, vec![ground(-30.0, -30.0), ground(30.0, -30.0), ground(30.0, 30.0), ground(-30.0, 30.0)], vec![[0, 1, 2], [0, 2, 3]]);
-    let part = PartSpec { id: 1, parent: None, pose: (V3::ZERO, Q::IDENTITY), hulls: vec![prism(16, 0.0, 9.7, 0.6)], mass_kg: 1000.0, joint: None, crash_tolerance_m_s: f64::INFINITY };
-    // Upright (its +Y along the radius), its base just clear of the
-    // slope's highest point under it.
-    let up = V3::X;
-    let clear = (0.6 * (a * a + b * b).sqrt()) + 0.001;
-    let state = RigidState { position: up * (R + clear), velocity: V3::ZERO, rotation: Q::from_rotation_arc(V3::Y, up), angular_velocity: V3::ZERO };
-    let v = world.add_vessel(vec![part], state, true);
-    let mut tilt = 0.0f64;
-    for _ in 0..500 {
-        let com = world.centre_of_mass(v);
-        world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: gravity(com) }]);
-        tilt = (world.state(v).rotation * V3::Y).dot(up).clamp(-1.0, 1.0).acos().to_degrees();
+    let mut failed = Vec::new();
+    for (at, mesh) in [((0.0, 0.0), "two triangles"), ((10.0, -5.0), "two triangles"), ((0.0, 0.0), "one triangle"), ((10.0, -5.0), "one triangle")] {
+        let mut world = World::new(params());
+        if mesh == "one triangle" {
+            world.add_terrain(1, vec![ground(-60.0, -60.0), ground(60.0, -60.0), ground(0.0, 60.0)], vec![[0, 1, 2]]);
+        } else {
+            world.add_terrain(1, vec![ground(-30.0, -30.0), ground(30.0, -30.0), ground(30.0, 30.0), ground(-30.0, 30.0)], vec![[0, 1, 2], [0, 2, 3]]);
+        }
+        let part = PartSpec { id: 1, parent: None, pose: (V3::ZERO, Q::IDENTITY), hulls: vec![prism(16, 0.0, 8.0, 0.6)], mass_kg: 1000.0, joint: None, crash_tolerance_m_s: f64::INFINITY };
+        // Upright (its +Y along the radius), its base just clear of the
+        // slope's highest point under it.
+        let up = (V3::X * R + V3::Y * at.0 + V3::Z * at.1).normalize();
+        let clear = 0.6 * (a * a + b * b).sqrt() + 0.001;
+        let state = RigidState { position: up * (R + a * at.0 + b * at.1 + clear), velocity: V3::ZERO, rotation: Q::from_rotation_arc(V3::Y, up), angular_velocity: V3::ZERO };
+        let v = world.add_vessel(vec![part], state, true);
+        let mut tilt = 0.0f64;
+        for _ in 0..3000 {
+            let com = world.centre_of_mass(v);
+            world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: gravity(com) }]);
+            tilt = (world.state(v).rotation * V3::Y).dot(up).clamp(-1.0, 1.0).acos().to_degrees();
+        }
+        println!("{mesh} at {at:?}: {tilt:.3}° after 60 s");
+        if !(tilt < 2.5) {
+            failed.push((mesh, at, tilt));
+        }
     }
-    assert!(tilt < 2.5, "lying on the slope (1.8°), not toppled: {tilt}°");
+    assert!(failed.is_empty(), "not lying on the slope (1.8°): {failed:?}");
 }

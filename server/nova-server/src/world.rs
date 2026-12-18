@@ -701,6 +701,12 @@ pub struct Vessel {
     /// What its body in the server's physics carries from step to step
     /// beyond `kinematics`, while it is the body's (architecture §8).
     pub carried: Option<Carried>,
+    /// Placed by the server (a launch, a development placement) and not yet
+    /// in its physics: when it first enters, it is stood on the ground by
+    /// its colliders (it was placed by its attach nodes, which a collider
+    /// such as an engine's bell can reach below). Every other vessel on the
+    /// ground resumes exactly where it stood.
+    pub placed: bool,
 }
 
 /// What a vessel in the server's physics carries from step to step beyond
@@ -1638,6 +1644,7 @@ impl World {
                 assume_flown: false,
                 held_for_ground: false,
                 carried: None,
+                placed: true,
                 attitude: Default::default(),
             },
         );
@@ -1737,6 +1744,7 @@ impl World {
                 assume_flown: v.assume_flown,
                 held_for_ground: false,
                 carried: None,
+                placed: false,
                 // A vessel that separates keeps the switches (CTL-7); SAS
                 // holds what the piece has at its first controlled frame.
                 attitude: Attitude {

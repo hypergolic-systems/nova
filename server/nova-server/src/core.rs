@@ -1026,6 +1026,19 @@ impl Core {
     /// step. For tests that need a vessel at a given state (a spin, a
     /// place in the air); nothing a peer sends reaches it.
     #[doc(hidden)]
+    /// Ask KSP, as the server would, for every quad of `body` within
+    /// `radius_m` of the point under `position` (world, body-centred) now:
+    /// for a test that puts a vessel low over open ground and answers at
+    /// once. The request is returned, not sent.
+    pub fn ask_ground_for_test(&mut self, body: u32, position: [f64; 3], radius_m: f64) -> Option<cp::TerrainWanted> {
+        let b = crate::trajectory::body(&self.bodies, body)?.clone();
+        let turn = nova_physics::Q::from_rotation_z(world::meridian(&b, self.world.ut));
+        let centre = (turn.inverse() * nova_physics::V3::from_array(position)).normalize_or_zero();
+        let w = self.physics.ask_for_test(&b, crate::ground::Disc { body, centre, radius_m })?;
+        Some(cp::TerrainWanted { request_id: w.request_id, body, quads: w.quads.iter().map(|k| cp::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y }).collect() })
+    }
+
+    #[doc(hidden)]
     pub fn set_motion_for_test(&mut self, vessel: VesselId, kinematics: Kinematics) {
         if let Some(v) = self.world.vessels.get_mut(&vessel) {
             v.kinematics = kinematics;
@@ -2010,6 +2023,10 @@ impl Core {
         for (k, q) in kept {
             self.world.terrain.entry(k).or_insert(q);
         }
+        // Of both, only what the new world's vessels on the ground need
+        // (its vessels in the physics are built at the next step, and keep
+        // what their sweep covers then).
+        self.physics.prune_terrain(&mut self.world, &self.bodies);
         self.world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
         self.in_game = true;
         self.history.clear();
@@ -2080,6 +2097,7 @@ impl Core {
         self.catch_up();
         self.solve_dirty();
         self.world.settle(&self.bodies);
+        self.physics.prune_terrain(&mut self.world, &self.bodies);
         let path = self.save_path(name);
         match save::write_atomic(&path, &save::encode(&self.world)) {
             Ok(()) => {
@@ -5551,6 +5569,13 @@ impl Core {
                 })?;
                 format!("group {id}\nmembers: {members:?}\nworld UT: {ut}\n{sim}")
             }
+            "ground" => {
+                let v = self.world.vessels.get(&id).ok_or_else(|| format!("no vessel {id}"))?;
+                match self.physics.ground_clearance(&self.world, &self.bodies, id) {
+                    Some((c, n)) => format!("vessel {id} ({}): lowest collider point {c:.4} m above the server's ground under it ({n} hull points over ground)\nquads kept: {}", v.name, self.world.terrain.len()),
+                    None => format!("vessel {id} ({}): not in the physics, or no ground under it", v.name),
+                }
+            }
             "trajectory" => {
                 let v = self.world.vessels.get(&id).ok_or_else(|| format!("no vessel {id}"))?;
                 format!("vessel {id} ({})\norbit: {:#?}\nsurface: {:#?}\ntrajectory: {:#?}", v.name, v.orbit, v.surface, v.trajectory)
@@ -5638,7 +5663,7 @@ impl Core {
                 }
                 text
             }
-            other => return Err(format!("no root {other:?}: world, vessel <id>, group <id>, trajectory <id>, proximity, craft, clients, config, shapes")),
+            other => return Err(format!("no root {other:?}: world, vessel <id>, group <id>, trajectory <id>, ground <id>, proximity, craft, clients, config, shapes")),
         })
     }
 
