@@ -143,6 +143,48 @@ impl RayCast for HeightField {
             }
         };
 
+        // The entry point's cell is found by rounding: a ray that meets the
+        // ground on a cell's edge or corner may be put in the neighbouring
+        // cell, where it misses both triangles, and a ray going (nearly)
+        // straight down never walks back to the cell it meets. So the cells
+        // whose edge the entry point is within rounding of are tried first,
+        // and the nearest hit among them wins.
+        let mut first = {
+            let (w, h) = (self.unit_cell_width() * self.scale().x, self.unit_cell_height() * self.scale().z);
+            let (x0, z0) = (self.x_at(cell.1), self.z_at(cell.0));
+            let eps = 1.0e-9;
+            let near = |p: Real, lo: Real, size: Real, at: usize, n: usize| -> [Option<usize>; 2] {
+                let f = (p - lo) / size;
+                [
+                    (f < eps && at > 0).then(|| at - 1),
+                    (f > 1.0 - eps && at + 1 < n).then(|| at + 1),
+                ]
+            };
+            let is = [Some(cell.0)].into_iter().chain(near(clip_ray_a.z, z0, h, cell.0, self.nrows()));
+            let js: alloc::vec::Vec<usize> =
+                [Some(cell.1)].into_iter().chain(near(clip_ray_a.x, x0, w, cell.1, self.ncols())).flatten().collect();
+            let mut best: Option<RayIntersection> = None;
+            for i in is.flatten() {
+                for &j in &js {
+                    if (i, j) == cell {
+                        continue;
+                    }
+                    let tris = self.triangles_at(i, j);
+                    for (tri, left) in [(tris.0, true), (tris.1, false)] {
+                        if let Some(mut inter) =
+                            tri.and_then(|tri| tri.cast_local_ray_and_get_normal(ray, max_time_of_impact, solid))
+                        {
+                            if best.as_ref().is_none_or(|b| inter.time_of_impact < b.time_of_impact) {
+                                inter.subshape = self.triangle_id(i, j, left);
+                                best = Some(inter);
+                            }
+                        }
+                    }
+                }
+            }
+            best
+        };
+
         loop {
             let tris = self.triangles_at(cell.0, cell.1);
             let inter1 = tris
@@ -172,7 +214,11 @@ impl RayCast for HeightField {
                     inter.subshape = self.triangle_id(cell.0, cell.1, false);
                     return Some(inter);
                 }
-                (None, None) => {}
+                (None, None) => {
+                    if let Some(inter) = first.take() {
+                        return Some(inter);
+                    }
+                }
             }
 
             /*
