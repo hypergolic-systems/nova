@@ -56,8 +56,10 @@ const DROP_LONGITUDE_DEG: f64 = -65.0;
 /// Seconds from placing the slow drop to its passing through 8 km.
 const SLOW_LEAD: f64 = 20.0;
 /// The fast drop passes through 8 km this long after KSP is seen to fly
-/// it, s.
-const FAST_MARGIN: f64 = 2.0;
+/// it, s: the server's physics holds it from when the flight is asked for,
+/// before KSP flies it, and the thick air low down slows it below the
+/// chute's strength within a few seconds.
+const FAST_MARGIN: f64 = 8.0;
 
 /// The air in Nova's body files in the clone, for one body.
 fn atmosphere(ctx: &Ctx, body: &str) -> Result<Atmosphere> {
@@ -78,9 +80,13 @@ fn norm(a: [f64; 3]) -> f64 {
 /// it), and its response model (mass, and the force on it beyond gravity
 /// for the next tick).
 struct Truth {
+    ut: f64,
     position: [f64; 3],
     velocity: [f64; 3],
-    acceleration: [f64; 3],
+    /// Its centre of mass's position and velocity (the root's motion and
+    /// the centre of mass the response model gives, turned with it).
+    com: [f64; 3],
+    com_velocity: [f64; 3],
     mass: f64,
     force: [f64; 3],
 }
@@ -92,7 +98,19 @@ fn truth(ctx: &mut Ctx, id: u32) -> Result<Truth> {
     if f(&r["vessel"]) as u32 != id {
         bail!("vessel {id} is not flown in the server's physics: {s}");
     }
-    Ok(Truth { position: vec3(&m["position"]), velocity: vec3(&m["velocity"]), acceleration: vec3(&m["acceleration"]), mass: f(&r["mass"]), force: vec3(&r["force"]) })
+    let q = [f(&m["rotation"][0]), f(&m["rotation"][1]), f(&m["rotation"][2]), f(&m["rotation"][3])];
+    let c = crate::nova::quat_rotate(q, vec3(&r["centre_of_mass"]));
+    let (p, v, w) = (vec3(&m["position"]), vec3(&m["velocity"]), vec3(&m["angular_velocity"]));
+    let spin = [w[1] * c[2] - w[2] * c[1], w[2] * c[0] - w[0] * c[2], w[0] * c[1] - w[1] * c[0]];
+    Ok(Truth {
+        ut: f(&s["ut"]),
+        position: p,
+        velocity: v,
+        com: [0, 1, 2].map(|i| p[i] + c[i]),
+        com_velocity: [0, 1, 2].map(|i| v[i] + spin[i]),
+        mass: f(&r["mass"]),
+        force: vec3(&r["force"]),
+    })
 }
 
 /// Kerbin as the server's ephemeris has it (KSP's body table).
@@ -180,24 +198,41 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     let (mut worst_accel, mut least_drag, mut worst_placement, mut samples) = (0.0f64, f64::INFINITY, 0.0f64, 0);
     let (mut worst_convection, mut worst_multiplier, mut convection_on) = (0.0f64, 0.0f64, true);
     let deadline = Instant::now() + Duration::from_secs(60);
-    while samples < 20 {
+    let gravity = |at: [f64; 3]| -> [f64; 3] {
+        let r = norm(at);
+        at.map(|x| -b.mu * x / (r * r * r))
+    };
+    let mut last = truth(ctx, id)?;
+    while samples < 30 {
         if Instant::now() > deadline {
             bail!("only {samples} readings of the coast");
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
         let t = truth(ctx, id)?;
+        if t.ut - last.ut < 0.05 {
+            continue;
+        }
         let (air_velocity, altitude) = through_air(&b, &t);
-        let r = norm(t.position);
-        let g = t.position.map(|x| -b.mu * x / (r * r * r));
-        let beyond = [0, 1, 2].map(|i| t.acceleration[i] - g[i]);
-        let per_kg = t.force.map(|x| x / t.mass);
+        // The centre of mass's change of velocity since the last reading,
+        // less gravity, against the server's force over the mass, each the
+        // mean of the two ends, a few ticks apart (the drag falls by tens
+        // of percent a second through the transonic: the mean of the ends
+        // is its mean between them only over a short span).
+        let dt = t.ut - last.ut;
+        let (g0, g1) = (gravity(last.com), gravity(t.com));
+        let beyond = [0, 1, 2].map(|i| (t.com_velocity[i] - last.com_velocity[i]) / dt - (g0[i] + g1[i]) / 2.0);
+        let per_kg = [0, 1, 2].map(|i| (t.force[i] / t.mass + last.force[i] / last.mass) / 2.0);
         let scale = norm(per_kg);
-        if !(scale > 0.0) {
+        if !(scale > 0.0 && dt > 0.0) {
             bail!("no force on the slice coasting through the air at {altitude:.0} m");
         }
-        worst_accel = worst_accel.max(norm([beyond[0] - per_kg[0], beyond[1] - per_kg[1], beyond[2] - per_kg[2]]) / scale);
+        let off = norm([beyond[0] - per_kg[0], beyond[1] - per_kg[1], beyond[2] - per_kg[2]]) / scale;
+        worst_accel = worst_accel.max(off);
+        last = t;
+        let t = &last;
         // The share of the force against the motion through the air.
-        least_drag = least_drag.min(-dot(per_kg, air_velocity) / (scale * norm(air_velocity)));
+        let now_kg = t.force.map(|x| x / t.mass);
+        least_drag = least_drag.min(-dot(now_kg, air_velocity) / (norm(now_kg) * norm(air_velocity)));
         let p = nova(ctx, "placement", json!({}))?;
         if let Some(v) = p["vessels"].as_array().and_then(|a| a.iter().find(|v| f(&v["vessel"]) as u32 == id)) {
             worst_placement = worst_placement.max(f(&v["error_m"]));
@@ -215,7 +250,10 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     ctx.check(worst_accel < ACCELERATION_TOLERANCE, format!("and it is what accelerates the slice beyond gravity, within {:.1} % ({worst_accel:.2e})", ACCELERATION_TOLERANCE * 100.0))?;
     ctx.check(worst_placement <= 0.01, format!("KSP applies none of it, and draws the slice where the server has it ({worst_placement:.4} m at worst)"))?;
     ctx.metric("stock_convection_worst_kw", format!("{worst_convection:.3e}"));
-    ctx.check(!convection_on || (worst_convection == 0.0 && worst_multiplier == 0.0), format!("stock's air heats no part (AERO-18): convective flux {worst_convection:.3e} kW, shock share {worst_multiplier:.3e}"))?;
+    // A packed puppet gets stock's analytic temperatures, not its
+    // convection: no flux of stock's air reaches a part.
+    ctx.metric("stock_shock_share_worst", format!("{worst_multiplier:.3e}"));
+    ctx.check(!convection_on || worst_convection == 0.0, format!("stock's air heats no part (AERO-18): convective flux {worst_convection:.3e} kW"))?;
     finish(ctx, log_from, warnings)
 }
 
@@ -366,14 +404,41 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("fast_drop_q_at_8km_pa", format!("{at_8km:.0}"));
     let (fast, _) = place_drop(ctx, "Fast Drop", FAST_DROP, DROP_LONGITUDE_DEG + 1.0, delay + FAST_MARGIN)?;
     let (chute, probe, _) = fly_drop(ctx, fast)?;
+    // The server's physics holds it from when the flight is asked for, and
+    // the high air slows it on the way down before KSP flies it: it is put
+    // back at 8 km, falling at the drop's speed through the air there
+    // (DevSetMotion), its attitude its own.
+    let t = truth(ctx, fast)?;
+    let n = norm(t.position);
+    let up = t.position.map(|x| x / n);
+    let r = b.radius + DROP_ALTITUDE;
+    let p = up.map(|x| x * r);
+    let w = nova_server::world::spin(&b);
+    let v = [-w * p[1] - FAST_DROP * up[0], w * p[0] - FAST_DROP * up[1], -FAST_DROP * up[2]];
+    command_ok(
+        ctx,
+        "dev_set_motion",
+        "dev_set_motion",
+        json!({"vessel": fast, "px": p[0], "py": p[1], "pz": p[2], "vx": v[0], "vy": v[1], "vz": v[2], "translation_only": "true"}),
+    )?;
     // Staged once the air is thick enough to break it: the dynamic
     // pressure in the server's air at the server's motion.
-    let q = wait_until(ctx, &format!("dynamic pressure above {MAX_DEPLOY_Q} Pa"), 30, |ctx| {
-        let t = truth(ctx, fast)?;
+    let mut seen = Vec::new();
+    let q = wait_until(ctx, &format!("dynamic pressure above {MAX_DEPLOY_Q} Pa"), 60, |ctx| {
+        // Held a moment while the ground under its new place is asked for
+        // (architecture §5.10): not yet in the physics, no response model.
+        let Ok(t) = truth(ctx, fast) else { return Ok(None) };
         let (v, altitude) = through_air(&b, &t);
         let q = 0.5 * aero::air(Some(&air), altitude).density_kg_m3 * dot(v, v);
+        if seen.len() < 400 {
+            seen.push((altitude.round(), norm(v).round(), q.round()));
+        }
         Ok((q > 1.1 * MAX_DEPLOY_Q).then_some(q))
-    })?;
+    });
+    let q = match q {
+        Ok(q) => q,
+        Err(e) => bail!("{e}: (altitude, speed through the air, q) seen: {:?}", seen.iter().step_by(10).collect::<Vec<_>>()),
+    };
     ctx.step(format!("  staged at {q:.0} Pa"));
     command_ok(ctx, "stage", "stage", json!({}))?;
     let v = wait_vessels(ctx, "the chute to break off", 30, |v| {

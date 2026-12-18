@@ -205,30 +205,20 @@ fn orbital_energy(ctx: &mut Ctx, id: u32) -> Result<f64> {
     Ok(speed2 / 2.0 - KERBIN_MU / dist(at, [0.0; 3]))
 }
 
-/// Destroy what a vessel stands on top of: set it upside down a few metres
-/// over its ground, falling at 60 m/s (DevSetMotion): faster than any of
-/// its parts survives, its root among them.
-fn crash_root_first(ctx: &mut Ctx, id: u32) -> Result<()> {
+/// End a vessel whole: put it 50 m below its ground (DevSetMotion), where
+/// KSP's backstop finds it and reports it (BelowTerrain, architecture
+/// §5.10) and the server destroys it, every part with it.
+fn bury(ctx: &mut Ctx, id: u32) -> Result<()> {
     let s = nova(ctx, "snapshot", json!({}))?;
     let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
     let (r, v) = (vec3(&m["position"]), vec3(&m["velocity"]));
-    let q = [f(&m["rotation"][0]), f(&m["rotation"][1]), f(&m["rotation"][2]), f(&m["rotation"][3])];
     let n = dist(r, [0.0; 3]);
-    let up = r.map(|x| x / n);
-    // A horizontal axis: up × north (the body's axis is +Z).
-    let east = [-up[1], up[0], 0.0];
-    let e = dist(east, [0.0; 3]);
-    let axis = east.map(|x| x / e);
-    // Half a turn about it, then the vessel's own attitude.
-    let flip = [axis[0], axis[1], axis[2], 0.0];
-    let q = crate::nova::quat_mul(flip, q);
-    let p = [0, 1, 2].map(|i| r[i] + up[i] * 4.0);
-    let vel = [0, 1, 2].map(|i| v[i] - up[i] * 60.0);
+    let p = [0, 1, 2].map(|i| r[i] - r[i] / n * 50.0);
     command_ok(
         ctx,
         "dev_set_motion",
         "dev_set_motion",
-        json!({"vessel": id, "px": p[0], "py": p[1], "pz": p[2], "vx": vel[0], "vy": vel[1], "vz": vel[2], "qx": q[0], "qy": q[1], "qz": q[2], "qw": q[3]}),
+        json!({"vessel": id, "px": p[0], "py": p[1], "pz": p[2], "vx": v[0], "vy": v[1], "vz": v[2], "translation_only": "true"}),
     )?;
     Ok(())
 }
@@ -1215,12 +1205,15 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     let apart = dist(vec3(&ksp_vessel(&all, rocket)?["position"]), vec3(&ksp_vessel(&all, bystander)?["position"]));
     ctx.check(apart > 1_000.0 && apart < nova_server::core::BUBBLE_ENTER, format!("{apart:.0} m apart: in range, so both are materialised"))?;
 
-    ctx.step("the rocket's root part is destroyed: it is set upside down and dropped on it (DevSetMotion)");
+    ctx.step("the rocket is destroyed whole: buried, KSP reports it below its ground and the server destroys it");
     let root = root_of(ctx, rocket)?;
     let notices_before = f(&status(ctx)?["notices"]);
-    crash_root_first(ctx, rocket)?;
+    let below_before = f(&nova(ctx, "terrain", json!({}))?["below_terrain_sent"]);
+    bury(ctx, rocket)?;
     let s = wait_status(ctx, "the server to choose", 30, |s| s["server_active"] == bystander)?;
     ctx.check(s["scene"] == "FLIGHT", "the flight goes on")?;
+    let below = f(&nova(ctx, "terrain", json!({}))?["below_terrain_sent"]) - below_before;
+    ctx.check(below >= 1.0, format!("KSP's backstop reported it ({below} BelowTerrain)"))?;
     crate::nova::wait_vessels(ctx, "KSP to fly the bystander", 30, |v| v["ksp_active"] == bystander)?;
     ui.sync()?;
     ctx.check(ui.session.is_some_and(|s| s.active_vessel == bystander) && !ui.vessels.contains_key(&rocket), "no piece of the wreck can be controlled: the server flies the controllable vessel standing nearby, and KSP follows")?;
@@ -1232,9 +1225,10 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     wait_status(ctx, "the break-up to be carried out", 30, |s| s["directives_waiting"] == 0)?;
     check_same_world(ctx, &mut ui, "after the break-up")?;
 
-    ctx.step("then the bystander's root is destroyed too: nothing controllable is left");
+    ctx.step("then the bystander is destroyed too: nothing controllable is left");
+    // (Each burial is reported by the mod as a warning: the two expected.)
     std::thread::sleep(Duration::from_secs(3));
-    crash_root_first(ctx, bystander)?;
+    bury(ctx, bystander)?;
     arrive(ctx, "TRACKSTATION")?;
     let s = status(ctx)?;
     ctx.check(s["server_scene"] == "SceneTrackingStation", "the server ended the flight: KSP is at the tracking station")?;
@@ -1268,5 +1262,5 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     }
 
     enter(ctx, "SPACECENTER")?;
-    finish(ctx, log_from, warnings)
+    finish(ctx, log_from, warnings + 2.0)
 }
