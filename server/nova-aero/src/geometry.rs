@@ -352,28 +352,36 @@ impl PartShape {
     /// and PhysX take a mesh collider (KSP makes every one convex), so that
     /// a collider that is only a wall, open at its ends, is the solid it
     /// bounds. The shape as it is when its vertices span no volume (fewer
-    /// than four, or all in a plane), when the hull comes out with an edge
-    /// not shared by exactly two of its faces, or when it would have more
-    /// than [`MAX_HULL_VERTICES`] vertices.
+    /// than four, or all in a plane), or when the hull comes out with an
+    /// edge not shared by exactly two of its faces.
     ///
     /// Incremental, the points taken in a fixed order (a sorted, deduplicated
     /// copy), so the same vertices give the same hull, bit for bit. A point
     /// within `1e-9` of the shape's extent of a face's plane is not outside
-    /// it.
+    /// it. Of more than [`MAX_HULL_POINTS`] distinct points, one is kept in
+    /// each occupied cell of a [`HULL_LATTICE`]³ lattice over their box, the
+    /// one farthest from the box's middle: a hull inside the true one by no
+    /// more than a cell, as PhysX simplifies a collider of more than 255
+    /// hull vertices to one of 255.
     pub fn convex_hull(&self) -> PartShape {
+        // The vertices the triangles use, each once.
+        let mut used = vec![false; self.vertices.len()];
+        for t in &self.triangles {
+            for &i in t {
+                used[i as usize] = true;
+            }
+        }
         let mut points: Vec<V3> = self
-            .triangles
+            .vertices
             .iter()
-            .flatten()
-            .map(|&i| self.vertices[i as usize])
+            .zip(&used)
+            .filter(|(_, &u)| u)
+            .map(|(v, _)| *v)
             .collect();
-        points.sort_by(|a, b| {
-            a.iter()
-                .zip(b)
-                .map(|(x, y)| x.total_cmp(y))
-                .find(|o| o.is_ne())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        if points.len() > MAX_HULL_POINTS {
+            points = thinned(&points);
+        }
+        points.sort_by(lexicographic);
         points.dedup();
         hull_of(&points).unwrap_or_else(|| self.clone())
     }
@@ -631,13 +639,62 @@ pub mod test_shapes {
     }
 }
 
-/// The most vertices a mesh collider's hull may have: PhysX's limit for a
-/// convex mesh, which KSP's colliders are cooked within. It also bounds the
-/// hull's cost (each point is tested against at most `2·255 − 4` faces), so
-/// that a peer's dense mesh cannot stall the core: a collider whose hull
-/// would be larger is kept as its triangles, which for so dense a mesh are
-/// as good as closed.
-pub const MAX_HULL_VERTICES: usize = 255;
+/// The most distinct points a collider's hull is made from
+/// ([`PartShape::convex_hull`]): stock's mesh colliders have a few hundred.
+/// Past it the points are thinned on a lattice ([`HULL_LATTICE`]), which
+/// bounds the hull's cost, so that a peer's dense mesh (a placement may
+/// carry hundreds of thousands of points) cannot stall the core: the hull
+/// is made of at most `HULL_LATTICE³` points.
+pub const MAX_HULL_POINTS: usize = 2048;
+/// The lattice a dense collider's points are thinned on: a cell per
+/// sixteenth of its box along each axis.
+pub const HULL_LATTICE: usize = 16;
+
+/// `points` thinned to one per occupied cell of a [`HULL_LATTICE`]³
+/// lattice over their box: the one farthest from the box's middle, the
+/// last in [`lexicographic`] order on a tie, so that their order does not
+/// matter.
+fn thinned(points: &[V3]) -> Vec<V3> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in points {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    let mid = scale(add(lo, hi), 0.5);
+    let g = HULL_LATTICE;
+    let cell = |p: &V3| -> usize {
+        (0..3).fold(0, |acc, a| {
+            let span = hi[a] - lo[a];
+            let i = if span > 0.0 {
+                (((p[a] - lo[a]) / span * g as f64) as usize).min(g - 1)
+            } else {
+                0
+            };
+            acc * g + i
+        })
+    };
+    let mut best: BTreeMap<usize, (f64, V3)> = BTreeMap::new();
+    for p in points {
+        let d = norm(sub(*p, mid));
+        let e = best.entry(cell(p)).or_insert((d, *p));
+        if d > e.0 || (d == e.0 && lexicographic(p, &e.1).is_gt()) {
+            *e = (d, *p);
+        }
+    }
+    best.into_values().map(|(_, p)| p).collect()
+}
+
+/// Points in order of x, then y, then z (`total_cmp`).
+fn lexicographic(a: &V3, b: &V3) -> std::cmp::Ordering {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.total_cmp(y))
+        .find(|o| o.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
+}
 
 /// The convex hull of `points` (sorted, distinct), or `None` where it is
 /// not a closed solid ([`PartShape::convex_hull`]).
@@ -747,9 +804,6 @@ fn hull_of(points: &[V3]) -> Option<PartShape> {
             kept.push(face([x, y, i])?);
         }
         faces = kept;
-        if faces.len() > 2 * MAX_HULL_VERTICES - 4 {
-            return None;
-        }
     }
     // A closed hull: every edge in two faces, once each way.
     let mut edges = std::collections::BTreeMap::new();
@@ -932,13 +986,45 @@ mod tests {
         }
     }
 
-    /// A dense collider (an icosphere of 2,562 vertices, beyond PhysX's
-    /// 255) is kept as its triangles.
+    /// A dense collider (an icosphere of 2,562 vertices, over
+    /// [`MAX_HULL_POINTS`]) is still hulled, from the points kept: closed,
+    /// and inside the sphere by little.
     #[test]
-    fn a_hull_beyond_physx_s_limit_is_not_made() {
+    fn a_dense_collider_is_hulled_from_some_of_its_points() {
         let ball = sphere(1.0);
-        assert!(ball.vertices.len() > MAX_HULL_VERTICES);
-        assert_eq!(ball.convex_hull(), ball);
+        assert!(ball.vertices.len() > MAX_HULL_POINTS);
+        let h = ball.convex_hull();
+        assert!(each_edge_twice(&h));
+        assert!(h.vertices.len() <= MAX_HULL_POINTS);
+        let v = enclosed_volume(&h);
+        let full = enclosed_volume(&PartShape {
+            vertices: ball.vertices.clone(),
+            triangles: ball.triangles.clone(),
+        });
+        assert!(
+            v <= full * (1.0 + 1e-12) && v > 0.99 * full,
+            "{v} against {full}"
+        );
+    }
+
+    /// A cloud far past [`MAX_HULL_POINTS`] (200,000 points filling a
+    /// unit cube) is hulled from at most `HULL_LATTICE³` of them: closed,
+    /// within the cube, and filling most of it.
+    #[test]
+    fn a_huge_cloud_is_thinned_before_it_is_hulled() {
+        let mut rng = Rng(99);
+        let n = 200_000u32;
+        let cloud = PartShape {
+            vertices: (0..n)
+                .map(|_| [rng.next() * 0.5, rng.next() * 0.5, rng.next() * 0.5])
+                .collect(),
+            triangles: (0..n).map(|i| [i, (i + 1) % n, (i + 2) % n]).collect(),
+        };
+        let h = cloud.convex_hull();
+        assert!(each_edge_twice(&h));
+        assert!(h.vertices.len() <= HULL_LATTICE.pow(3));
+        let v = enclosed_volume(&h);
+        assert!(v <= 1.0 && v > 0.8, "{v}");
     }
 
     /// Points in a plane bound no solid: the shape is kept as it is.
