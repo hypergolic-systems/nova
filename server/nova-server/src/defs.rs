@@ -4,7 +4,7 @@
 //! These are Nova's own files, in TOML, kept apart from KSP's configs. The
 //! server reads every `*.toml` below each definitions directory it is given
 //! (`--definitions`; in an install, `GameData/Nova/Data`). A file is one of
-//! five things, told apart by its top-level keys.
+//! six things, told apart by its top-level keys.
 //!
 //! # A part: `part = "<KSP part name>"`
 //!

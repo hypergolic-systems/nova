@@ -177,7 +177,8 @@ namespace Nova.Client {
   //    PhysicsGlobals.ApplyDrag is global and would also stop them on the
   //    parts Nova does not simulate; skipping only the two Apply calls
   //    leaves stock computing the dynamic pressure, Mach and the rest its
-  //    part-thermal model reads (which stays stock's: AERO-18 is open).
+  //    part-thermal model reads (stock's stands in for the server's heating,
+  //    AERO-18, which is not built).
   //    Stock's lifting surface, control surface, drag modifier and
   //    parachute modules are gone with every module (Install.TakeOver).
   //    33-34. FlightIntegrator.ApplyAeroDrag / ApplyAeroLift: the drag-cube

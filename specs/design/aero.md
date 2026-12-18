@@ -66,8 +66,7 @@ Open: is a part's aerodynamic strength written into each unit when it is built, 
 
 ## 8. Heat
 
-**AERO-18.** Air flowing fast over a part heats it: its skin temperature and what an ablator loses follow from the flow (`part-data.md` §11, question 16).
-Open: is heating worked out from this spec's flow (the same shape, shielding and Mach number), or left to KSP's own part-thermal model as it is?
+**AERO-18.** Air flowing fast over a part heats it: its skin temperature and what an ablator loses follow from the flow this spec describes, with the same shape, shielding and Mach number as its forces (`part-data.md` §11, question 16).
 
 ## 9. What there is to know
 
