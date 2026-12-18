@@ -1536,6 +1536,11 @@ fn vessel_waits_for_ground() {
 /// at the site's altitude. It replaces the server's stand-in pad, and is
 /// not ground.
 fn ksp_pad_scenery(rig: &mut Rig) {
+    ksp_pad_scenery_at(rig, 0.0);
+}
+
+/// As [`ksp_pad_scenery`], its top `offset_m` above the site's altitude.
+fn ksp_pad_scenery_at(rig: &mut Rig, offset_m: f64) {
     let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
     let body = kerbin(&rig.core);
     // A 10 m square slab at the site, as KSP might send its pad.
@@ -1547,7 +1552,7 @@ fn ksp_pad_scenery(rig: &mut Rig) {
     for depth in [2.0, 0.0] {
         for e in [-5.0, 5.0] {
             for n in [-5.0, 5.0] {
-                let p = up * (body.radius + site.altitude - depth) + east * e + north * n;
+                let p = up * (body.radius + site.altitude + offset_m - depth) + east * e + north * n;
                 vertices.push(cp::Vec3d { x: p.x, y: p.y, z: p.z });
             }
         }
@@ -1556,6 +1561,34 @@ fn ksp_pad_scenery(rig: &mut Rig) {
     let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
     let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles }));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+}
+
+/// KSP sends the pad's scenery a few seconds into the first flight of a
+/// session: a vessel launched before it stands on the server's stand-in
+/// pad, and is then stood on the scenery by its colliders, as a launch is
+/// (architecture §5.10), still before its launch. Here the scenery's top is
+/// 30 cm below the stand-in's: the dart is set down on it, not dropped (a
+/// fall of 30 cm takes a quarter of a second and would lift it off the
+/// ground for longer than a rocking step).
+#[test]
+fn a_vessel_stands_on_its_pads_scenery_when_it_comes() {
+    let mut rig = Rig::new("scenery-late");
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let before = norm(rig.kinematics(v).position);
+    ksp_pad_scenery_at(&mut rig, -0.3);
+    let mut heights = Vec::new();
+    for _ in 0..200 {
+        rig.tick();
+        assert_eq!(rig.kinematics(v).situation, nova_server::world::Situation::Prelaunch);
+        heights.push(norm(rig.kinematics(v).position));
+    }
+    let (lo, hi) = heights[50..].iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    println!("on the stand-in at {before:.4} m; on the scenery {lo:.4} to {hi:.4} m");
+    assert!(hi - lo < 0.01, "it stands still on the scenery: {lo} to {hi}");
+    assert!((before - hi - 0.3).abs() < 0.01, "on the scenery, 30 cm lower: {} m", before - hi);
 }
 
 /// A launch site's scenery from KSP is not the ground: it replaces the

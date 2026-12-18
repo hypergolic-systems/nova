@@ -82,6 +82,9 @@ pub const BUBBLE_LEAVE_FLYING: f64 = 22_500.0;
 /// Splits physics reported this long before the active vessel ended, in
 /// seconds of UT, are the break-up that ended it.
 pub const BREAKUP_WINDOW: f64 = 2.0;
+/// How far from a launch site its scenery reaches, m: KSP gathers it
+/// within 3 km of the site (Terrain.cs).
+const SCENERY_REACH_M: f64 = 3_000.0;
 /// At a warp rate above this, the resource simulations of vessels that are
 /// neither materialised nor watched are advanced once a second of real
 /// time, not once a frame, so that each advance spans many orbits and
@@ -5066,8 +5069,39 @@ impl Core {
         };
         let vertices: Vec<[f64; 3]> = s.vertices.iter().map(|v| [v.x, v.y, v.z]).collect();
         match self.physics.scenery(&site, &vertices, &s.triangles) {
-            Ok(()) => Outcome::ok(),
+            Ok(()) => {
+                self.stand_again_on(&site);
+                Outcome::ok()
+            }
             Err(r) => Core::ground_refused(r),
+        }
+    }
+
+    /// A site's scenery replaced what stood for it (the stand-in pad, or
+    /// older scenery): a vessel standing at the site before its launch is
+    /// stood on the new by its colliders, as a launch is (architecture
+    /// §5.10), not let fall onto it or pushed out of it. The first launch
+    /// of a session meets this: KSP sends the pad's scenery a few seconds
+    /// into the flight.
+    fn stand_again_on(&mut self, site: &crate::catalog::LaunchSite) {
+        let Some(b) = crate::trajectory::body(&self.bodies, site.body).cloned() else { return };
+        let (lat, lon) = (site.latitude, site.longitude);
+        let site_up = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+        let back = nova_physics::Q::from_rotation_z(world::meridian(&b, self.world.ut)).inverse();
+        let mut again = Vec::new();
+        for v in self.world.vessels.values_mut() {
+            if v.kinematics.body != site.body || v.kinematics.situation != Situation::Prelaunch || v.on_rails() {
+                continue;
+            }
+            let fixed = back * nova_physics::V3::from_array(v.kinematics.position);
+            if fixed.normalize_or_zero().angle_between(site_up) * b.radius < SCENERY_REACH_M {
+                v.placed = true;
+                v.carried = None;
+                again.push(v.id);
+            }
+        }
+        for id in again {
+            self.physics.forget(id);
         }
     }
 
