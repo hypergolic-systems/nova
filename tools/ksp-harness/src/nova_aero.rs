@@ -22,7 +22,6 @@ use crate::scenario::{Ctx, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_aero::eval::{evaluate_part, Air, AppliedForce, PartFlow, WingState};
 use nova_aero::model::Model;
-use nova_proto::control as cp;
 use nova_server::{aero, orbit, trajectory};
 use nova_sim::Atmosphere;
 use prost::Message as _;
@@ -91,7 +90,7 @@ fn hook_models(aero_hook: &Value) -> Result<BTreeMap<u32, Model>> {
     let mut out = BTreeMap::new();
     for (vessel, text) in aero_hook["models"].as_object().into_iter().flatten() {
         let bytes = base64(text.as_str().unwrap_or(""))?;
-        let proto = cp::AeroModel::decode(bytes.as_slice()).context("decoding the model KSP holds")?;
+        let proto = nova_proto::debug::AeroModel::decode(bytes.as_slice()).context("decoding the model KSP holds")?;
         let model = aero::model_from_proto(&proto).ok_or_else(|| anyhow!("the model of vessel {vessel} KSP holds is not one the server would send"))?;
         out.insert(vessel.parse()?, model);
     }

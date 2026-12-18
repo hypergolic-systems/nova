@@ -2,10 +2,12 @@
 //! independently of the server's own evaluation in its physics (with
 //! `nova_aero::eval::evaluate` on the model's own poses), and a vessel put
 //! where a test wants it (the server's development command DevSetMotion).
+//! The model is the server's, read on the debug channel.
 
 use std::collections::BTreeMap;
 
 use nova_aero::eval::evaluate;
+use nova_aero::model::Model;
 use nova_proto::control as cp;
 use nova_scripted_client::math::{self as physics, Quat, V3};
 use nova_scripted_client::{ScriptedClient, SimVessel};
@@ -29,15 +31,21 @@ pub fn com(c: &ScriptedClient, v: &SimVessel) -> V3 {
     physics::scale(sum, 1.0 / total)
 }
 
+/// The aerodynamic model the server holds for `vessel` now, from the debug
+/// channel (`AeroModelOf`), read by the server's own decoder.
+pub fn model_of(server: &super::TestServer, vessel: u32) -> Model {
+    server.debug().aero_model(vessel).expect("the debug channel").unwrap_or_else(|e| panic!("vessel {vessel}'s model: {e}"))
+}
+
 /// The force (inertial frame, N) and the moment about the centre of mass
-/// (root protocol axes, N m) the vessel's own model gives in the server's
-/// air at its altitude, with the vessel moving through the air at
-/// `through_air` (inertial) and spinning as it does: `evaluate` on the
-/// whole model, steady, the engines' exhaust and the chutes' shares as the
-/// server last sent them.
-pub fn model_load_at(c: &ScriptedClient, v: &SimVessel, through_air: V3) -> (V3, V3) {
-    let model = &c.models.get(&v.id).expect("the vessel's model").model;
-    let air = nova_server::aero::air(c.atmospheres.get(&v.body), c.altitude(v));
+/// (root protocol axes, N m) `model` (the vessel's) gives in the air at its
+/// altitude (the fixture's bodies' own, as the server has them), with the
+/// vessel moving through the air at `through_air` (inertial) and spinning
+/// as it does: `evaluate` on the whole model, steady, the engines' exhaust
+/// and the chutes' shares as the server last sent them.
+pub fn model_load_at(c: &ScriptedClient, model: &Model, v: &SimVessel, through_air: V3) -> (V3, V3) {
+    let atmosphere = c.bodies.bodies().iter().find(|b| b.id.0 == v.body).and_then(|b| b.atmosphere.as_ref());
+    let air = nova_server::aero::air(atmosphere, c.altitude(v));
     let back = physics::quat_conj(v.rotation);
     let velocity = physics::to_ksp(physics::quat_rotate(back, through_air));
     let spin = physics::from_ksp_axial(physics::quat_rotate(back, v.angular_velocity));
@@ -58,8 +66,8 @@ pub fn model_load_at(c: &ScriptedClient, v: &SimVessel, through_air: V3) -> (V3,
 }
 
 /// As [`model_load_at`], at the vessel's own velocity through the air.
-pub fn model_load(c: &ScriptedClient, v: &SimVessel) -> (V3, V3) {
-    model_load_at(c, v, through_air(c, v))
+pub fn model_load(c: &ScriptedClient, model: &Model, v: &SimVessel) -> (V3, V3) {
+    model_load_at(c, model, v, through_air(c, v))
 }
 
 /// The vessel's velocity through the air, inertial.

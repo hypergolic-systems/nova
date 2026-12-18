@@ -102,6 +102,17 @@ impl DebugPeer {
         }
     }
 
+    /// The aerodynamic model the server holds for `vessel`, read by the
+    /// server's own decoder (`aero::model_from_proto`); the server's error,
+    /// or a model the decoder refuses, as `Err`.
+    pub fn aero_model(&mut self, vessel: u32) -> Result<std::result::Result<nova_aero::model::Model, String>> {
+        match self.request(debug_request::Kind::AeroModelOf(dp::AeroModelOf { vessel }))? {
+            debug_response::Kind::AeroModel(m) => Ok(nova_server::aero::model_from_proto(&m).ok_or_else(|| format!("model {} of vessel {vessel} cannot be read", m.serial))),
+            debug_response::Kind::Error(e) => Ok(Err(e)),
+            other => bail!("expected a model, got {other:?}"),
+        }
+    }
+
     /// Inspect's text, or the server's error as `Err`.
     pub fn inspect(&mut self, root: &str, id: u32) -> Result<std::result::Result<String, String>> {
         match self.request(debug_request::Kind::Inspect(dp::Inspect { root: root.into(), id }))? {

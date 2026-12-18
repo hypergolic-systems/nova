@@ -858,8 +858,6 @@ pub struct Core {
     aero_condition: tp::AeroCondition,
     /// EDITOR_AERO as last worked out (`refresh_editor_aero`).
     editor_aero: Option<EditorAeroOf>,
-    /// The vessels whose model has been built since it was last sent.
-    aero_pending: BTreeSet<VesselId>,
 
     out: Output,
 }
@@ -972,7 +970,6 @@ impl Core {
             aero: crate::aero::AeroModels::default(),
             aero_condition: crate::aero::default_condition(),
             editor_aero: None,
-            aero_pending: BTreeSet::new(),
             out: Output::default(),
         }
     }
@@ -1025,11 +1022,6 @@ impl Core {
 
     pub fn aero_models(&self) -> &crate::aero::AeroModels {
         &self.aero
-    }
-
-    /// The vessels whose model was built since it was last sent.
-    pub fn aero_pending(&self) -> &BTreeSet<VesselId> {
-        &self.aero_pending
     }
 
     /// Bound the events one vessel's resource simulation may process in one
@@ -1792,12 +1784,6 @@ impl Core {
         }
     }
 
-    /// Every body's air to the control client (`SetAtmospheres`).
-    fn send_atmospheres(&mut self) {
-        let air = crate::aero::atmospheres_to_proto(&self.bodies);
-        self.send_control(cp::server_to_client::Kind::SetAtmospheres(air));
-    }
-
     fn send_control(&mut self, kind: cp::server_to_client::Kind) {
         if let Some(conn) = self.control {
             self.out.control.push((conn, s2c(kind)));
@@ -1908,10 +1894,9 @@ impl Core {
         self.solve_dirty();
         self.world.settle(&self.bodies);
         let ut = self.world.ut;
-        // Every vessel to materialise carries its model, built at once if
-        // it has none of its shape as it is now (aero Decision 11).
+        // Every vessel materialised has its model, built at once if it has
+        // none of its shape as it is now (aero Decision 11).
         self.aero.retain(&self.bubble);
-        self.aero_pending.retain(|v| self.bubble.contains(v));
         let stale: Vec<VesselId> = self
             .bubble
             .iter()
@@ -1944,9 +1929,7 @@ impl Core {
                     throttle: v.throttle,
                     outputs: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, None),
                     kind: kind_to_proto(v.kind) as i32,
-                    aero: self.aero.get(v.id).map(|(model, serial)| crate::aero::model_to_proto(v, serial, model)),
                 });
-                self.aero_pending.remove(&v.id);
                 self.out_full.insert(v.id);
             } else {
                 reconcile.ghosts.push(cp::GhostVessel {
@@ -1975,7 +1958,6 @@ impl Core {
         self.set_saved(None);
         self.sims.clear();
         self.aero.clear();
-        self.aero_pending.clear();
         self.comms.reset(&self.catalog, &self.bodies);
         // The network's jobs went with it.
         self.command_broadcast = None;
@@ -2649,8 +2631,6 @@ impl Core {
             session_key: key,
             tick: self.clock.tick,
         }));
-        // The air, once per connection (AERO-2, D29): KSP evaluates it.
-        self.send_atmospheres();
         self.send_desired_world(true);
     }
 
@@ -2811,26 +2791,19 @@ impl Core {
                 })),
             ));
         }
-        for id in std::mem::take(&mut self.aero_pending) {
-            let (Some(v), Some((model, serial))) = (self.world.vessels.get(&id), self.aero.get(id)) else { continue };
-            let model = crate::aero::model_to_proto(v, serial, model);
-            self.send_control(cp::server_to_client::Kind::SetAeroModel(cp::SetAeroModel { model: Some(model) }));
-        }
     }
 
     /// Build the models of the materialised vessels that are due (aero
-    /// Decision 11), on the worker pool, and keep them to be sent. Models
-    /// of vessels no longer materialised are dropped.
+    /// Decision 11), on the worker pool. Models of vessels no longer
+    /// materialised are dropped.
     fn build_aero(&mut self) {
-        self.aero_pending.retain(|v| self.bubble.contains(v));
         self.aero.retain(&self.bubble);
         let ut = self.world.ut;
         let due = self.aero.due(&self.world, &self.bubble, ut);
         if due.is_empty() {
             return;
         }
-        let built = self.aero.build_now(self.sims.pool(), &self.world, &due, ut);
-        self.aero_pending.extend(built);
+        self.aero.build_now(self.sims.pool(), &self.world, &due, ut);
     }
 
     /// The player's attitude input spends stored commands (command.md
@@ -3419,17 +3392,7 @@ impl Core {
                 Some(on) => self.op_set_rcs(self.control_target_id(t.vessel), !on),
                 None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
             },
-            Op::ReportInstall(r) => {
-                let outcome = self.op_report_install(r);
-                // The bodies are KSP's now, keyed by its indices: the air
-                // again, after the InstallCheck it follows.
-                if outcome.status == cp::Status::Ok {
-                    self.reply(origin, outcome);
-                    self.send_atmospheres();
-                    return;
-                }
-                outcome
-            }
+            Op::ReportInstall(r) => self.op_report_install(r),
             Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
             Op::NewCraft(_) => self.op_new_craft(),
             Op::StructureChanged(s) => self.op_structure_changed(&s),
@@ -4821,10 +4784,10 @@ impl Core {
         self.last_separation = self.last_separation.wrapping_add(1).max(1);
         let id = self.last_separation;
         log::info!(target: "control", "separation {id} ({reason:?}): vessel {vessel} at part {part}; the piece is vessel {new}");
+        self.models_now(&[vessel, new]);
         if self.control.is_some() && self.world.scene == Scene::Flight {
-            let aero = self.models_now(&[vessel, new]);
             let impulse = if broke { 0.0 } else { impulse };
-            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result, aero, reason: reason as i32 }));
+            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result, reason: reason as i32 }));
         }
     }
 
@@ -4853,15 +4816,15 @@ impl Core {
             self.forget_vessel(vessel, tp::AbsentReason::Destroyed, 0);
         }
         self.pending.session = true;
+        let mut of: Vec<VesselId> = broke.new.clone();
+        if broke.survives {
+            of.insert(0, vessel);
+        }
+        self.models_now(&of);
         if self.control.is_some() && self.world.scene == Scene::Flight {
-            let mut of: Vec<VesselId> = broke.new.clone();
-            if broke.survives {
-                of.insert(0, vessel);
-            }
-            let aero = self.models_now(&of);
             self.last_separation = self.last_separation.wrapping_add(1).max(1);
             let id = self.last_separation;
-            self.send_control(cp::server_to_client::Kind::DestroyParts(cp::DestroyParts { id, vessel, parts: parts.to_vec(), result, aero }));
+            self.send_control(cp::server_to_client::Kind::DestroyParts(cp::DestroyParts { id, vessel, parts: parts.to_vec(), result }));
         }
         if was_active && !broke.survives {
             self.choose_active_after(vessel, "was destroyed");
@@ -4870,20 +4833,13 @@ impl Core {
         }
     }
 
-    /// The aerodynamic models of `vessels`, built at once whatever the
-    /// interval (aero Decision 11; what has been built before is kept), for
-    /// a directive that carries them.
-    fn models_now(&mut self, vessels: &[VesselId]) -> Vec<cp::AeroModel> {
+    /// The aerodynamic models of `vessels` (the pieces of a split), built
+    /// at once whatever the interval (aero Decision 11; what has been built
+    /// before is kept), so that each flies on its own shape from the step
+    /// after the split.
+    fn models_now(&mut self, vessels: &[VesselId]) {
         let ut = self.world.ut;
         self.aero.build_now(self.sims.pool(), &self.world, vessels, ut);
-        let mut aero = Vec::with_capacity(vessels.len());
-        for &of in vessels {
-            self.aero_pending.remove(&of);
-            if let (Some(v), Some((model, serial))) = (self.world.vessels.get(&of), self.aero.get(of)) {
-                aero.push(crate::aero::model_to_proto(v, serial, model));
-            }
-        }
-        aero
     }
 
     /// What the step just taken broke, destroyed or tore off, carried out
@@ -5140,6 +5096,16 @@ impl Core {
                     log::info!(target: "debug", "the debug channel's clock stopped at UT {:.3}", self.world.ut);
                 }
                 self.debug_clock_answer(conn, id, Ok(()));
+            }
+            Kind::AeroModelOf(of) => {
+                match (self.world.vessels.get(&of.vessel), self.aero.get(of.vessel)) {
+                    (Some(v), Some((model, serial))) => {
+                        let model = crate::aero::model_to_proto(v, serial, model);
+                        self.debug_send(conn, id, dp::debug_response::Kind::AeroModel(model));
+                    }
+                    (None, _) => self.debug_error(conn, id, format!("no vessel {}", of.vessel)),
+                    (Some(v), None) => self.debug_error(conn, id, format!("no aerodynamic model for {} (vessel {})", v.name, of.vessel)),
+                }
             }
         }
     }

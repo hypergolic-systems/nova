@@ -27,11 +27,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
-use nova_aero::model::Model;
 use nova_proto::control as cp;
 use nova_proto::control::{client_to_server, command, server_to_client};
 use nova_proto::realtime as rp;
@@ -137,16 +135,6 @@ fn arr(v: &Option<cp::Vec3d>) -> V3 {
     v.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z])
 }
 
-/// A vessel's aerodynamic model as the server last sent it (AERO-2;
-/// proto/nova_control.proto AeroModel), read by the server's own decoder
-/// (`aero::model_from_proto`). The client applies no force with it: it is
-/// kept as KSP keeps it, for tests of what is sent.
-#[derive(Clone, Debug)]
-pub struct HeldModel {
-    pub serial: u64,
-    pub model: Arc<Model>,
-}
-
 /// What happened to the live scene in reconciles, for tests of §7.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReconcileStats {
@@ -209,19 +197,6 @@ pub struct ScriptedClient {
     pub answer_terrain: bool,
     /// Ground and scenery the server refused, with why.
     pub ground_refused: Vec<String>,
-    /// Each body's air, by body index, from the latest SetAtmospheres: a
-    /// table the server's reader would refuse is left out
-    /// (`aero::atmosphere_from_proto`).
-    pub atmospheres: BTreeMap<u32, nova_sim::Atmosphere>,
-    /// How many SetAtmospheres directives have been received.
-    pub atmosphere_directives: u32,
-    /// Each vessel's latest aerodynamic model, by vessel id, adopted as KSP
-    /// adopts them: from a Reconcile, a Separate or a DestroyParts, a
-    /// SetAeroModel on arrival; one of a serial not above the one held is
-    /// ignored.
-    pub models: BTreeMap<u32, HeldModel>,
-    /// Models the decoder refused, (vessel, serial): each is noted once.
-    pub refused_models: BTreeSet<(u32, u64)>,
     pub throttle: f64,
     /// The player's attitude input for the active vessel, each -1..1:
     /// pitch, yaw, roll, then translation along the control reference's
@@ -329,10 +304,6 @@ impl ScriptedClient {
             terrain_wanted: Vec::new(),
             answer_terrain: true,
             ground_refused: Vec::new(),
-            atmospheres: BTreeMap::new(),
-            atmosphere_directives: 0,
-            models: BTreeMap::new(),
-            refused_models: BTreeSet::new(),
             throttle: 0.0,
             input: [0.0; 6],
             vessels: BTreeMap::new(),
@@ -555,20 +526,6 @@ impl ScriptedClient {
                 }
                 self.terrain_wanted.push(w);
             }
-            Some(Kind::SetAtmospheres(a)) => {
-                // The latest replaces the last whole.
-                self.atmospheres = a
-                    .bodies
-                    .iter()
-                    .filter_map(|b| nova_server::aero::atmosphere_from_proto(b).map(|air| (b.body, air)))
-                    .collect();
-                self.atmosphere_directives += 1;
-            }
-            Some(Kind::SetAeroModel(m)) => {
-                if let Some(model) = &m.model {
-                    self.adopt_model(model);
-                }
-            }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }
@@ -585,7 +542,6 @@ impl ScriptedClient {
             self.epoch = r.epoch;
             self.ut = r.ut;
             self.outputs.clear();
-            self.models.clear();
             self.last_snapshot = None;
         }
         self.active_vessel = r.active_vessel;
@@ -676,13 +632,7 @@ impl ScriptedClient {
             for o in &d.outputs {
                 self.outputs.insert(o.part, o.clone());
             }
-            if let Some(model) = &d.aero {
-                self.adopt_model(model);
-            }
         }
-        // A vessel that is not materialised (torn down, or a ghost) keeps
-        // no model.
-        self.models.retain(|id, _| desired.contains(id));
         self.reconciles.push(r);
     }
 
@@ -700,9 +650,6 @@ impl ScriptedClient {
             piece = Some(v.piece(gone));
         }
         self.regroup(d.vessel, piece.into_iter().collect(), &d.result);
-        for model in &d.aero {
-            self.adopt_model(model);
-        }
     }
 
     /// Carry out a DestroyParts directive: the parts are gone, and what
@@ -726,11 +673,7 @@ impl ScriptedClient {
         self.regroup(d.vessel, pieces, &d.result);
         if !d.result.iter().any(|i| i.vessel == d.vessel) {
             self.vessels.remove(&d.vessel);
-            self.models.remove(&d.vessel);
             self.crashes.push((d.vessel, self.ut));
-        }
-        for model in &d.aero {
-            self.adopt_model(model);
         }
     }
 
@@ -746,21 +689,6 @@ impl ScriptedClient {
             v.structure_hash = identity.structure_hash.clone();
             self.vessels.insert(v.id, v);
         }
-    }
-
-    /// Take a vessel's model unless one of the same or a higher serial is
-    /// held for it. A model the server's decoder refuses is noted once in
-    /// [`Self::refused_models`] and dropped.
-    fn adopt_model(&mut self, p: &cp::AeroModel) {
-        if self.models.get(&p.vessel).is_some_and(|h| h.serial >= p.serial) || self.refused_models.contains(&(p.vessel, p.serial)) {
-            return;
-        }
-        let Some(model) = nova_server::aero::model_from_proto(p) else {
-            eprintln!("scripted client: the aerodynamic model {} of vessel {} cannot be read", p.serial, p.vessel);
-            self.refused_models.insert((p.vessel, p.serial));
-            return;
-        };
-        self.models.insert(p.vessel, HeldModel { serial: p.serial, model: Arc::new(model) });
     }
 
     fn apply_output(&mut self, output: cp::PartUpdates) {

@@ -220,7 +220,7 @@ fn gimbal_burn_straight() {
 /// foresees, not because its loop outlasts it.
 #[test]
 fn sas_holds_against_an_aerodynamic_moment() {
-    use common::aero_flight::{model_load_at, put, set_motion};
+    use common::aero_flight::{model_load_at, model_of, put, set_motion};
     use nova_scripted_client::math::{self as physics, quat_exp, IDENTITY};
     use nova_scripted_client::TopicProbe;
     use nova_proto::topics as tp;
@@ -245,10 +245,11 @@ fn sas_holds_against_an_aerodynamic_moment() {
     // The moment 5° off at `speed`: the speed where it is half the wheel's
     // authority.
     let tilted = quat_exp([5f64.to_radians(), 0.0, 0.0]);
+    let model = model_of(&server, v);
     let moment_at = |c: &ScriptedClient, speed: f64| {
         let mut s = c.vessels[&v].clone();
         s.rotation = tilted;
-        norm(model_load_at(c, &s, physics::scale(up, -speed)).1)
+        norm(model_load_at(c, &model, &s, physics::scale(up, -speed)).1)
     };
     let (mut lo, mut hi) = (1.0, 2000.0);
     assert!(moment_at(&c, hi) > authority / 2.0, "the air can push this hard: {} N m", moment_at(&c, hi));

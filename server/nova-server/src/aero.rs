@@ -1,13 +1,10 @@
 //! The air and the aerodynamic models as the server hands them out
 //! (specs/design/aero.md; `specs/architecture.md` D29).
 //!
-//! Each body's atmosphere is Nova's (`data/Bodies`, [`crate::defs`]); the
-//! server sends every table to KSP once ([`atmospheres_to_proto`], the
-//! `SetAtmospheres` directive), and KSP evaluates it at each part's
-//! altitude with a line-by-line port of `nova_sim::atmosphere`
-//! (`plugins/Nova.Client/Aero/Air.cs`, checked against
-//! `tests/atmosphere-cases.txt`). [`air`] is the one way the server and the
-//! scripted client turn an atmosphere into the evaluator's air.
+//! Each body's atmosphere is Nova's (`data/Bodies`, [`crate::defs`]),
+//! evaluated by the server alone (D29); KSP has no air. [`air`] is the one
+//! way the server and the tests turn an atmosphere into the evaluator's
+//! air.
 //!
 //! Each materialised vessel's model is built here from the world
 //! ([`vessel_shape`], [`AeroModels`]), and the editor's from its document
@@ -25,8 +22,9 @@ use nova_aero::frame::V3;
 use nova_aero::model::{BodyCoeffs, Canopy, Model, PartModel, WingCoeffs};
 use nova_aero::stability::{analyse, Analysis, Condition, MassPoint};
 use nova_proto::control as cp;
+use nova_proto::debug as dp;
 use nova_proto::topics as tp;
-use nova_sim::{Atmosphere, FloatCurve, FloatCurveKey};
+use nova_sim::Atmosphere;
 
 use crate::catalog::{Catalog, PartDef, Placement};
 use crate::craft::CraftDoc;
@@ -114,68 +112,9 @@ pub fn prediction_torque<'a>(
     }
 }
 
-fn keys_to_proto(c: &FloatCurve) -> Vec<cp::CurveKey> {
-    c.keys
-        .iter()
-        .map(|k| cp::CurveKey { altitude_m: k.time, value: k.value, in_tangent: k.in_tangent, out_tangent: k.out_tangent })
-        .collect()
-}
-
-/// Every body's air that has any, by ascending body id: what KSP and every
-/// other control client is sent (`SetAtmospheres`).
-pub fn atmospheres_to_proto(bodies: &nova_sim::Ephemeris) -> cp::SetAtmospheres {
-    let mut out: Vec<cp::BodyAtmosphere> = bodies
-        .bodies()
-        .iter()
-        .filter_map(|b| {
-            let a = b.atmosphere.as_ref()?;
-            Some(cp::BodyAtmosphere {
-                body: b.id.0,
-                depth_m: a.depth_m,
-                pressure_pa: keys_to_proto(&a.pressure_curve_pa),
-                temperature_k: keys_to_proto(&a.temperature_curve_k),
-                molar_mass_kg_per_mol: a.molar_mass_kg_per_mol,
-                adiabatic_index: a.adiabatic_index,
-            })
-        })
-        .collect();
-    out.sort_by_key(|b| b.body);
-    cp::SetAtmospheres { bodies: out }
-}
-
-/// The most keys a curve from a peer may have.
-const MAX_KEYS: usize = 4096;
-
-fn curve_from_proto(keys: &[cp::CurveKey]) -> FloatCurve {
-    FloatCurve::new(
-        keys.iter()
-            .map(|k| FloatCurveKey { time: k.altitude_m, value: k.value, in_tangent: k.in_tangent, out_tangent: k.out_tangent })
-            .collect(),
-    )
-}
-
-/// A body's air as the protocol carries it, or `None` for a table the
-/// server's reader would refuse in a body file (`nova_sim::check_atmosphere`,
-/// the rules of `defs.rs`, "Bodies"), or one with more than `MAX_KEYS` keys
-/// in a curve: the scripted client's guard, since what a peer sends is
-/// never trusted blindly.
-pub fn atmosphere_from_proto(p: &cp::BodyAtmosphere) -> Option<Atmosphere> {
-    if p.pressure_pa.len() > MAX_KEYS || p.temperature_k.len() > MAX_KEYS {
-        return None;
-    }
-    let a = Atmosphere {
-        depth_m: p.depth_m,
-        pressure_curve_pa: curve_from_proto(&p.pressure_pa),
-        temperature_curve_k: curve_from_proto(&p.temperature_k),
-        molar_mass_kg_per_mol: p.molar_mass_kg_per_mol,
-        adiabatic_index: p.adiabatic_index,
-    };
-    nova_sim::check_atmosphere(&a).ok().map(|()| a)
-}
-
 // ---------------------------------------------------------------------------
-// Models on the control channel (`AeroModel`: Reconcile, Separate,
-// SetAeroModel).
+// Models on the debug channel (`AeroModel`, AeroModelOf), for a peer that
+// evaluates them independently of the server's physics.
 // ---------------------------------------------------------------------------
 
 fn v3_to_proto(v: V3) -> Option<cp::Vec3d> {
@@ -186,8 +125,8 @@ fn curve_to_proto(c: &MachCurve) -> Vec<f64> {
     c.0.to_vec()
 }
 
-fn body_to_proto(b: &BodyCoeffs) -> cp::BodyAero {
-    cp::BodyAero {
+fn body_to_proto(b: &BodyCoeffs) -> dp::BodyAero {
+    dp::BodyAero {
         axis: v3_to_proto(b.axis),
         flat_normal: v3_to_proto(b.flat_normal),
         flatness: b.flatness,
@@ -210,8 +149,8 @@ fn body_to_proto(b: &BodyCoeffs) -> cp::BodyAero {
     }
 }
 
-fn wing_to_proto(w: &WingCoeffs) -> cp::WingAero {
-    cp::WingAero {
+fn wing_to_proto(w: &WingCoeffs) -> dp::WingAero {
+    dp::WingAero {
         normal: v3_to_proto(w.normal),
         chord: v3_to_proto(w.chord),
         span: v3_to_proto(w.span),
@@ -235,8 +174,8 @@ fn wing_to_proto(w: &WingCoeffs) -> cp::WingAero {
 /// its rest pose; the area distribution, which is the editor's, is not
 /// sent. Takes the vessel, not only its id, for what the model is flown
 /// with beside it.
-pub fn model_to_proto(v: &Vessel, serial: u64, model: &Model) -> cp::AeroModel {
-    cp::AeroModel {
+pub fn model_to_proto(v: &Vessel, serial: u64, model: &Model) -> dp::AeroModel {
+    dp::AeroModel {
         vessel: v.id,
         serial,
         reference_length_m: model.reference_length_m,
@@ -246,12 +185,12 @@ pub fn model_to_proto(v: &Vessel, serial: u64, model: &Model) -> cp::AeroModel {
             .zip(&model.poses)
             .map(|(p, pose)| {
                 let [x, y, z, w] = pose.rotation;
-                cp::PartAero {
+                dp::PartAero {
                     part: p.id,
                     body: Some(body_to_proto(&p.body)),
                     alone: Some(body_to_proto(&p.alone)),
                     wing: p.wing.as_ref().map(wing_to_proto),
-                    canopy: p.canopy.as_ref().map(|c| cp::Canopy {
+                    canopy: p.canopy.as_ref().map(|c| dp::Canopy {
                         area_m2: c.area_m2,
                         drag_coefficient: c.drag_coefficient,
                         point: v3_to_proto(c.point),
@@ -292,7 +231,7 @@ fn curve_from_values(c: &[f64]) -> Option<MachCurve> {
     values.iter().all(|x| x.is_finite()).then_some(MachCurve(values))
 }
 
-fn body_from_proto(b: &Option<cp::BodyAero>) -> Option<BodyCoeffs> {
+fn body_from_proto(b: &Option<dp::BodyAero>) -> Option<BodyCoeffs> {
     let b = b.as_ref()?;
     Some(BodyCoeffs {
         axis: v3_from_proto(&b.axis)?,
@@ -317,7 +256,7 @@ fn body_from_proto(b: &Option<cp::BodyAero>) -> Option<BodyCoeffs> {
     })
 }
 
-fn wing_from_proto(w: &cp::WingAero) -> Option<WingCoeffs> {
+fn wing_from_proto(w: &dp::WingAero) -> Option<WingCoeffs> {
     Some(WingCoeffs {
         normal: v3_from_proto(&w.normal)?,
         chord: v3_from_proto(&w.chord)?,
@@ -347,7 +286,7 @@ const UNIT_TOLERANCE: f64 = 1e-6;
 /// none nor six values, a rotation that is missing, not finite or not of
 /// unit length, a missing coefficient or any number that is not finite.
 /// Never panics, whatever the message holds.
-pub fn model_from_proto(p: &cp::AeroModel) -> Option<Model> {
+pub fn model_from_proto(p: &dp::AeroModel) -> Option<Model> {
     let mut parts = Vec::with_capacity(p.parts.len());
     let mut poses = Vec::with_capacity(p.parts.len());
     for part in &p.parts {

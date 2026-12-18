@@ -3,7 +3,7 @@
 //! mirrors).
 
 use super::*;
-use crate::cases::{canopy_part, cases, cylinder, fin, still, velocity, wing_part, SEA_LEVEL};
+use crate::cases::{canopy_part, cylinder, fin, still, velocity, wing_part, SEA_LEVEL};
 use crate::geometry::Pose;
 
 /// What is swept, about which angle, and the force at an angle.
@@ -629,42 +629,6 @@ fn evaluate_is_the_sum_of_the_parts_in_the_vessel_frame() {
     let want = quarter.rotate(f);
     for k in 0..3 {
         assert!((g[k] - want[k]).abs() < 1e-9 * norm(f), "{g:?} {want:?}");
-    }
-}
-
-/// Decision 15: every case's part goes to the flat form and back
-/// unchanged; a flat form of the wrong length or with a flag that is
-/// not 0 or 1 is refused.
-#[test]
-fn flat_round_trips() {
-    for c in cases() {
-        let flat = c.part.to_flat();
-        assert_eq!(
-            PartModel::from_flat(&flat).as_ref(),
-            Some(&c.part),
-            "{}",
-            c.name
-        );
-        assert_eq!(PartModel::from_flat(&flat[..flat.len() - 1]), None);
-        let mut longer = flat.clone();
-        longer.push(0.0);
-        assert_eq!(PartModel::from_flat(&longer), None);
-        let mut bad = flat.clone();
-        *bad.last_mut().unwrap() = 0.5;
-        assert_eq!(PartModel::from_flat(&bad), None);
-        let mut bad = flat.clone();
-        bad[0] = -1.0;
-        assert_eq!(PartModel::from_flat(&bad), None);
-    }
-    assert_eq!(PartModel::from_flat(&[]), None);
-    // A number that is not finite is refused.
-    let flat = cylinder(true).to_flat();
-    for k in [1, 40, flat.len() - 3] {
-        for x in [f64::NAN, f64::INFINITY] {
-            let mut bad = flat.clone();
-            bad[k] = x;
-            assert_eq!(PartModel::from_flat(&bad), None);
-        }
     }
 }
 

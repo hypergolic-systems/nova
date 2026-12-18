@@ -346,13 +346,13 @@ fn a_decoupler_that_is_its_vessels_root_separates_nothing() {
 }
 
 /// AERO-4 (aero plan Decision 11, Review Focus 5): a separation inside the
-/// rebuild interval still gives both vessels their models, in the
-/// directive itself: `vessel`'s first, then the new one's, each of exactly
-/// that vessel's parts, built after the split. (The two-stage craft's
-/// parts have no placements, so its shape is degenerate; which models are
-/// sent does not depend on it.)
+/// rebuild interval still gives both vessels their models at once, each of
+/// exactly that vessel's parts, built after the split, and nothing is
+/// rebuilt in the frames after. (The two-stage craft's parts have no
+/// placements, so its shape is degenerate; which models are built does not
+/// depend on it.)
 #[test]
-fn separate_carries_both_models_inside_the_rebuild_window() {
+fn a_separation_builds_both_models_inside_the_rebuild_window() {
     let mut rig = Rig::new("aero-window", "two-stage");
     let v = rig.vessel;
     let (_, launched) = rig.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("built at launch");
@@ -365,23 +365,19 @@ fn separate_carries_both_models_inside_the_rebuild_window() {
     let out = rig.stage();
     let d = separations(&[&out]).pop().expect("a Separate");
     let new = d.result[1].vessel;
-    let vessels: Vec<u32> = d.aero.iter().map(|m| m.vessel).collect();
-    assert_eq!(vessels, vec![v, new], "`vessel`'s model, then the new one's");
-    for m in &d.aero {
-        let parts: Vec<u32> = m.parts.iter().map(|p| p.part).collect();
-        assert_eq!(parts, rig.vessel(m.vessel).part_ids(), "vessel {}'s model is of its own parts", m.vessel);
-        assert!(m.serial > launched, "built after the split: {} after {launched}", m.serial);
-        assert_eq!(rig.core.aero_models().get(m.vessel).map(|(_, n)| n), Some(m.serial), "the model the server holds");
-        assert!(nova_server::aero::model_from_proto(m).is_some());
+    let mut serials = Vec::new();
+    for id in [v, new] {
+        let (model, serial) = rig.core.aero_models().get(id).unwrap_or_else(|| panic!("vessel {id} has a model"));
+        let parts: Vec<u32> = model.parts.iter().map(|p| p.id).collect();
+        assert_eq!(parts, rig.vessel(id).part_ids(), "vessel {id}'s model is of its own parts");
+        assert!(serial > launched, "built after the split: {serial} after {launched}");
+        serials.push(serial);
     }
-    assert!(rig.core.aero_pending().is_empty(), "both models went with the directive");
-    // The frames after send nothing more for them.
-    let mut set = 0;
     for _ in 0..100 {
-        let out = rig.frame();
-        set += out.control.iter().filter(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::SetAeroModel(_)))).count();
+        rig.frame();
     }
-    assert_eq!(set, 0, "nothing to rebuild: the Separate's models are of the shapes as they are");
+    let after: Vec<u64> = [v, new].iter().map(|id| rig.core.aero_models().get(*id).unwrap().1).collect();
+    assert_eq!(after, serials, "nothing to rebuild: the split's models are of the shapes as they are");
 }
 
 // ---- Physics-decided: the server's rule, VES-1 ---------------------------------

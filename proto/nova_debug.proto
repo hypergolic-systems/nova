@@ -37,7 +37,7 @@ import "nova_control.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 1;
+  PROTOCOL_VERSION_CURRENT = 2;
 }
 
 message DebugRequest {
@@ -61,6 +61,9 @@ message DebugRequest {
     Advance advance = 8;
     Run run = 9;
     Stop stop = 10;
+    // The aerodynamic model the server holds for a vessel, answered with
+    // `aero_model`; an error for a vessel it holds none for.
+    AeroModelOf aero_model_of = 11;
   }
 }
 
@@ -81,6 +84,8 @@ message DebugResponse {
     bytes png = 9;
     // Advance, Run and Stop: where the clock is now.
     ClockReply clock = 10;
+    // AeroModelOf's answer.
+    AeroModel aero_model = 11;
   }
 }
 
@@ -164,3 +169,75 @@ message Run {
 }
 
 message Stop {}
+
+message AeroModelOf {
+  uint32 vessel = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Aerodynamic models (AeroModelOf)
+// ---------------------------------------------------------------------------
+
+// A vessel's aerodynamic model as the server holds it (specs/architecture.md
+// §5.8, D28; aero.md), for a peer that evaluates it independently of the
+// server's own physics (tests; server/nova-aero/src/eval.rs is the
+// evaluation). Every vector and point is in KSP's own part axes as
+// AttachNode.position has them (Y up the stack). A model is built when the
+// vessel's shape changes, at most once per 1.6 s of UT, and at once for a
+// vessel materialised or made by a split (aero plan Decision 11); `serial`
+// increases with every model the server process builds.
+message AeroModel {
+  uint32 vessel = 1;
+  uint64 serial = 2;               // increases with every model this server process builds or takes
+  double reference_length_m = 3;   // the body's Reynolds length for a part in this vessel
+  repeated PartAero parts = 4;
+  nova.control.Vec3d axis = 5;                  // the main axis toward the nose, the first part's axes
+  double nose_m = 6;
+  double span_m = 7;
+  repeated uint32 unshaped = 8;    // parts with no shape, in part order
+}
+
+message PartAero {
+  uint32 part = 1;
+  BodyAero body = 2;               // its share of this vessel's body
+  BodyAero alone = 3;              // alone in the airflow (Decision 11)
+  WingAero wing = 4;               // unset: not a wing
+  Canopy canopy = 5;               // unset: no parachute
+  repeated double exposed_faces_m2 = 6;  // +x,-x,+y,-y,+z,-z, part axes; six or none
+  double wetted_m2 = 7;
+  bool shielded = 8;
+  nova.control.Vec3d position = 9;              // rest pose relative to the vessel's first part
+  nova.control.Quatd rotation = 10;
+}
+
+// Each `repeated double` curve holds one value per Mach knot of
+// nova_aero::curve::MACH_KNOTS, in that order: 0, 0.3, 0.5, 0.6, 0.7, 0.8,
+// 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.2, 1.35, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7,
+// 10, 15, 25 (25 values).
+message BodyAero {
+  nova.control.Vec3d axis = 1; nova.control.Vec3d flat_normal = 2; double flatness = 3; double reference_length_m = 4;
+  repeated double skin_m2 = 5;
+  repeated double axial_forward_m2 = 6;
+  repeated double axial_backward_m2 = 7;
+  repeated double base_m2 = 8;
+  nova.control.Vec3d axial_point = 9;
+  double potential_forward_m2 = 10; nova.control.Vec3d potential_forward_point = 11;
+  double potential_backward_m2 = 12; nova.control.Vec3d potential_backward_point = 13;
+  double crossflow_m2 = 14; nova.control.Vec3d crossflow_point = 15; double crossflow_diameter_m = 16;
+  repeated double moment_forward_m3 = 17; repeated double moment_backward_m3 = 18; double roll_damping_m = 19;
+}
+
+message WingAero {
+  nova.control.Vec3d normal = 1; nova.control.Vec3d chord = 2; nova.control.Vec3d span = 3;
+  double area_m2 = 4; double mac_m = 5; double aspect_ratio = 6; double downwash_factor = 7; double exposure = 8;
+  repeated double lift_slope_per_rad = 9; repeated double stall_angle_rad = 10;
+  repeated double wave_drag = 11; repeated double induced_factor = 12;
+  nova.control.Vec3d ac_subsonic = 13; nova.control.Vec3d ac_supersonic = 14;
+  repeated double k_le = 15;
+}
+
+// A parachute's canopy fully deployed; how much of it is out is the part's
+// `PartOutput.chute`. `max_deploy_q_pa`: the dynamic pressure, pascals,
+// above which a canopy that is out breaks the part off (AERO-17); 0 for
+// none.
+message Canopy { double area_m2 = 1; double drag_coefficient = 2; nova.control.Vec3d point = 3; double max_deploy_q_pa = 4; }

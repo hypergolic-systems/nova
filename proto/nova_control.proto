@@ -65,7 +65,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 33;
+  PROTOCOL_VERSION_CURRENT = 34;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,8 +112,6 @@ message ServerToClient {
     DevScreenshot dev_screenshot = 22;
     EditorShapes editor_shapes = 23;
     SendMeshes send_meshes = 24;
-    SetAtmospheres set_atmospheres = 25;
-    SetAeroModel set_aero_model = 26;
     DestroyParts destroy_parts = 27;
     TerrainWanted terrain_wanted = 28;
   }
@@ -371,34 +369,30 @@ message PartOutput {
   // newtons, for effects: the server's physics applies it.
   double thrust_fraction = 3;
   double thrust = 4;
-  // Attitude control's settings (specs/design/control.md §4), applied as
-  // they are. The gimbal's deflection, radians, about the gimbal transform's
+  // Attitude control's settings (specs/design/control.md §4), as the
+  // server's physics applies them; the client draws them. The gimbal's deflection, radians, about the gimbal transform's
   // own x (`x`) and y (`y`) axes as ReportPartGeometry gave them; `z` is 0.
   Vec3d gimbal = 5;
   // RCS: one throttle per nozzle, 0..1, in the order ReportPartGeometry
-  // reported them; empty for an idle part. For effects: the force to apply
-  // is `rcs_thrust`.
+  // reported them; empty for an idle part. For effects.
   repeated double rcs_throttles = 6;
   // A reaction wheel's torque, N m, in the root part's axes (protocol
-  // convention), to apply to the part's rigid body.
+  // convention), as the server's physics applies it.
   Vec3d wheel_torque = 7;
   // Panels that unfold: how far, 0 folded to 1 extended, as a ramp in UT
   // (clamp to 0..1). The client poses the part's deploy animation at this
   // fraction of its length; in the editor it shows such a panel extended.
   Ramp deploy = 8;
   // RCS: each nozzle's thrust, newtons, in the order of `rcs_throttles`
-  // (its throttle times the part's thrust per nozzle). The client applies
-  // this, opposite the nozzle's exhaust, as it applies `thrust` for an
-  // engine; the server burns propellant for exactly this.
+  // (its throttle times the part's thrust per nozzle), as the server's
+  // physics applies it; the server burns propellant for exactly this.
   repeated double rcs_thrust = 9;
-  // Parachutes (aero.md AERO-16): the share of the canopy's full drag
-  // (`AeroModel`'s `Canopy`) it makes, as a ramp in UT (clamp to 0..1),
+  // Parachutes (aero.md AERO-16): the share of the canopy's full drag it
+  // makes, as a ramp in UT (clamp to 0..1),
   // sent when it changes: 0 stowed or armed, the definition's semi-deployed
   // fraction semi-deployed, rising from it to 1 over its deploy time once
-  // fully deploying. The client evaluates it at its own UT, draws the
-  // canopy from it (ParachuteDrawing) and breaks the part off when the
-  // canopy is out (above 0) in dynamic pressure above the canopy's
-  // `max_deploy_q_pa` (AERO-17). Unset for a part with no parachute.
+  // fully deploying. The client evaluates it at its own UT and draws the
+  // canopy from it. Unset for a part with no parachute.
   Ramp chute = 10;
   ChuteState chute_state = 11;
   // The load on the joint to the part's parent, as shares of its strength
@@ -1310,108 +1304,6 @@ message MeshWanted {
   uint32 mesh = 3;             // index into that PartMeshes' meshes
 }
 
-// Directive: the air of every body that has any, as the server has it
-// (Nova's data, data/Bodies). Sent after Welcome, and again after the
-// InstallCheck of every accepted ReportInstall (the table it is keyed by
-// has changed). The client keeps the latest and evaluates it as
-// nova_sim::atmosphere does (server/nova-sim/src/atmosphere.rs is the
-// normative definition): density p·M/(R·T), speed of sound √(γRT/M),
-// R = 8.31446261815324, no air at or above depth_m. A body not listed has
-// no air.
-message SetAtmospheres { repeated BodyAtmosphere bodies = 1; }
-
-message BodyAtmosphere {
-  uint32 body = 1;                       // BodyDef.index (the fixture's id before a report)
-  double depth_m = 2;
-  repeated CurveKey pressure_pa = 3;
-  repeated CurveKey temperature_k = 4;
-  double molar_mass_kg_per_mol = 5;
-  double adiabatic_index = 6;
-}
-
-// ---------------------------------------------------------------------------
-// Aerodynamic models
-// ---------------------------------------------------------------------------
-
-// A vessel's aerodynamic model (specs/architecture.md §5.8, D28; aero.md).
-// The evaluation is server/nova-aero/src/eval.rs, normative; KSP runs a
-// line-by-line port (plugins/Nova.Client/Aero/AeroEval.cs). Every vector
-// and point is in KSP's own part axes as AttachNode.position has them
-// (Y up the stack), NOT swapped as Kinematics, PartPose and the actuator
-// fields are. A model is built when the vessel's shape changes, at most
-// once per 1.6 s of UT; Reconcile and Separate carry their vessels'
-// models built at once (aero plan Decision 11).
-//
-// The client adopts a Separate's models when it carries the directive out
-// and a Reconcile's when it applies the world, so that models and
-// structure change in the order the server sent them; a SetAeroModel on
-// arrival. A model whose serial is not above the one the client holds for
-// that vessel is ignored.
-message AeroModel {
-  uint32 vessel = 1;
-  uint64 serial = 2;               // increases with every model this server process builds or takes
-  double reference_length_m = 3;   // the body's Reynolds length for a part in this vessel
-  repeated PartAero parts = 4;
-  Vec3d axis = 5;                  // the main axis toward the nose, the first part's axes
-  double nose_m = 6;
-  double span_m = 7;
-  repeated uint32 unshaped = 8;    // parts with no shape, in part order
-}
-
-message PartAero {
-  uint32 part = 1;
-  BodyAero body = 2;               // its share of this vessel's body
-  BodyAero alone = 3;              // alone in the airflow (Decision 11)
-  WingAero wing = 4;               // unset: not a wing
-  Canopy canopy = 5;               // unset: no parachute
-  repeated double exposed_faces_m2 = 6;  // +x,-x,+y,-y,+z,-z, part axes; six or none
-  double wetted_m2 = 7;
-  bool shielded = 8;
-  Vec3d position = 9;              // rest pose relative to the vessel's first part
-  Quatd rotation = 10;
-}
-
-// Each `repeated double` curve holds one value per Mach knot of
-// nova_aero::curve::MACH_KNOTS, in that order: 0, 0.3, 0.5, 0.6, 0.7, 0.8,
-// 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.2, 1.35, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7,
-// 10, 15, 25 (25 values).
-message BodyAero {
-  Vec3d axis = 1; Vec3d flat_normal = 2; double flatness = 3; double reference_length_m = 4;
-  repeated double skin_m2 = 5;
-  repeated double axial_forward_m2 = 6;
-  repeated double axial_backward_m2 = 7;
-  repeated double base_m2 = 8;
-  Vec3d axial_point = 9;
-  double potential_forward_m2 = 10; Vec3d potential_forward_point = 11;
-  double potential_backward_m2 = 12; Vec3d potential_backward_point = 13;
-  double crossflow_m2 = 14; Vec3d crossflow_point = 15; double crossflow_diameter_m = 16;
-  repeated double moment_forward_m3 = 17; repeated double moment_backward_m3 = 18; double roll_damping_m = 19;
-}
-
-message WingAero {
-  Vec3d normal = 1; Vec3d chord = 2; Vec3d span = 3;
-  double area_m2 = 4; double mac_m = 5; double aspect_ratio = 6; double downwash_factor = 7; double exposure = 8;
-  repeated double lift_slope_per_rad = 9; repeated double stall_angle_rad = 10;
-  repeated double wave_drag = 11; repeated double induced_factor = 12;
-  Vec3d ac_subsonic = 13; Vec3d ac_supersonic = 14;
-  repeated double k_le = 15;
-}
-
-// A parachute's canopy fully deployed; how much of it is out is the part's
-// `PartOutput.chute`. `max_deploy_q_pa`: the dynamic pressure, pascals,
-// above which a canopy that is out breaks the part off (AERO-17); 0 for
-// none.
-message Canopy { double area_m2 = 1; double drag_coefficient = 2; Vec3d point = 3; double max_deploy_q_pa = 4; }
-
-// Directive: a vessel's model, rebuilt since it was last sent (its shape
-// changed). Adopted on arrival, unless the client holds one of a higher
-// serial for the vessel.
-message SetAeroModel { AeroModel model = 1; }
-
-// A key of a curve against altitude, as KSP's FloatCurve keys: between two
-// keys the cubic Hermite with the left key's out-tangent and the right
-// key's in-tangent (per metre of altitude).
-message CurveKey { double altitude_m = 1; double value = 2; double in_tangent = 3; double out_tangent = 4; }
 
 message PartGeometry {
   string name = 1;
@@ -1469,8 +1361,7 @@ message BodyDef {
   optional bool ocean = 12;
   optional double highest_terrain_m = 13;
   // No air: each body's atmosphere is Nova's (data/Bodies, read by the
-  // server), never KSP's, and is sent back to the client with
-  // SetAtmospheres.
+  // server), never KSP's.
 }
 
 // Where a craft is put by Launch. A craft stands on a site with its root
@@ -1561,10 +1452,6 @@ message DesiredVessel {
   // PartUpdates restates the vessel in full all the same.
   repeated PartOutput outputs = 7;
   VesselKind kind = 8;
-  // The vessel's aerodynamic model, always set: the client adopts it when
-  // it applies this Reconcile, unless it holds one of a higher serial for
-  // the vessel.
-  AeroModel aero = 9;
 }
 
 // A vessel of the world that is not materialised: no parts, no modules.
@@ -1640,11 +1527,6 @@ message Separate {
   double impulse = 4;
   // The vessels that now exist: `vessel` first, then the new one.
   repeated VesselIdentity result = 5;
-  // Their aerodynamic models, built at once whatever the rebuild interval:
-  // `vessel`'s, then the new one's. The client adopts them when it carries
-  // the directive out, so that models and structure change in the order
-  // the server sent them.
-  repeated AeroModel aero = 6;
   SeparationReason reason = 7;
 }
 
@@ -1668,8 +1550,6 @@ message DestroyParts {
   // The vessels that now exist in its place: `vessel` first if it
   // survives, then each new piece.
   repeated VesselIdentity result = 3;
-  // Their aerodynamic models, as Separate's.
-  repeated AeroModel aero = 4;
   // Separate.id's sequence.
   uint32 id = 5;
 }

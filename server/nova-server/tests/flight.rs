@@ -199,7 +199,8 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
         let f = r.force.unwrap();
         let along = math::dot([f.x as f64, f.y as f64, f.z as f64], axis(&s));
         let thrust = c.thrust(&s);
-        let air = math::dot(common::aero_flight::model_load(&c, &s).0, axis(&s));
+        let model = common::aero_flight::model_of(&server, v);
+        let air = math::dot(common::aero_flight::model_load(&c, &model, &s).0, axis(&s));
         assert!((along - (thrust + air)).abs() < 0.01 * thrust, "{along} N along the stack against {thrust} N of thrust and {air} N of air");
     }
     // Event-driven on both channels: a steady burn sends nothing.
@@ -519,25 +520,13 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     assert!(!log.contains("\"level\":\"ERROR\"") && !log.contains("\"level\":\"WARN\""), "{log}");
 }
 
-/// AERO-2 (D29): the scripted client keeps the air the server sends it, as
-/// KSP does: the fixture's Kerbin, by the fixture's id, before any report.
-#[test]
-fn the_scripted_client_keeps_the_server_s_air() {
-    let server = TestServer::start(&[]);
-    let mut c = server.client();
-    c.new_game().unwrap();
-    assert_eq!(c.atmosphere_directives, 1, "one SetAtmospheres after Welcome");
-    assert_eq!(c.atmospheres.keys().copied().collect::<Vec<_>>(), vec![nova_sim::fixtures::ids::KERBIN.0]);
-    assert_eq!(c.atmospheres.get(&nova_sim::fixtures::ids::KERBIN.0), Some(&nova_sim::fixtures::kerbin_atmosphere()));
-}
-
 // ---- Aerodynamics (aero.md) --------------------------------------------------
 
-use common::aero_flight::{angle, model_load, model_load_at, put, through_air, turn_z_to};
+use common::aero_flight::{angle, model_load, model_load_at, model_of, put, through_air, turn_z_to};
 use nova_scripted_client::math as physics;
 
 /// A new game, `craft` placed in orbit 100 km up (no air) and flown, off
-/// rails, with its model received.
+/// rails.
 fn placed_in_orbit(server: &TestServer, craft: &str) -> (ScriptedClient, u32) {
     let mut c = server.client();
     c.new_game().unwrap();
@@ -545,7 +534,7 @@ fn placed_in_orbit(server: &TestServer, craft: &str) -> (ScriptedClient, u32) {
     let v = c.place_in_orbit(craft, "Test", orbit, true).unwrap();
     assert_eq!(c.request_scene(cp::Scene::Flight).unwrap().status, cp::Status::Ok as i32);
     c.run_until(5.0, |c| {
-        c.vessels.get(&v).is_some_and(|s| !s.packed) && c.mass(&c.vessels[&v]).is_some() && c.models.contains_key(&v)
+        c.vessels.get(&v).is_some_and(|s| !s.packed) && c.mass(&c.vessels[&v]).is_some()
     })
     .unwrap();
     (c, v)
@@ -591,7 +580,7 @@ fn a_coasting_vessel_decelerates_by_its_model() {
     let model = c.last_snapshot.as_ref().unwrap().response.clone().expect("the flown vessel's response model");
     assert!(!model.contact);
     let mass = model.mass;
-    let (force, moment) = model_load(&c, &s);
+    let (force, moment) = model_load(&c, &model_of(&server, v), &s);
     // The centre of mass's velocity and place, from the root's.
     let com_local = common::aero_flight::com(&c, &s);
     let com_of = |p: &SimVessel| {
@@ -708,7 +697,8 @@ fn a_chute_brings_a_falling_probe_to_its_terminal_speed() {
     let share = c.outputs[&chute].chute.as_ref().map(|r| r.value + r.rate * (c.ut - r.ut)).unwrap();
     assert!(share >= 1.0, "the chute is fully out: {share}");
     let weight = c.mass(&s).unwrap() * physics::norm(c.body.gravity(s.position));
-    let lift = |speed: f64| physics::dot(model_load_at(&c, &s, physics::scale(up, -speed)).0, up);
+    let model = model_of(&server, v);
+    let lift = |speed: f64| physics::dot(model_load_at(&c, &model, &s, physics::scale(up, -speed)).0, up);
     let (mut lo, mut hi) = (0.1, 200.0);
     assert!(lift(lo) < weight && lift(hi) > weight);
     for _ in 0..100 {
@@ -776,7 +766,7 @@ fn no_drag_on_rails() {
     let v = c.place_in_orbit("dart", "Skimmer", orbit, true).unwrap();
     c.set_rails_warp(5.0);
     assert_eq!(c.request_scene(cp::Scene::Flight).unwrap().status, cp::Status::Ok as i32);
-    c.run_until(5.0, |c| c.models.contains_key(&v) && c.mass(&c.vessels[&v]).is_some()).unwrap();
+    c.run_until(5.0, |c| c.mass(&c.vessels[&v]).is_some()).unwrap();
     let energy = |c: &ScriptedClient| c.body.energy(c.vessels[&v].position, c.vessels[&v].velocity);
     let e0 = energy(&c);
     for _ in 0..100 {

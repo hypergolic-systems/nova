@@ -1,6 +1,6 @@
 //! Nova's aerodynamics, a pure and deterministic library whose evaluator
 //! uses nothing outside `std` (`nalgebra` is the stability analysis's alone,
-//! `parry3d-f64` a test oracle only), so that it can be mirrored in C# for KSP
+//! `parry3d-f64` a test oracle only)
 //! (`docs/superpowers/specs/2026-12-16-aero-design.md`, `specs/design/aero.md`).
 //!
 //! - [`frame`]: vectors and rigid poses (std only; the evaluator's).
@@ -12,14 +12,14 @@
 //! - [`sections`]: the area distribution along a vessel; its wave, pressure and base drag.
 //! - [`body`]: each part's share of the body model, from the sections.
 //! - [`wing`]: wing panels from their planforms: lift slope, stall, drag, interaction.
-//! - [`model`]: a vessel's aerodynamic model (plain data, mirrored in C#).
+//! - [`model`]: a vessel's aerodynamic model (plain data).
 //! - [`build`]: the model built from the parts' shapes and definitions.
 //! - [`fork`]: the fork-join a build fans its work out on.
 //! - [`eval`]: each part's forces from its model and the flow, and a rigid
-//!   vessel's total (mirrored in C#).
+//!   vessel's total.
 //! - [`stability`]: the static stability analysis the editor serves: lift,
 //!   drag, centre of pressure and margins, derivatives, linear modes.
-//! - [`cases`]: the shared cases the C# evaluator is checked against.
+//! - [`cases`]: parts and flows made by hand, for tests.
 
 pub mod body;
 pub mod build;

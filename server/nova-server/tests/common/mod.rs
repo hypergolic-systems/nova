@@ -61,6 +61,13 @@ impl TestServer {
         TopicProbe::connect(&a.topics, &a.token).expect("topic connection")
     }
 
+    /// A connection on the debug channel (development commands are on in
+    /// lockstep, and wherever a test asks for them).
+    pub fn debug(&self) -> nova_scripted_client::debug::DebugPeer {
+        let a = &self.process.announcement;
+        nova_scripted_client::debug::DebugPeer::connect(a.debug.as_deref().expect("a debug channel"), &a.token).expect("debug connection")
+    }
+
     pub fn quicksave_path(&self) -> PathBuf {
         self.data_dir.join("saves").join("quicksave.nvs")
     }
