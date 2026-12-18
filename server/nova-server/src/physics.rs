@@ -53,7 +53,16 @@ struct Held {
     poses: Vec<(V3, Q)>,
     /// Each wing's stall, kept from step to step (`nova_aero::eval`).
     wings: BTreeMap<u32, WingState>,
+    /// Steps in a row it has touched nothing: a vessel on the ground
+    /// leaves it only after [`LEAVE_GROUND_STEPS`] of them.
+    untouched: u32,
 }
+
+/// How many steps in a row a vessel on the ground must touch nothing to be
+/// off it (0.1 s). A vessel standing on the ground loses a contact for a
+/// step now and then as it rocks (#223); that is not a lift-off, and a
+/// vessel standing on the pad stays before its launch.
+const LEAVE_GROUND_STEPS: u32 = 5;
 
 /// What the ground needs of a vessel's shape, worked out once per structure
 /// (and again when the catalogue's meshes change).
@@ -468,7 +477,7 @@ impl Physics {
             let poses = parts.iter().map(|p| p.pose).collect();
             let handle = w.add_vessel(parts, state, false);
             made.push((id, handle));
-            self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new() });
+            self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new(), untouched: 0 });
         }
         // Where the pieces' hulls overlap, as they did in the whole, they do
         // not collide yet; and where a piece still overlaps what the whole
@@ -912,7 +921,7 @@ impl Physics {
             }
             v.placed = false;
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
-            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings });
+            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings, untouched: 0 });
         }
         self.evict(world, bodies, keep, regions);
         out
@@ -1134,16 +1143,19 @@ impl Physics {
                 let from = fixed + up * LIFT_REACH_M;
                 w.cast_ground(from, -up, 2.0 * LIFT_REACH_M).is_some_and(|d| ((from - up * d).length() - b.radius).abs() < crate::ground::SEA_TOUCH_M)
             };
-            for (id, h) in self.held.iter().filter(|(_, h)| h.body == body) {
+            for (id, h) in self.held.iter_mut().filter(|(_, h)| h.body == body) {
                 let Some(v) = world.vessels.get_mut(id) else { continue };
                 let s = w.state(h.handle);
+                let touched = touching.get(&h.handle).copied().unwrap_or(false);
+                h.untouched = if touched { 0 } else { h.untouched.saturating_add(1) };
+                let on_ground = still_on_ground(v.landed(), touched, h.untouched);
                 let k = Kinematics {
                     body,
                     position: arr(s.position),
                     velocity: arr(s.velocity),
                     rotation: [s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w],
                     angular_velocity: arr(s.angular_velocity),
-                    situation: situation(bodies, b, v.kinematics.situation, touching.get(&h.handle).copied().unwrap_or(false), || on_sea(h.handle), &s, ut + STEP_S),
+                    situation: situation(bodies, b, v.kinematics.situation, on_ground, || on_sea(h.handle), &s, ut + STEP_S),
                 };
                 if !(finite3(k.position) && finite3(k.velocity)) {
                     continue;
@@ -1166,6 +1178,13 @@ impl Physics {
         }
         stepped
     }
+}
+
+/// Whether a vessel is on the ground after a step: it touched something,
+/// or it was on the ground and has touched nothing for fewer than
+/// [`LEAVE_GROUND_STEPS`] steps in a row (`untouched`, this one counted).
+fn still_on_ground(was_on_ground: bool, touched: bool, untouched: u32) -> bool {
+    touched || (was_on_ground && untouched < LEAVE_GROUND_STEPS)
 }
 
 /// A vessel's kinematics from its body's state.
@@ -1303,5 +1322,28 @@ mod tests {
                 assert!((p.x - centre).abs() <= 0.25 + 1e-9 && p.y.abs() <= 0.25 + 1e-9 && p.z.abs() <= 0.25 + 1e-9, "{p:?}");
             }
         }
+    }
+
+    /// A vessel standing on the ground that loses its contact for a step
+    /// or a few (it rocks on its pad, #223) is still on the ground, and so
+    /// still before its launch (`situation` keeps PRELAUNCH while on the
+    /// ground); one that touches nothing for 0.1 s has left it. One in the
+    /// air lands the step it touches.
+    #[test]
+    fn a_moment_without_contact_is_no_lift_off() {
+        let mut untouched = 0;
+        let mut on_ground = true;
+        let mut ticks_off = 0;
+        // Contact lost for four steps, back for one, lost for good.
+        for touched in [false, false, false, false, true, false, false, false, false, false, false] {
+            untouched = if touched { 0 } else { untouched + 1 };
+            on_ground = still_on_ground(on_ground, touched, untouched);
+            if !on_ground {
+                ticks_off += 1;
+            }
+        }
+        assert_eq!(ticks_off, 2, "off the ground from the fifth step in a row without a contact");
+        assert!(!still_on_ground(false, false, 0) && still_on_ground(false, true, 0));
+        assert_eq!(LEAVE_GROUND_STEPS as f64 * STEP_S, 0.1);
     }
 }
