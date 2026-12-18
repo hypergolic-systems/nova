@@ -664,17 +664,17 @@ fn hull_of(points: &[V3]) -> Option<PartShape> {
     };
     let a = 0;
     let (b, d) = farthest(&|p| norm(sub(p, points[a])));
-    if !(d > eps) {
+    if d.is_nan() || d <= eps {
         return None;
     }
     let ab = sub(points[b], points[a]);
     let (c, d) = farthest(&|p| norm(cross(ab, sub(p, points[a]))) / norm(ab));
-    if !(d > eps) {
+    if d.is_nan() || d <= eps {
         return None;
     }
     let n = unit(cross(ab, sub(points[c], points[a])));
     let (e, d) = farthest(&|p| dot(n, sub(p, points[a])).abs());
-    if !(d > eps) {
+    if d.is_nan() || d <= eps {
         return None;
     }
     // Faces wound so that their normal points away from the simplex.
