@@ -11,8 +11,8 @@
 //! trust and titled by its name.)
 //!
 //! ```text
-//! nova-server --dev --gamedata tools/scripted-client/fixtures/power/GameData --definitions data &
-//! nova-scripted-client --flight power
+//! nova-server --dev --lockstep --gamedata tools/scripted-client/fixtures/power/GameData --definitions data &
+//! nova-scripted-client --lockstep --flight power
 //! flight craft=power vessel=3 parts=probeCoreOcto.v2:1,solarPanels1:2,...
 //! until bus-below 0.3          # after switching on the test load in the UI
 //! ok ut=2412.38 bus=0.2994 cell=off
@@ -21,8 +21,8 @@
 //! Lines on standard input, each answered `ok ut=<ut> bus=<fraction>
 //! cell=<on|off|none>` or `error: ...`:
 //!
-//! - `run <seconds>`: advance UT by that much (physics warp, up to 20 s of
-//!   UT a frame, the last frames at one step each so the end is exact).
+//! - `run <seconds>`: advance UT by that much (the server's warp, up to 20 s
+//!   of UT a tick, the last ticks at one step each so the end is exact).
 //! - `until <condition> [<max seconds>]`: advance, at most 20 s of UT a
 //!   frame, until the condition holds as the UI would see it on the power
 //!   topic. Fails if it does not within `max` (default a Kerbin year).
@@ -69,6 +69,8 @@ fn geometry() -> cp::ReportPartGeometry {
 
 /// Most UT one frame may cover while looking for a condition.
 const MAX_FRAME: f64 = 20.0;
+/// The most warp a frame asks for: [`MAX_FRAME`] in one tick.
+const MAX_RATE: f64 = MAX_FRAME / DT;
 
 pub struct Session {
     pub craft: String,
@@ -76,6 +78,8 @@ pub struct Session {
     /// Part name to the server's id, in the order they were built.
     pub parts: Vec<(String, u32)>,
     probe: TopicProbe,
+    /// The warp last asked for.
+    rate: f64,
 }
 
 /// Start a new game, build `craft` in the editor, launch it to the pad and
@@ -115,7 +119,7 @@ pub fn open(c: &mut ScriptedClient, token: &str, craft: &str) -> Result<Session>
             id.map(|id| (name.to_string(), id)).ok_or_else(|| anyhow!("the vessel has no {name}"))
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(Session { craft: craft.to_string(), vessel, parts, probe })
+    Ok(Session { craft: craft.to_string(), vessel, parts, probe, rate: 1.0 })
 }
 
 impl Session {
@@ -179,9 +183,12 @@ impl Session {
     /// One frame covering at most `max` seconds of UT, then what the UI
     /// would now see.
     fn frame(&mut self, c: &mut ScriptedClient, max: f64) -> Result<()> {
-        c.warp = ((max / DT).floor() as u32).clamp(1, 1000);
+        let rate = (max / DT).floor().clamp(1.0, MAX_RATE);
+        if rate != self.rate {
+            c.set_warp(rate)?;
+            self.rate = rate;
+        }
         c.step()?;
-        c.warp = 1;
         self.probe.sync()?;
         Ok(())
     }

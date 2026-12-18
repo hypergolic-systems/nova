@@ -227,7 +227,7 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
     let mut ut = 0.0;
     // Attitude control: the `attitude` craft flown with SAS and RCS on,
     // pitched and translated by the player.
-    rig.command("geometry", cp::command::Op::ReportPartGeometry(nova_scripted_client::physics::geometry_report()));
+    rig.command("geometry", cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::geometry_report()));
     let flown = rig
         .command(
             "place flown",

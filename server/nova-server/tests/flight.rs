@@ -1,14 +1,18 @@
-//! A whole scripted flight against a real `nova-server` process, with the
-//! scripted client standing in for KSP on the control channel and a topic
-//! probe standing in for the UI (specs/architecture.md §11):
+//! Whole scripted flights against a real `nova-server` process flying its
+//! vessels in its own physics (D30), with the scripted client standing in
+//! for KSP as a viewer (snapshots, tick-tagged input, the control channel;
+//! the server's clock moved in lockstep with it) and a topic probe standing
+//! in for the UI (specs/architecture.md §11):
 //!
-//!   launch, burn until a tank empties, stage, burn the upper stage,
-//!   quicksave, fly on, quickload, change the structure, quickload again,
-//!   revert to launch, and fly again.
+//!   launch from a pad that came over the protocol, burn until a tank
+//!   empties, stage, burn the upper stage, quicksave, fly on, quickload,
+//!   revert to launch, and fly again; a hop that ends in a crash; a joint
+//!   broken in flight; the air's work on a dart and a chute.
 //!
 //! The assertions are invariants: mass and parts are conserved, both
 //! channels describe the same world, tank levels equal the integrated
-//! consumption, ids are stable across a load, and a load reuses what it can.
+//! consumption, the motion is what the forces make it, ids are stable
+//! across a load, and a load reuses what it can.
 
 mod common;
 
@@ -19,7 +23,8 @@ use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_scripted_client::client::DT;
 use nova_scripted_client::topics::{sample, TopicState};
-use nova_scripted_client::{ScriptedClient, TopicProbe};
+use nova_scripted_client::math;
+use nova_scripted_client::{ScriptedClient, SimVessel, TopicProbe};
 use nova_server::catalog;
 use tp::TopicKind;
 
@@ -52,19 +57,9 @@ fn mass_flow(name: &str) -> f64 {
     catalog::part_def(name).unwrap().engine.as_ref().unwrap().max_mass_flow()
 }
 
-/// Propellant burned according to the impulse the physics applied.
-fn burned_by_impulse(c: &ScriptedClient) -> f64 {
-    let mut kg = 0.0;
-    for v in c.vessels.values() {
-        for p in &v.parts {
-            if let (Some(impulse), Some(engine)) =
-                (c.impulse.get(&p.id), catalog::part_def(&p.name).and_then(|d| d.engine.as_ref()))
-            {
-                kg += impulse / (engine.isp * catalog::G0);
-            }
-        }
-    }
-    kg
+/// The vessel's thrust axis (its root's protocol +Z, the stack's up).
+fn axis(v: &SimVessel) -> [f64; 3] {
+    math::quat_rotate(v.rotation, [0.0, 0.0, 1.0])
 }
 
 /// The two channels describe one world: for every vessel the UI watches, the
@@ -98,16 +93,10 @@ fn tank_messages(ui: &TopicProbe, from: usize, sub: u32) -> usize {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let started = std::time::Instant::now();
     let server = TestServer::start(&[]);
     let mut c = server.client();
-    // Written on vacuum ballistics: with air the dropped booster (the
-    // fixture's parts all at one point, a degenerate shape) falls behind
-    // the upper stage out of physics range before the quicksave, and the
-    // reuse counted at the quickload is of one vessel, not two.
-    c.aero = false;
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Clock, 0).unwrap();
     ui.subscribe(TopicKind::Session, 0).unwrap();
@@ -117,12 +106,12 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     c.new_game().unwrap();
     assert_eq!(c.scene, cp::Scene::SpaceCenter);
     let epoch0 = c.epoch;
-    let v = c.launch("two-stage").unwrap();
+    let v = c.launch("two-stage-finned").unwrap();
     assert_eq!(c.scene, cp::Scene::Flight);
     assert_eq!(c.active_vessel, v);
     assert_eq!(c.stats.materialised, 1);
     let launch_parts = all_parts(&c);
-    assert_eq!(launch_parts.len(), 8);
+    assert_eq!(launch_parts.len(), 12);
     assert!(!launch_parts.contains(&0), "ids are never zero");
     let launch_hash = c.vessels[&v].structure_hash.clone();
     let launch_ut = c.ut;
@@ -142,12 +131,21 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let ui_parts: BTreeSet<u32> = ui.structures[&v].parts.iter().map(|p| p.id).collect();
     assert_eq!(ui_parts, launch_parts);
 
-    // On the pad: carried round with the ground, nothing burning.
+    // On the pad, which came over the protocol as scenery: carried round
+    // with the ground, nothing burning, not creeping.
     c.run_for(1.0).unwrap();
     let pad = c.active().unwrap().clone();
-    assert!(pad.landed());
-    assert!(close(c.altitude(&pad), 75.0, 1e-6));
+    let pad_altitude = c.altitude(&pad);
+    let site = c.sites.iter().find(|s| s.name == "LaunchPad").unwrap().altitude;
+    assert!(pad_altitude > site && pad_altitude < site + 20.0, "standing on the pad: {pad_altitude} m");
+    // At rest with the ground, give or take the contact's chatter (mm/s at
+    // the root, eight metres up the stack).
+    let drift = math::norm(math::sub(pad.velocity, c.body.surface_velocity(pad.position)));
+    assert!(drift < 0.02, "at rest on the ground: {drift} m/s");
     assert_eq!(c.thrust(&pad), 0.0);
+    c.run_for(1.0).unwrap();
+    assert!((c.altitude(c.active().unwrap()) - pad_altitude).abs() < 1e-3, "no creep on the pad");
+    assert!(c.ground_refused.is_empty(), "{:?}", c.ground_refused);
     let mass0 = total_mass(&c);
     let propellant0 = propellant_mass(&ui, v, c.ut);
     let pad_ut = c.ut;
@@ -177,11 +175,11 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let burn_out_ut = ignition_ut + 1350.0 / rp1_flow;
 
     c.run_for(1.0).unwrap();
-    assert!(!c.active().unwrap().landed(), "lifted off");
-    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
+    assert!(c.altitude(c.active().unwrap()) > pad_altitude + 1.0, "lifted off");
 
     // Mid-burn, at instants that are not events: levels are the integral of
-    // consumption, by three independent routes.
+    // consumption, by independent routes; and the physics pushes with the
+    // thrust the resources book.
     let outputs_before = c.part_outputs_received;
     let messages_before = ui.messages.len();
     for _ in 0..5 {
@@ -190,12 +188,19 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
         // (1) the analytic line from ignition;
         let level = ui.amount(v, "RP-1", c.ut);
         assert!(close(level, 1350.0 - rp1_flow * (c.ut - ignition_ut), 1e-6));
-        // (2) the impulse the physics actually applied: thrust / (Isp g0);
+        // (2) the vessel's mass on the control channel;
         let consumed = propellant0 - propellant_mass(&ui, v, c.ut);
-        let boiled = boil_off(c.ut);
-        assert!(close(consumed - boiled, burned_by_impulse(&c), 1e-6), "{consumed} - {boiled} vs {}", burned_by_impulse(&c));
-        // (3) the vessel's mass on the control channel.
         assert!(close(mass0 - total_mass(&c), consumed, 1e-6));
+        // (3) the force the server's physics puts on the vessel (its
+        // response model's, every force but gravity) along the stack: the
+        // thrust the resources book, and the air's from the vessel's model.
+        let s = c.vessels[&v].clone();
+        let r = c.last_snapshot.as_ref().unwrap().response.clone().expect("the flown vessel's response model");
+        let f = r.force.unwrap();
+        let along = math::dot([f.x as f64, f.y as f64, f.z as f64], axis(&s));
+        let thrust = c.thrust(&s);
+        let air = math::dot(common::aero_flight::model_load(&c, &s).0, axis(&s));
+        assert!((along - (thrust + air)).abs() < 0.01 * thrust, "{along} N along the stack against {thrust} N of thrust and {air} N of air");
     }
     // Event-driven on both channels: a steady burn sends nothing.
     assert_eq!(c.part_outputs_received, outputs_before, "no PartOutput during a steady burn");
@@ -216,25 +221,19 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     assert!(((burn_out_ut - ignition_ut) / DT).fract().min(1.0 - ((burn_out_ut - ignition_ut) / DT).fract()) > 1e-6);
     assert_eq!(tank_messages(&ui, messages_before, tanks_sub), 1, "one frame for the whole burn-out");
 
-    // The one-frame lag, exactly: the physics applied thrust to the end of
-    // the frame in which the tank ran dry. It neither created nor destroyed
-    // propellant on the server.
+    // Nothing more was burned than the load.
     let consumed = propellant0 - propellant_mass(&ui, v, c.ut);
-    let boiled = boil_off(c.ut);
-    let excess = burned_by_impulse(&c) - (consumed - boiled);
-    assert!(close(excess, mass_flow("boosterEngine") * (flameout_frame_ut - burn_out_ut), 1e-6), "excess {excess}");
-    assert!(close(consumed - boiled, 1350.0 * 0.8 + 1650.0 * 1.2, 1e-6), "the whole booster load was burned");
+    assert!(close(consumed - boil_off(c.ut), 1350.0 * 0.8 + 1650.0 * 1.2, 1e-6), "the whole booster load was burned");
 
     // ---- Staging: a Separate -----------------------------------------------
     let before_split_mass = total_mass(&c);
     c.run_for(1.0).unwrap();
     c.stage().unwrap(); // the decoupler
     c.run_for(3.0 * DT).unwrap();
-    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
     assert_eq!(c.vessels.keys().copied().collect::<Vec<_>>(), vec![v, debris], "the root side keeps its id");
     assert_eq!(all_parts(&c), launch_parts, "no part appeared or vanished");
     assert_eq!(c.vessels[&v].parts.len(), 5);
-    assert_eq!(c.vessels[&debris].parts.len(), 3);
+    assert_eq!(c.vessels[&debris].parts.len(), 7);
     assert_ne!(c.vessels[&v].structure_hash, launch_hash);
     assert!(close(total_mass(&c), before_split_mass - 2000.0 * 5.0e-8 * 0.07 * (1.0 + 3.0 * DT), 1e-6), "mass is conserved by a split");
 
@@ -247,6 +246,12 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     assert_eq!(ui.states[&(TopicKind::VesselTanks, debris)], TopicState::Live);
     assert_eq!(ui.tanks[&debris].keys().copied().collect::<Vec<_>>(), vec![booster_tank]);
     assert_channels_agree(&c, &mut ui);
+    // The pieces part, without a crash: the decoupler's push and the air
+    // take them apart.
+    c.run_for(1.0).unwrap();
+    assert!(c.crashes.is_empty() && c.destructions.is_empty(), "nothing broke: {:?}", c.destructions);
+    let gap = math::norm(math::sub(c.vessels[&v].position, c.vessels[&debris].position));
+    assert!(gap > 1.0, "the pieces are apart: {gap} m");
 
     // ---- Upper stage -------------------------------------------------------
     let upper_engine = part_named(&c, v, "vacEngine");
@@ -272,7 +277,7 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let on_disk = nova_server::save::read(&server.quicksave_path()).unwrap();
     assert_eq!(on_disk.ut, save_ut);
     assert_eq!(on_disk.vessels.keys().copied().collect::<Vec<_>>(), vec![v, debris]);
-    assert_eq!(on_disk.vessels[&v].kinematics.position, c.vessels[&v].position, "the snapshot is KSP's state, to the bit");
+    assert_eq!(on_disk.vessels[&v].kinematics.position, c.vessels[&v].position, "the save is where the last snapshot had it, to the bit");
     assert_eq!(on_disk.vessels[&v].throttle, 0.5);
 
     // ---- Fly on, then quickload --------------------------------------------
@@ -295,11 +300,11 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
         assert_eq!(vessel.structure_hash, saved_hashes[id]);
     }
     assert_eq!(c.throttle, 0.5, "control state is restored");
-    c.step().unwrap(); // KSP's first frame after the load reports, it does not integrate
-    assert_eq!(c.ut, save_ut);
+    assert!(close(total_mass(&c), saved_mass, 1e-9));
+    c.step().unwrap();
+    assert!(close(c.ut, save_ut + DT, 1e-9), "the clock runs on from the save");
     assert_eq!(c.stale_frames, 0);
     assert_eq!(c.outputs[&upper_engine].thrust, 15_000.0);
-    assert!(close(total_mass(&c), saved_mass, 1e-9));
 
     // The UI went from the old timeline to the new one in a single message:
     // the Clock with the new epoch first, then every subscription.
@@ -338,13 +343,8 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     c.run_for(2.0).unwrap();
     assert_channels_agree(&c, &mut ui);
     let lh2_flow = catalog::part_def("vacEngine").unwrap().engine.as_ref().unwrap().max_volume_flows()[0].1;
-    let expect = saved_lh2 - (0.5 * lh2_flow + 2000.0 * 5.0e-8) * 2.0;
+    let expect = saved_lh2 - (0.5 * lh2_flow + 2000.0 * 5.0e-8) * (c.ut - save_ut);
     assert!(close(ui.amount(v, "Liquid Hydrogen", c.ut), expect, 1e-6));
-
-    // (A part destroyed and a vessel lost, then a quickload, was driven by
-    // the client's structure events, which are gone: every structure change
-    // is the server's, design §5.5. Task 11 drives it from the server's
-    // physics.)
 
     // ---- Revert to launch --------------------------------------------------
     let stats = c.stats;
@@ -355,17 +355,17 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     assert_eq!(c.vessels[&v].structure_hash, launch_hash);
     assert_eq!(all_parts(&c), launch_parts);
     assert_eq!((c.stats.rebuilt, c.stats.torn_down), (stats.rebuilt + 1, stats.torn_down + 1));
-    assert!(c.vessels[&v].landed());
+    assert!(matches!(c.vessels[&v].situation, cp::Situation::Prelaunch), "on the pad");
     assert_eq!(c.throttle, 0.0);
     c.step().unwrap();
     assert_eq!(c.thrust(&c.vessels[&v]), 0.0);
-    assert!(close(total_mass(&c), mass0 + 2000.0 * 5.0e-8 * 0.07 * 1.0, 1e-6), "back to launch mass");
+    assert!(close(total_mass(&c), mass0 + 2000.0 * 5.0e-8 * 0.07 * (pad_ut - c.ut), 1e-6), "back to launch mass");
     ui.sync().unwrap();
     assert_eq!(ui.clock.unwrap().epoch, c.epoch);
     assert_eq!(ui.vessels.keys().copied().collect::<Vec<_>>(), vec![v]);
     assert!(matches!(ui.states[&(TopicKind::VesselTanks, debris)], TopicState::Absent { .. }));
     assert_eq!(ui.amount(v, "RP-1", c.ut), 1350.0);
-    assert_eq!(ui.structures[&v].parts.len(), 8);
+    assert_eq!(ui.structures[&v].parts.len(), 12);
 
     // The reverted world is a working world, and replays identically: the
     // same split mints the same id.
@@ -390,40 +390,41 @@ fn ui_sync_amount(ui: &mut TopicProbe, vessel: u32, resource: &str, ut: f64) -> 
     ui.amount(vessel, resource, ut)
 }
 
-/// A vessel that falls back to the ground is destroyed (the stand-in for
-/// KSP's Crashed), and both channels learn of it.
+/// A vessel that falls back to the ground hits it faster than its parts
+/// can bear and is destroyed by the server's physics (VES-1, DestroyParts),
+/// and both channels learn of it.
 #[test]
-#[ignore = "Task 11: the crash is the server's physics now (DestroyParts); the scripted client reported its own"]
 fn a_short_hop_ends_in_a_crash_and_the_vessel_is_gone_everywhere() {
     let server = TestServer::start(&[]);
     let mut c = server.client();
-    // The coast is checked against vacuum: the stand-in conserves orbital
-    // energy only with no air.
-    c.aero = false;
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Session, 0).unwrap();
     ui.subscribe(TopicKind::Vessels, 0).unwrap();
     c.new_game().unwrap();
-    let v = c.launch("two-stage").unwrap();
+    let v = c.launch("two-stage-finned").unwrap();
     ui.subscribe(TopicKind::VesselStructure, v).unwrap();
     c.throttle = 1.0;
     c.stage().unwrap();
     c.run_for(3.0).unwrap();
     c.throttle = 0.0;
-    c.run_for(2.0 * DT).unwrap(); // the cut-off reaches the physics a frame later
-    assert_eq!(c.thrust(&c.vessels[&v]), 0.0);
-    let apex_energy = c.body.energy(c.vessels[&v].position, c.vessels[&v].velocity);
+    // The cut-off acts at its tick; the thrust that follows comes back on
+    // the control channel.
+    c.run_until(1.0, |c| c.thrust(&c.vessels[&v]) == 0.0).unwrap();
+    let cut_energy = c.body.energy(c.vessels[&v].position, c.vessels[&v].velocity);
     c.run_for(1.0).unwrap();
-    // Coasting: the stand-in physics conserves orbital energy.
+    // Coasting through the air, which takes energy and gives none.
     let e = c.body.energy(c.vessels[&v].position, c.vessels[&v].velocity);
-    assert!(((e - apex_energy) / apex_energy).abs() < 1e-9);
+    assert!(e < cut_energy, "{e} against {cut_energy} J/kg at the cut-off");
 
-    c.run_until(120.0, |c| c.vessels.is_empty()).unwrap();
+    c.run_until(120.0, |c| !c.vessels.contains_key(&v)).unwrap();
     c.step().unwrap();
-    assert_eq!(c.crashes.len(), 1);
-    assert!(c.event_failures.is_empty());
+    assert!(c.crashes.iter().any(|(id, _)| *id == v), "the vessel ended in a crash: {:?}", c.destructions);
+    // What survived of it (a fin, say) is wreckage: never flown, so the
+    // flight ends.
+    assert_eq!(c.active_vessel, 0);
+    assert_eq!(c.scene, cp::Scene::TrackingStation);
     ui.sync().unwrap();
-    assert!(ui.vessels.is_empty());
+    assert!(!ui.vessels.contains_key(&v));
     assert_eq!(ui.session.unwrap().active_vessel, 0);
     assert_eq!(
         ui.states[&(TopicKind::VesselStructure, v)],
@@ -438,7 +439,6 @@ fn a_short_hop_ends_in_a_crash_and_the_vessel_is_gone_everywhere() {
 /// stage drain first, the core takes over without a gap when they run dry,
 /// and staging them away changes nothing for the engine.
 #[test]
-#[ignore = "Task 11"]
 fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     let server = TestServer::start(&[]);
     let mut c = server.client();
@@ -492,8 +492,7 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     assert!(close(mass0 - total_mass(&c), mass_flow("boosterEngine") * (c.ut - ignition), 1e-6), "mass left at the engine's flow throughout");
 
     // Stage: two decouplers, two new vessels, and the burn goes on from the
-    // core tank across the frames in which the server and KSP disagree
-    // about the structure.
+    // core tank, the tanks falling away clear of it.
     let before = total_mass(&c);
     let split_ut = c.ut;
     c.stage().unwrap();
@@ -501,9 +500,16 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
         c.step().unwrap();
         assert_eq!(c.outputs[&engine].thrust, 200_000.0);
     }
-    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
     assert_eq!(c.vessels.len(), 3);
     assert_eq!(c.vessels[&v].parts.len(), 4);
+    c.run_for(1.0).unwrap();
+    assert!(c.destructions.is_empty(), "nothing broke: {:?}", c.destructions);
+    for (id, s) in &c.vessels {
+        if *id != v {
+            let gap = math::norm(math::sub(s.position, c.vessels[&v].position));
+            assert!(gap > 1.5, "drop tank {id} is clear of the core: {gap} m");
+        }
+    }
     assert!(close(before - total_mass(&c), mass_flow("boosterEngine") * (c.ut - split_ut), 1e-6), "a split conserves mass");
     ui.sync().unwrap();
     assert_eq!(ui.vessels.len(), 3);
@@ -528,7 +534,7 @@ fn the_scripted_client_keeps_the_server_s_air() {
 // ---- Aerodynamics (aero.md) --------------------------------------------------
 
 use common::aero_flight::{angle, model_load, model_load_at, put, through_air, turn_z_to};
-use nova_scripted_client::physics;
+use nova_scripted_client::math as physics;
 
 /// A new game, `craft` placed in orbit 100 km up (no air) and flown, off
 /// rails, with its model received.
@@ -561,76 +567,93 @@ fn dart_after_burn(c: &mut ScriptedClient, seconds: f64) -> u32 {
 }
 
 /// AERO-2: a coasting vessel is pushed and turned by its model and nothing
-/// else. Over one step, the change in velocity less gravity's is the force
-/// the server's model gives at the reported state, evaluated here on the
-/// whole model, over the mass; the change in angular momentum is its
-/// moment.
+/// else, in the server's physics. Over one tick, the change in the centre
+/// of mass's velocity less gravity's (as the server steps it: velocity
+/// Verlet) is the force the server's model gives at the snapshot's state,
+/// evaluated here on the whole model, steady, over the mass; the change in
+/// angular momentum is its moment, through the response model's inertia:
+/// each within 1 % (the server evaluates each part in its own flow).
 #[test]
 fn a_coasting_vessel_decelerates_by_its_model() {
-    let server = TestServer::start(&[]);
-    let mut c = server.client();
-    let v = dart_after_burn(&mut c, 8.0);
-    c.run_for(1.0).unwrap();
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = placed_in_orbit(&server, "dart");
+    // At 3 km and 250 m/s through the air, its axis 5° off its path, so
+    // that the air both slows and turns it.
+    let position = [c.body.radius + 3000.0, 0.0, 0.0];
+    let path = [0.0, 1.0, 0.0];
+    let off = physics::quat_rotate(physics::quat_exp([5f64.to_radians(), 0.0, 0.0]), path);
+    let velocity = physics::add(c.body.surface_velocity(position), physics::scale(path, 250.0));
+    put(&mut c, v, position, velocity, turn_z_to(off));
+    // Until its ground has come and the server's physics flies it.
+    c.run_until(2.0, |c| c.last_snapshot.as_ref().is_some_and(|s| s.response.is_some())).unwrap();
     let s = c.vessels[&v].clone();
-    assert!(c.altitude(&s) < 30_000.0 && physics::norm(through_air(&c, &s)) > 50.0, "coasting fast in air: {} m", c.altitude(&s));
-    let mass = c.mass(&s).unwrap();
+    assert!(physics::norm(through_air(&c, &s)) > 50.0, "coasting fast in air");
+    let model = c.last_snapshot.as_ref().unwrap().response.clone().expect("the flown vessel's response model");
+    assert!(!model.contact);
+    let mass = model.mass;
     let (force, moment) = model_load(&c, &s);
-    let inertia = inertia(&c, &s);
+    // The centre of mass's velocity and place, from the root's.
+    let com_local = common::aero_flight::com(&c, &s);
+    let com_of = |p: &SimVessel| {
+        let arm = physics::quat_rotate(p.rotation, com_local);
+        (physics::add(p.position, arm), physics::add(p.velocity, physics::cross(p.angular_velocity, arm)))
+    };
+    let (r0, v0) = com_of(&s);
+    let previous = physics::sub(r0, physics::scale(v0, DT));
     c.step().unwrap();
-    let after = &c.vessels[&v];
-    let gravity = physics::scale(physics::add(c.body.gravity(s.position), c.body.gravity(after.position)), DT / 2.0);
-    let by_air = physics::sub(physics::sub(after.velocity, s.velocity), gravity);
+    let after = c.vessels[&v].clone();
+    let (_, v1) = com_of(&after);
+    let (g0, g_last) = (c.body.gravity(r0), c.body.gravity(previous));
+    let gravity = physics::add(physics::scale(g0, DT), physics::scale(physics::sub(g0, g_last), DT / 2.0));
+    let by_air = physics::sub(physics::sub(v1, v0), gravity);
     let expected = physics::scale(force, DT / mass);
     assert!(physics::dot(expected, through_air(&c, &s)) < 0.0, "the model's force is a drag: {force:?}");
     assert!(
-        physics::norm(physics::sub(by_air, expected)) <= 1e-6 * physics::norm(expected),
+        physics::norm(physics::sub(by_air, expected)) <= 1e-2 * physics::norm(expected),
         "{by_air:?} against the model's {expected:?}"
     );
     // The angular momentum (inertial) the step added: the moment, turned
     // by the attitude at its start, times the step.
+    let i = model.inertia.unwrap();
+    let a = model.inertia_axes.unwrap();
+    let axes = [a.x as f64, a.y as f64, a.z as f64, a.w as f64];
     let momentum = |q: physics::Quat, w: physics::V3| {
-        let local = physics::quat_rotate(physics::quat_conj(q), w);
-        physics::quat_rotate(q, [0, 1, 2].map(|i| physics::dot(inertia[i], local)))
+        let principal = physics::quat_mul(q, axes);
+        let local = physics::quat_rotate(physics::quat_conj(principal), w);
+        physics::quat_rotate(principal, [local[0] * i.x as f64, local[1] * i.y as f64, local[2] * i.z as f64])
     };
     let turned = physics::sub(momentum(after.rotation, after.angular_velocity), momentum(s.rotation, s.angular_velocity));
     let expected = physics::scale(physics::quat_rotate(s.rotation, moment), DT);
     assert!(physics::norm(expected) > 0.0, "the model turns it");
     assert!(
-        physics::norm(physics::sub(turned, expected)) <= 1e-6 * physics::norm(expected),
+        physics::norm(physics::sub(turned, expected)) <= 1e-2 * physics::norm(expected),
         "{turned:?} against the model's {expected:?}"
     );
 }
 
-/// The vessel's inertia about its centre of mass, root axes, as the
-/// scripted client's rigid body has it.
-fn inertia(c: &ScriptedClient, v: &nova_scripted_client::SimVessel) -> physics::Mat {
-    let masses: Vec<physics::Mass> = v
-        .parts
-        .iter()
-        .map(|p| {
-            let m = c.outputs[&p.id].mass.as_ref().unwrap();
-            physics::Mass { kg: m.value + m.rate * (c.ut - m.ut), position: v.rest_pose(p).0 }
-        })
-        .collect();
-    physics::mass_properties(&masses).2
+/// The highest point of `v`'s Kepler orbit from its state now, above the
+/// body's radius.
+fn vacuum_apex(c: &ScriptedClient, v: &SimVessel) -> f64 {
+    let (r, w) = (v.position, v.velocity);
+    let mu = c.body.mu;
+    let energy = c.body.energy(r, w);
+    let h = physics::norm(physics::cross(r, w));
+    let a = -mu / (2.0 * energy);
+    let e = (1.0 + 2.0 * energy * h * h / (mu * mu)).max(0.0).sqrt();
+    a * (1.0 + e) - c.body.radius
 }
 
-/// The highest a vertical flight of the dart reaches.
-fn dart_apex(aero: bool) -> f64 {
-    let server = TestServer::start(&[]);
-    let mut c = server.client();
-    c.aero = aero;
-    let v = dart_after_burn(&mut c, 8.0);
-    // Until it climbs no more.
-    c.run_until(300.0, |c| physics::dot(c.vessels[&v].velocity, physics::unit(c.vessels[&v].position)) < 0.0).unwrap();
-    c.altitude(&c.vessels[&v])
-}
-
-/// AERO-2: with the air on, the same burn reaches a lower apoapsis.
+/// AERO-2: the dart burnt straight up and coasting: the air takes it to a
+/// lower apex than its orbit at the cut-off reaches in vacuum.
 #[test]
 fn drag_lowers_the_apoapsis() {
-    let (with_air, without) = (dart_apex(true), dart_apex(false));
-    assert!(with_air < 0.99 * without, "{with_air} m with air, {without} m without");
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    let v = dart_after_burn(&mut c, 8.0);
+    let vacuum = vacuum_apex(&c, &c.vessels[&v]);
+    c.run_until(300.0, |c| physics::dot(c.vessels[&v].velocity, physics::unit(c.vessels[&v].position)) < 0.0).unwrap();
+    let with_air = c.altitude(&c.vessels[&v]);
+    assert!(with_air < 0.99 * vacuum, "{with_air} m with air, {vacuum} m without");
 }
 
 /// AERO-14: a stable craft turns into the airflow. The dart at 2 km and
@@ -653,13 +676,16 @@ fn a_stable_dart_turns_into_the_airflow() {
     };
     assert!((off_path(&c) - 10.0).abs() < 1e-9);
     let mut angles = Vec::new();
-    for _ in 0..(3.0 / DT) as usize {
+    for _ in 0..(6.0 / DT) as usize {
         c.step().unwrap();
         angles.push(off_path(&c));
     }
-    let last_second = &angles[angles.len() - (1.0 / DT) as usize..];
-    let worst = last_second.iter().cloned().fold(0.0, f64::max);
-    assert!(worst < 5.0, "still {worst} degrees off its path after 2 s: {angles:?}");
+    // It swings through the path and back, less each time: the air both
+    // turns it and damps the swing.
+    let second = |n: usize| angles[n * (1.0 / DT) as usize..(n + 1) * (1.0 / DT) as usize].iter().cloned().fold(0.0, f64::max);
+    let worst: Vec<f64> = (0..6).map(second).collect();
+    assert!(worst[5] < 5.0, "still {} degrees off its path after 5 s: {worst:?}", worst[5]);
+    assert!(worst[5] < worst[2] && worst[2] < 10.0, "the swing dies down: {worst:?}");
 }
 
 /// AERO-16: the chute brings a falling probe down to the speed where its
@@ -668,7 +694,6 @@ fn a_stable_dart_turns_into_the_airflow() {
 /// above the pole (no wind from the body's turning), staged; below 500 m
 /// it falls at that speed, within 2 %.
 #[test]
-#[ignore = "Task 11: the scripted client's flight is its own physics; the server's now moves the vessel (D30)"]
 fn a_chute_brings_a_falling_probe_to_its_terminal_speed() {
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = placed_in_orbit(&server, "chute-probe");
@@ -702,7 +727,6 @@ fn a_chute_brings_a_falling_probe_to_its_terminal_speed() {
 /// off, and the server learns of the break-up as of any other: the chute
 /// is a vessel of its own on both channels.
 #[test]
-#[ignore = "Task 11: the scripted client's flight is its own physics; the server's now moves the vessel (D30)"]
 fn a_chute_opened_too_fast_breaks_off() {
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = placed_in_orbit(&server, "chute-probe");
@@ -714,7 +738,6 @@ fn a_chute_opened_too_fast_breaks_off() {
     c.stage().unwrap();
     c.run_until(5.0, |c| c.vessels.len() == 2).unwrap();
     c.run_for(3.0 * DT).unwrap();
-    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
     let away = c.vessels.values().find(|s| s.has_part(chute)).unwrap();
     assert_ne!(away.id, v);
     assert_eq!(away.parts.len(), 1, "the chute alone");
@@ -726,7 +749,6 @@ fn a_chute_opened_too_fast_breaks_off() {
 /// AERO-17: a chute breaks off once, until its canopy is stowed: the piece
 /// that broke away, rooted at the chute, keeps the part above it.
 #[test]
-#[ignore = "Task 11: the scripted client's flight is its own physics; the server's now moves the vessel (D30)"]
 fn a_chute_breaks_off_once() {
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = placed_in_orbit(&server, "chute-stack");
@@ -736,7 +758,6 @@ fn a_chute_breaks_off_once() {
     c.stage().unwrap();
     c.run_until(5.0, |c| c.vessels.len() == 2).unwrap();
     c.run_for(1.0).unwrap();
-    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
     assert_eq!(c.vessels.len(), 2, "one break-up");
     let away = c.vessels.values().find(|s| s.has_part(chute)).unwrap();
     let names: Vec<&str> = away.parts.iter().map(|p| p.name.as_str()).collect();
@@ -768,4 +789,41 @@ fn no_drag_on_rails() {
     let e1 = energy(&c);
     c.run_for(2.0).unwrap();
     assert!(energy(&c) < e1 - 1.0, "off rails the air takes energy: {} J/kg from {e1}", energy(&c));
+}
+
+/// VES-1, design §5.5: a joint that the server's physics breaks divides
+/// the vessel as a decoupler would: a Separate with the reason, every part
+/// in one of the two pieces, the UI told of both, and the pieces flying
+/// apart. The two-stage craft spun end over end in orbit (its joints in
+/// tension), the booster's joint to the decoupler made weak (DevOverloadJoint,
+/// after the spin's rebuild of the body, which a rebuild would undo).
+#[test]
+fn a_joint_overloaded_in_flight_breaks_and_the_pieces_fly_apart() {
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = placed_in_orbit(&server, "two-stage");
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Vessels, 0).unwrap();
+    let parts = all_parts(&c);
+    let booster = part_named(&c, v, "boosterTank");
+    let s = c.vessels[&v].clone();
+    // A turn a second about the root's x, across the stack.
+    let spin = physics::quat_rotate(s.rotation, [1.0, 0.0, 0.0]);
+    common::aero_flight::set_motion(&mut c, v, s.position, s.velocity, Some((s.rotation, spin)));
+    c.run_for(0.2).unwrap();
+    assert_eq!(c.vessels.len(), 1, "whole while spinning at full strength");
+    c.command_ok(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: booster, factor: 1e-6 })).unwrap();
+    c.run_until(2.0, |c| c.vessels.len() == 2).unwrap();
+    let broke = c.separations.last().expect("a Separate");
+    assert_eq!(broke.reason, cp::SeparationReason::Broke as i32);
+    assert_eq!(broke.vessel, v);
+    assert_eq!(all_parts(&c), parts, "no part appeared or vanished");
+    let away = *c.vessels.keys().find(|id| **id != v).unwrap();
+    assert!(c.vessels[&away].has_part(booster) && !c.vessels[&v].has_part(booster));
+    let gap0 = physics::norm(physics::sub(c.vessels[&v].position, c.vessels[&away].position));
+    c.run_for(1.0).unwrap();
+    let gap1 = physics::norm(physics::sub(c.vessels[&v].position, c.vessels[&away].position));
+    assert!(gap1 > gap0 + 1.0, "the pieces fly apart: {gap0} m, then {gap1} m");
+    assert!(c.destructions.is_empty());
+    ui.sync().unwrap();
+    assert_eq!(ui.vessels.keys().copied().collect::<BTreeSet<_>>(), c.vessels.keys().copied().collect());
 }

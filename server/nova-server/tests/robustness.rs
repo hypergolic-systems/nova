@@ -101,7 +101,6 @@ fn a_second_control_client_is_refused_without_disturbing_the_first() {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
     let server = TestServer::start(&[]);
     let a = server.process.announcement.clone();
@@ -234,7 +233,6 @@ fn topic_channel_rejects_bad_handshakes_and_closes_on_protocol_errors() {
 
 /// KSP crashing mid-flight loses nothing the server owns.
 #[test]
-#[ignore = "Task 11"]
 fn the_world_survives_the_control_client_vanishing_and_the_ui_sees_time_stop() {
     let server = TestServer::start(&["--linger-secs", "30"]);
     let mut ui = server.probe();

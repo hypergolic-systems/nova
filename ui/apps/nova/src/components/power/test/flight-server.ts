@@ -69,7 +69,7 @@ export async function startFlight(craft = 'power'): Promise<FlightSession> {
   const server: ChildProcess = spawn(
     serverBin,
     [
-      '--data-dir', dataDir, '--linger-secs', '600',
+      '--lockstep', '--data-dir', dataDir, '--linger-secs', '600',
       '--gamedata', join(repo, 'tools/scripted-client/fixtures/power/GameData'),
       '--definitions', join(repo, 'data'),
     ],
@@ -81,7 +81,7 @@ export async function startFlight(craft = 'power'): Promise<FlightSession> {
   });
   const announcement: { control: string; topics: string; token: string } = JSON.parse(line).nova_server;
 
-  const pilot = spawn(pilotBin, ['--control', announcement.control, '--token', announcement.token, '--flight', craft], {
+  const pilot = spawn(pilotBin, ['--lockstep', '--control', announcement.control, '--token', announcement.token, '--flight', craft], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const lines: Interface = createInterface({ input: pilot.stdout! });

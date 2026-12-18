@@ -22,7 +22,7 @@ pub enum Remote {
     Warp(u32),
 }
 
-/// The largest warp accepted: each frame integrates this many steps.
+/// The largest warp accepted.
 pub const MAX_WARP: u32 = 1000;
 
 impl Remote {
@@ -79,19 +79,26 @@ impl Remote {
     }
 }
 
-/// Paces a client against the wall clock: `speed` seconds of UT per second
-/// at warp 1, and applies [`Remote`] commands between frames.
+/// Paces a client and applies [`Remote`] commands between frames.
+///
+/// Against a server that runs its own clock (wall time), pause and warp are
+/// the server's commands (`SetPaused`, `SetWarp`), and a frame is the
+/// client's 20 ms. Against `nova-server --lockstep` the client moves the
+/// clock, and the pacer holds it to `speed` seconds of UT per second times
+/// the warp asked for (0: as fast as the server goes).
 pub struct Pacer {
     speed: f64,
+    /// The warp asked for: the pace's multiple in lockstep.
+    warp: f64,
     wall0: Instant,
     ut0: f64,
     remote: Option<mpsc::Receiver<Remote>>,
 }
 
 impl Pacer {
-    /// `speed <= 0` means as fast as possible.
+    /// `speed <= 0` means as fast as possible (lockstep only).
     pub fn new(client: &ScriptedClient, speed: f64) -> Self {
-        Pacer { speed, wall0: Instant::now(), ut0: client.ut, remote: None }
+        Pacer { speed, warp: 1.0, wall0: Instant::now(), ut0: client.ut, remote: None }
     }
 
     pub fn with_remote(mut self, remote: mpsc::Receiver<Remote>) -> Self {
@@ -106,29 +113,30 @@ impl Pacer {
         self.ut0 = client.ut;
     }
 
-    /// Apply one command to the client, as the pause and warp keys would.
-    pub fn apply(&mut self, client: &mut ScriptedClient, remote: Remote) {
+    /// Apply one command, as the pause and warp keys would.
+    pub fn apply(&mut self, client: &mut ScriptedClient, remote: Remote) -> Result<()> {
         match remote {
-            Remote::Pause => client.paused = true,
-            Remote::Resume => client.paused = false,
-            Remote::Warp(n) => client.warp = n.clamp(1, MAX_WARP),
+            Remote::Pause => drop(client.set_paused(true)?),
+            Remote::Resume => drop(client.set_paused(false)?),
+            Remote::Warp(n) if client.lockstep => self.warp = n.clamp(1, MAX_WARP) as f64,
+            Remote::Warp(n) => drop(client.set_warp(n.clamp(1, MAX_WARP) as f64)?),
         }
-        client.warp_rate = if self.speed > 0.0 { self.speed } else { 1.0 } * client.warp as f64;
         self.rebase(client);
+        Ok(())
     }
 
     pub fn step(&mut self, client: &mut ScriptedClient) -> Result<()> {
         let pending: Vec<Remote> = self.remote.iter().flat_map(|rx| rx.try_iter()).collect();
         for remote in pending {
-            self.apply(client, remote);
+            self.apply(client, remote)?;
         }
         client.step()?;
-        if self.speed > 0.0 {
+        if client.lockstep && self.speed > 0.0 {
             let due = if client.paused {
                 // UT is not moving: frames go out at the frame rate.
                 Instant::now() + Duration::from_secs_f64(DT)
             } else {
-                self.wall0 + Duration::from_secs_f64((client.ut - self.ut0) / (self.speed * client.warp as f64))
+                self.wall0 + Duration::from_secs_f64((client.ut - self.ut0) / (self.speed * self.warp))
             };
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
                 std::thread::sleep(wait);
@@ -205,10 +213,14 @@ pub fn demo(
     remote: Option<mpsc::Receiver<Remote>>,
     fleet: u32,
 ) -> Result<()> {
-    c.warp_rate = if speed > 0.0 { speed } else { 1.0 };
     c.new_game()?;
+    if !c.lockstep && speed > 0.0 && speed != 1.0 {
+        // The server's clock: physics warp at most, so that the flight is
+        // flown and not put on rails.
+        c.set_warp(speed.min(crate::viewer::MAX_PHYSICS_WARP))?;
+    }
     place_fleet(c, fleet)?;
-    c.launch("two-stage")?;
+    c.launch("two-stage-finned")?;
     let mut pacer = Pacer::new(c, speed);
     if let Some(remote) = remote {
         pacer = pacer.with_remote(remote);

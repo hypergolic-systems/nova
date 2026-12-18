@@ -155,7 +155,6 @@ fn it_never_listens_on_every_interface() {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn saves_persistent_on_goodbye_and_resumes_in_next_server() {
     use nova_proto::control as cp;
     use nova_scripted_client::{ScriptedClient, ServerProcess};

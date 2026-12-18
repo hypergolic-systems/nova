@@ -107,7 +107,7 @@ impl Rig {
         rig.feed(Input::ControlOpened(KSP));
         rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
         rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
-        rig.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::physics::geometry_report()));
+        rig.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::geometry_report()));
         rig
     }
 
@@ -168,10 +168,12 @@ impl Rig {
         out.realtime.last().cloned().expect("a snapshot every tick")
     }
 
-    /// A datagram from KSP carrying `samples`, with the session's key and
-    /// timeline.
+    /// A datagram from KSP carrying `samples` (each for the vessel flown
+    /// unless it names one), with the session's key and timeline.
     fn send(&mut self, samples: Vec<rp::ControlSample>) -> Output {
-        let packet = rp::ClientPacket { session_key: self.core.session_key().expect("a session"), epoch: self.core.epoch(), samples };
+        let flown = self.core.world().active_vessel;
+        let samples = samples.into_iter().map(|s| if s.vessel == 0 { rp::ControlSample { vessel: flown, ..s } } else { s }).collect();
+        let packet = rp::ClientPacket { client_time: 0.0, session_key: self.core.session_key().expect("a session"), epoch: self.core.epoch(), samples };
         self.feed(Input::Realtime(packet))
     }
 
@@ -330,18 +332,18 @@ fn bad_key_or_epoch_or_garbage_ignored() {
         let epoch = rig.core.epoch();
         if hostile {
             // For a tick the sane sample below does not overwrite.
-            let wild = rp::ControlSample { tick: t + 2, pitch: 1.0, yaw: 1.0, roll: 1.0, x: 1.0, y: 1.0, z: 1.0, throttle: 1.0 };
+            let wild = rp::ControlSample { tick: t + 2, pitch: 1.0, yaw: 1.0, roll: 1.0, x: 1.0, y: 1.0, z: 1.0, throttle: 1.0, vessel: rig.core.world().active_vessel };
             for packet in [
-                rp::ClientPacket { session_key: key.wrapping_add(1), epoch, samples: vec![wild] },
-                rp::ClientPacket { session_key: 0, epoch, samples: vec![wild] },
-                rp::ClientPacket { session_key: key, epoch: epoch.wrapping_sub(1), samples: vec![wild] },
-                rp::ClientPacket { session_key: key, epoch: epoch + 1, samples: vec![wild] },
+                rp::ClientPacket { client_time: 0.0, session_key: key.wrapping_add(1), epoch, samples: vec![wild] },
+                rp::ClientPacket { client_time: 0.0, session_key: 0, epoch, samples: vec![wild] },
+                rp::ClientPacket { client_time: 0.0, session_key: key, epoch: epoch.wrapping_sub(1), samples: vec![wild] },
+                rp::ClientPacket { client_time: 0.0, session_key: key, epoch: epoch + 1, samples: vec![wild] },
                 // Far ahead (more than 10 s of ticks), and at the ends of
                 // the range.
-                rp::ClientPacket { session_key: key, epoch, samples: vec![rp::ControlSample { tick: t + 100_000, ..wild }, rp::ControlSample { tick: u64::MAX, ..wild }, rp::ControlSample { tick: 0, ..wild }] },
+                rp::ClientPacket { client_time: 0.0, session_key: key, epoch, samples: vec![rp::ControlSample { tick: t + 100_000, ..wild }, rp::ControlSample { tick: u64::MAX, ..wild }, rp::ControlSample { tick: 0, ..wild }] },
                 // Beyond the eight a packet may carry: the ninth on is
                 // never read.
-                rp::ClientPacket { session_key: key, epoch, samples: (0..1000).map(|i| rp::ControlSample { tick: if i < 8 { 0 } else { t + 2 }, ..wild }).collect() },
+                rp::ClientPacket { client_time: 0.0, session_key: key, epoch, samples: (0..1000).map(|i| rp::ControlSample { tick: if i < 8 { 0 } else { t + 2 }, ..wild }).collect() },
             ] {
                 rig.feed(Input::Realtime(packet));
             }
@@ -350,8 +352,8 @@ fn bad_key_or_epoch_or_garbage_ignored() {
         }
         // Then what a sane client sends, in both runs: numbers that are
         // not numbers are no input.
-        let nan = rp::ControlSample { tick: t + 1, pitch: f32::NAN, yaw: f32::INFINITY, roll: f32::NEG_INFINITY, x: f32::NAN, y: 0.0, z: 0.0, throttle: f32::NAN };
-        rig.feed(Input::Realtime(rp::ClientPacket { session_key: key, epoch, samples: vec![nan] }));
+        let nan = rp::ControlSample { tick: t + 1, pitch: f32::NAN, yaw: f32::INFINITY, roll: f32::NEG_INFINITY, x: f32::NAN, y: 0.0, z: 0.0, throttle: f32::NAN, vessel: rig.core.world().active_vessel };
+        rig.feed(Input::Realtime(rp::ClientPacket { client_time: 0.0, session_key: key, epoch, samples: vec![nan] }));
         for _ in 0..5 {
             rig.tick();
         }
@@ -368,11 +370,11 @@ fn bad_key_or_epoch_or_garbage_ignored() {
     let (t, epoch) = (rig.core.tick(), rig.core.epoch());
     rig.feed(Input::ControlClosed(KSP));
     assert_eq!(rig.core.session_key(), None, "the session ends with its client");
-    rig.feed(Input::Realtime(rp::ClientPacket { session_key: key, epoch, samples: vec![stick(t + 1, 1.0)] }));
+    rig.feed(Input::Realtime(rp::ClientPacket { client_time: 0.0, session_key: key, epoch, samples: vec![stick(t + 1, 1.0)] }));
     rig.feed(Input::ControlOpened(KSP));
     rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
     assert_ne!(rig.core.session_key(), Some(key), "a new Welcome, a new key");
-    rig.feed(Input::Realtime(rp::ClientPacket { session_key: key, epoch, samples: vec![stick(rig.core.tick() + 1, 1.0)] }));
+    rig.feed(Input::Realtime(rp::ClientPacket { client_time: 0.0, session_key: key, epoch, samples: vec![stick(rig.core.tick() + 1, 1.0)] }));
     let before = rig.angular_velocity(v);
     rig.tick();
     assert_eq!(rig.angular_velocity(v), before, "the old key moves nothing");
@@ -385,7 +387,7 @@ fn bad_key_or_epoch_or_garbage_ignored() {
 fn the_socket_takes_only_the_sessions_datagrams() {
     use nova_server::net::{accept_datagram, REALTIME_MAX_DATAGRAM};
     let key = 0x1234_5678_9abc_def0;
-    let good = rp::ClientPacket { session_key: key, epoch: 2, samples: vec![stick(10, 0.5)] };
+    let good = rp::ClientPacket { client_time: 0.0, session_key: key, epoch: 2, samples: vec![stick(10, 0.5)] };
     let bytes = good.encode_to_vec();
     assert_eq!(accept_datagram(&bytes, Some(key)), Some(good.clone()));
     assert_eq!(accept_datagram(&bytes, Some(key + 1)), None, "another key");
@@ -601,6 +603,7 @@ fn response_model_predicts_next_tick() {
                 y: axes[4] as f32,
                 z: axes[5] as f32,
                 throttle: 0.0,
+                vessel: v,
             }]);
             snap = rig.tick();
             let m = snap.vessels.iter().find(|m| m.vessel == v).unwrap();
@@ -756,7 +759,7 @@ fn part_updates_are_keyed_by_tick_and_sent_on_change() {
 /// one tick on from the last.
 #[test]
 fn the_udp_channel_answers_only_the_sessions_key() {
-    let server = common::TestServer::start(&[]);
+    let server = common::TestServer::start_wall(&[]);
     let a = server.process.announcement.clone();
     let (mut conn, welcome) = nova_scripted_client::control::Connection::connect(&a.control, &a.token, "").expect("connect");
     assert_ne!(welcome.realtime_port, 0, "the Welcome gives the port");
@@ -782,13 +785,13 @@ fn the_udp_channel_answers_only_the_sessions_key() {
         out
     };
     // Another key, garbage, too large: nothing comes back.
-    let wrong = rp::ClientPacket { session_key: welcome.session_key ^ 1, epoch, samples: vec![] };
+    let wrong = rp::ClientPacket { client_time: 0.0, session_key: welcome.session_key ^ 1, epoch, samples: vec![] };
     socket.send_to(&wrong.encode_to_vec(), to).unwrap();
     socket.send_to(b"\xff\xff\xff\xff garbage", to).unwrap();
     socket.send_to(&vec![0u8; 4000], to).unwrap();
     assert!(receive(Duration::from_millis(400)).is_empty(), "no snapshot for a datagram without the key");
     // The key: snapshots every tick, to here.
-    let good = rp::ClientPacket { session_key: welcome.session_key, epoch, samples: vec![] };
+    let good = rp::ClientPacket { client_time: 0.0, session_key: welcome.session_key, epoch, samples: vec![] };
     socket.send_to(&good.encode_to_vec(), to).unwrap();
     let snaps = receive(Duration::from_millis(500));
     assert!(snaps.len() >= 10, "about 50 a second: {}", snaps.len());
@@ -805,4 +808,36 @@ fn the_udp_channel_answers_only_the_sessions_key() {
     };
     assert_eq!(r.status, cp::Status::Ok as i32);
     assert!(!server.process.log_text().contains("panic"));
+}
+
+/// Architecture §5.1: a sample is for the vessel the client flew when it
+/// read it; one tagged for another vessel than the one flown is dropped,
+/// so a sample in flight across a switch is not applied to the vessel
+/// switched to.
+#[test]
+fn a_sample_for_another_vessel_is_dropped() {
+    let (mut rig, v) = Rig::in_orbit("other-vessel", "wheel");
+    let t = rig.core.tick() + 1;
+    rig.send(vec![rp::ControlSample { vessel: v + 1000, ..stick(t, 1.0) }]);
+    let changes = rate_changes(&mut rig, v, 2);
+    assert!(changes.iter().all(|d| *d < 1e-12), "another vessel's stick turns nothing: {changes:?}");
+    assert_eq!(rig.snapshots.last().unwrap().last_input_tick, 0, "nothing was applied");
+    // The same sample, for this vessel, is.
+    let t = rig.core.tick() + 1;
+    rig.send(vec![rp::ControlSample { vessel: v, ..stick(t, 1.0) }]);
+    assert!(rate_changes(&mut rig, v, 1)[0] > 1e-4);
+}
+
+/// The echo the client measures its lead by: each snapshot carries the
+/// newest packet's client time and the ticks the server had run when it
+/// came.
+#[test]
+fn snapshots_echo_the_newest_packet() {
+    let (mut rig, _) = Rig::in_orbit("echo", "wheel");
+    let before = rig.core.tick();
+    let packet = rp::ClientPacket { client_time: 12.5, session_key: rig.core.session_key().unwrap(), epoch: rig.core.epoch(), samples: vec![] };
+    rig.feed(Input::Realtime(packet));
+    let s = rig.tick();
+    assert_eq!((s.echo_client_time, s.echo_arrived_tick), (12.5, before));
+    assert!(s.control_messages > 0, "the snapshot counts the control messages before it");
 }

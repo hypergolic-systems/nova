@@ -705,6 +705,11 @@ pub struct Core {
     samples: BTreeMap<u64, rp::ControlSample>,
     /// The last sample applied, which stays in force, and its tick.
     sample: rp::ControlSample,
+    /// The newest client packet taken: its `client_time`, and the ticks run
+    /// when it came (echoed in every snapshot, for the client's lead).
+    echo: (f64, u64),
+    /// Control messages sent to the welcomed client, its Welcome the first.
+    control_sent: u64,
     /// The vessel the held input and the buffered samples are for: the
     /// active vessel when they came. Another active vessel starts with none.
     input_vessel: VesselId,
@@ -887,6 +892,8 @@ impl Core {
             welcomes: 0,
             samples: BTreeMap::new(),
             sample: rp::ControlSample::default(),
+            echo: (0.0, 0),
+            control_sent: 0,
             input_vessel: 0,
             last_velocity: BTreeMap::new(),
             gauges: BTreeMap::new(),
@@ -1077,6 +1084,14 @@ impl Core {
         })
     }
 
+    /// Whether the lockstep clock ticks now (`net::Options::lockstep`): a
+    /// sample is held for a tick not yet run, and no ground the server asked
+    /// for is outstanding, so that where an answer lands among the ticks
+    /// does not depend on how fast it came.
+    pub fn input_waiting(&self) -> bool {
+        self.samples.keys().next_back().is_some_and(|t| *t > self.clock.tick) && !self.physics.awaiting_ground()
+    }
+
     /// Whether ticks move the clock: a control client is connected (or,
     /// with none, a debug peer runs it) and the game is not paused.
     fn clock_runs(&self) -> bool {
@@ -1126,6 +1141,13 @@ impl Core {
             self.send_part_updates();
         }
         self.flush_topics();
+        // How many control messages the client has been sent: a snapshot
+        // says so, so that the client knows which directives came before it.
+        let sent = self.out.control.iter().filter(|(c, _)| Some(*c) == self.control).count() as u64;
+        self.control_sent += sent;
+        for s in &mut self.out.realtime {
+            s.control_messages = self.control_sent;
+        }
         std::mem::take(&mut self.out)
     }
 
@@ -2474,6 +2496,7 @@ impl Core {
         log::info!(target: "control", "control client {conn} disconnected");
         self.control = None;
         self.session_key = None;
+        self.echo = (0.0, 0);
         self.drop_input();
         self.control_client.clear();
         self.directive_sent = None;
@@ -2565,6 +2588,8 @@ impl Core {
         self.welcomes += 1;
         let key = session_key(&self.cfg.instance, &self.cfg.token, self.welcomes);
         self.session_key = Some(key);
+        self.echo = (0.0, 0);
+        self.control_sent = 0;
         self.drop_input();
         self.send_control(cp::server_to_client::Kind::Welcome(cp::Welcome {
             protocol: cp::PROTOCOL,
@@ -2576,6 +2601,7 @@ impl Core {
             dev_commands: self.cfg.dev || self.cfg.dev_commands,
             realtime_port: self.realtime_port.into(),
             session_key: key,
+            tick: self.clock.tick,
         }));
         // The air, once per connection (AERO-2, D29): KSP evaluates it.
         self.send_atmospheres();
@@ -2593,8 +2619,14 @@ impl Core {
         }
         self.follow_active();
         let now = self.clock.tick;
+        self.echo = (packet.client_time, now);
         for sample in packet.samples.into_iter().take(MAX_SAMPLES_PER_PACKET) {
             if sample.tick <= now || sample.tick - now > MAX_SAMPLE_LEAD_TICKS {
+                continue;
+            }
+            // Read for another vessel than the one flown: it is not this
+            // one's input (a switch the client had not seen yet).
+            if sample.vessel != self.world.active_vessel {
                 continue;
             }
             // The latest to arrive for its tick wins.
@@ -3301,6 +3333,7 @@ impl Core {
             }
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::DevOverloadJoint(o) => self.op_dev_overload_joint(&o),
+            Op::DevSetMotion(m) => self.op_dev_set_motion(&m),
             Op::TerrainPatch(p) => self.op_terrain_patch(&p),
             Op::Scenery(s) => self.op_scenery(&s),
             Op::BelowTerrain(b) => self.op_below_terrain(b.vessel),
@@ -4857,6 +4890,42 @@ impl Core {
         Outcome { vessel: o.vessel, ..Outcome::ok() }
     }
 
+    /// A vessel put where a test wants it (development and tests,
+    /// DevSetMotion): its body made again from that state.
+    fn op_dev_set_motion(&mut self, m: &cp::DevSetMotion) -> Outcome {
+        if !(self.cfg.dev || self.cfg.dev_commands) {
+            return Outcome::new(cp::Status::Refused, "development commands are off: start nova-server with --dev-commands");
+        }
+        let v = |v: &Option<cp::Vec3d>| v.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+        let (position, velocity, angular_velocity) = (v(&m.position), v(&m.velocity), v(&m.angular_velocity));
+        let r = m.rotation.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w]);
+        let n = (r.iter().map(|x| x * x).sum::<f64>()).sqrt();
+        if !(position.iter().chain(&velocity).chain(&angular_velocity).chain(&r).all(|x| x.is_finite()) && n > 0.0) {
+            return Outcome::new(cp::Status::InvalidArgument, "every number must be one, and the rotation not zero");
+        }
+        if self.world.scene != Scene::Flight || !self.bubble.contains(&m.vessel) {
+            return Outcome::new(cp::Status::UnknownTarget, format!("vessel {} is not materialised in flight", m.vessel));
+        }
+        let Some(vessel) = self.world.vessels.get_mut(&m.vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("there is no vessel {}", m.vessel));
+        };
+        vessel.kinematics.position = position;
+        vessel.kinematics.velocity = velocity;
+        if !m.translation_only {
+            vessel.kinematics.rotation = r.map(|x| x / n);
+            vessel.kinematics.angular_velocity = angular_velocity;
+        }
+        vessel.kinematics.situation = world::Situation::Flying;
+        // Its trajectory, if it had one, is not where it is now.
+        vessel.off_rails();
+        vessel.dirty = true;
+        self.physics.forget(m.vessel);
+        self.osculating.remove(&m.vessel);
+        self.pending.orbit.insert(m.vessel);
+        log::info!(target: "physics", "development: vessel {} put at {position:?}", m.vessel);
+        Outcome { vessel: m.vessel, ..Outcome::ok() }
+    }
+
     // ---- The ground (architecture §5.10, D33) -------------------------------
 
     fn ground_refused(r: crate::ground::Refusal) -> Outcome {
@@ -5190,6 +5259,10 @@ impl Core {
             last_input_tick: self.sample.tick,
             vessels,
             response,
+            echo_client_time: self.echo.0,
+            echo_arrived_tick: self.echo.1,
+            // Set once the whole input's control messages are counted.
+            control_messages: 0,
         });
     }
 
@@ -5336,6 +5409,7 @@ impl Core {
                 y: f(u0[4]),
                 z: f(u0[5]),
                 throttle: f(throttle),
+                vessel: id,
             }),
         })
     }

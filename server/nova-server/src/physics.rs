@@ -538,6 +538,11 @@ impl Physics {
 
     /// Let go of one vessel; it is built again from its kinematics when it
     /// is next held.
+    /// Whether ground the server asked for has not come yet.
+    pub fn awaiting_ground(&self) -> bool {
+        !self.ground.asked.is_empty()
+    }
+
     pub fn forget(&mut self, vessel: VesselId) {
         if let Some(h) = self.held.remove(&vessel) {
             if let Some(w) = self.worlds.get_mut(&h.body) {

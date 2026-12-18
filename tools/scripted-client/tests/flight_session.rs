@@ -29,11 +29,11 @@ fn the_power_craft_reaches_every_state_the_power_view_is_tested_in() {
     let gamedata = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/power/GameData");
     let server = ServerProcess::spawn(
         &bin,
-        &["--data-dir", data.to_str().unwrap(), "--gamedata", gamedata.to_str().unwrap(), "--definitions", definitions.to_str().unwrap()],
+        &["--lockstep", "--data-dir", data.to_str().unwrap(), "--gamedata", gamedata.to_str().unwrap(), "--definitions", definitions.to_str().unwrap()],
     )
     .unwrap();
     let a = server.announcement.clone();
-    let mut c = ScriptedClient::connect(&a.control, &a.token).unwrap();
+    let mut c = ScriptedClient::connect_lockstep(&a.control, &a.token).unwrap();
     let mut s = flight_session::open(&mut c, &a.token, "power").unwrap();
     let id = |name: &str| s.parts.iter().find(|(n, _)| n == name).unwrap().1;
     let (okto, spw, ox4) = (id("probeCoreOcto.v2"), id("solarPanels1"), id("solarPanels4"));

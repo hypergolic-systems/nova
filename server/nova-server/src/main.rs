@@ -76,6 +76,11 @@ struct Args {
     /// wall clock's pace (tests and the harness).
     #[arg(long)]
     fast_clock: bool,
+    /// Tick only for the client's samples: one tick for each tick it has
+    /// sent a sample for and not yet run, at once (tests and the scripted
+    /// client: the clock moves when the client moves it).
+    #[arg(long)]
+    lockstep: bool,
     /// Where saves and the log live.
     #[arg(long, default_value = "nova-data")]
     data_dir: PathBuf,
@@ -328,6 +333,7 @@ fn main() -> ExitCode {
             watch_stdin: !args.dev && !args.no_parent_watch,
             data_dir: args.data_dir.clone(),
             fast_clock: args.fast_clock,
+            lockstep: args.lockstep,
         };
         let reason = net::run(core, listeners, opts, meshes, start).await;
         log::info!(target: "server", "stopping: {reason}");

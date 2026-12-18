@@ -676,30 +676,20 @@ fn the_client_takes_its_vessel_ids_from_the_directive_and_reports_no_split() {
     c.throttle = 1.0;
     c.stage().unwrap();
     c.run_for(2.0).unwrap();
-    let events_before = c.event_log.len();
 
-    // The server answers the command only after it has split its world.
+    // The directive comes before the command's answer, on the one ordered
+    // channel: by the answer the client holds what the server split.
     c.stage().unwrap();
     let mut ui = server.probe();
     let on_server = server_parts(&mut ui);
-    assert_eq!(on_server.len(), 2, "split on the server before the client has sent another frame");
-    assert_eq!(c.vessels.len(), 1, "and before the client has done anything");
-    assert_eq!(c.separations_waiting(), 1);
+    assert_eq!(on_server.len(), 2, "split on the server");
     let d = c.separations[0].clone();
     assert_eq!(on_server.keys().copied().collect::<Vec<_>>(), d.result.iter().map(|i| i.vessel).collect::<Vec<_>>());
-
-    // One frame crosses (it still describes one vessel); then the client
-    // carries the directive out.
-    c.step().unwrap();
-    assert_eq!(c.separations_applied, d.id);
     assert_eq!(client_parts(&c), on_server, "the client's vessels are the ones the directive announced");
     for identity in &d.result {
         assert_eq!(c.vessels[&identity.vessel].structure_hash, identity.structure_hash);
     }
     c.run_for(1.0).unwrap();
-    // It was not reported back: no event was sent at all.
-    assert_eq!(c.event_log.len(), events_before);
-    assert_eq!((c.event_failures.len(), c.superseded.len()), (0, 0));
     assert_eq!(client_parts(&c), server_parts(&mut ui));
     // The ejection impulse moved the two apart: 500 N s to each side.
     let (upper, lower) = (&c.vessels[&v], &c.vessels[&d.result[1].vessel]);
@@ -715,7 +705,7 @@ fn the_client_takes_its_vessel_ids_from_the_directive_and_reports_no_split() {
 }
 
 #[test]
-fn a_desired_world_sent_in_the_window_finds_the_directive_already_applied() {
+fn a_desired_world_after_a_separation_keeps_both_part_trees() {
     let server = TestServer::start(&[]);
     let mut c = server.client();
     c.new_game().unwrap();
@@ -723,23 +713,18 @@ fn a_desired_world_sent_in_the_window_finds_the_directive_already_applied() {
     c.stage().unwrap();
     c.run_for(1.0).unwrap();
     c.stage().unwrap();
-    assert_eq!(c.separations_waiting(), 1);
     let piece = c.separations[0].result[1].vessel;
     let stats = c.stats;
-    // The player switches vessel and the scene is restated before KSP's
-    // next physics frame: the Reconcile arrives with the directive still
-    // waiting.
+    // The player switches vessel and the scene is restated: the switch is
+    // a directive naming a vessel the client has, and the desired world
+    // restates the two part trees the directive made.
     c.command_ok(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: piece })).unwrap();
-    assert_eq!(c.active_directives, vec![piece], "the switch itself is a directive naming a vessel the client will have");
-    assert_eq!(c.separations_waiting(), 1, "and restates nothing");
-    // A desired world for the scene, sent in the window.
+    assert_eq!(c.active_directives, vec![piece], "the switch itself is a directive naming a vessel the client has");
     c.command_ok(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 })).unwrap();
-    assert_eq!(c.separations_waiting(), 0, "the directive was sent first, so it is applied first");
     assert_eq!(c.active_vessel, piece);
     assert_eq!((c.stats.kept - stats.kept, c.stats.rebuilt, c.stats.materialised), (2, stats.rebuilt, stats.materialised), "both part trees are kept");
     c.run_for(0.5).unwrap();
     assert_eq!(c.vessels.len(), 2);
     assert!(c.vessels.contains_key(&v));
-    assert_eq!((c.event_failures.len(), c.superseded.len()), (0, 0));
     no_complaints(&server);
 }

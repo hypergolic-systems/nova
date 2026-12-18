@@ -389,6 +389,8 @@ fn install_report(parts: Vec<cp::LoadedPart>) -> cp::ReportInstall {
         rotates: true,
         rotation_period: 21_549.425,
         orbit: (parent >= 0).then(|| cp::Orbit { body: parent as u32, semi_major_axis: 13_599_840_256.0, ..Default::default() }),
+        ocean: Some(parent >= 0),
+        highest_terrain_m: Some(if parent >= 0 { 6_767.0 } else { 0.0 }),
         ..Default::default()
     };
     cp::ReportInstall { parts, bodies: vec![body(0, "Sun", -1), body(1, "Kerbin", 0)], launch_sites: vec![] }

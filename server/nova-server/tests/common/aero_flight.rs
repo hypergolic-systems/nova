@@ -1,27 +1,32 @@
 //! For the flight tests of aerodynamics: the server's model evaluated
-//! independently of the scripted client's own evaluation (with
+//! independently of the server's own evaluation in its physics (with
 //! `nova_aero::eval::evaluate` on the model's own poses), and a vessel put
-//! where a test wants it (the scripted client owns its physics state, as
-//! KSP's physics does).
+//! where a test wants it (the server's development command DevSetMotion).
 
 use std::collections::BTreeMap;
 
 use nova_aero::eval::evaluate;
-use nova_scripted_client::physics::{self, Quat, V3};
+use nova_proto::control as cp;
+use nova_scripted_client::math::{self as physics, Quat, V3};
 use nova_scripted_client::{ScriptedClient, SimVessel};
 
-/// The vessel's centre of mass in root protocol axes, from the server's
-/// masses at the client's UT and the parts' rest poses.
+/// The vessel's centre of mass in root protocol axes: the server's, from
+/// the newest snapshot's response model when the vessel is the one flown;
+/// else from the server's masses at the client's UT and the parts' rest
+/// poses.
 pub fn com(c: &ScriptedClient, v: &SimVessel) -> V3 {
-    let masses: Vec<physics::Mass> = v
-        .parts
-        .iter()
-        .map(|p| {
-            let m = c.outputs[&p.id].mass.as_ref().expect("mass");
-            physics::Mass { kg: m.value + m.rate * (c.ut - m.ut), position: v.rest_pose(p).0 }
-        })
-        .collect();
-    physics::mass_properties(&masses).1
+    if let Some(r) = c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).filter(|r| r.vessel == v.id) {
+        let m = r.centre_of_mass.unwrap_or_default();
+        return [m.x as f64, m.y as f64, m.z as f64];
+    }
+    let (mut total, mut sum) = (0.0, [0.0; 3]);
+    for p in &v.parts {
+        let m = c.outputs[&p.id].mass.as_ref().expect("mass");
+        let kg = m.value + m.rate * (c.ut - m.ut);
+        total += kg;
+        sum = physics::add(sum, physics::scale(v.rest_pose(p).0, kg));
+    }
+    physics::scale(sum, 1.0 / total)
 }
 
 /// The force (inertial frame, N) and the moment about the centre of mass
@@ -75,13 +80,34 @@ pub fn turn_z_to(d: V3) -> Quat {
 }
 
 /// Put `vessel` at `position` with `velocity` (inertial) and `rotation`,
-/// not turning.
+/// not turning: the server's development command, and the client's copy
+/// with it.
 pub fn put(c: &mut ScriptedClient, vessel: u32, position: V3, velocity: V3, rotation: Quat) {
+    set_motion(c, vessel, position, velocity, Some((rotation, [0.0; 3])));
+}
+
+/// Put `vessel` at `position` with `velocity`, and, given, `attitude` (its
+/// rotation and spin; else it keeps the server's): DevSetMotion, and the
+/// client's copy with it.
+pub fn set_motion(c: &mut ScriptedClient, vessel: u32, position: V3, velocity: V3, attitude: Option<(Quat, V3)>) {
+    let v3 = |a: V3| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    let (rotation, spin) = attitude.unwrap_or((physics::IDENTITY, [0.0; 3]));
+    c.command_ok(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel,
+        position: v3(position),
+        velocity: v3(velocity),
+        rotation: Some(cp::Quatd { x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] }),
+        angular_velocity: v3(spin),
+        translation_only: attitude.is_none(),
+    }))
+    .expect("the server puts the vessel there");
     let v = c.vessels.get_mut(&vessel).expect("the vessel");
     v.position = position;
     v.velocity = velocity;
-    v.rotation = rotation;
-    v.angular_velocity = [0.0; 3];
+    if attitude.is_some() {
+        v.rotation = rotation;
+        v.angular_velocity = spin;
+    }
 }
 
 /// The angle, radians, between `a` and `b`.

@@ -1,6 +1,6 @@
 [package]
 name = "nova-scripted-client"
-description = "A scripted client for nova-server that speaks the control channel exactly as the KSP mod will, with a point-mass stand-in for KSP's physics (specs/architecture.md §11). Used by end-to-end tests and to drive `nova-server --dev` for UI development."
+description = "A scripted client for nova-server that speaks the control and real-time channels as the KSP mod does, as a viewer of the server's physics (specs/architecture.md §11). Used by end-to-end tests and to drive `nova-server --dev` for UI development."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -20,6 +20,7 @@ clap.workspace = true
 nova-aero = { path = "../../server/nova-aero" }
 nova-proto = { path = "../../server/nova-proto" }
 nova-server = { path = "../../server/nova-server" }
+nova-physics = { path = "../../server/nova-physics" }
 nova-sim = { path = "../../server/nova-sim" }
 prost.workspace = true
 serde_json.workspace = true

@@ -817,6 +817,7 @@ dependencies = [
  "anyhow",
  "clap",
  "nova-aero",
+ "nova-physics",
  "nova-proto",
  "nova-server",
  "nova-sim",

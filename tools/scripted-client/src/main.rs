@@ -24,7 +24,8 @@ struct Args {
     /// `nova-server --announce-file`.
     #[arg(long)]
     announce_file: Option<std::path::PathBuf>,
-    /// Seconds of UT per second of real time. 0: as fast as possible.
+    /// Seconds of UT per second of real time. 0: as fast as possible
+    /// (`--lockstep` only).
     #[arg(long, default_value_t = 1.0)]
     speed: f64,
     /// Number of flights before exiting. 0: loop for ever.
@@ -65,10 +66,12 @@ struct Args {
     /// tools/scripted-client/fixtures/power/GameData --definitions data`).
     #[arg(long)]
     flight: Option<String>,
-    /// Fly with no aerodynamic forces (the server's models are still
-    /// received, and not used).
+    /// The server runs with `--lockstep`: the client moves its clock, at
+    /// `--speed` (0: as fast as the server goes). Without it the server's
+    /// clock runs by itself, `--speed` is its warp (physics warp at most),
+    /// and pause and warp are the server's commands.
     #[arg(long)]
-    no_aero: bool,
+    lockstep: bool,
 }
 
 fn main() -> Result<()> {
@@ -81,8 +84,7 @@ fn main() -> Result<()> {
         }
         None => (args.control.clone(), args.token.clone()),
     };
-    let mut client = ScriptedClient::connect(&control, &token)?;
-    client.aero = !args.no_aero;
+    let mut client = if args.lockstep { ScriptedClient::connect_lockstep(&control, &token)? } else { ScriptedClient::connect(&control, &token)? };
     eprintln!("connected to nova-server {} at {control}; topics at {}", client.welcome.build, client.welcome.topics_url);
     if let Some(craft) = &args.editor {
         let mut session = nova_scripted_client::editor_session::open(&mut client, craft)?;

@@ -167,8 +167,8 @@ impl Rig {
             self.core.set_motion_for_test(v, k);
         }
         self.ut += DT;
-        let sample = rp::ControlSample { tick: self.core.tick() + 1, ..controls.unwrap_or_default() };
-        self.feed(Input::Realtime(rp::ClientPacket { session_key: self.core.session_key().unwrap_or(0), epoch: self.core.epoch(), samples: vec![sample] }));
+        let sample = rp::ControlSample { tick: self.core.tick() + 1, vessel: self.core.world().active_vessel, ..controls.unwrap_or_default() };
+        self.feed(Input::Realtime(rp::ClientPacket { client_time: 0.0, session_key: self.core.session_key().unwrap_or(0), epoch: self.core.epoch(), samples: vec![sample] }));
         self.feed(Input::Tick);
     }
 }
@@ -200,6 +200,7 @@ fn input(i: usize) -> rp::ControlSample {
         x: (t * 0.9).sin(),
         y: (t * 1.7).cos() * 0.5,
         z: (t * 0.4).sin() * 0.3,
+        vessel: 0,
     }
 }
 

@@ -1,22 +1,36 @@
-//! The stand-in for the KSP mod.
+//! The stand-in for the KSP mod as a viewer (architecture §5.11; design
+//! §5.7).
 //!
 //! [`ScriptedClient`] holds what KSP would hold: the vessels it has
-//! materialised (as point masses that also turn as rigid bodies), the last
+//! materialised (part trees, placed from the server's snapshots), the last
 //! `PartOutput` the server sent for each part, the UT, and the player's
-//! controls. Each [`ScriptedClient::step`] is one physics frame: integrate,
-//! send the controls on the real-time channel, wait for the server's next
-//! snapshot, and take what the control channel brought meanwhile
-//! (directives, `PartUpdates`). It applies directives the way
-//! the architecture describes them; in particular
-//! [`ScriptedClient::reconcile`] is the table in §7.
+//! controls. It simulates nothing: every vessel's motion is the server's.
+//! It answers the server's requests for ground with a synthetic world
+//! ([`crate::ground`]) and sends its launch sites' pads as scenery.
+//!
+//! Each [`ScriptedClient::step`] sends the controls on the real-time
+//! channel, tagged with the tick they are for, takes the snapshots that
+//! come back, and reads the control channel up to what each snapshot says
+//! came before it (`Snapshot.control_messages`), so that directives and
+//! PartUpdates are applied in the order the server made them.
+//!
+//! Two ways to run the clock:
+//! - **Lockstep** (tests; `nova-server --lockstep`): the server ticks only
+//!   for the client's samples, so a step is a tick (or `run_for` several at
+//!   once), and what a test does between steps lands between the same ticks
+//!   on every run.
+//! - **Wall time** (the binary against `nova-server --dev`): the server's
+//!   pacer runs the clock and a sample is tagged by the design's formula,
+//!   `ceil((wall + baseline + lead) / dt) + 1` ([`crate::viewer`]), each
+//!   packet repeating the three before it; a step is one 20 ms frame.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
-use nova_aero::eval::{evaluate_part, PartFlow, WingState};
-use nova_aero::frame::Pose;
 use nova_aero::model::Model;
 use nova_proto::control as cp;
 use nova_proto::control::{client_to_server, command, server_to_client};
@@ -24,10 +38,17 @@ use nova_proto::realtime as rp;
 use prost::Message as _;
 
 use crate::control::Connection;
-use crate::physics::{self, Body, Quat, V3, KERBIN};
+use crate::math::{self, Body, Quat, V3, KERBIN};
+use crate::viewer::{Viewer, MAX_PHYSICS_WARP};
 
-/// KSP's fixed physics step.
+/// The server's tick.
 pub const DT: f64 = 0.02;
+
+/// How long a step waits for the snapshot it asked for once snapshots stop
+/// coming (the clock holds: paused, or nothing to tick for).
+const STALL: Duration = Duration::from_millis(300);
+/// The most ticks one lockstep request asks for.
+const CHUNK: u64 = 50;
 
 #[derive(Clone, Debug)]
 pub struct SimPart {
@@ -40,53 +61,37 @@ pub struct SimPart {
     pub org_rot: Quat,
 }
 
-/// What KSP holds of an actuator's setting: the last one applied.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Setting {
-    /// Radians about the gimbal's x and y.
-    pub gimbal: [f64; 2],
-    /// Newtons per nozzle, in the order reported.
-    pub rcs: Vec<f64>,
-    /// N m, root axes.
-    pub wheel: V3,
-}
-
-impl Setting {
-    fn of(o: &cp::PartOutput) -> Setting {
-        let g = o.gimbal.unwrap_or_default();
-        let w = o.wheel_torque.unwrap_or_default();
-        Setting { gimbal: [g.x, g.y], rcs: o.rcs_thrust.clone(), wheel: [w.x, w.y, w.z] }
-    }
-}
-
-/// A materialised vessel: its part tree and its state as a point mass.
+/// A materialised vessel: its part tree and where the server has it.
 #[derive(Clone, Debug)]
 pub struct SimVessel {
     /// Zero until the server has answered the split that created it.
     pub id: u32,
     pub structure_hash: Vec<u8>,
     pub parts: Vec<SimPart>,
+    /// The root part's origin and its velocity, body-centred inertial, at
+    /// the newest snapshot (or the Reconcile that placed it).
     pub position: V3,
     pub velocity: V3,
+    /// The change of velocity over the last tick, per second (the
+    /// snapshot's: gravity included).
+    pub acceleration: V3,
     /// The root part's attitude: root axes into the inertial frame.
     pub rotation: Quat,
     /// Inertial, rad/s.
     pub angular_velocity: V3,
+    /// The last snapshot marked its motion discontinuous.
+    pub cut: bool,
+    /// The situation the server last placed it in (Reconcile).
     pub situation: cp::Situation,
-    /// The orbit the server last set for it (a ghost's, `SetOrbit`).
+    /// The orbit the server last set for it.
     pub orbit: Option<cp::Orbit>,
     /// The body its position is relative to.
     pub body: u32,
-    /// On rails: where it is comes from `orbit` (or the ground), not from
-    /// the physics.
+    /// On rails: the clock is above physics warp.
     pub packed: bool,
 }
 
 impl SimVessel {
-    pub fn landed(&self) -> bool {
-        matches!(self.situation, cp::Situation::Prelaunch | cp::Situation::Landed)
-    }
-
     pub fn has_part(&self, id: u32) -> bool {
         self.parts.iter().any(|p| p.id == id)
     }
@@ -109,47 +114,23 @@ impl SimVessel {
     /// `part`'s rest pose relative to this vessel's root part, root axes
     /// (protocol).
     pub fn rest_pose(&self, part: &SimPart) -> (V3, Quat) {
-        physics::relative_pose(self.root_rest_pose(), (part.org_pos, part.org_rot))
+        math::relative_pose(self.root_rest_pose(), (part.org_pos, part.org_rot))
     }
 
     /// The root part's rest pose as the craft gives it.
     fn root_rest_pose(&self) -> (V3, Quat) {
-        self.parts.first().map_or(([0.0; 3], physics::IDENTITY), |r| (r.org_pos, r.org_rot))
+        self.parts.first().map_or(([0.0; 3], math::IDENTITY), |r| (r.org_pos, r.org_rot))
     }
 
     /// The vessel `parts` (taken from this one, the first its root) make,
-    /// turning as this one does, at `velocity`. `root` is this vessel's
-    /// root's rest pose ([`Self::root_rest_pose`]) from before they were
-    /// taken.
-    fn piece(&self, root: (V3, Quat), parts: Vec<SimPart>, velocity: V3) -> SimVessel {
-        let rotation = parts.first().map_or(self.rotation, |r| {
-            physics::quat_unit(physics::quat_mul(self.rotation, physics::relative_pose(root, (r.org_pos, r.org_rot)).1))
-        });
-        SimVessel {
-            id: 0,
-            structure_hash: Vec::new(),
-            parts,
-            position: self.position,
-            velocity,
-            rotation,
-            angular_velocity: self.angular_velocity,
-            situation: self.situation,
-            orbit: None,
-            body: self.body,
-            packed: false,
-        }
+    /// where this one is until the server's next snapshot places it.
+    fn piece(&self, parts: Vec<SimPart>) -> SimVessel {
+        SimVessel { id: 0, structure_hash: Vec::new(), parts, orbit: None, cut: true, ..self.clone() }
     }
 }
 
-/// A part's rest pose as the craft gives it (stock `orgPos`, `orgRot`), as
-/// the aerodynamic model takes it: KSP's part axes, not swapped; the
-/// rotation of unit length, as the server's `aero::rest_pose` makes it.
-fn ksp_pose(position: V3, rotation: Quat) -> Pose {
-    Pose { position, rotation: physics::quat_unit(rotation) }
-}
-
 fn quat(q: &Option<cp::Quatd>) -> Quat {
-    q.as_ref().map_or(physics::IDENTITY, |q| physics::quat_unit([q.x, q.y, q.z, q.w]))
+    q.as_ref().map_or(math::IDENTITY, |q| math::quat_unit([q.x, q.y, q.z, q.w]))
 }
 
 fn arr(v: &Option<cp::Vec3d>) -> V3 {
@@ -158,31 +139,12 @@ fn arr(v: &Option<cp::Vec3d>) -> V3 {
 
 /// A vessel's aerodynamic model as the server last sent it (AERO-2;
 /// proto/nova_control.proto AeroModel), read by the server's own decoder
-/// (`aero::model_from_proto`).
+/// (`aero::model_from_proto`). The client applies no force with it: it is
+/// kept as KSP keeps it, for tests of what is sent.
 #[derive(Clone, Debug)]
 pub struct HeldModel {
     pub serial: u64,
     pub model: Arc<Model>,
-}
-
-/// The model a part flies on: the latest that holds it, which may be
-/// another vessel's (a piece broken off, before its own arrives).
-#[derive(Clone, Debug)]
-struct HeldPart {
-    vessel: u32,
-    serial: u64,
-    model: Arc<Model>,
-    /// Its index in `model.parts`.
-    index: usize,
-}
-
-/// What turns a vessel and pushes it besides its engines' thrust, in root
-/// axes ([`ScriptedClient::actuation`]).
-struct Actuation {
-    mass: f64,
-    inertia: physics::Mat,
-    torque: V3,
-    force: V3,
 }
 
 /// What happened to the live scene in reconciles, for tests of §7.
@@ -197,6 +159,14 @@ pub struct ReconcileStats {
     pub materialised: u32,
     /// Live, not desired.
     pub torn_down: u32,
+}
+
+/// The real-time channel: the socket, the server's address on it, and the
+/// snapshots a receive thread has stamped as they arrived.
+struct Realtime {
+    socket: UdpSocket,
+    to: SocketAddr,
+    arrivals: Receiver<(rp::Snapshot, f64)>,
 }
 
 pub struct ScriptedClient {
@@ -232,111 +202,88 @@ pub struct ScriptedClient {
     /// server could not read from their files. The scripted client has
     /// none of its own to send.
     pub send_meshes: Vec<cp::SendMeshes>,
-    /// The ground the server asked for (`TerrainWanted`), not answered yet.
+    /// Every TerrainWanted received, in order.
     pub terrain_wanted: Vec<cp::TerrainWanted>,
+    /// Answer TerrainWanted with the synthetic ground (on by default; off,
+    /// for a test of what waits for its ground).
+    pub answer_terrain: bool,
+    /// Ground and scenery the server refused, with why.
+    pub ground_refused: Vec<String>,
     /// Each body's air, by body index, from the latest SetAtmospheres: a
     /// table the server's reader would refuse is left out
-    /// (`aero::atmosphere_from_proto`). The air every aerodynamic force is
-    /// evaluated in; none before the first.
+    /// (`aero::atmosphere_from_proto`).
     pub atmospheres: BTreeMap<u32, nova_sim::Atmosphere>,
     /// How many SetAtmospheres directives have been received.
     pub atmosphere_directives: u32,
-    /// Fly on the server's aerodynamic models (AERO-2): on by default; off
-    /// for a test of vacuum figures, as `--no-aero` for the binary.
-    pub aero: bool,
     /// Each vessel's latest aerodynamic model, by vessel id, adopted as KSP
-    /// adopts them (`plugins/Nova.Client/Aero/Models.cs`): from a
-    /// Reconcile when it is applied, a Separate when it is carried out, a
+    /// adopts them: from a Reconcile, a Separate or a DestroyParts, a
     /// SetAeroModel on arrival; one of a serial not above the one held is
     /// ignored.
     pub models: BTreeMap<u32, HeldModel>,
-    /// The model each part flies on, by part id: a part keeps the latest
-    /// model that held it until its own vessel's arrives.
-    aero_parts: BTreeMap<u32, HeldPart>,
     /// Models the decoder refused, (vessel, serial): each is noted once.
     pub refused_models: BTreeSet<(u32, u64)>,
-    /// Each wing's stall, by part id, kept between steps.
-    pub wings: BTreeMap<u32, WingState>,
     pub throttle: f64,
     /// The player's attitude input for the active vessel, each -1..1:
     /// pitch, yaw, roll, then translation along the control reference's
     /// +x (right), +y (ventral: KSP's "down"), +z (forward).
     pub input: [f64; 6],
-    /// How many physics steps after it arrives an answer's actuator
-    /// settings are applied (0: the next step, as in lockstep). KSP applies
-    /// an answer in the first step after it arrives, which comes a step or
-    /// more late when Unity runs steps back to back or the server is far.
-    pub answer_delay: usize,
-    /// The actuator settings applied now, per part.
-    pub settings: BTreeMap<u32, Setting>,
-    /// PartUpdates received and not applied yet: the step each came in
-    /// and the settings it changed.
-    waiting: VecDeque<(u64, Vec<(u32, Setting)>)>,
-    /// The step of the last PartUpdates applied.
-    applied: u64,
-    /// Reported in every frame as the rate being attempted (UT seconds per
-    /// real second); the binary sets it from its pace and `warp`.
-    pub warp_rate: f64,
-    /// Physics warp: this many physics steps, and so this many [`DT`] of UT,
-    /// per frame. At least 1.
-    pub warp: u32,
-    /// The game is paused: frames are still sent, reporting it, and UT and
-    /// the physics hold.
-    pub paused: bool,
     /// Materialised vessels by server id.
     pub vessels: BTreeMap<u32, SimVessel>,
     /// Last output per part.
     pub outputs: BTreeMap<u32, cp::PartOutput>,
+    /// Each vessel's SAS, RCS and control point, as last sent.
+    pub controls: BTreeMap<u32, cp::VesselControlState>,
+    /// The clock's rate, from the newest snapshot.
+    pub warp_rate: f64,
+    /// The client asked the server to pause (SetPaused): steps do not wait
+    /// for ticks.
+    pub paused: bool,
+    /// The server ticks only for this client's samples (`--lockstep`).
+    pub lockstep: bool,
 
-    /// Steps taken: what PartUpdates are applied by (`answer_delay`).
-    seq: u64,
     next_command: u32,
-    /// The real-time channel (proto/nova_realtime.proto): the socket, the
-    /// server's address on it, the newest snapshot, and the samples sent
-    /// last (each packet repeats three).
-    realtime: Option<(std::net::UdpSocket, std::net::SocketAddr)>,
+    /// Commands the client sent without waiting (terrain, scenery), whose
+    /// results are checked as they come.
+    unwaited: BTreeMap<u32, &'static str>,
+    realtime: Option<Realtime>,
+    /// The client's clock's origin: every wall time is seconds since it.
+    start: Instant,
+    /// The playout, the lead and the samples sent.
+    pub viewer: Viewer,
+    /// A wall-time frame's length, seconds (one tick by default).
+    pub frame_period: f64,
+    /// When set, every snapshot as it arrived and every packet as it was
+    /// sent is kept here ([`crate::recording`]).
+    pub recording: Option<crate::recording::Recording>,
+    /// The newest snapshot of the client's timeline.
     pub last_snapshot: Option<rp::Snapshot>,
-    /// Snapshots received.
+    /// Snapshots received, every one.
     pub snapshots: u64,
-    sent_samples: VecDeque<rp::ControlSample>,
-    /// The world was replaced: the next frame reports state without
-    /// integrating, as KSP's first frame after a load does.
-    needs_sync: bool,
-    /// Separate directives received and not yet carried out, in order.
-    pending_separations: Vec<cp::Separate>,
-    /// The id of the last Separate directive carried out.
-    pub separations_applied: u32,
-    /// For tests of the window between a directive and its execution: while
-    /// set, directives are received and not carried out, as in a KSP that
-    /// is paused or has not reached its next physics frame.
-    pub hold_separations: bool,
+    /// The server's tick as the client last knew it (Welcome, then each
+    /// snapshot).
+    pub tick: u64,
+    /// Control messages read since the Welcome (it the first), DevEval and
+    /// DevScreenshot not counted.
+    control_read: u64,
     results: BTreeMap<u32, cp::CommandResult>,
 
     // ---- Records for tests ----
     pub stats: ReconcileStats,
     /// Every Reconcile received, in order.
     pub reconciles: Vec<cp::Reconcile>,
-    /// There are no events any more (structure is the server's, crew are
-    /// commands): always empty, kept for the tests that say so until the
-    /// client is rewritten for the real-time channel.
-    pub event_failures: Vec<String>,
-    pub superseded: Vec<String>,
     /// Every Separate directive received, in order.
     pub separations: Vec<cp::Separate>,
     /// Every DestroyParts directive received, in order.
     pub destructions: Vec<cp::DestroyParts>,
-    /// Every event sent, with its result, in order.
-    pub event_log: Vec<(String, String)>,
     /// PartUpdates from another timeline than the client's, ignored.
     pub stale_frames: u32,
+    /// Steps taken.
     pub frames: u64,
-    /// Number of PartOutput entries received, over all frames.
+    /// Number of PartOutput entries received, over all PartUpdates.
     pub part_outputs_received: u64,
-    /// ∫ thrust dt per engine part, N·s, as applied by the physics.
-    pub impulse: BTreeMap<u32, f64>,
     /// The latest `simulated_through_ut`.
     pub simulated_through_ut: f64,
-    /// Vessels that hit the ground (id, UT).
+    /// Vessels a DestroyParts ended (id, the client's UT then).
     pub crashes: Vec<(u32, f64)>,
     /// The vessels of the last desired world that are not materialised.
     pub ghosts: BTreeMap<u32, cp::GhostVessel>,
@@ -344,19 +291,28 @@ pub struct ScriptedClient {
     pub notices: Vec<String>,
     pub warp_limits: Vec<cp::WarpLimit>,
     pub set_orbits: Vec<cp::SetOrbit>,
-    /// Time warp on rails: this many seconds of UT per frame, with every
-    /// vessel on rails. 0: off.
-    pub rails_warp: f64,
     /// The bodies, as the server has them with no KSP: the fixture.
     pub bodies: nova_sim::Ephemeris,
+    /// The launch sites, as the server has them with no KSP.
+    pub sites: Vec<nova_server::catalog::LaunchSite>,
 }
 
 impl ScriptedClient {
+    /// Connect in wall time: the server's pacer runs the clock.
     pub fn connect(addr: &str, token: &str) -> Result<Self> {
+        Self::connect_with(addr, token, false)
+    }
+
+    /// Connect to a server started with `--lockstep`: the client moves the
+    /// clock.
+    pub fn connect_lockstep(addr: &str, token: &str) -> Result<Self> {
+        Self::connect_with(addr, token, true)
+    }
+
+    fn connect_with(addr: &str, token: &str, lockstep: bool) -> Result<Self> {
         let (conn, welcome) = Connection::connect(addr, token, "")?;
         let mut client = ScriptedClient {
             conn,
-            welcome,
             body: KERBIN,
             ut: 0.0,
             epoch: 0,
@@ -371,64 +327,86 @@ impl ScriptedClient {
             editor_shapes: Vec::new(),
             send_meshes: Vec::new(),
             terrain_wanted: Vec::new(),
+            answer_terrain: true,
+            ground_refused: Vec::new(),
             atmospheres: BTreeMap::new(),
             atmosphere_directives: 0,
-            aero: true,
             models: BTreeMap::new(),
-            aero_parts: BTreeMap::new(),
             refused_models: BTreeSet::new(),
-            wings: BTreeMap::new(),
             throttle: 0.0,
             input: [0.0; 6],
-            answer_delay: 0,
-            settings: BTreeMap::new(),
-            waiting: VecDeque::new(),
-            applied: 0,
-            warp_rate: 1.0,
-            warp: 1,
-            paused: false,
             vessels: BTreeMap::new(),
             outputs: BTreeMap::new(),
-            seq: 0,
+            controls: BTreeMap::new(),
+            warp_rate: 1.0,
+            paused: false,
+            lockstep,
             next_command: 1,
+            unwaited: BTreeMap::new(),
             realtime: None,
+            start: Instant::now(),
+            viewer: Viewer::default(),
+            frame_period: DT,
+            recording: None,
             last_snapshot: None,
             snapshots: 0,
-            sent_samples: VecDeque::new(),
-            needs_sync: true,
-            pending_separations: Vec::new(),
-            separations_applied: 0,
-            hold_separations: false,
+            tick: welcome.tick,
+            control_read: 1,
             results: BTreeMap::new(),
             stats: ReconcileStats::default(),
             reconciles: Vec::new(),
-            event_failures: Vec::new(),
-            superseded: Vec::new(),
             separations: Vec::new(),
             destructions: Vec::new(),
-            event_log: Vec::new(),
             stale_frames: 0,
             frames: 0,
             part_outputs_received: 0,
-            impulse: BTreeMap::new(),
             simulated_through_ut: 0.0,
             crashes: Vec::new(),
             ghosts: BTreeMap::new(),
             notices: Vec::new(),
             warp_limits: Vec::new(),
             set_orbits: Vec::new(),
-            rails_warp: 0.0,
             bodies: nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies()),
+            sites: nova_server::catalog::Catalog::builtin().sites().to_vec(),
+            welcome,
         };
         // The real-time channel: the server's address is the control
-        // connection's host at the port Welcome gives.
+        // connection's host at the port Welcome gives. Snapshots are
+        // stamped as they arrive, on a thread of their own.
         if client.welcome.realtime_port != 0 {
             if let Ok(server) = client.conn.peer_addr() {
                 let local = client.conn.local_addr()?;
-                let socket = std::net::UdpSocket::bind((local.ip(), 0))?;
-                socket.set_read_timeout(Some(Duration::from_millis(5)))?;
-                let to = std::net::SocketAddr::new(server.ip(), client.welcome.realtime_port as u16);
-                client.realtime = Some((socket, to));
+                let socket = UdpSocket::bind((local.ip(), 0))?;
+                let to = SocketAddr::new(server.ip(), client.welcome.realtime_port as u16);
+                let rx = socket.try_clone()?;
+                rx.set_read_timeout(Some(Duration::from_millis(200)))?;
+                let (tx, arrivals) = std::sync::mpsc::channel();
+                let start = client.start;
+                std::thread::spawn(move || {
+                    let mut buf = vec![0u8; 65_536];
+                    loop {
+                        match rx.recv(&mut buf) {
+                            Ok(n) => {
+                                let at = start.elapsed().as_secs_f64();
+                                let Ok(s) = rp::Snapshot::decode(&buf[..n]) else { continue };
+                                if tx.send((s, at)).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                                // The client is gone when nobody listens.
+                                if tx.send((rp::Snapshot { epoch: u32::MAX, tick: u64::MAX, ..Default::default() }, -1.0)).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(_) => return,
+                        }
+                    }
+                });
+                client.realtime = Some(Realtime { socket, to, arrivals });
+                // Where to send snapshots: the server learns it from the
+                // first datagram.
+                client.send_packet(Vec::new());
             }
         }
         // The server follows Welcome with the scene and the desired world.
@@ -436,7 +414,20 @@ impl ScriptedClient {
             let msg = client.conn.recv()?;
             client.on_message(msg)?;
         }
+        // KSP measures its parts' actuators at install, and sends each
+        // launch site's colliders once it is in a game.
+        client.send_unwaited(command::Op::ReportPartGeometry(crate::geometry::geometry_report()), "geometry")?;
+        for site in client.sites.clone() {
+            let Some(body) = client.bodies.bodies().iter().find(|b| b.id.0 == site.body) else { continue };
+            let scenery = crate::ground::site_scenery(body, &site);
+            client.send_unwaited(command::Op::Scenery(scenery), "scenery")?;
+        }
         Ok(client)
+    }
+
+    /// The client's clock: seconds since it connected.
+    pub fn wall(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
     }
 
     /// The underlying connection, for tests that need to misbehave.
@@ -463,14 +454,23 @@ impl ScriptedClient {
         vessel.parts.iter().filter_map(|p| self.outputs.get(&p.id)).map(|o| o.thrust).sum()
     }
 
+    /// Height above the body's radius (the sea).
     pub fn altitude(&self, vessel: &SimVessel) -> f64 {
-        physics::norm(vessel.position) - self.body.radius
+        math::norm(vessel.position) - self.body.radius
+    }
+
+    /// μ of body `index`, from the fixture.
+    pub fn mu(&self, index: u32) -> f64 {
+        self.bodies.bodies().iter().find(|b| b.id.0 == index).map_or(0.0, |b| b.mu)
     }
 
     // ---- Directives --------------------------------------------------------
 
     fn on_message(&mut self, msg: cp::ServerToClient) -> Result<()> {
         use server_to_client::Kind;
+        if !matches!(msg.kind, Some(Kind::DevEval(_)) | Some(Kind::DevScreenshot(_))) {
+            self.control_read += 1;
+        }
         match msg.kind {
             Some(Kind::PartUpdates(u)) => {
                 if u.epoch != self.epoch && self.epoch != 0 {
@@ -480,7 +480,13 @@ impl ScriptedClient {
                 }
             }
             Some(Kind::Result(r)) => {
-                self.results.insert(r.id, r);
+                if let Some(what) = self.unwaited.remove(&r.id) {
+                    if r.status != cp::Status::Ok as i32 {
+                        self.ground_refused.push(format!("{what}: status {} ({})", r.status, r.message));
+                    }
+                } else {
+                    self.results.insert(r.id, r);
+                }
             }
             Some(Kind::EnterScene(s)) => {
                 self.scene = cp::Scene::try_from(s.scene).unwrap_or(cp::Scene::Unspecified);
@@ -489,9 +495,6 @@ impl ScriptedClient {
             Some(Kind::SetOrbit(s)) => {
                 if let Some(v) = self.vessels.get_mut(&s.vessel) {
                     v.orbit = s.orbit;
-                    if let Some(o) = &s.orbit {
-                        v.body = o.body;
-                    }
                 }
                 if let Some(g) = self.ghosts.get_mut(&s.vessel) {
                     g.orbit = s.orbit;
@@ -501,13 +504,9 @@ impl ScriptedClient {
             Some(Kind::Notice(n)) => self.notices.push(n.text),
             Some(Kind::Separate(d)) => {
                 self.separations.push(d.clone());
-                self.pending_separations.push(d);
+                self.separate(d);
             }
             Some(Kind::DestroyParts(d)) => {
-                // In the order sent: the separations before it first.
-                for s in std::mem::take(&mut self.pending_separations) {
-                    self.separate(s);
-                }
                 self.destroy_parts(&d);
                 self.destructions.push(d);
             }
@@ -548,7 +547,14 @@ impl ScriptedClient {
             Some(Kind::EditorAction(a)) => self.editor_actions.push(a),
             Some(Kind::EditorShapes(s)) => self.editor_shapes.push(s),
             Some(Kind::SendMeshes(s)) => self.send_meshes.push(s),
-            Some(Kind::TerrainWanted(w)) => self.terrain_wanted.push(w),
+            Some(Kind::TerrainWanted(w)) => {
+                if self.answer_terrain {
+                    if let Some(p) = crate::ground::patch(&w, &self.bodies, &self.sites) {
+                        self.send_unwaited(command::Op::TerrainPatch(p), "terrain")?;
+                    }
+                }
+                self.terrain_wanted.push(w);
+            }
             Some(Kind::SetAtmospheres(a)) => {
                 // The latest replaces the last whole.
                 self.atmospheres = a
@@ -572,28 +578,16 @@ impl ScriptedClient {
     /// Architecture §7: compare the desired world with the live scene.
     fn reconcile(&mut self, r: cp::Reconcile) {
         self.stats.reconciles += 1;
-        if r.epoch != self.epoch {
+        let new_timeline = r.epoch != self.epoch;
+        if new_timeline {
             // A new timeline: UT comes from the server this once. Anything
             // in flight belonged to the old one.
             self.epoch = r.epoch;
             self.ut = r.ut;
-            self.needs_sync = true;
-            self.pending_separations.clear();
             self.outputs.clear();
-            self.waiting.clear();
-            self.settings.clear();
             self.models.clear();
-            self.aero_parts.clear();
-            self.wings.clear();
-        } else if !self.hold_separations {
-            // Directives and desired worlds are applied in the order they
-            // were sent: this world includes these separations.
-            while self.pending_separations.first().is_some_and(|d| d.id <= r.last_separation) {
-                let d = self.pending_separations.remove(0);
-                self.separate(d);
-            }
+            self.last_snapshot = None;
         }
-        let new_timeline = self.needs_sync;
         self.active_vessel = r.active_vessel;
         self.ghosts = r.ghosts.iter().map(|g| (g.vessel, g.clone())).collect();
         let desired: BTreeSet<u32> = r.vessels.iter().map(|d| d.vessel).collect();
@@ -607,19 +601,21 @@ impl ScriptedClient {
         for d in &r.vessels {
             let k = d.kinematics.unwrap_or_default();
             let situation = cp::Situation::try_from(k.situation).unwrap_or(cp::Situation::Flying);
+            let placed = |v: &mut SimVessel| {
+                v.position = arr(&k.position);
+                v.velocity = arr(&k.velocity);
+                v.rotation = quat(&k.rotation);
+                v.angular_velocity = arr(&k.angular_velocity);
+                v.acceleration = [0.0; 3];
+                v.situation = situation;
+                v.orbit = d.orbit;
+                v.body = k.body;
+            };
             match self.vessels.get_mut(&d.vessel) {
                 Some(live) if live.structure_hash == d.structure_hash => {
-                    // Keep the part tree. On a new timeline it is placed;
-                    // on the same one it is where the physics has it.
+                    // Keep the part tree; the stream places it.
                     if new_timeline || r.fresh_scene {
-                        live.position = arr(&k.position);
-                        live.velocity = arr(&k.velocity);
-                        live.rotation = quat(&k.rotation);
-                        live.angular_velocity = arr(&k.angular_velocity);
-                        live.situation = situation;
-                        live.orbit = d.orbit;
-                        live.body = k.body;
-                        live.packed = true;
+                        placed(live);
                     }
                     self.stats.kept += 1;
                 }
@@ -648,29 +644,28 @@ impl ScriptedClient {
                                     org_rot: p
                                         .org_rot
                                         .as_ref()
-                                        .map_or(physics::IDENTITY, |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
+                                        .map_or(math::IDENTITY, |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
                                 })
                                 .collect()
                         })
                         .unwrap_or_default();
-                    self.vessels.insert(
-                        d.vessel,
-                        SimVessel {
-                            id: d.vessel,
-                            structure_hash: d.structure_hash.clone(),
-                            parts,
-                            position: arr(&k.position),
-                            velocity: arr(&k.velocity),
-                            rotation: quat(&k.rotation),
-                            angular_velocity: arr(&k.angular_velocity),
-                            situation,
-                            orbit: d.orbit,
-                            body: k.body,
-                            // Built on rails, as KSP builds a vessel; the
-                            // physics takes it at the next frame.
-                            packed: true,
-                        },
-                    );
+                    let mut v = SimVessel {
+                        id: d.vessel,
+                        structure_hash: d.structure_hash.clone(),
+                        parts,
+                        position: [0.0; 3],
+                        velocity: [0.0; 3],
+                        acceleration: [0.0; 3],
+                        rotation: math::IDENTITY,
+                        angular_velocity: [0.0; 3],
+                        cut: true,
+                        situation,
+                        orbit: None,
+                        body: k.body,
+                        packed: self.warp_rate > MAX_PHYSICS_WARP,
+                    };
+                    placed(&mut v);
+                    self.vessels.insert(d.vessel, v);
                 }
             }
             if d.vessel == r.active_vessel {
@@ -680,7 +675,6 @@ impl ScriptedClient {
             // from the frame the vessel is placed in.
             for o in &d.outputs {
                 self.outputs.insert(o.part, o.clone());
-                self.settings.insert(o.part, Setting::of(o));
             }
             if let Some(model) = &d.aero {
                 self.adopt_model(model);
@@ -689,47 +683,26 @@ impl ScriptedClient {
         // A vessel that is not materialised (torn down, or a ghost) keeps
         // no model.
         self.models.retain(|id, _| desired.contains(id));
-        self.aero_parts.retain(|_, h| desired.contains(&h.vessel));
         self.reconciles.push(r);
     }
 
-    /// Carry out a Separate directive: break the joint between `part` and
-    /// its parent, push the two sides apart, and take the identities the
-    /// server gives. Nothing is reported back (there are no structure
-    /// events: every change is the server's). If the joint is not there to
-    /// break, the identities are taken from whichever parts still exist.
+    /// Carry out a Separate directive: divide the part tree at the joint
+    /// between `part` and its parent and take the identities the server
+    /// gives. Where each piece is comes with the next snapshot. If the
+    /// joint is not there to break, the identities are taken from whichever
+    /// parts still exist.
     fn separate(&mut self, d: cp::Separate) {
-        let whole = self.vessels.get(&d.vessel).filter(|v| v.has_part(d.part) && v.parts.first().is_some_and(|p| p.id != d.part));
         let mut piece = None;
-        if let Some(v) = whole {
+        if let Some(v) = self.vessels.get_mut(&d.vessel).filter(|v| v.has_part(d.part) && v.parts.first().is_some_and(|p| p.id != d.part)) {
             let set = v.subtree(d.part);
-            let mass_of = |ids: &dyn Fn(u32) -> bool| -> f64 {
-                v.parts
-                    .iter()
-                    .filter(|p| ids(p.id))
-                    .filter_map(|p| self.outputs.get(&p.id).and_then(|o| o.mass.as_ref()))
-                    .map(|m| m.value + m.rate * (self.ut - m.ut))
-                    .sum()
-            };
-            let (piece_mass, rest_mass) = (mass_of(&|id| set.contains(&id)), mass_of(&|id| !set.contains(&id)));
-            // The piece is pushed back along the velocity, the rest forward.
-            let along = physics::unit(v.velocity);
-            let kick = |mass: f64, sign: f64| if mass > 0.0 { physics::scale(along, sign * d.impulse / mass) } else { [0.0; 3] };
-            let piece_velocity = physics::add(v.velocity, kick(piece_mass, -1.0));
-            let rest_velocity = physics::add(v.velocity, kick(rest_mass, 1.0));
-            let Some(v) = self.vessels.get_mut(&d.vessel) else { return };
-            let root = v.root_rest_pose();
-            let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
-                std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
-            piece = Some(v.piece(root, gone, piece_velocity));
+            let (gone, kept): (Vec<SimPart>, Vec<SimPart>) = std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
             v.parts = kept;
-            v.velocity = rest_velocity;
+            piece = Some(v.piece(gone));
         }
         self.regroup(d.vessel, piece.into_iter().collect(), &d.result);
         for model in &d.aero {
             self.adopt_model(model);
         }
-        self.separations_applied = d.id;
     }
 
     /// Carry out a DestroyParts directive: the parts are gone, and what
@@ -738,16 +711,13 @@ impl ScriptedClient {
         let mut pieces = Vec::new();
         if let Some(v) = self.vessels.get_mut(&d.vessel) {
             v.parts.retain(|p| !d.parts.contains(&p.id));
-            let root = v.root_rest_pose();
-            let velocity = v.velocity;
             // Each surviving part on a destroyed one, with all below it.
             let heads: Vec<u32> = v.parts.iter().filter(|p| p.parent != 0 && !v.has_part(p.parent)).map(|p| p.id).collect();
             for head in heads {
                 let set = v.subtree(head);
-                let (gone, kept): (Vec<SimPart>, Vec<SimPart>) =
-                    std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
+                let (gone, kept): (Vec<SimPart>, Vec<SimPart>) = std::mem::take(&mut v.parts).into_iter().partition(|p| set.contains(&p.id));
                 v.parts = kept;
-                pieces.push(v.piece(root, gone, velocity));
+                pieces.push(v.piece(gone));
             }
         }
         for part in &d.parts {
@@ -756,7 +726,8 @@ impl ScriptedClient {
         self.regroup(d.vessel, pieces, &d.result);
         if !d.result.iter().any(|i| i.vessel == d.vessel) {
             self.vessels.remove(&d.vessel);
-            self.drop_models(d.vessel);
+            self.models.remove(&d.vessel);
+            self.crashes.push((d.vessel, self.ut));
         }
         for model in &d.aero {
             self.adopt_model(model);
@@ -777,340 +748,49 @@ impl ScriptedClient {
         }
     }
 
-    // ---- Aerodynamics ------------------------------------------------------
-
     /// Take a vessel's model unless one of the same or a higher serial is
-    /// held for it. A model the server's decoder refuses is not flown: it
-    /// is noted once in [`Self::refused_models`] and dropped whole.
+    /// held for it. A model the server's decoder refuses is noted once in
+    /// [`Self::refused_models`] and dropped.
     fn adopt_model(&mut self, p: &cp::AeroModel) {
         if self.models.get(&p.vessel).is_some_and(|h| h.serial >= p.serial) || self.refused_models.contains(&(p.vessel, p.serial)) {
             return;
         }
         let Some(model) = nova_server::aero::model_from_proto(p) else {
-            eprintln!("scripted client: the aerodynamic model {} of vessel {} cannot be read; it is not flown", p.serial, p.vessel);
+            eprintln!("scripted client: the aerodynamic model {} of vessel {} cannot be read", p.serial, p.vessel);
             self.refused_models.insert((p.vessel, p.serial));
             return;
         };
-        let model = Arc::new(model);
-        for (index, part) in model.parts.iter().enumerate() {
-            if self.aero_parts.get(&part.id).is_some_and(|h| h.serial >= p.serial) {
-                continue;
-            }
-            self.aero_parts
-                .insert(part.id, HeldPart { vessel: p.vessel, serial: p.serial, model: model.clone(), index });
-        }
-        self.models.insert(p.vessel, HeldModel { serial: p.serial, model });
+        self.models.insert(p.vessel, HeldModel { serial: p.serial, model: Arc::new(model) });
     }
 
-    /// How far a part's canopy is out at the client's UT, 0 to 1: its
-    /// `chute` ramp from the server, 0 for a part with none.
-    fn chute_share(&self, part: u32) -> f64 {
-        self.outputs.get(&part).and_then(|o| o.chute.as_ref()).map_or(0.0, |r| {
-            let c = r.value + r.rate * (self.ut - r.ut);
-            if c > 0.0 {
-                c.min(1.0)
-            } else {
-                0.0
-            }
-        })
-    }
-
-    /// A vessel has ended: its models go.
-    fn drop_models(&mut self, vessel: u32) {
-        self.models.remove(&vessel);
-        self.aero_parts.retain(|_, h| h.vessel != vessel);
-    }
-
-    /// The aerodynamic force and moment on `v` about `com` (root protocol
-    /// axes), from the models its parts fly on, in the server's air at the
-    /// vessel's altitude (AERO-2). Each part is evaluated as KSP
-    /// evaluates it (`plugins/Nova.Client/Aero/AeroForces.cs`): at its
-    /// rest pose relative to the vessel's first part in KSP's axes (the
-    /// model's frame, unswapped), in the flow at its origin, on its
-    /// `alone` body where its model is another vessel's (Decision 11); its
-    /// forces are summed in KSP's axes and turned into the protocol's at
-    /// the end. `exhaust` is the part's `thrust_fraction` (AERO-7), the
-    /// chute its `chute` ramp at the client's UT. Nothing with aerodynamics
-    /// off or no air; a packed vessel is never flown here (AERO-5).
-    fn aero_load(&self, v: &SimVessel, com: V3, wings: &mut BTreeMap<u32, WingState>) -> (V3, V3) {
-        let nothing = ([0.0; 3], [0.0; 3]);
-        if !self.aero || v.packed {
-            return nothing;
-        }
-        let air = nova_server::aero::air(self.atmospheres.get(&v.body), self.altitude(v));
-        // The vessel's velocity through the air and its spin, in the
-        // root's axes, then KSP's.
-        let back = physics::quat_conj(physics::quat_unit(v.rotation));
-        let through_air = physics::sub(v.velocity, self.body.surface_velocity(v.position));
-        let velocity = physics::to_ksp(physics::quat_rotate(back, through_air));
-        let spin = physics::from_ksp_axial(physics::quat_rotate(back, v.angular_velocity));
-        let com = physics::to_ksp(com);
-        let root = v.parts.first().map_or(Pose::IDENTITY, |r| ksp_pose(r.org_pos, r.org_rot)).inverse();
-        let (mut force, mut moment) = nothing;
-        let mut no_wing = WingState::default();
-        for p in &v.parts {
-            let Some(held) = self.aero_parts.get(&p.id) else { continue };
-            let Some(part) = held.model.parts.get(held.index) else { continue };
-            let pose = root.then(&ksp_pose(p.org_pos, p.org_rot));
-            let inv = pose.inverse();
-            let at_origin = physics::add(velocity, physics::cross(spin, physics::sub(pose.position, com)));
-            let output = self.outputs.get(&p.id);
-            let chute = self.chute_share(p.id);
-            let alone = held.vessel != v.id;
-            let flow = PartFlow {
-                velocity: inv.rotate(at_origin),
-                angular_velocity: inv.rotate(spin),
-                exhaust: output.map_or(0.0, |o| o.thrust_fraction),
-                chute,
-                alone,
-            };
-            let length = if alone { part.alone.reference_length_m } else { held.model.reference_length_m };
-            let state = if part.wing.is_some() { wings.entry(p.id).or_default() } else { &mut no_wing };
-            for a in evaluate_part(part, &air, &flow, length, state, false) {
-                let (at, f) = (pose.apply(a.point), pose.rotate(a.force));
-                force = physics::add(force, f);
-                moment = physics::add(moment, physics::cross(physics::sub(at, com), f));
-            }
-        }
-        (physics::from_ksp_polar(force), physics::from_ksp_axial(moment))
-    }
-
-    // ---- The frame ---------------------------------------------------------
-
-    /// What turns `v` and pushes it besides its engines' thrust, from the
-    /// settings applied now: its mass, inertia about its centre of mass,
-    /// and the torque and RCS force on it, root axes. Wheels give their
-    /// torque; each RCS nozzle pushes opposite its exhaust with the thrust
-    /// the server sent for it;
-    /// each engine's thrust acts along its thrust lines turned by its
-    /// gimbal's deflection about the pivot; the aerodynamic force and
-    /// moment are added ([`Self::aero_load`]). `None` until the server has
-    /// stated every part's mass.
-    fn actuation(&self, v: &SimVessel, wings: &mut BTreeMap<u32, WingState>) -> Option<Actuation> {
-        let table = physics::actuators();
-        let mut masses = Vec::with_capacity(v.parts.len());
-        for p in &v.parts {
-            let m = self.outputs.get(&p.id)?.mass.as_ref()?;
-            masses.push(physics::Mass { kg: m.value + m.rate * (self.ut - m.ut), position: v.rest_pose(p).0 });
-        }
-        let (mass, com, inertia) = physics::mass_properties(&masses);
-        let (mut torque, mut force) = ([0.0; 3], [0.0; 3]);
-        for p in &v.parts {
-            let Some(a) = table.iter().find(|a| a.part == p.name) else { continue };
-            let (at, rotation) = v.rest_pose(p);
-            let point = |x: V3| physics::add(at, physics::quat_rotate(rotation, x));
-            let setting = self.settings.get(&p.id).cloned().unwrap_or_default();
-            let moment = |position: V3, f: V3| physics::cross(physics::sub(position, com), f);
-            if a.wheel {
-                torque = physics::add(torque, setting.wheel.map(|x| if x.is_finite() { x } else { 0.0 }));
-            }
-            for (n, thrust) in a.rcs_nozzles.iter().zip(&setting.rcs) {
-                let thrust = if thrust.is_finite() { thrust.max(0.0) } else { 0.0 };
-                let f = physics::scale(physics::unit(physics::quat_rotate(rotation, n.direction)), -thrust);
-                torque = physics::add(torque, moment(point(n.position), f));
-                force = physics::add(force, f);
-            }
-            let thrust = self.outputs.get(&p.id).map_or(0.0, |o| o.thrust);
-            if thrust > 0.0 && !a.thrusts.is_empty() {
-                let deflection = match a.gimbal {
-                    Some(g) => physics::quat_mul(
-                        physics::quat_exp(physics::scale(physics::unit(g.x), setting.gimbal[0])),
-                        physics::quat_exp(physics::scale(physics::unit(g.y), setting.gimbal[1])),
-                    ),
-                    None => physics::IDENTITY,
-                };
-                let pivot = a.gimbal.map_or([0.0; 3], |g| g.pivot);
-                let each = thrust / a.thrusts.len() as f64;
-                for n in &a.thrusts {
-                    let position = physics::add(pivot, physics::quat_rotate(deflection, physics::sub(n.position, pivot)));
-                    let exhaust = physics::quat_rotate(rotation, physics::quat_rotate(deflection, n.direction));
-                    torque = physics::add(torque, moment(point(position), physics::scale(physics::unit(exhaust), -each)));
-                }
-            }
-        }
-        let (aero_force, aero_moment) = self.aero_load(v, com, wings);
-        Some(Actuation { mass, inertia, torque: physics::add(torque, aero_moment), force: physics::add(force, aero_force) })
-    }
-
-    fn integrate(&mut self, dt: f64) {
-        let body = self.body;
-        let ids: Vec<u32> = self.vessels.keys().copied().collect();
-        let mut wings = std::mem::take(&mut self.wings);
-        for id in ids {
-            let Some(v) = self.vessels.get(&id) else { continue };
-            if v.packed {
-                continue;
-            }
-            // A vessel whose mass the server has not stated yet is held.
-            let Some(Actuation { mass, inertia, torque, force }) = self.actuation(v, &mut wings) else { continue };
-            let thrust = self.thrust(v);
-            for p in &v.parts {
-                if let Some(o) = self.outputs.get(&p.id) {
-                    if o.thrust != 0.0 {
-                        *self.impulse.entry(p.id).or_default() += o.thrust * dt;
+    fn apply_output(&mut self, output: cp::PartUpdates) {
+        self.simulated_through_ut = output.simulated_through_ut;
+        for vo in output.vessels {
+            if vo.full {
+                if let Some(v) = self.vessels.get(&vo.vessel) {
+                    for p in &v.parts {
+                        self.outputs.remove(&p.id);
                     }
                 }
             }
-            let up = physics::unit(v.position);
-            let weight = mass * physics::norm(body.gravity(v.position));
-            let landed = v.landed();
-            let Some(v) = self.vessels.get_mut(&id) else { continue };
-            if landed && thrust <= weight {
-                // Clamped to the pad: carried round with the ground, the
-                // air's force on it taken by the clamps.
-                v.position = body.rotate_with_surface(v.position, dt);
-                v.velocity = body.surface_velocity(v.position);
-                v.angular_velocity = [0.0, 0.0, body.omega()];
-                v.rotation = physics::quat_unit(physics::quat_mul(physics::quat_exp([0.0, 0.0, body.omega() * dt]), v.rotation));
-                continue;
+            if let Some(c) = vo.control {
+                self.viewer.sas.insert(vo.vessel, c.sas);
+                self.controls.insert(vo.vessel, c);
             }
-            if landed {
-                v.situation = cp::Situation::Flying;
-            }
-            // The scripted pilot holds the engines' thrust straight up,
-            // whichever way the vessel turns; RCS and the air push the way
-            // the vessel is turned.
-            let a = physics::add(physics::scale(up, thrust / mass), physics::scale(physics::quat_rotate(v.rotation, force), 1.0 / mass));
-            (v.position, v.velocity) = physics::step(&body, v.position, v.velocity, a, dt);
-            (v.rotation, v.angular_velocity) = physics::turn(v.rotation, v.angular_velocity, &inertia, torque, dt);
-        }
-        self.wings = wings;
-        // No collision: a vessel below the surface has crashed.
-        let crashed: Vec<u32> = self
-            .vessels
-            .values()
-            .filter(|v| !v.landed() && !v.packed && v.body == body.index && physics::norm(v.position) < body.radius)
-            .map(|v| v.id)
-            .collect();
-        for id in crashed {
-            self.vessels.remove(&id);
-            self.drop_models(id);
-            self.crashes.push((id, self.ut + dt));
-        }
-    }
-
-    /// Where the rails have a packed vessel at the client's UT: on the
-    /// orbit the server set, or carried round with the ground.
-    fn ride_rails(&mut self, dt: f64) {
-        let body = self.body;
-        let ut = self.ut;
-        for v in self.vessels.values_mut().filter(|v| v.packed) {
-            if v.landed() {
-                v.position = body.rotate_with_surface(v.position, dt);
-                v.velocity = body.surface_velocity(v.position);
-                continue;
-            }
-            let Some(o) = &v.orbit else { continue };
-            let Some(mu) = self.bodies.bodies().iter().find(|b| b.id.0 == o.body).map(|b| b.mu) else { continue };
-            let el = nova_sim::OrbitalElements {
-                semi_major_axis: o.semi_major_axis,
-                eccentricity: o.eccentricity,
-                inclination: o.inclination,
-                lan: o.lan,
-                arg_periapsis: o.argument_of_periapsis,
-                mean_anomaly_at_epoch: o.mean_anomaly_at_epoch,
-                epoch: o.epoch,
-            };
-            if let Some((r, vel)) = nova_server::orbit::state_at(mu, &el, ut) {
-                v.position = r;
-                v.velocity = vel;
-                v.body = o.body;
+            for po in vo.parts {
+                self.part_outputs_received += 1;
+                self.outputs.insert(po.part, po);
             }
         }
     }
 
-    /// Vessels go on and off rails while time is warped on rails (the
-    /// server puts them there itself, design §5.2; this stand-in is
-    /// rewritten for the real-time channel).
-    fn pack_and_unpack(&mut self) {
-        let warping = self.rails_warp > 0.0;
-        for v in self.vessels.values_mut() {
-            if warping && !v.packed {
-                v.packed = true;
-                // On rails a vessel keeps its attitude and stops turning.
-                v.angular_velocity = [0.0; 3];
-            } else if !warping && v.packed {
-                v.packed = false;
-            }
-        }
-    }
+    // ---- The real-time channel ---------------------------------------------
 
-    /// Apply the answers whose time has come: each `answer_delay` steps
-    /// after the step it arrived before.
-    fn apply_answers(&mut self) {
-        while self.waiting.front().is_some_and(|(seq, _)| seq + self.answer_delay as u64 <= self.seq) {
-            let Some((seq, changes)) = self.waiting.pop_front() else { break };
-            for (part, setting) in changes {
-                self.settings.insert(part, setting);
-            }
-            self.applied = seq;
-        }
-    }
-
-    /// One physics frame.
-    pub fn step(&mut self) -> Result<()> {
-        self.apply_answers();
-        if self.needs_sync {
-            self.needs_sync = false;
-        } else if !self.paused && self.rails_warp > 0.0 {
-            let dt = DT * self.rails_warp;
-            self.ut += dt;
-            self.ride_rails(dt);
-        } else if !self.paused {
-            for _ in 0..self.warp.max(1) {
-                self.integrate(DT);
-                self.ut += DT;
-            }
-        }
-        if self.scene == cp::Scene::Flight {
-            self.ride_rails(0.0);
-            self.pack_and_unpack();
-        }
-        self.seq += 1;
-        self.send_controls()?;
-        self.frames += 1;
-        // Until the server's next snapshot (or a moment, while its clock
-        // holds), taking whatever the control channel brings meanwhile.
-        let before = self.last_snapshot.as_ref().map_or(0, |s| s.tick);
-        let deadline = Instant::now() + Duration::from_millis(100);
-        loop {
-            while let Some(msg) = self.conn.try_recv()? {
-                self.on_message(msg)?;
-            }
-            self.receive_snapshots();
-            if self.last_snapshot.as_ref().is_some_and(|s| s.tick > before) || Instant::now() > deadline {
-                break;
-            }
-        }
-        while let Some(msg) = self.conn.try_recv()? {
-            self.on_message(msg)?;
-        }
-        // KSP carries a directive out in the physics frame after the one it
-        // arrived during: the frame just sent still described the vessel as
-        // it was.
-        if !self.hold_separations {
-            for d in std::mem::take(&mut self.pending_separations) {
-                self.separate(d);
-            }
-        }
-        Ok(())
-    }
-
-    /// The player's controls for the active vessel on the real-time
-    /// channel: a sample for two ticks past the newest snapshot, with the
-    /// three before it repeated. Before the first snapshot, a packet with
-    /// no sample: the server sends snapshots to where the last one came
-    /// from.
-    fn send_controls(&mut self) -> Result<()> {
-        let Some((socket, to)) = &self.realtime else { return Ok(()) };
-        let Some(snapshot) = &self.last_snapshot else {
-            let packet = rp::ClientPacket { session_key: self.welcome.session_key, epoch: self.epoch, samples: vec![] };
-            let _ = socket.send_to(&packet.encode_to_vec(), to);
-            return Ok(());
-        };
+    /// A sample of the player's controls for `tick`, for the vessel flown.
+    fn sample(&self, tick: u64) -> rp::ControlSample {
         let f = |x: f64| x as f32;
-        let sample = rp::ControlSample {
-            tick: snapshot.tick + 2,
+        rp::ControlSample {
+            tick,
             pitch: f(self.input[0]),
             yaw: f(self.input[1]),
             roll: f(self.input[2]),
@@ -1118,73 +798,226 @@ impl ScriptedClient {
             y: f(self.input[4]),
             z: f(self.input[5]),
             throttle: f(self.throttle),
-        };
-        if self.sent_samples.back().is_some_and(|s| s.tick == sample.tick) {
-            self.sent_samples.pop_back();
+            vessel: self.active_vessel,
         }
-        self.sent_samples.push_back(sample);
-        while self.sent_samples.len() > 4 {
-            self.sent_samples.pop_front();
+    }
+
+    fn send_packet(&mut self, samples: Vec<rp::ControlSample>) {
+        let wall = self.wall();
+        let Some(rt) = &self.realtime else { return };
+        let packet = rp::ClientPacket { session_key: self.welcome.session_key, epoch: self.epoch, samples, client_time: wall };
+        let bytes = packet.encode_to_vec();
+        let _ = rt.socket.send_to(&bytes, rt.to);
+        if let Some(r) = &mut self.recording {
+            r.push(crate::recording::Kind::Sent, wall, bytes);
         }
-        let packet = rp::ClientPacket {
-            session_key: self.welcome.session_key,
-            epoch: self.epoch,
-            samples: self.sent_samples.iter().rev().cloned().collect(),
+    }
+
+    /// Send the real-time channel's datagrams to `to` from now on (a proxy
+    /// in front of the server, for tests of the network), and tell the
+    /// server where its snapshots go by sending one there at once.
+    pub fn route_realtime(&mut self, to: SocketAddr) {
+        if let Some(rt) = &mut self.realtime {
+            rt.to = to;
+        }
+        self.send_packet(Vec::new());
+    }
+
+    /// Take a snapshot that arrived at `at`: the viewer's statistics, and
+    /// every vessel placed where it says.
+    fn take_snapshot(&mut self, s: rp::Snapshot, at: f64) {
+        self.snapshots += 1;
+        if let Some(r) = &mut self.recording {
+            r.push(crate::recording::Kind::Received, at, s.encode_to_vec());
+        }
+        self.viewer.observe(s.clone(), at);
+        if s.epoch != self.epoch || self.last_snapshot.as_ref().is_some_and(|l| s.tick <= l.tick) {
+            return;
+        }
+        self.tick = s.tick;
+        self.ut = s.ut;
+        self.warp_rate = s.warp_rate;
+        let packed = s.warp_rate > MAX_PHYSICS_WARP;
+        let f = |v: &Option<rp::Vec3f>| v.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
+        for m in &s.vessels {
+            let Some(v) = self.vessels.get_mut(&m.vessel) else { continue };
+            let d = |v: &Option<rp::Vec3d>| v.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+            v.position = d(&m.position);
+            v.velocity = d(&m.velocity);
+            v.acceleration = f(&m.acceleration);
+            v.rotation = m.rotation.as_ref().map_or(math::IDENTITY, |q| math::quat_unit([q.x, q.y, q.z, q.w]));
+            v.angular_velocity = f(&m.angular_velocity);
+            v.body = m.body;
+            v.cut = m.cut;
+            v.packed = packed;
+        }
+        for v in self.vessels.values_mut() {
+            v.packed = packed;
+        }
+        self.last_snapshot = Some(s);
+    }
+
+    /// Read the control channel until `count` messages have been read since
+    /// the Welcome, or for at most `wait`.
+    fn read_control_to(&mut self, count: u64, wait: Duration) -> Result<()> {
+        let deadline = Instant::now() + wait;
+        loop {
+            while let Some(msg) = self.conn.try_recv()? {
+                self.on_message(msg)?;
+            }
+            if self.control_read >= count || Instant::now() > deadline {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    /// Take what has arrived on both channels without waiting.
+    pub fn poll(&mut self) -> Result<()> {
+        while let Some(msg) = self.conn.try_recv()? {
+            self.on_message(msg)?;
+        }
+        let arrived: Vec<(rp::Snapshot, f64)> = match &self.realtime {
+            Some(rt) => rt.arrivals.try_iter().filter(|(_, at)| *at >= 0.0).collect(),
+            None => Vec::new(),
         };
-        let _ = socket.send_to(&packet.encode_to_vec(), to);
+        for (s, at) in arrived {
+            self.take_snapshot(s, at);
+        }
         Ok(())
     }
 
-    /// Take every snapshot waiting on the real-time channel; the newest of
-    /// the client's timeline is kept.
-    fn receive_snapshots(&mut self) {
-        let Some((socket, _)) = &self.realtime else {
-            std::thread::sleep(Duration::from_millis(1));
-            return;
-        };
-        let mut buf = vec![0u8; 65_536];
-        while let Ok(n) = socket.recv(&mut buf) {
-            let Ok(s) = rp::Snapshot::decode(&buf[..n]) else { continue };
-            self.snapshots += 1;
-            if self.last_snapshot.as_ref().is_none_or(|l| s.tick > l.tick || s.epoch != l.epoch) {
-                self.last_snapshot = Some(s);
-            }
-            socket.set_nonblocking(true).ok();
+    /// One step: in lockstep one tick; in wall time one 20 ms frame.
+    pub fn step(&mut self) -> Result<()> {
+        self.frames += 1;
+        if self.lockstep {
+            self.ticks(1)
+        } else {
+            self.frame()
         }
-        socket.set_nonblocking(false).ok();
     }
 
-    fn apply_output(&mut self, output: cp::PartUpdates) {
-        self.simulated_through_ut = output.simulated_through_ut;
-        let mut settings = Vec::new();
-        for vo in output.vessels {
-            if vo.full {
-                if let Some(v) = self.vessels.get(&vo.vessel) {
-                    for p in &v.parts {
-                        self.outputs.remove(&p.id);
-                        settings.push((p.id, Setting::default()));
+    /// Lockstep: ask for `n` ticks (the controls as they are now from the
+    /// next tick on) and take everything they made, snapshot by snapshot,
+    /// each with the control messages that came before it.
+    fn ticks(&mut self, n: u64) -> Result<()> {
+        // Anything that changed which vessel is flown or the timeline.
+        self.poll()?;
+        if self.paused || self.realtime.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+            return self.poll();
+        }
+        let target = self.tick + n.max(1);
+        let mut samples = vec![self.sample(self.tick + 1)];
+        if target > self.tick + 1 {
+            samples.insert(0, self.sample(target));
+        }
+        for s in samples.iter().rev() {
+            self.viewer.sent.insert(s.tick, *s);
+        }
+        self.send_packet(samples);
+        let mut last_progress = Instant::now();
+        while self.tick < target {
+            let got = match &self.realtime {
+                Some(rt) => rt.arrivals.recv_timeout(Duration::from_millis(20)),
+                None => break,
+            };
+            match got {
+                Ok((s, at)) if at >= 0.0 => {
+                    // What the server sent before the snapshot first (the
+                    // directives that made the vessels it places), then the
+                    // snapshot.
+                    if s.epoch >= self.epoch {
+                        self.read_control_to(s.control_messages, Duration::from_secs(5))?;
+                    }
+                    if s.epoch == self.epoch && s.tick > self.tick {
+                        last_progress = Instant::now();
+                    }
+                    self.take_snapshot(s, at);
+                }
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {
+                    while let Some(msg) = self.conn.try_recv()? {
+                        self.on_message(msg)?;
                     }
                 }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            for po in vo.parts {
-                self.part_outputs_received += 1;
-                settings.push((po.part, Setting::of(&po)));
-                self.outputs.insert(po.part, po);
+            if last_progress.elapsed() > STALL {
+                // The clock holds (paused, or a sample was dropped: another
+                // vessel flown, another timeline); the next step asks again.
+                break;
             }
         }
-        self.waiting.push_back((self.seq, settings));
+        Ok(())
+    }
+
+    /// Wall time: one frame of [`Self::frame_period`], the sample tagged by
+    /// the design's formula and sent with the three before it.
+    fn frame(&mut self) -> Result<()> {
+        let begin = Instant::now();
+        self.poll()?;
+        let wall = self.wall();
+        match self.viewer.tag(wall) {
+            Some(tick) => {
+                let samples = self.viewer.send(self.sample(tick));
+                self.send_packet(samples);
+            }
+            None => self.send_packet(Vec::new()),
+        }
+        let end = begin + Duration::from_secs_f64(self.frame_period);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let got = match &self.realtime {
+                Some(rt) => rt.arrivals.recv_timeout(left.min(Duration::from_millis(5))),
+                None => {
+                    std::thread::sleep(left);
+                    break;
+                }
+            };
+            if let Ok((s, at)) = got {
+                if at >= 0.0 {
+                    self.take_snapshot(s, at);
+                }
+            }
+            while let Some(msg) = self.conn.try_recv()? {
+                self.on_message(msg)?;
+            }
+        }
+        Ok(())
     }
 
     /// Report KSP's measure of the fixture parts' actuators
-    /// ([`physics::actuators`]), as the mod does at install.
+    /// ([`crate::geometry::actuators`]), as the mod does at install.
     pub fn report_geometry(&mut self) -> Result<()> {
-        self.command_ok(command::Op::ReportPartGeometry(physics::geometry_report())).map(drop)
+        self.command_ok(command::Op::ReportPartGeometry(crate::geometry::geometry_report())).map(drop)
     }
 
+    /// Run `seconds` of UT: in lockstep in requests of up to [`CHUNK`]
+    /// ticks.
     pub fn run_for(&mut self, seconds: f64) -> Result<()> {
         let until = self.ut + seconds;
+        let mut stalls = 0;
         while self.ut < until - DT / 2.0 {
-            self.step()?;
+            let before = (self.ut, self.tick);
+            if self.lockstep {
+                let per_tick = if self.warp_rate > MAX_PHYSICS_WARP { DT * self.warp_rate } else { DT };
+                let ticks = (((until - self.ut) / per_tick) - 0.5).ceil().clamp(1.0, CHUNK as f64) as u64;
+                self.frames += 1;
+                self.ticks(ticks)?;
+            } else {
+                self.step()?;
+            }
+            if (self.ut, self.tick) == before {
+                stalls += 1;
+                if stalls > 20 {
+                    bail!("the clock does not move (UT {})", self.ut);
+                }
+            } else {
+                stalls = 0;
+            }
         }
         Ok(())
     }
@@ -1193,18 +1026,46 @@ impl ScriptedClient {
     /// UT.
     pub fn run_until(&mut self, max_seconds: f64, mut done: impl FnMut(&Self) -> bool) -> Result<()> {
         let limit = self.ut + max_seconds;
+        let mut stalls = 0;
         while !done(self) {
             if self.ut > limit {
                 bail!("condition not met within {max_seconds} s of UT (now {})", self.ut);
             }
+            let before = self.tick;
             self.step()?;
+            if self.tick == before {
+                stalls += 1;
+                if stalls > 20 {
+                    bail!("condition not met and the clock does not move (UT {})", self.ut);
+                }
+            } else {
+                stalls = 0;
+            }
         }
         Ok(())
     }
 
-    /// Whether a Separate directive has been received and not carried out.
-    pub fn separations_waiting(&self) -> usize {
-        self.pending_separations.len()
+    /// Ask the server to run its clock at `rate` (SetWarp).
+    pub fn set_warp(&mut self, rate: f64) -> Result<cp::CommandResult> {
+        self.command(command::Op::SetWarp(cp::SetWarp { rate }))
+    }
+
+    /// Time warp on rails at `rate`; 0 ends it (back to real time).
+    pub fn set_rails_warp(&mut self, rate: f64) {
+        let _ = self.set_warp(if rate > 0.0 { rate } else { 1.0 });
+    }
+
+    /// Stop or restart the clock (SetPaused).
+    pub fn set_paused(&mut self, paused: bool) -> Result<cp::CommandResult> {
+        self.paused = paused;
+        self.command(command::Op::SetPaused(cp::SetPaused { paused }))
+    }
+
+    /// Send a command whose result is checked when it comes, not waited for.
+    fn send_unwaited(&mut self, op: command::Op, what: &'static str) -> Result<()> {
+        let id = self.send_command(op)?;
+        self.unwaited.insert(id, what);
+        Ok(())
     }
 
     // ---- Commands ----------------------------------------------------------
@@ -1221,14 +1082,19 @@ impl ScriptedClient {
                 r.based_on = self.last_directive();
             }
         }
+        let install = matches!(op, command::Op::ReportInstall(_));
         let id = self.next_command;
         self.next_command += 1;
         self.conn.send(client_to_server::Kind::Command(cp::Command { id, op: Some(op) }))?;
+        if install {
+            // KSP measures its parts' actuators after it reports what it
+            // loaded: the report replaces what the server knew of them.
+            self.send_unwaited(command::Op::ReportPartGeometry(crate::geometry::geometry_report()), "geometry")?;
+        }
         Ok(id)
     }
 
-    /// Send a command and wait for its result, running frames if the server
-    /// needs one to finish (a save waits for a snapshot).
+    /// Send a command and wait for its result.
     pub fn command(&mut self, op: command::Op) -> Result<cp::CommandResult> {
         let id = self.send_command(op)?;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1372,13 +1238,6 @@ impl ScriptedClient {
             activate,
         }))?;
         Ok(r.vessel)
-    }
-
-    /// Time warp on rails at `rate` seconds of UT per frame step of
-    /// [`DT`]; 0 ends it.
-    pub fn set_rails_warp(&mut self, rate: f64) {
-        self.rails_warp = rate.max(0.0);
-        self.warp_rate = if rate > 0.0 { rate } else { 1.0 };
     }
 
     pub fn goodbye(&mut self) -> Result<()> {

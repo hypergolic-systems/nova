@@ -1,7 +1,7 @@
 //! Attitude control end to end (specs/design/control.md): a real
-//! `nova-server` process, with the scripted client standing in for KSP as a
-//! rigid body that turns under the torques the server's answers give, the
-//! answers applied as late as KSP may apply them.
+//! `nova-server` process flying the vessel in its own physics, the
+//! allocation applied in the step it is solved for, with the scripted
+//! client standing in for KSP as a viewer sending the player's input.
 //!
 //! The craft is the `attitude` fixture: a wheel probe core, a hydrazine tank
 //! with four RCS blocks around it, a cryogenic tank and a gimballed engine
@@ -12,7 +12,7 @@ mod common;
 use common::TestServer;
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
-use nova_scripted_client::physics::{quat_angle_between, quat_conj, quat_mul, quat_rotate, quat_unit};
+use nova_scripted_client::math::{quat_angle_between, quat_conj, quat_mul, quat_rotate, quat_unit};
 use nova_scripted_client::ScriptedClient;
 use nova_server::catalog;
 
@@ -80,21 +80,20 @@ fn turn_deg(from: [f64; 4], to: [f64; 4]) -> [f64; 3] {
     [q[0] / s * angle, q[1] / s * angle, q[2] / s * angle]
 }
 
-/// SAS holds from a kick (CTL-9, CTL-10): `delay` steps between an answer
-/// arriving and KSP applying it. Returns, at every step after the kick,
-/// the angle off the held attitude, degrees, the spin, rad/s, and the turn
-/// off the held attitude as a rotation vector, degrees.
-fn kick(delay: usize, seconds: f64) -> Vec<(f64, f64, [f64; 3])> {
+/// SAS holds from a kick (CTL-9, CTL-10). Returns, at every tick after
+/// the kick, the angle off the held attitude, degrees, the spin, rad/s, and
+/// the turn off the held attitude as a rotation vector, degrees.
+fn kick(seconds: f64) -> Vec<(f64, f64, [f64; 3])> {
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
-    c.answer_delay = delay;
     toggle_sas(&mut c, v);
     c.run_for(0.5).unwrap();
     let held = c.vessels[&v].rotation;
     assert!(norm(c.vessels[&v].angular_velocity) < 1e-6, "still before the kick: {:?}", c.vessels[&v].angular_velocity);
     // 0.5 rad/s about an axis that is none of the vessel's own.
     let axis = [0.6, -0.48, 0.64];
-    c.vessels.get_mut(&v).unwrap().angular_velocity = axis.map(|a| a * 0.5);
+    let s = c.vessels[&v].clone();
+    common::aero_flight::set_motion(&mut c, v, s.position, s.velocity, Some((held, axis.map(|a| a * 0.5))));
     let mut run = Vec::new();
     let steps = (seconds / DT).round() as usize;
     for _ in 0..steps {
@@ -106,11 +105,10 @@ fn kick(delay: usize, seconds: f64) -> Vec<(f64, f64, [f64; 3])> {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn sas_holds_after_kick() {
-    // CTL-10: one step late, it settles in 10 s, overshooting the held
-    // attitude by less than 2 degrees, and stays settled.
-    let run = kick(1, 12.0);
+    // CTL-10: it settles in 10 s, overshooting the held attitude by less
+    // than 2 degrees, and stays settled.
+    let run = kick(12.0);
     let (at_peak, peak) = run.iter().enumerate().map(|(i, r)| (i, r.0)).fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
     assert!(peak > 1.0, "the kick turned the vessel: {peak} degrees");
     // Overshoot: how far it goes past the held attitude, the other way
@@ -125,15 +123,9 @@ fn sas_holds_after_kick() {
     let last: Vec<f64> = run[run.len() - (2.0 / DT) as usize..].iter().map(|r| r.0).collect();
     let p2p = last.iter().cloned().fold(f64::MIN, f64::max) - last.iter().cloned().fold(f64::MAX, f64::min);
     assert!(p2p < 0.05, "peak to peak {p2p} degrees in the last 2 s");
-
-    // CTL-10: four steps late, still stable: back on its attitude.
-    let run = kick(4, 30.0);
-    let (err, rate, _) = *run.last().unwrap();
-    assert!(err < 0.5 && rate < 0.001, "four steps late: {err} degrees, {rate} rad/s after 30 s");
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn rcs_turn_and_translate() {
     // CTL-6, CTL-18: full pitch asks for all the vessel can give, the
     // wheel's and RCS's; it turns about the control point's pitch axis (the
@@ -191,47 +183,50 @@ fn rcs_turn_and_translate() {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn gimbal_burn_straight() {
     // ENG-17, CTL-15: the engine is mounted off the stack's axis; with SAS
     // off and no input, its gimbal stands off centre to cancel its own
-    // lean, and the vessel burns straight. RCS is on, and never fires to
-    // cancel.
+    // lean, and the vessel burns without being turned. RCS is on, and never
+    // fires to cancel.
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
     toggle_rcs(&mut c, v);
-    let start = c.vessels[&v].rotation;
     c.throttle = 1.0;
     c.stage().unwrap();
     let engine = part_named(&c, v, "gimbalEngine")[0];
     let tank = part_named(&c, v, "monoTank")[0];
     let hydrazine = part_mass(&c, tank);
-    c.run_for(10.0).unwrap();
+    // The gimbal swings to its trim in the first moments of the burn, the
+    // lean turning the vessel a little meanwhile; then nothing turns it:
+    // its spin stays what that left.
+    c.run_for(1.0).unwrap();
+    let settled = c.vessels[&v].angular_velocity;
+    assert!(norm(settled) < 0.05, "the lean before the gimbal trimmed left {settled:?} rad/s");
+    c.run_for(9.0).unwrap();
     assert!(c.outputs[&engine].thrust > 0.0, "the engine burns");
     let g = c.outputs[&engine].gimbal.unwrap_or_default();
     assert!(g.x.hypot(g.y) > 1e-3, "the gimbal is off centre: {g:?}");
-    let turned = quat_angle_between(start, c.vessels[&v].rotation).to_degrees();
-    assert!(turned < 1.0, "turned {turned} degrees under thrust");
+    let drift = norm(sub(c.vessels[&v].angular_velocity, settled));
+    assert!(drift < 1e-4, "the burn turns it: its spin changed by {drift} rad/s in 9 s");
     assert!((part_mass(&c, tank) - hydrazine).abs() < 1e-9, "RCS fired to cancel: {} kg -> {} kg", hydrazine, part_mass(&c, tank));
 }
 
 /// CTL-10 with the aerodynamic moment (architecture §5.1): SAS holds the
-/// `attitude` craft in air, four steps late, against a moment that at 5°
+/// `attitude` craft in air against a moment that at 5°
 /// off the airflow is half its wheel's authority. The craft is flown in
 /// still air coming straight along its axis, at the speed the test works
 /// out from its model and VESSEL_CONTROL's authority; its translation is
-/// held there each step (the scripted client owns its physics state), so
-/// that the flow does not change while its attitude is judged. Kicked 5°
+/// put back there each tick (DevSetMotion, the attitude left to the
+/// server), so that the flow does not change while its attitude is judged. Kicked 5°
 /// off, it settles back without lasting oscillation, as
 /// `sas_holds_after_kick` judges a settled hold. The air is unstable for
 /// this craft at this dynamic pressure (its destabilising stiffness is
 /// above the hold loop's): SAS holds because it takes out the moment it
 /// foresees, not because its loop outlasts it.
 #[test]
-#[ignore = "Task 11"]
-fn sas_holds_against_an_aerodynamic_moment_four_steps_late() {
-    use common::aero_flight::{model_load_at, put};
-    use nova_scripted_client::physics::{self, quat_exp, IDENTITY};
+fn sas_holds_against_an_aerodynamic_moment() {
+    use common::aero_flight::{model_load_at, put, set_motion};
+    use nova_scripted_client::math::{self as physics, quat_exp, IDENTITY};
     use nova_scripted_client::TopicProbe;
     use nova_proto::topics as tp;
 
@@ -272,20 +267,15 @@ fn sas_holds_against_an_aerodynamic_moment_four_steps_late() {
     }
     let velocity = physics::scale(up, -lo);
     put(&mut c, v, position, velocity, IDENTITY);
-    let hold = |c: &mut ScriptedClient| {
-        let s = c.vessels.get_mut(&v).unwrap();
-        s.position = position;
-        s.velocity = velocity;
-    };
+    let hold = |c: &mut ScriptedClient| set_motion(c, v, position, velocity, None);
 
-    c.answer_delay = 4;
     toggle_sas(&mut c, v);
     for _ in 0..(10.0 / DT) as usize {
         c.step().unwrap();
         hold(&mut c);
     }
     let held = c.vessels[&v].rotation;
-    c.vessels.get_mut(&v).unwrap().rotation = quat_mul(tilted, held);
+    set_motion(&mut c, v, position, velocity, Some((quat_mul(tilted, held), [0.0; 3])));
     let mut run = Vec::new();
     for _ in 0..(30.0 / DT) as usize {
         c.step().unwrap();
@@ -295,7 +285,7 @@ fn sas_holds_against_an_aerodynamic_moment_four_steps_late() {
     }
     assert!(run.iter().any(|r| r.0 > 4.0), "the kick took it off");
     let (err, rate) = *run.last().unwrap();
-    assert!(err < 0.5 && rate < 0.001, "four steps late against the air: {err} degrees, {rate} rad/s after 30 s");
+    assert!(err < 0.5 && rate < 0.001, "against the air: {err} degrees, {rate} rad/s after 30 s");
     let last: Vec<f64> = run[run.len() - (2.0 / DT) as usize..].iter().map(|r| r.0).collect();
     let p2p = last.iter().cloned().fold(f64::MIN, f64::max) - last.iter().cloned().fold(f64::MAX, f64::min);
     assert!(p2p < 0.05, "peak to peak {p2p} degrees in the last 2 s");

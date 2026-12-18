@@ -920,7 +920,6 @@ fn a_save_holds_vessels_on_rails_and_a_load_puts_them_back_on_the_same_trajector
 // ---- With the scripted client, against a real server -----------------------------
 
 #[test]
-#[ignore = "Task 11"]
 fn the_scripted_client_warps_on_rails_for_many_orbits_and_comes_off_where_the_server_said_it_would() {
     let server = TestServer::start(&["--dev-commands"]);
     let mut c = server.client();
@@ -946,23 +945,15 @@ fn the_scripted_client_warps_on_rails_for_many_orbits_and_comes_off_where_the_se
     let shown = ui.orbits[&v].patches[0].elements.unwrap();
     assert!((shown.semi_major_axis - 800_000.0).abs() < 500.0, "the osculating orbit of the physics: {shown:?}");
 
-    // Time warp: on rails. The server answers with the orbit it derived.
-    let sets_before = c.set_orbits.len();
+    // Time warp: on rails, on the orbit the server derived from where its
+    // physics had the vessel (the UI is shown it), every snapshot where
+    // that orbit has it.
     c.set_rails_warp(10_000.0);
-    c.step().unwrap();
-    c.step().unwrap();
-    assert_eq!(c.set_orbits.len(), sets_before + 1);
-    let set = c.vessels[&v].orbit.expect("the server's orbit");
+    c.run_until(1.0, |c| c.vessels[&v].packed).unwrap();
+    ui.sync().unwrap();
+    assert!(ui.vessels[&v].on_rails);
+    let set = ui.orbits[&v].patches[0].elements.unwrap();
     assert!((set.semi_major_axis - 800_000.0).abs() < 500.0);
-    let period = std::f64::consts::TAU * (set.semi_major_axis.powi(3) / KERBIN_MU).sqrt();
-    // Fifty orbits at 10,000x.
-    let until = c.ut + 50.0 * period;
-    while c.ut < until {
-        c.step().unwrap();
-    }
-    assert_eq!(c.set_orbits.len(), sets_before + 1, "nothing changes an orbit that nothing disturbs");
-    // Off rails: the client places it from the server's orbit, and the
-    // server, told where physics has it, agrees to the millimetre.
     let el = nova_sim::OrbitalElements {
         semi_major_axis: set.semi_major_axis,
         eccentricity: set.eccentricity,
@@ -972,12 +963,23 @@ fn the_scripted_client_warps_on_rails_for_many_orbits_and_comes_off_where_the_se
         mean_anomaly_at_epoch: set.mean_anomaly_at_epoch,
         epoch: set.epoch,
     };
+    let period = std::f64::consts::TAU * (set.semi_major_axis.powi(3) / KERBIN_MU).sqrt();
+    // Fifty orbits at 10,000x. The snapshot has the root; the orbit the
+    // centre of mass, within the craft's size of it.
+    let until = c.ut + 50.0 * period;
+    let mut worst: f64 = 0.0;
+    while c.ut < until {
+        c.run_for(period / 7.0).unwrap();
+        let predicted = orbit::state_at(KERBIN_MU, &el, c.ut).unwrap().0;
+        worst = worst.max(dist(c.vessels[&v].position, predicted));
+    }
+    assert!(worst < 5.0, "on rails the vessel is where its orbit has it: {worst} m off");
+    // Off rails: from where the orbit has it.
     c.set_rails_warp(0.0);
-    c.step().unwrap();
+    c.run_until(1.0, |c| !c.vessels[&v].packed).unwrap();
     let predicted = orbit::state_at(KERBIN_MU, &el, c.ut).unwrap().0;
-    assert!(dist(c.vessels[&v].position, predicted) < 50.0, "one physics step from where the orbit had it");
+    assert!(dist(c.vessels[&v].position, predicted) < 50.0, "a step of physics from where the orbit had it");
     c.run_for(1.0).unwrap();
-    assert!(c.event_failures.is_empty());
     ui.sync().unwrap();
     assert!(!ui.vessels[&v].on_rails);
     let log = server.process.log_text();
@@ -985,19 +987,25 @@ fn the_scripted_client_warps_on_rails_for_many_orbits_and_comes_off_where_the_se
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn the_scripted_client_meets_another_vessel_which_is_materialised_in_range_and_torn_down_out_of_it() {
     let server = TestServer::start(&["--dev-commands"]);
     let mut c = server.client();
     c.new_game().unwrap();
     let r = 700_000.0;
+    // The target crosses the chaser's orbit at 66 m/s (an inclination of
+    // 0.03 rad on the same circle), 100 m ahead along it, starting 2.6 km
+    // off: it comes into range, passes, and goes out of range again.
     let a = c.place_in_orbit("probe", "Chaser", circular(KERBIN, r, 0.0), true).unwrap();
-    let b = c.place_in_orbit("probe", "Target", circular(KERBIN, r + 300.0, 3_500.0 / r), false).unwrap();
+    let inclination = 0.03;
+    let u = -(2_600.0 / (r * inclination)).asin();
+    let lead = 100.0 / r;
+    let crossing = cp::Orbit { inclination, lan: lead - u, ..circular(KERBIN, r, u) };
+    let b = c.place_in_orbit("probe", "Target", crossing, false).unwrap();
     c.request_scene(cp::Scene::Flight).unwrap();
     assert_eq!(c.vessels.keys().copied().collect::<Vec<_>>(), vec![a]);
     let separation = |c: &nova_scripted_client::ScriptedClient| c.vessels.get(&b).map(|v| dist(v.position, c.vessels[&a].position));
     // Under physics all the way (4x physics warp to get there sooner).
-    c.warp = 4;
+    c.set_warp(4.0).unwrap();
     c.run_until(20_000.0, |c| c.vessels.contains_key(&b)).unwrap();
     let d = separation(&c).unwrap();
     assert!(d < BUBBLE_ENTER + 5.0 && d > BUBBLE_ENTER - 200.0, "materialised at {d} m");
@@ -1008,7 +1016,7 @@ fn the_scripted_client_meets_another_vessel_which_is_materialised_in_range_and_t
     // It was put where the server's orbit had it, and physics carried it on
     // from there: it is still about that far away, and closing.
     let d2 = separation(&c).unwrap();
-    assert!(d2 < d + 5.0 && d2 > d - 100.0, "{d} then {d2}");
+    assert!(d2 < d - 50.0 && d2 > d - 200.0, "{d} then {d2}");
     let kept_before = c.stats.kept;
     c.run_until(40_000.0, |c| !c.vessels.contains_key(&b)).unwrap();
     assert_eq!(c.stats.torn_down, 1);
@@ -1016,7 +1024,6 @@ fn the_scripted_client_meets_another_vessel_which_is_materialised_in_range_and_t
     assert_eq!(c.ghosts.keys().copied().collect::<Vec<_>>(), vec![b]);
     assert!(c.ghosts[&b].orbit.is_some(), "the vessel that left is on rails, on an orbit derived from where physics had it");
     c.run_for(1.0).unwrap();
-    assert!(c.event_failures.is_empty());
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Vessels, 0).unwrap();
     ui.sync().unwrap();

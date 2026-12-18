@@ -12,6 +12,10 @@
 //! kerolox booster. Firing order: booster engine; decoupler; upper engine.
 //! The cryo tank's own radiator takes its cooler's heat.
 //!
+//! `two-stage-finned`: `two-stage` with the dart's four fins round its
+//! booster's engine, so that it climbs through the air nose first instead
+//! of tumbling: what the end-to-end flights launch.
+//!
 //! `probe`: a probe core alone, running its battery down.
 //!
 //! `power-sat`: a probe core with a solar panel, a fuel cell and a
@@ -21,7 +25,10 @@
 //! `drop-tanks`: a kerolox core with two radial drop tanks marked as
 //! feeding the core. Firing order: engine; both decouplers.
 //!
-//! These four have no rest poses: nothing draws them.
+//! Each fixture's parts are at rest poses that stack them by their fixture
+//! models' sizes (`fixtures/make_models.py`), radial parts on the ±X sides
+//! of the stack, so that the server's physics has a shape to fly and the
+//! pieces of a staging separate cleanly ([`placed`]).
 //!
 //! `chute-probe`: a probe core with a parachute on top, the chute in the
 //! only stage (aero.md AERO-16). Its parts are at the rest poses their
@@ -152,10 +159,6 @@ fn placed_turned(name: &str, parent: Option<usize>, stage: Option<usize>, at: [f
     p
 }
 
-fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
-    CraftPart { feeds: feeds.to_vec(), ..part(name, parent, None) }
-}
-
 /// A craft that is one stack, top first: each part's `top` node on the
 /// `bottom` node of the one before it. `None` if a part is not simulated or
 /// its node is not known.
@@ -254,44 +257,46 @@ pub fn on_surface(catalog: &Catalog, craft: &CraftDef, parent: usize, name: &str
 
 /// Add every known craft the catalogue has the parts for.
 pub fn add_known(catalog: &mut Catalog) {
+    // Radial parts on the ±X side of a stack, their own axis turned onto X.
+    let side = std::f32::consts::FRAC_1_SQRT_2;
     let fixtures = [
         (
             "two-stage",
             "Nova Explorer",
             vec![
-                part("probeCore", None, None),
-                part("rtg", Some(0), None),
-                part("cryoTank", Some(0), None),
-                part("monoTank", Some(2), None),
-                part("vacEngine", Some(2), Some(2)),
-                part("decoupler", Some(4), Some(1)),
-                part("boosterTank", Some(5), None),
-                part("boosterEngine", Some(6), Some(0)),
+                placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+                placed("rtg", Some(0), None, [0.0, 0.5, 0.0]),
+                placed("cryoTank", Some(0), None, [0.0, -1.3, 0.0]),
+                placed("monoTank", Some(2), None, [0.0, -2.8, 0.0]),
+                placed("vacEngine", Some(2), Some(2), [0.0, -3.6, 0.0]),
+                placed("decoupler", Some(4), Some(1), [0.0, -4.1, 0.0]),
+                placed("boosterTank", Some(5), None, [0.0, -5.7, 0.0]),
+                placed("boosterEngine", Some(6), Some(0), [0.0, -7.8, 0.0]),
             ],
         ),
-        ("probe", "Nova Probe", vec![part("probeCore", None, None)]),
+        ("probe", "Nova Probe", vec![placed("probeCore", None, None, [0.0, 0.0, 0.0])]),
         (
             "power-sat",
             "Nova Relay",
             vec![
-                part("probeCore", None, None),
-                part("solarPanel", Some(0), None),
-                part("cryoTank", Some(0), None),
-                part("fuelCell", Some(2), None),
+                placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+                placed("solarPanel", Some(0), None, [0.45, 0.0, 0.0]),
+                placed("cryoTank", Some(0), None, [0.0, -1.3, 0.0]),
+                placed("fuelCell", Some(2), None, [0.0, -2.55, 0.0]),
             ],
         ),
         (
             "drop-tanks",
             "Nova Hauler",
             vec![
-                part("probeCore", None, None),
-                part("rtg", Some(0), None),
-                part("boosterTank", Some(0), None),
-                part("boosterEngine", Some(2), Some(0)),
-                part("decoupler", Some(2), Some(1)),
-                feeding("boosterTank", Some(4), &[NEVER_DISCARDED]),
-                part("decoupler", Some(2), Some(1)),
-                feeding("boosterTank", Some(6), &[NEVER_DISCARDED]),
+                placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+                placed("rtg", Some(0), None, [0.0, 0.5, 0.0]),
+                placed("boosterTank", Some(0), None, [0.0, -1.7, 0.0]),
+                placed("boosterEngine", Some(2), Some(0), [0.0, -3.8, 0.0]),
+                placed_turned("decoupler", Some(2), Some(1), [0.725, -1.7, 0.0], [0.0, 0.0, side, side]),
+                CraftPart { feeds: vec![NEVER_DISCARDED], ..placed("boosterTank", Some(4), None, [1.45, -1.7, 0.0]) },
+                placed_turned("decoupler", Some(2), Some(1), [-0.725, -1.7, 0.0], [0.0, 0.0, -side, side]),
+                CraftPart { feeds: vec![NEVER_DISCARDED], ..placed("boosterTank", Some(6), None, [-1.45, -1.7, 0.0]) },
             ],
         ),
         (
@@ -300,13 +305,13 @@ pub fn add_known(catalog: &mut Catalog) {
             "solid-boosters",
             "Nova Lifter",
             vec![
-                part("probeCore", None, None),
-                part("boosterTank", Some(0), None),
-                part("boosterEngine", Some(1), Some(0)),
-                part("decoupler", Some(1), Some(1)),
-                part("solidBooster", Some(3), Some(0)),
-                part("decoupler", Some(1), Some(1)),
-                part("solidBooster", Some(5), Some(0)),
+                placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+                placed("boosterTank", Some(0), None, [0.0, -1.7, 0.0]),
+                placed("boosterEngine", Some(1), Some(0), [0.0, -3.8, 0.0]),
+                placed_turned("decoupler", Some(1), Some(1), [0.725, -2.0, 0.0], [0.0, 0.0, side, side]),
+                placed("solidBooster", Some(3), Some(0), [1.45, -2.0, 0.0]),
+                placed_turned("decoupler", Some(1), Some(1), [-0.725, -2.0, 0.0], [0.0, 0.0, -side, side]),
+                placed("solidBooster", Some(5), Some(0), [-1.45, -2.0, 0.0]),
             ],
         ),
     ];
@@ -361,7 +366,18 @@ pub fn add_known(catalog: &mut Catalog) {
             placed_turned("fixtureFin", Some(4), None, [0.0, -4.0, -0.625], [0.0, -half, 0.0, half]),
         ],
     );
-    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe, chute_stack, dart]) {
+    // The two-stage craft with the dart's four fins round its booster's
+    // engine, so that it flies through the air nose first.
+    let mut finned_parts = fixtures[0].2.clone();
+    let engine = finned_parts.len() - 1;
+    finned_parts.extend([
+        placed("fixtureFin", Some(engine), None, [-0.625, -8.0, 0.0]),
+        placed_turned("fixtureFin", Some(engine), None, [0.625, -8.0, 0.0], [0.0, 1.0, 0.0, 0.0]),
+        placed_turned("fixtureFin", Some(engine), None, [0.0, -8.0, 0.625], [0.0, half, 0.0, half]),
+        placed_turned("fixtureFin", Some(engine), None, [0.0, -8.0, -0.625], [0.0, -half, 0.0, half]),
+    ]);
+    let finned = ("two-stage-finned", "Nova Explorer", finned_parts);
+    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe, chute_stack, dart, finned]) {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
             // Each part is new: its seats are titled from their consoles.
             for p in &mut parts {

@@ -1,25 +1,27 @@
-//! A scripted client for `nova-server` (specs/architecture.md §11).
+//! A scripted client for `nova-server` (specs/architecture.md §11, §5.11).
 //!
-//! It plays the KSP mod's part on the control channel, message for message:
-//! handshake, the player's controls on the real-time channel, commands, and the
-//! directives (`Reconcile`, `Separate`, `SetOrbit`, …). In place of
-//! Unity it has [`physics`]: each vessel is a point mass under one body's
-//! gravity plus the thrust the server reports, and a rigid body that turns
-//! under the torques of the actuator settings the server sends (wheels,
-//! RCS nozzles, gimballed thrust), applied `answer_delay` steps after they
-//! arrive. The aerodynamic force and moment come from the server's models
-//! and air, evaluated by the server's own evaluator (`nova_aero::eval`)
-//! as KSP evaluates them; `ScriptedClient::aero` turns them off. It
-//! reports the fixture parts' actuator geometry from a table
-//! (`ScriptedClient::report_geometry`) and sends the player's attitude
-//! input (`ScriptedClient::input`). No collision.
+//! It plays the KSP mod's part as a viewer, message for message: the
+//! handshake, the real-time channel (snapshots as they arrive, the player's
+//! controls tagged with the tick they are for), commands, and the
+//! directives (`Reconcile`, `Separate`, `DestroyParts`, …). It simulates
+//! nothing: every vessel is where the server's snapshots put it. It reports
+//! what KSP would measure of the fixture parts (`geometry`), answers the
+//! server's requests for ground with a synthetic world and sends its launch
+//! sites' pads (`ground`).
 //!
 //! - [`server`]: start a real `nova-server` process and read its
 //!   announcement.
 //! - [`control`]: the control channel's transport.
 //! - [`debug`]: [`DebugPeer`], a client of the debug channel
 //!   (proto/nova_debug.proto), for tests of it.
-//! - [`client`]: [`ScriptedClient`], the stand-in for KSP.
+//! - [`client`]: [`ScriptedClient`], the stand-in for KSP, in lockstep with
+//!   a `--lockstep` server (tests) or in wall time.
+//! - [`viewer`]: the playout clock, the tick tags and the prediction of the
+//!   flown vessel, as KSP is to run them.
+//! - [`netem`]: a UDP proxy that delays, jitters and drops datagrams;
+//!   [`recording`]: the real-time stream written to a file.
+//! - [`math`], [`geometry`], [`ground`]: vectors and bodies, the parts'
+//!   actuators and meshes as KSP measures them, the synthetic ground.
 //! - [`editor`]: [`editor::Editor`], the stand-in for KSP's editor: assembly,
 //!   reported to the server after each change.
 //! - [`editor_session`]: a craft built in that editor and held open, for UI
@@ -31,11 +33,6 @@
 //!   can watch what the UI would see during a scripted flight.
 //! - [`scenario`]: the looping demonstration flight the binary plays for UI
 //!   development.
-//!
-//! Each frame the scripted client sends its controls on the real-time
-//! channel and waits for the server's next snapshot (a moment, while the
-//! server's clock holds), taking what the control channel brought
-//! meanwhile.
 
 pub mod client;
 pub mod control;
@@ -43,10 +40,15 @@ pub mod debug;
 pub mod editor;
 pub mod editor_session;
 pub mod flight_session;
-pub mod physics;
+pub mod geometry;
+pub mod ground;
+pub mod math;
+pub mod netem;
+pub mod recording;
 pub mod scenario;
 pub mod server;
 pub mod topics;
+pub mod viewer;
 
 pub use client::{ScriptedClient, SimVessel};
 pub use debug::DebugPeer;

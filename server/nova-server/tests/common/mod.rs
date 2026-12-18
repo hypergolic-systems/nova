@@ -13,26 +13,42 @@ use nova_scripted_client::{ScriptedClient, ServerProcess, TopicProbe};
 pub struct TestServer {
     pub process: ServerProcess,
     pub data_dir: PathBuf,
+    pub lockstep: bool,
 }
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 impl TestServer {
-    /// Start the server as the mod would: no `--dev`, random token, random
-    /// ports, a pipe on stdin.
+    /// Start the server as the mod would (no `--dev`, random token, random
+    /// ports, a pipe on stdin), with `--lockstep`: its clock moves only for
+    /// the scripted client's samples, so that a flight runs as fast as the
+    /// server computes it and lands on the same ticks every time.
     pub fn start(extra_args: &[&str]) -> Self {
+        Self::spawn(extra_args, true)
+    }
+
+    /// As [`Self::start`], with the server's own clock paced by the wall.
+    pub fn start_wall(extra_args: &[&str]) -> Self {
+        Self::spawn(extra_args, false)
+    }
+
+    fn spawn(extra_args: &[&str], lockstep: bool) -> Self {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let data_dir = std::env::temp_dir().join(format!("nova-server-test-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data_dir);
         let mut args = vec!["--data-dir", data_dir.to_str().expect("utf-8 temp dir")];
+        if lockstep {
+            args.push("--lockstep");
+        }
         args.extend_from_slice(extra_args);
         let process = ServerProcess::spawn(Path::new(env!("CARGO_BIN_EXE_nova-server")), &args).expect("start nova-server");
-        TestServer { process, data_dir }
+        TestServer { process, data_dir, lockstep }
     }
 
     pub fn client(&self) -> ScriptedClient {
         let a = &self.process.announcement;
-        ScriptedClient::connect(&a.control, &a.token).expect("control connection")
+        let c = if self.lockstep { ScriptedClient::connect_lockstep(&a.control, &a.token) } else { ScriptedClient::connect(&a.control, &a.token) };
+        c.expect("control connection")
     }
 
     pub fn probe(&self) -> TopicProbe {
@@ -406,8 +422,10 @@ pub fn controls(core: &nova_server::core::Core, axes: [f64; 6], throttle: f64) -
         y: f(axes[4]),
         z: f(axes[5]),
         throttle: f(throttle),
+        vessel: core.world().active_vessel,
     };
     nova_server::core::Input::Realtime(nova_proto::realtime::ClientPacket {
+        client_time: 0.0,
         session_key: core.session_key().unwrap_or(0),
         epoch: core.epoch(),
         samples: vec![sample],

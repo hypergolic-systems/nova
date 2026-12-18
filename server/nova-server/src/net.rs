@@ -63,6 +63,13 @@ pub struct Options {
     /// Feed the core's ticks as fast as it takes them, not at the wall
     /// clock's pace (tests and the harness).
     pub fast_clock: bool,
+    /// Tick only when the client has sent a sample for a tick not yet run
+    /// and has answered every request for ground, then at once, as many as
+    /// it asked for (tests: the scripted client moves the clock itself, so
+    /// that what it sends between ticks lands between the same ticks on
+    /// every run). With no control client (the debug channel's `Run`) the
+    /// clock is paced as without it.
+    pub lockstep: bool,
 }
 
 /// Paces the core's ticks (architecture §6): `Core::ticks_per_second` of
@@ -636,7 +643,11 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
             }
         };
         let per_second = core.ticks_per_second();
-        let tick_due = pacer.due(per_second, opts.fast_clock);
+        let tick_due = if opts.lockstep && core.has_control() {
+            (per_second.is_some() && core.input_waiting()).then(tokio::time::Instant::now)
+        } else {
+            pacer.due(per_second, opts.fast_clock)
+        };
         let tick = async {
             match tick_due {
                 Some(d) => tokio::time::sleep_until(d).await,

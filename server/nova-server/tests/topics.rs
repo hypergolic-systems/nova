@@ -28,7 +28,6 @@ fn on_the_pad() -> (TestServer, ScriptedClient, u32) {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
     let (server, mut c, v) = on_the_pad();
     let cryo = part_named(&c, v, "cryoTank");
@@ -93,7 +92,6 @@ fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
 }
 
 #[test]
-#[ignore = "Task 11: the scripted client's flight is its own physics; the server's now moves the vessel (D30)"]
 fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches() {
     let (server, mut c, v) = on_the_pad();
     let cryo = part_named(&c, v, "cryoTank");
@@ -116,11 +114,17 @@ fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches()
     ui.unsubscribe(tanks).unwrap();
     c.throttle = 1.0;
     c.stage().unwrap();
+    let pad = c.altitude(&c.vessels[&v]);
     c.run_for(1.0).unwrap();
+    assert!(c.altitude(&c.vessels[&v]) > pad + 1.0, "lifted off");
+    // The fleet list is shown at most once a second of real time, and the
+    // lockstep clock runs a second of UT in less: one more look after it.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    c.step().unwrap();
     ui.sync().unwrap();
     // What does arrive is the fleet list, which is subscribed: the vessel
-    // has left the pad and its orbit is changing under thrust, and that is
-    // shown at most once a second of real time (it lifts off; one look).
+    // has left the pad and its orbit is changing under thrust (it lifts
+    // off; one look).
     let since: Vec<_> = ui.messages[before + 1..].iter().flat_map(|m| &m.events).collect();
     assert!(since.iter().all(|e| match &e.kind {
         Some(Ev::Pong(_)) => true,
@@ -141,8 +145,7 @@ fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches()
 }
 
 #[test]
-#[ignore = "Task 11: a save no longer waits for KSP (architecture §8); rewrite with the real-time client"]
-fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
+fn a_ui_quicksave_is_the_servers_world_and_a_ui_quickload_reaches_ksp() {
     let (server, mut c, v) = on_the_pad();
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Clock, 0).unwrap();
@@ -151,16 +154,9 @@ fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
     c.stage().unwrap();
     c.run_for(3.0).unwrap();
 
-    // Quicksave from the UI: the save needs KSP's kinematic snapshot, so the
-    // result comes only after KSP's next frame.
-    let id = ui.send_command(tp::command::Op::Quicksave(tp::Quicksave {})).unwrap();
-    ui.sync().unwrap();
-    assert!(!server.quicksave_path().exists(), "not saved before the snapshot");
-    // KSP reads the SnapshotRequest while waiting for a frame's output, and
-    // answers it with the frame after.
-    c.step().unwrap();
-    c.step().unwrap();
-    let (result, _) = ui.wait_result(id).unwrap();
+    // Quicksave from the UI: the world is the server's, so it is saved at
+    // once (architecture §8), where the last snapshot placed the vessel.
+    let (result, _) = ui.command(tp::command::Op::Quicksave(tp::Quicksave {})).unwrap();
     assert_eq!(result.status, tp::CommandStatus::Ok as i32, "{}", result.message);
     let save_ut = c.ut;
     let saved = nova_server::save::read(&server.quicksave_path()).unwrap();
@@ -180,14 +176,14 @@ fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
     assert!(matches!(message.events.last().unwrap().kind, Some(Ev::Result(_))));
     assert_eq!(message.events.len(), 3, "clock, tanks, result");
     let clock = ui.clock.unwrap();
-    assert!(clock.paused && clock.ut == save_ut, "UT is held at the save until KSP is on the new timeline: {clock:?}");
+    assert!(clock.ut == save_ut, "UT is the save's: {clock:?}");
     assert!(close(ui.amount(v, "RP-1", save_ut), saved_rp1, 1e-9));
 
     // KSP learns of it at its next frame: it reconciles, and carries on from
     // the save. Nothing it sent is applied to the wrong timeline.
-    c.step().unwrap();
+    c.poll().unwrap();
     assert_eq!((c.epoch, c.ut), (epoch + 1, save_ut));
-    assert_eq!(c.stale_frames, 1, "the frame that crossed the load was answered stale and ignored");
+    assert_eq!(c.stale_frames, 0, "the control channel is in order: nothing of the old timeline after the new");
     c.run_for(1.0).unwrap();
     ui.sync().unwrap();
     assert!(!ui.clock.unwrap().paused);
@@ -198,13 +194,12 @@ fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
     let (result, _) = ui.command(tp::command::Op::RevertToLaunch(tp::RevertToLaunch {})).unwrap();
     assert_eq!(result.status, tp::CommandStatus::Ok as i32);
     assert_eq!(ui.amount(v, "RP-1", 0.0), 1350.0);
-    c.step().unwrap();
+    c.poll().unwrap();
     assert_eq!((c.epoch, c.ut), (epoch + 2, 0.0));
-    assert!(c.vessels[&v].landed());
+    assert!(matches!(c.vessels[&v].situation, cp::Situation::Prelaunch | cp::Situation::Landed), "back on the pad");
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn with_no_ksp_connected_a_save_is_immediate_and_a_load_works() {
     let (server, mut c, v) = on_the_pad();
     c.run_for(1.0).unwrap();
@@ -262,7 +257,6 @@ fn switching_vessel_from_the_ui_updates_the_session_and_tells_ksp() {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn ping_reports_the_servers_monotonic_clock_and_the_clock_topic_tracks_ksp() {
     let (server, mut c, _v) = on_the_pad();
     let mut ui = server.probe();
@@ -288,7 +282,6 @@ fn ping_reports_the_servers_monotonic_clock_and_the_clock_topic_tracks_ksp() {
 }
 
 #[test]
-#[ignore = "Task 11"]
 fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_exact() {
     let (server, mut c, v) = on_the_pad();
     let mut ui = server.probe();
@@ -303,8 +296,9 @@ fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_ex
     let ignition = ui.tank(v, part_named(&c, v, "boosterTank"), 0).unwrap().amount.unwrap().ut;
     let expect = |ut: f64| 1350.0 - flows[0].1 * (ut - ignition);
 
-    // Paused: frames keep coming, UT holds, and the UI is told once.
-    c.paused = true;
+    // Paused: the client's frames keep coming, UT holds, and the UI is
+    // told once.
+    c.set_paused(true).unwrap();
     let ut = c.ut;
     c.step().unwrap();
     ui.sync().unwrap();
@@ -318,19 +312,19 @@ fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_ex
     assert_eq!(ui.messages.len() - before, 1, "only the Pong: {:?}", &ui.messages[before..]);
     assert!(close(ui.amount(v, "RP-1", ui.ut_at(clock.server_time + 5.0).unwrap()), expect(ut), 1e-6), "nothing drains while paused");
 
-    // Warp 4: four physics steps a frame. The burn is the same burn.
-    c.paused = false;
-    c.warp = 4;
-    c.warp_rate = 4.0;
-    let frames = c.frames;
+    // Physics warp 4: four ticks of 0.02 s where one was (D30), each a
+    // physics step. The burn is the same burn.
+    c.set_paused(false).unwrap();
+    c.set_warp(4.0).unwrap();
+    let ticks = c.tick;
     c.run_for(8.0).unwrap();
-    assert_eq!(c.frames - frames, 100);
+    assert_eq!(c.tick - ticks, 400, "a tick is a step of 0.02 s at physics warp");
+    assert_eq!(c.warp_rate, 4.0);
     ui.sync().unwrap();
     let clock = ui.clock.unwrap();
-    assert!(!clock.paused && clock.rate > 0.0);
+    assert!(!clock.paused && clock.rate == 4.0, "{clock:?}");
     assert!(clock.ut <= c.ut && clock.ut > c.ut - 3.0 * 4.0 * DT, "{clock:?} vs {}", c.ut);
     assert!(close(ui.amount(v, "RP-1", c.ut), expect(c.ut), 1e-6));
-    assert!(c.event_failures.is_empty());
 }
 
 /// The keys, titles and children of a tree of groups, in order.

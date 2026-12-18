@@ -88,6 +88,20 @@ message Snapshot {
   // The vessel the player flies, while the server's physics holds it;
   // absent otherwise.
   ResponseModel response = 8;
+  // The newest ClientPacket the server took (key and epoch right): its
+  // `client_time` as sent, and the number of ticks the server had run
+  // when it arrived (it arrived during tick `echo_arrived_tick + 1`).
+  // The client measures from them how far ahead of the server's clock
+  // its samples must be tagged to arrive in time (its lead). 0 and 0
+  // before any.
+  double echo_client_time = 9;
+  uint64 echo_arrived_tick = 10;
+  // How many control-channel messages the server had sent this client (its
+  // Welcome the first) when this snapshot was made, those the tick itself
+  // caused included: a client that has read fewer has not yet read every
+  // directive and PartUpdates that came before it. DevEval and
+  // DevScreenshot, relayed from the debug channel, are not counted.
+  uint64 control_messages = 11;
 }
 
 // Where a vessel's root part is at the end of the tick.
@@ -146,8 +160,13 @@ message VesselMotion {
 // the tick's start, in eight equal substeps; after each, the gyroscopic
 // term −ω × Iω (principal axes as the vessel is turned then) is added for
 // the substep and the angular momentum's size put back to what it was;
-// then the vessel turns by ω times the substep. The force acts likewise on
-// the centre of mass.
+// then the vessel turns by ω times the substep, linearised as Rapier turns
+// a body: q ← normalise((ωh/2, 1)·q), the vector part first. The force
+// acts likewise on the centre of mass, each substep's velocity moving it
+// that substep; gravity (the client's own, at the centre of mass at the
+// tick's start) is the server's velocity Verlet: the velocity first takes
+// half the change of gravity since the last tick, and the centre of mass
+// is moved back by g·dt²/(2·8) after the substeps.
 message ResponseModel {
   uint32 vessel = 1;
   // kg.
@@ -190,14 +209,22 @@ message ClientPacket {
   // The newest sample and the three before it (a lost packet costs
   // nothing). The server keeps up to 8 of a packet.
   repeated ControlSample samples = 3;
+  // The client's own clock when it sent the packet, seconds, any origin:
+  // echoed in the snapshots (`Snapshot.echo_client_time`), never read.
+  double client_time = 4;
 }
 
 // The player's controls for the flown vessel, for one tick: tagged with the
 // tick it is for, ceil((wall + baseline + lead) / dt) + 1 (architecture
-// §5.11). The server applies the sample for tick t at tick t; the latest
-// that arrived for a tick wins, and one that arrives after its tick is
-// dropped (the last applied stays in force). A sample for more than 10 s
-// of ticks ahead is dropped too.
+// §5.11), where `wall` is the client's clock, `baseline` the earliest-
+// arrival offset of server time from it (the largest server_time − arrival
+// seen, forgotten at 1 ms a second) and `lead` how much later than that
+// a sample reaches the server (from the echo, its 99th percentile over the
+// last 3 s, plus one input interval). The server applies the sample for
+// tick t at tick t; the latest that arrived for a tick wins, and one that
+// arrives after its tick is dropped (the last applied stays in force). A
+// sample for more than 10 s of ticks ahead is dropped too, and so is one
+// for another vessel than the one flown when it is applied.
 message ControlSample {
   uint64 tick = 1;
   // Each -1..1, in the control point's axes (CTL-6): read from stock's
@@ -212,4 +239,8 @@ message ControlSample {
   float z = 7;
   // 0..1.
   float throttle = 8;
+  // The vessel the client flew when it read the sample (the last
+  // Reconcile's or SetActiveVessel's): a sample for another vessel than
+  // the one flown at its tick is dropped.
+  uint32 vessel = 9;
 }

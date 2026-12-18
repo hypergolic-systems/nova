@@ -65,7 +65,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 31;
+  PROTOCOL_VERSION_CURRENT = 32;
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +151,9 @@ message Welcome {
   // client sends carries. A new key with every Welcome.
   uint32 realtime_port = 8;
   fixed64 session_key = 9;
+  // The ticks the server's clock has run (nova_realtime.proto
+  // Snapshot.tick): the first snapshot is for a tick after it.
+  uint64 tick = 10;
 }
 
 enum RejectReason {
@@ -504,6 +507,7 @@ message Command {
     // DEVELOPMENT AND TESTS ONLY: see DevPlace, DevOverloadJoint.
     DevPlace dev_place = 50;
     DevOverloadJoint dev_overload_joint = 51;
+    DevSetMotion dev_set_motion = 52;
     // The ground (architecture §5.10): what KSP sends of it, and a vessel
     // it finds below it.
     TerrainPatch terrain_patch = 60;
@@ -638,6 +642,23 @@ message DevOverloadJoint {
   uint32 vessel = 1;
   uint32 part = 2;
   double factor = 3;
+}
+
+// DEVELOPMENT AND TESTS ONLY. Put a vessel in the server's physics at a
+// root position, velocity, attitude and spin (the frames of Kinematics), as
+// if it had arrived there: its rigid body is made again from it (the next
+// snapshot is a cut). STATUS_INVALID_ARGUMENT for a number that is not
+// one; STATUS_UNKNOWN_TARGET for a vessel that does not exist or is not
+// materialised in the flight scene.
+message DevSetMotion {
+  uint32 vessel = 1;
+  Vec3d position = 2;
+  Vec3d velocity = 3;
+  Quatd rotation = 4;
+  Vec3d angular_velocity = 5;
+  // Only the position and velocity: the attitude and spin stay the
+  // server's (`rotation` and `angular_velocity` are not read).
+  bool translation_only = 6;
 }
 
 // ---------------------------------------------------------------------------
@@ -1441,8 +1462,10 @@ message BodyDef {
   // far its highest ground reaches above the radius, metres (its PQS
   // radiusMax less its radius; 0 for a body with no terrain). The server
   // asks for terrain only where a vessel could reach below that height.
-  bool ocean = 12;
-  double highest_terrain_m = 13;
+  // Both are required: an install whose body table leaves either out is
+  // refused.
+  optional bool ocean = 12;
+  optional double highest_terrain_m = 13;
   // No air: each body's atmosphere is Nova's (data/Bodies, read by the
   // server), never KSP's, and is sent back to the client with
   // SetAtmospheres.

@@ -69,7 +69,8 @@ describe.skipIf(!available)('client against the real nova-server', () => {
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), 'nova-ui-e2e-'));
     // stdin is a pipe we keep open: the server exits when its parent goes.
-    server = spawn(serverBin, ['--data-dir', dataDir, '--linger-secs', '600'], {
+    // --lockstep: the pilot moves the server's clock, at its own pace.
+    server = spawn(serverBin, ['--lockstep', '--data-dir', dataDir, '--linger-secs', '600'], {
       stdio: ['pipe', 'pipe', 'inherit'],
     });
     const line = await new Promise<string>((resolve, reject) => {
@@ -135,7 +136,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     // Two passes of the demonstration flight at 20x, with a revert between.
     pilot = spawn(
       pilotBin,
-      ['--control', announcement.control, '--token', announcement.token,
+      ['--lockstep', '--control', announcement.control, '--token', announcement.token,
         '--speed', '20', '--passes', '2', '--upper-burn', '6', '--coast', '3'],
       { stdio: ['ignore', 'ignore', 'inherit'] },
     );
