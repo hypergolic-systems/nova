@@ -893,8 +893,9 @@ fn von_karman(d2: &[f64], dx: f64) -> Vec<f64> {
 /// The Mach number at which the drag rise begins (study §3.6, AERO-1,
 /// AERO-8): FAR's base value by fineness ratio, times FAR's roughness
 /// factor `min(1, c + 3.5(1 − c)/(4 + FR))` with
-/// `c = 0.5 + (1 − 0.5ρ)/(2 + 5ρ)`, `ρ` FAR's `R/A_max`. 1 for a body with
-/// no area.
+/// `c = 0.5 + (1 − 0.5ρ)/(2 + 5ρ)`, `ρ` FAR's `R/A_max`, for flow from the
+/// nose (`forward`) or from the tail: the end that meets the flow is the
+/// front. 1 for a body with no area.
 ///
 /// FAR's `R = 0.5·max|A′| + 0.3·max|A″|` is not kept (the owner's rulings
 /// on AERO-1 win where it disagrees): it is dimensional (m², m and 1 in one
@@ -909,7 +910,7 @@ fn von_karman(d2: &[f64], dx: f64) -> Vec<f64> {
 /// full step (a flat front face) gives `ρ =` [`RHO_OF_FULL_STEP`], linearly
 /// between. Steps down, a boat-tail and the base are not shoulders: the
 /// flow separates behind them, which is the base drag's cost.
-pub fn critical_mach(s: &Sections) -> f64 {
+pub fn critical_mach(s: &Sections, forward: bool) -> f64 {
     let a_max = s.max_area_m2;
     if a_max.is_nan() || a_max <= 0.0 {
         return 1.0;
@@ -928,7 +929,7 @@ pub fn critical_mach(s: &Sections) -> f64 {
     } else {
         0.925
     };
-    let step = largest_step_up(s);
+    let step = largest_step_up(s, forward);
     let excess = ((step - STEP_FORGIVEN) / (1.0 - STEP_FORGIVEN)).clamp(0.0, 1.0);
     let rho = if excess.is_finite() {
         RHO_OF_FULL_STEP * excess
@@ -958,13 +959,14 @@ const STEP_FORGIVEN: f64 = 0.5;
 const RHO_OF_FULL_STEP: f64 = 2.0;
 
 /// The largest rise in faired area over [`SHOULDER_WINDOW_DIAMETERS`],
-/// read nose to tail, as a share of the largest area (0 to 1). Ahead of the
-/// nose there is no area, so a blunt front face is a rise from nothing;
-/// behind the tail the last section is held, so the base is not one (nor is
-/// any fall in area). The faired area is FAR's forgiveness (AERO-1): a dip
-/// between wider parts is filled and is no shoulder.
-fn largest_step_up(s: &Sections) -> f64 {
-    let body = body_samples(s, true);
+/// read along the flow (nose to tail when `forward`, else tail to nose), as
+/// a share of the largest area (0 to 1). Ahead of the end that meets the
+/// flow there is no area, so a blunt front face is a rise from nothing;
+/// behind the other end its last section is held, so the base is not one
+/// (nor is any fall in area). The faired area is FAR's forgiveness
+/// (AERO-1): a dip between wider parts is filled and is no shoulder.
+pub fn largest_step_up(s: &Sections, forward: bool) -> f64 {
+    let body = body_samples(s, forward);
     let a = &body.area;
     let a_max = a.iter().cloned().fold(0.0f64, f64::max);
     if a.is_empty() || a_max <= 0.0 || body.dx.is_nan() || body.dx <= 0.0 {
@@ -1065,7 +1067,7 @@ fn wave_curve_from<'a>(
     let n = s.area.len();
     let mut total = MachCurve::zero();
     let mut slices = vec![MachCurve::zero(); n];
-    let m_crit = critical_mach(s);
+    let m_crit = critical_mach(s, forward);
     let newtonian = newtonian_m2(s, forward);
     let h_total: f64 = newtonian.iter().sum();
     let at_one = wave_drag_m2(1.0);
@@ -1260,7 +1262,7 @@ fn pressure_curves_from(
 ) -> (Vec<MachCurve>, Vec<MachCurve>) {
     let n = s.area.len();
     let newtonian = newtonian_m2(s, forward);
-    let m_crit = critical_mach(s);
+    let m_crit = critical_mach(s, forward);
     let axial = axial_area(s, forward);
     let length = axial.length;
     let lambda = 1.0 / (1.0 + fineness_of(length, s.max_area_m2) / 2.0);
@@ -1753,7 +1755,10 @@ mod tests {
         let r_cylinder = (volume / (PI * l)).sqrt();
         let (g_smooth, s_smooth) = build(&[(sears_haack(l, r_max, 200), Pose::IDENTITY)]);
         let (g_blunt, s_blunt) = build(&[(cylinder(r_cylinder, l, 64), Pose::IDENTITY)]);
-        let (m_smooth, m_blunt) = (critical_mach(&s_smooth), critical_mach(&s_blunt));
+        let (m_smooth, m_blunt) = (
+            critical_mach(&s_smooth, true),
+            critical_mach(&s_blunt, true),
+        );
         eprintln!("critical Mach: blunt {m_blunt}, smooth {m_smooth}");
         assert!(m_blunt < m_smooth, "blunt {m_blunt}, smooth {m_smooth}");
         let peak_smooth = wave_curve(&g_smooth, &s_smooth, true).0.at(1.0);
@@ -1806,7 +1811,7 @@ mod tests {
 
     /// A body's critical Mach over FAR's table value for its fineness.
     fn of_table(s: &Sections) -> f64 {
-        critical_mach(s) / far_table(fineness(s))
+        critical_mach(s, true) / far_table(fineness(s))
     }
 
     /// How the front of [`body`] ends.
@@ -1894,7 +1899,7 @@ mod tests {
             let fr = fineness(&s);
             eprintln!(
                 "{name}: FR {fr}, M_crit {}, table {}",
-                critical_mach(&s),
+                critical_mach(&s, true),
                 far_table(fr)
             );
             assert!(fr >= 7.0, "{name}: FR {fr}");
@@ -1911,9 +1916,9 @@ mod tests {
         let (_, cone) = build(&body(1.0, Nose::Cone, Tail::Flat));
         let (_, ogive) = build(&body(1.0, Nose::Ogive, Tail::Flat));
         let (m_flat, m_cone, m_ogive) = (
-            critical_mach(&flat),
-            critical_mach(&cone),
-            critical_mach(&ogive),
+            critical_mach(&flat, true),
+            critical_mach(&cone, true),
+            critical_mach(&ogive, true),
         );
         eprintln!(
             "flat {m_flat} ({}), cone {m_cone} ({}), ogive {m_ogive} ({})",
@@ -1942,9 +1947,9 @@ mod tests {
             let (_, boat) = build(&body(1.0, nose, Tail::Boat));
             eprintln!(
                 "{nose:?}: flat base {} ({}), boat-tail {} ({})",
-                critical_mach(&flat),
+                critical_mach(&flat, true),
                 of_table(&flat),
-                critical_mach(&boat),
+                critical_mach(&boat, true),
                 of_table(&boat)
             );
             assert!(
@@ -1963,7 +1968,7 @@ mod tests {
     #[test]
     fn a_step_up_is_a_shoulder_and_a_step_down_is_not() {
         let m = |narrow_ahead, adapter| {
-            critical_mach(&build(&two_widths(1.0, narrow_ahead, adapter)).1)
+            critical_mach(&build(&two_widths(1.0, narrow_ahead, adapter)).1, true)
         };
         let (up, up_faired) = (m(true, false), m(true, true));
         let (down, down_faired) = (m(false, false), m(false, true));
@@ -1973,6 +1978,46 @@ mod tests {
             close(down, down_faired, 0.01),
             "step down {down}, faired {down_faired}"
         );
+    }
+
+    /// `parts` turned end for end (half a turn about X).
+    fn flipped(parts: &[(PartShape, Pose)]) -> Vec<(PartShape, Pose)> {
+        parts
+            .iter()
+            .map(|(shape, p)| {
+                let [x, y, z, w] = p.rotation;
+                let pose = Pose {
+                    position: [p.position[0], -p.position[1], -p.position[2]],
+                    rotation: [w, -z, y, -x],
+                };
+                (shape.clone(), pose)
+            })
+            .collect()
+    }
+
+    /// AERO-1, AERO-8: the face that meets the flow is the front face, from
+    /// either end. A body turned end for end and flown tail first begins
+    /// its rise where the body itself does flown nose first, and a body
+    /// flown tail first is judged by its tail: a cone-nosed stack with a
+    /// flat base meets the flow tail first with a blunt face.
+    #[test]
+    fn the_critical_mach_is_judged_from_the_end_that_meets_the_flow() {
+        for parts in [
+            body(1.0, Nose::Cone, Tail::Flat),
+            body(1.0, Nose::Flat, Tail::Boat),
+            two_widths(1.0, true, false),
+            two_widths(1.0, false, false),
+        ] {
+            let (_, s) = build(&parts);
+            let (_, f) = build(&flipped(&parts));
+            let (ahead, behind) = (critical_mach(&s, true), critical_mach(&f, false));
+            eprintln!("nose first {ahead}, turned and tail first {behind}");
+            assert!(close(behind, ahead, 0.005), "{ahead} vs {behind}");
+        }
+        let (_, s) = build(&body(1.0, Nose::Cone, Tail::Flat));
+        let (ahead, tail_first) = (critical_mach(&s, true), critical_mach(&s, false));
+        eprintln!("cone nose, flat base: nose first {ahead}, tail first {tail_first}");
+        assert!(tail_first < 0.8 * ahead, "{ahead} vs {tail_first}");
     }
 
     /// A test shape at scale `k`.
@@ -1991,7 +2036,7 @@ mod tests {
         for (name, shape) in shapes {
             let m: Vec<f64> = [0.5, 1.0, 2.0]
                 .iter()
-                .map(|&k| critical_mach(&build(&shape(k)).1))
+                .map(|&k| critical_mach(&build(&shape(k)).1, true))
                 .collect();
             eprintln!("{name} at ×0.5, ×1, ×2: {m:?}");
             for x in &m {
@@ -2016,8 +2061,8 @@ mod tests {
             ),
         ];
         for (name, parts) in &shapes {
-            let coarse = critical_mach(&build_on(parts, 30_000).1);
-            let fine = critical_mach(&build_on(parts, 250_000).1);
+            let coarse = critical_mach(&build_on(parts, 30_000).1, true);
+            let fine = critical_mach(&build_on(parts, 250_000).1, true);
             eprintln!("{name}: 30k {coarse}, 250k {fine}");
             assert!(
                 close(coarse, fine, 0.02),
@@ -2118,7 +2163,7 @@ mod tests {
         let (total, slices) = wave_curve(&grid, &s, false);
         assert_eq!(total, MachCurve::zero());
         assert!(slices.is_empty());
-        assert!(critical_mach(&s).is_finite());
+        assert!(critical_mach(&s, true).is_finite());
     }
 
     /// FAR's clamp on the flatness: at most 10, and 1 for moments that are
@@ -2467,7 +2512,7 @@ mod tests {
         let (grid, s) = build(&stack(0.625, true));
         let (pressure, base) = pressure_curves(&grid, &s, true);
         let base_at = |m: f64| base.iter().map(|c| c.at(m)).sum::<f64>();
-        let m_crit = critical_mach(&s);
+        let m_crit = critical_mach(&s, true);
         let low = base_at(0.0);
         assert!(low > 0.0);
         for &m in MACH_KNOTS.iter().filter(|&&m| m <= m_crit) {
@@ -2553,7 +2598,10 @@ mod tests {
             .map(|&budget| {
                 let (grid, s) = build_on(parts, budget);
                 let (pressure, _) = pressure_curves(&grid, &s, true);
-                (pressure.iter().map(|c| c.at(0.0)).sum(), critical_mach(&s))
+                (
+                    pressure.iter().map(|c| c.at(0.0)).sum(),
+                    critical_mach(&s, true),
+                )
             })
             .collect();
         eprintln!("{name}, (subsonic pressure, M_crit) at 20k, 60k, 250k: {figures:?}");
