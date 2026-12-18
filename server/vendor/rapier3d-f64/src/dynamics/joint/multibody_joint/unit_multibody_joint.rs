@@ -161,7 +161,7 @@ pub fn unit_joint_motor_constraint(
         .solve_mut(&mut jacobians.rows_mut(*j_id + ndofs, ndofs));
 
     let lhs = jacobians[dof_j_id + ndofs]; // = J^t * M^-1 J
-    let impulse_bounds = [-motor_params.max_impulse, motor_params.max_impulse];
+    let impulse_bounds = [motor_params.min_impulse, motor_params.max_impulse];
     let cfm_gain = lhs * motor_params.cfm_coeff + motor_params.cfm_gain;
 
     let mut rhs_wo_bias = 0.0;

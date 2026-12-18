@@ -211,6 +211,10 @@ pub struct JointMotor {
     pub damping: Real,
     /// Maximum force the motor can apply (Newtons for prismatic, Nm for revolute).
     pub max_force: Real,
+    /// The most negative force the motor can apply; `None` is `-max_force`
+    /// (rapier-spike fork: `Some(0.0)` makes a one-sided motor, a spring that
+    /// only pushes).
+    pub min_force: Option<Real>,
     /// Internal: current impulse being applied.
     pub impulse: Real,
     /// Force-based or acceleration-based motor model.
@@ -225,6 +229,7 @@ impl Default for JointMotor {
             stiffness: 0.0,
             damping: 0.0,
             max_force: Real::MAX,
+            min_force: None,
             impulse: 0.0,
             model: MotorModel::AccelerationBased,
         }
@@ -245,6 +250,10 @@ impl JointMotor {
             target_pos: self.target_pos,
             target_vel: self.target_vel,
             max_impulse: Self::max_impulse(self.max_force, dt),
+            min_impulse: match self.min_force {
+                Some(f) => Self::max_impulse(f, dt),
+                None => -Self::max_impulse(self.max_force, dt),
+            },
         }
     }
 
@@ -576,6 +585,13 @@ impl GenericJoint {
     }
 
     /// Sets the maximum force the motor can deliver along the specified axis.
+    /// Sets the most negative force the motor along `axis` can apply
+    /// (rapier-spike fork); `None` restores `-max_force`.
+    pub fn set_motor_min_force(&mut self, axis: JointAxis, min_force: Option<Real>) -> &mut Self {
+        self.motors[axis as usize].min_force = min_force;
+        self
+    }
+
     pub fn set_motor_max_force(&mut self, axis: JointAxis, max_force: Real) -> &mut Self {
         self.motors[axis as usize].max_force = max_force;
         self
@@ -834,6 +850,13 @@ impl GenericJointBuilder {
 
     /// Sets the maximum force the motor can deliver along the specified axis.
     #[must_use]
+    /// Sets the most negative force the motor along `axis` can apply
+    /// (rapier-spike fork).
+    pub fn motor_min_force(mut self, axis: JointAxis, min_force: Option<Real>) -> Self {
+        self.0.set_motor_min_force(axis, min_force);
+        self
+    }
+
     pub fn motor_max_force(mut self, axis: JointAxis, max_force: Real) -> Self {
         self.0.set_motor_max_force(axis, max_force);
         self

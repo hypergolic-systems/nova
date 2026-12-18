@@ -446,6 +446,11 @@ impl JointConstraintBuilderSimd {
                 } else {
                     self.motor_max_force * dt
                 },
+                min_impulse: if params.dt == 0.0 {
+                    zero
+                } else {
+                    -(self.motor_max_force * dt)
+                },
             }
         });
         #[cfg(feature = "dim3")]
