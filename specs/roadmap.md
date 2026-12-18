@@ -25,7 +25,7 @@ Systems with no behaviour spec in [`design/`](design/README.md) yet, in the orde
 
 Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude: [`design/command.md`](design/command.md) and [`design/control.md`](design/control.md). ENG-12, ENG-17 and ENG-19 depend on them.
 
-- Settled: SAS, its modes and the sharing of attitude work among gimbals, reaction wheels and RCS are the server's; KSP reports input, kinematics and actuator poses, applies the settings it is sent, and integrates (`architecture.md` D23). The server computes every force a part makes or feels; KSP adds the contact forces (D27).
+- Settled: SAS, its modes and the sharing of attitude work among gimbals, reaction wheels and RCS are the server's, run in the same physics step as the motion they control; KSP reports the player's input (`architecture.md` D23). The server computes every force and every contact and integrates (D27, D30); KSP draws the result (D31).
 
 ### Thermal
 

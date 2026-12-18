@@ -509,8 +509,8 @@ ut(now)    = ut + (paused ? 0 : rate) × max(0, server_now − server_time)
 ```
 
 - `rate` is UT seconds per real second: 1 at normal speed, the warp factor under warp. `paused` overrides it. `rate` is kept while paused so the UI can show the warp setting.
-- `paused` is true whenever UT is not advancing, whatever the reason: the game is paused; no KSP client is connected to the server; or the timeline has just been replaced (§6.5) and KSP has not yet sent a frame on the new one. In the last case `ut` is the UT of the restored world, so the UI shows the loaded time at once and holds it while KSP rebuilds the scene.
-- The server sends a `Clock` frame when `rate`, `paused` or `epoch` changes, and whenever the UT this formula would give has drifted from the true UT by more than a tolerance. KSP is the time master (architecture §6) and does not hold its nominal rate under load, so `rate` should be the rate actually observed, and drift corrections are expected. Tolerance: §12, Q4.
+- `paused` is true whenever UT is not advancing, whatever the reason: the game is paused; no KSP client is connected to the server; or the timeline has just been replaced (§6.5) and the server holds its clock while KSP rebuilds the scene. In the last case `ut` is the UT of the restored world, so the UI shows the loaded time at once and holds it until the clock runs again.
+- The server sends a `Clock` frame when `rate`, `paused` or `epoch` changes, and whenever the UT this formula would give has drifted from the true UT by more than a tolerance. The server is the master clock (architecture D30, §6); its ticks are paced from the wall clock and a late tick slows the game rather than skipping a step, so `rate` should be the rate actually achieved, and drift corrections are expected. Tolerance: §12, Q4.
 - On a new `Clock` frame the client simply uses it. UT may step slightly; it is not slewed.
 - `max(0, …)`: a frame stamped slightly in the client's future (offset error) holds its `ut` until the client catches up, instead of running UT backwards.
 - Before the first `Clock` frame UT is unknown. While the connection is down UT is frozen at its last value.
@@ -650,7 +650,7 @@ Conventions adopted in the schema:
 
 The UI is developed against the real protocol with no KSP: `nova-server --dev` serves it, and the scripted client stands in for KSP (a demonstration flight on a loop: launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch; or, for the editor, a craft built in the editor scene). A page in a browser is given the server's address with `?nova=ws://127.0.0.1:47601/topics` (§2), and `?scene=editor` for the editor. `just ui-dev-server` and `just ui-dev-editor [craft]` start the pieces.
 
-The scripted client takes `pause`, `resume` and `warp <n>` (physics warp: `n` steps per frame) as lines on a loopback port, which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
+The scripted client takes `pause`, `resume` and `warp <n>` as lines on a loopback port and sends them to the server as `SetPaused` and `SetWarp`; which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
 
 ## 12. Open questions
 

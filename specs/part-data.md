@@ -183,13 +183,13 @@ What each area needs from the part schema and the solver:
 | Area | Component | Solver and simulation features it leans on |
 |---|---|---|
 | `engine` | `[engine]` | A process with propellant input ports; reach by stage. |
-| `engine-atm` | `[engine]` gains an Isp curve | Static pressure is in `FrameInput`. Thrust at fixed throttle varies during ascent: mass flow is constant, thrust is `Isp(p) × g₀ × ṁ`, so the *solver* is unaffected and only the thrust reported to the client changes per frame. (Stock holds fuel flow constant and scales thrust; follow that.) |
+| `engine-atm` | `[engine]` gains an Isp curve | Static pressure is the server's, from its atmosphere at the vessel's altitude (architecture D29). Thrust at fixed throttle varies during ascent: mass flow is constant, thrust is `Isp(p) × g₀ × ṁ`, so the *solver* is unaffected and only the thrust changes from tick to tick. (Stock holds fuel flow constant and scales thrust; follow that.) |
 | `alternator` | An output port on the engine process | A producer tied to a load's activity: electrical output proportional to the engine's activity, not separately curtailable. A by-product that must be absorbed or discarded: make it discardable (solver spec §3.4). |
 | `srb` | `[engine]` flags: throttle locked, no shutdown; a private tank | Demand is 1 from ignition to burnout. Private propellant: the tank sits on a node of its own, not the stage's. |
 | `ion` | `[engine]` with an electrical input in watts | A process mixing resources. The old design added heat and trip thresholds; not required for stock parity. |
 | `multimode` | `[[engine]]` (a list) with one active | Mode is discrete state changed by an operation; a re-solve at the switch. Also covers a part with two independent engines. |
-| `jet` | `[engine]` with velocity and density curves; `[intake]` | A resource with no store. Intake supply and jet thrust depend on airspeed and air density every frame, so both are player-driven-rate quantities (arch §4 "the exception"): the client supplies air state per frame, the server holds a tolerance before re-solving (solver spec §6.3). Spool-up is a ramp trajectory. |
-| `rcs` | `[rcs]`: thrust per nozzle, Isp, propellants, transform name | Needs attitude allocation. A process per thruster block whose demand comes from allocation each frame. |
+| `jet` | `[engine]` with velocity and density curves; `[intake]` | A resource with no store. Intake supply and jet thrust depend on airspeed and air density every tick, so both are player-driven-rate quantities (arch §4 "the exception"): the air state is the server's each tick, and the server holds a tolerance before re-solving (solver spec §6.3). Spool-up is a ramp trajectory. |
+| `rcs` | `[rcs]`: thrust per nozzle, Isp, propellants, transform name | Needs attitude allocation. A process per thruster block whose demand comes from allocation each tick. |
 | `reaction-wheel` | `[reaction_wheel]`: torque per axis, watts at full torque | Needs attitude allocation. A load whose demand follows torque used. The old design buffered 10 s of charge to keep the solver out of the frame loop; with player-driven rates capped (arch §4) that should not be needed. |
 | `command` | `command`, `[load]`; crew requirement, hibernation factor, control points | Control level is derived state: powered, crewed, linked. A threshold on the battery and, with comms, the link. |
 | `solar-deploy` | `[solar]` with tracking and deploy | Exposure against sun angle is a held trajectory value for fixed panels on a rotating vessel; part-on-part shadowing is only knowable in KSP (§11, question 23). |
@@ -200,36 +200,36 @@ What each area needs from the part schema and the solver:
 | `resource-ops` | No part data beyond `[drain]` on the release valve | A drain is a process into a vent (solver spec §3.4). |
 | `isru`, robotics controller, wheel motors | See §8.5 | |
 
-**Attitude allocation** is one solve on the server across gimbals, RCS, reaction wheels and control surfaces per frame, limited by resources (arch §5.1). Gimbal, RCS and reaction wheels all depend on it.
+**Attitude allocation** is one solve on the server across gimbals, RCS, reaction wheels and control surfaces per tick, in the physics step it acts in, limited by resources (arch §5.1). Gimbal, RCS and reaction wheels all depend on it.
 
 ### 8.2 KSP-side behaviour driven by server state
 
-What the Nova module does in KSP, and what crosses the protocol. "Server → client" is `FrameOutput.PartOutput` (per part, on change) or a directive; "Client → server" is `FrameInput` or an event.
+What the Nova module does in KSP, and what crosses the protocol. KSP draws: every force, contact and joint is the server's (architecture D27, D30), so no module applies a force or moves a part. "Server → client" is a part's state on the control channel (per part, on change, keyed by tick) or a directive; "Client → server" is a report or a command.
 
 | Area | The Nova module does | Server → client | Client → server |
 |---|---|---|---|
-| `gimbal` | Rotates the gimbal transforms (names from the part's definition, overridden by KSP's report) to the server's deflection before applying thrust; computes nothing | `PartOutput.gimbal` | the gimbal's pivot and axes (`ReportPartGeometry`); the part's flexed pose and which answer was applied (`FrameInput`) |
+| `gimbal` | Rotates the gimbal transforms (names from the part's definition, overridden by KSP's report) to the server's deflection, for show; computes nothing | the gimbal's deflection | the gimbal's pivot and axes (`ReportPartGeometry`) |
 | `engine-fx` | Drives the part's `EFFECTS` (`running`, `engage`, `flameout`, …) from thrust fraction and transitions *of state it is shown*, never of events; implements `IEngineStatus` and `IThrustProvider` so that kept `FXModuleAnimateThrottle` and `ModuleSurfaceFX` work unchanged (§8.3) | thrust fraction; ignited/flamed-out flags | – |
-| `rcs` | Applies each nozzle's force at its thruster transform, at the server's throttle; per-nozzle effect power; computes nothing | `PartOutput.rcs_throttles`; the vessel's RCS switch, for its lamp | each nozzle's position and direction (`ReportPartGeometry`); the part's flexed pose and which answer was applied (`FrameInput`); stock's RCS key as a command (`ToggleRcs`) |
-| `reaction-wheel` | `part.AddTorque` of the server's torque | `PartOutput.wheel_torque` | the part's flexed pose and which answer was applied (`FrameInput`) |
-| `sas` | Nothing: SAS, its mode and the demand are the server's (arch D23, `design/control.md`), and stock's autopilot is switched off. KSP shows the SAS lamp and controls from the server's control point | the vessel's SAS switch, its mode and its control point | the player's raw stick and translation (`Controls`); stock's SAS key as a command (`ToggleSas`); the control point's reference direction (`ReportPartGeometry`) |
+| `rcs` | Per-nozzle effect power at the server's throttle; computes nothing | each nozzle's throttle; the vessel's RCS switch, for its lamp | each nozzle's position and direction (`ReportPartGeometry`); stock's RCS key as a command (`ToggleRcs`) |
+| `reaction-wheel` | Nothing: its torque acts in the server's physics | the wheel's torque, for display | – |
+| `sas` | Nothing: SAS, its mode and the demand are the server's (arch D23, `design/control.md`), and stock's autopilot is switched off. KSP shows the SAS lamp and controls from the server's control point | the vessel's SAS switch, its mode and its control point | the player's raw stick and translation (`Input`, on the real-time channel); stock's SAS key as a command (`ToggleSas`); the control point's reference direction (`ReportPartGeometry`) |
 | `jettison` | Shows the shroud while the server says the node below is occupied and the shroud not yet shed; on shedding, spawns the mesh as a physics object (cosmetic debris, never a vessel) | shroud state per part | – |
-| `decoupler-radial`, `decoupler-omni` | Separates as a stack decoupler does, with a direction and one or two joints | `Separate`; the impulse direction | – |
+| `decoupler-radial`, `decoupler-omni` | Splits the puppet as a stack decoupler does, along one or two joints, as the directive says; the motion is the server's | `Separate` | – |
 | `engine-plate` | Applies the node set the craft chose; scales the shroud | variant / node set in the vessel definition | attach nodes per set in `ReportInstall` |
 | `variants` | Calls stock's `ModulePartVariants.SetVariant` (kept, with its editor UI off) from the vessel definition | variant name per part in the structure | which variants exist, with nodes |
-| `parachute` | Poses the canopy's animations from the server's state (the server decides when it opens, `design/aero.md` AERO-16; its drag is the canopy's in the server's aerodynamic model); breaks the part off when the dynamic pressure on an open canopy passes its strength, carried in the model (AERO-17) | the chute's state and its share of full drag as a `Ramp` | the break-up, as any other (`architecture.md` §5.5) |
-| `deploy` | Samples the animation at the server's fraction | a `Ramp` per deployable (position, rate, bounds) | breakage (`PartDestroyed` or a "deployable broken" event) |
+| `parachute` | Poses the canopy's animations from the server's state (the server decides when it opens, `design/aero.md` AERO-16; its drag is the canopy's in the server's aerodynamic model); the server breaks the part off when the dynamic pressure on an open canopy passes its strength (AERO-17) | the chute's state and its share of full drag as a `Ramp`; the break-up, as any other (`architecture.md` §5.5) | – |
+| `deploy` | Samples the animation at the server's fraction | a `Ramp` per deployable (position, rate, bounds); a deployable broken, as a directive | – |
 | `solar-deploy` | As `deploy`, plus aims the pivot at the sun (pure rendering) | deploy ramp | sun exposure fraction where part shadowing matters |
 | `control-surface` | Poses the surface at the server's deflection and deploy state; its forces are the server's aerodynamic model's (`architecture.md` D27, D28, §5.8) | deflection per surface; flap and spoiler settings, deploy state, authority | – |
-| `legs`, `wheels` | Leaves the wheel collider and suspension to kept stock modules; sets deployed state, brake, steer, motor torque limit | deploy ramp; motor enable and power limit; brake | broken/repaired; motor power actually used, each frame while driving |
-| `docking` | Acquire forces, latch joint; undock impulse | `Separate` for undock; port state (ready, disabled, acquiring) | `VesselsDocked` |
-| `grapple` | Creates the attach node at the contact point | as docking, plus pivot lock | `VesselsDocked` with a surface point instead of a port |
-| `strut` | Creates the joint and the stretched mesh between the two parts named | strut pairs in the vessel definition | strut pairs in `StructureChanged` (editor); a broken strut |
+| `legs`, `wheels` | Poses the leg or wheel from the server's state; its suspension, contact, friction and motor are the server's physics | deploy ramp; suspension stroke, steer and wheel speed; motor enable and power limit; brake; broken/repaired | – |
+| `docking` | Poses the port from the server's state; acquiring, latching and undocking are the server's physics and structure changes (architecture D19) | `Separate` for undock; the docking as a directive; port state (ready, disabled, acquiring) | – |
+| `grapple` | Poses the claw from the server's state; the attachment at the contact point is the server's | as docking, with a surface point instead of a port, plus pivot lock | – |
+| `strut` | Draws the stretched mesh between the two parts named; the strut is a joint of the server's rigid vessel | strut pairs in the vessel definition; a broken strut, as a directive | strut pairs in `StructureChanged` (editor) |
 | `fairing` | Builds the mesh and colliders from the cross-sections; ejects panels | cross-sections in the vessel definition; jettison | cross-sections from the editor; resulting mass (or the server computes it from the same formula) |
 | `cargo-bay` | Nothing of its own: stock `ModuleCargoBay` asks an `IScalarModule` for door position, which the Nova module answers | door ramp | – |
-| `launch-clamp` | Anchors to the ground; releases on the server's say; stretches the tower mesh | release (a `Separate` whose far side is the ground) | – |
+| `launch-clamp` | Stretches the tower mesh to the ground; holding the vessel to the ground and releasing it are the server's physics | release (a `Separate` whose far side is the ground) | – |
 | `crew`, `eva` | Mirrors the server's crew into stock `ProtoCrewMember` for portraits, IVA, hatches | crew per part in the vessel definition | `CrewEva`, `CrewBoard`, `CrewTransfer` |
-| `robotics` | Sets servo targets on joints; reports where they are | target, speed limit, lock, motor state | joint positions for saves (the vessel is not rigid: `PartSnapshot`); power used |
+| `robotics` | Poses the joints at the server's positions | target, speed limit, lock, motor state; joint positions | – |
 
 ### 8.3 Keeping a stock module running
 
