@@ -174,7 +174,7 @@ Each stock module gets exactly one classification:
 
 The classification of every stock module, and the area of work it belongs to, is recorded as data in `tools/stock-census/src/matrix.rs`; the census prints it. This section states the design for each area.
 
-Decision 5 governs every driven system: **a stock module is not kept running under Nova's control with its PAW scrubbed.** For wheels and rovers the player's inputs go to the server, which models the physical response; SAS and attitude control live on the server. The rows of §8.2 and §8.5 written before that decision, which lean on driving stock's control-surface, wheel and parachute modules, are to be revisited against it.
+Decision 5 governs every driven system: **a stock module is not kept running under Nova's control with its PAW scrubbed.** For wheels and rovers the player's inputs go to the server, which models the physical response; SAS and attitude control live on the server. The rows of §8.2 and §8.5 written before that decision, which lean on driving stock's control-surface and wheel modules, are to be revisited against it (the parachute's row is: `design/aero.md` AERO-16, AERO-17).
 
 ### 8.1 Simulated on the server
 
@@ -443,7 +443,7 @@ Decided by the owner, 2026-12-10:
 | 2 | **Nova's old design for stock parts is kept**, not replaced by stock's numbers: SI units (kg, N, J, W, litres); realistic-ish, gamer-friendly propellants and mixture ratios (kerolox, hydrolox, methalox, hypergolics, solids, xenon, hydrazine monopropellant); stock tanks converted to volumes with default contents (§5), such that a stock tank and engine have roughly the delta-v in Nova that they have in stock, with leeway for round propellant fractions (§6). |
 | 3 | **Definition files are checked in**, not generated at build. `data/Parts` is edited by hand. |
 | 4 | **Stateless stock modules may stay** on a taken-over prefab (the keep-list, §8.3). **Nova owns all gameplay state.** |
-| 5 | **Driven systems are not "stock, driven".** For wheels and rovers the player's inputs go to the server, which models the physical response; SAS and attitude control live on the server. A stock module is not kept running under Nova's control with its PAW scrubbed. (This overrides the earlier recommendation to drive stock's control-surface, wheel and parachute modules; the parts of §8.2 and §8.5 that lean on it need revisiting.) |
+| 5 | **Driven systems are not "stock, driven".** For wheels and rovers the player's inputs go to the server, which models the physical response; SAS and attitude control live on the server. A stock module is not kept running under Nova's control with its PAW scrubbed. (This overrides the earlier recommendation to drive stock's control-surface, wheel and parachute modules; the parts of §8.2 and §8.5 that lean on it for control surfaces and wheels need revisiting; the parachute's has been, by `design/aero.md` AERO-16.) |
 | 6 | **KSP's science system is discarded entirely.** Parts are physical instruments which over time may support a variety of experiments. What is built first is the physical model of the environment at the spacecraft (for example the temperature where it is), not experiments. |
 | 7 | **Inventories and EVA construction, ISRU, asteroids, fireworks and flags will all be redone later**: deferred, and their parts hidden. **KerbNet is dropped.** |
 | 8 | **Crewed pods: lay the foundation now.** A crewed pod counts as supported before life support exists. |
