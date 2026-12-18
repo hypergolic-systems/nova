@@ -75,9 +75,12 @@ message Snapshot {
   // The timeline (as Reconcile.epoch): a snapshot from an earlier epoch
   // than the client's is ignored.
   uint32 epoch = 4;
-  // UT seconds per server-time second: the clock's rate now (1 real time;
-  // above 4 every vessel is on rails). A paused clock does not tick, and
-  // sends no snapshots.
+  // The clock's rate now, UT seconds per real second (1 real time). Up to
+  // 4 (physics warp) it is reached by more ticks a second, each one step
+  // of UT, so server time passes at this rate times real time; above 4
+  // every vessel is on rails, ticks are 50 a second and each covers rate
+  // times the step of UT. A paused clock does not tick, and sends no
+  // snapshots.
   double warp_rate = 5;
   // The last tick whose ControlSample the server applied (the sample for
   // that tick arrived in time); 0 if none yet. Prediction replays the

@@ -48,6 +48,15 @@ namespace Nova.Client.Viewer {
   // - The flown vessel, given a Prediction, is drawn from it where it holds
   //   and from the playout where it does not, the corrections the same.
   //
+  // - Pace: server time is tick × 0.02 s, and the server runs more ticks a
+  //   second at physics warp (architecture §6): its time then passes at the
+  //   warp rate times real time, and a UT second is a server second; above
+  //   physics warp ticks are 50 a second and each covers the rate's UT. So
+  //   the clock and every offset above are kept on the wall scaled by the
+  //   pace the newest snapshot gives (Paced), and a change of pace restarts
+  //   the statistics as a pause does; poses are carried at the UT a server
+  //   second covers (Rate).
+  //
   // Times are seconds: `wall` on the client's monotonic clock (Clock.Now,
   // the receive thread's stamps), τ in server time (tick × 0.02 s). Not
   // thread-safe: one thread (KSP's main) calls it.
@@ -92,6 +101,8 @@ namespace Nova.Client.Viewer {
     // The server's step, seconds.
     public const double Dt = 0.02;
     public double Window = 3.0;
+    // Above it, warp is on rails: ticks are 50 a second (architecture §6).
+    public const double MaxPhysicsWarp = 4.0;
     public double Safety = 0.001;
     public double LeadExtra = Dt;
     public double LeadUnknown = 0.1;
@@ -136,10 +147,13 @@ namespace Nova.Client.Viewer {
     bool low;
     double lowSince, lowHigh;
     readonly Dictionary<uint, Correction> corrections = new Dictionary<uint, Correction>();
+    // Server seconds per wall second, and where the paced clock stood when
+    // it last changed (NaN wall: never; Paced is the wall itself).
+    double pace = 1, paceWall = double.NaN, pacedAt;
 
     // Statistics.
     public double Interval = PlayoutSettings.Dt, Spread, Lead, Delay;
-    public long Received, Stale, Duplicates, OutOfOrder, Snaps, Restarts;
+    public long Received, Stale, Duplicates, OutOfOrder, Snaps, Restarts, PaceChanges;
 
     public Playout(PlayoutSettings settings = null) {
       Settings = settings ?? new PlayoutSettings();
@@ -181,6 +195,28 @@ namespace Nova.Client.Viewer {
       Restarts++;
     }
 
+    // How many server seconds a wall second is while `s` is the newest:
+    // the warp rate at physics warp and below real time (that many times
+    // 50 ticks a second), 1 above (50 ticks a second).
+    public static double PaceOf(Snapshot s) =>
+      s.WarpRate > 0 && s.WarpRate <= PlayoutSettings.MaxPhysicsWarp ? s.WarpRate : 1.0;
+
+    // `wall` on the paced clock: the wall scaled by the server's pace since
+    // the pace last changed.
+    public double Paced(double wall) => double.IsNaN(paceWall) ? wall : pacedAt + (wall - paceWall) * pace;
+
+    // A snapshot that arrived at `wall` gives the pace: a new one restarts
+    // the statistics, which were of the clock at the old one.
+    void Pace(Snapshot s, double wall) {
+      double p = PaceOf(s);
+      if (p == pace) return;
+      pacedAt = Paced(wall);
+      paceWall = wall;
+      pace = p;
+      PaceChanges++;
+      Restart();
+    }
+
     // A snapshot that arrived at `wall`, taken in (no frame drawn). False
     // if it was not: of an older timeline, or not a usable snapshot.
     public bool Observe(Snapshot s, double wall) {
@@ -206,7 +242,8 @@ namespace Nova.Client.Viewer {
       if (s.Epoch < epoch) { Stale++; return false; }
       if (s.Epoch > epoch) NewEpoch(s.Epoch);
       Received++;
-      double o = s.ServerTime - wall;
+      Pace(s, wall);
+      double o = s.ServerTime - Paced(wall);
       // The server's clock held: every offset since is lower by the pause.
       if (hasBaseline && o < baseline - Settings.Snap) {
         if (!low) { low = true; lowSince = wall; lowHigh = o; }
@@ -228,7 +265,7 @@ namespace Nova.Client.Viewer {
       arrivals.Enqueue(new Stamped(wall, o));
       if (s.EchoClientTime != 0 && s.EchoClientTime != lastEcho && Num.IsFinite(s.EchoClientTime)) {
         lastEcho = s.EchoClientTime;
-        double late = s.EchoArrivedTick * PlayoutSettings.Dt - (s.EchoClientTime + baseline);
+        double late = s.EchoArrivedTick * PlayoutSettings.Dt - (Paced(s.EchoClientTime) + baseline);
         echoes.Enqueue(new Stamped(wall, late));
       }
       while (arrivals.Count > 0 && arrivals.Peek().At < wall - Settings.Window) arrivals.Dequeue();
@@ -277,7 +314,7 @@ namespace Nova.Client.Viewer {
     // snapshot.
     public double Clock(double wall) {
       if (!hasBaseline) return double.NaN;
-      double dw = hasWall ? Math.Max(0, wall - lastWall) : 0;
+      double dw = hasWall ? Math.Max(0, Paced(wall) - Paced(lastWall)) : 0;
       hasWall = true;
       lastWall = wall;
       Delay = Interval + Spread + Settings.Safety;
@@ -289,7 +326,7 @@ namespace Nova.Client.Viewer {
       } else {
         playOffset += Num.Clamp(Settings.SlewGain * (target - playOffset), -Settings.SlewMax, Settings.SlewMax) * dw;
       }
-      return wall + playOffset;
+      return Paced(wall) + playOffset;
     }
 
     // ---- Poses --------------------------------------------------------------
@@ -327,7 +364,9 @@ namespace Nova.Client.Viewer {
       };
     }
 
-    static double Rate(Snapshot s) => Math.Max(0, s.WarpRate);
+    // UT seconds per server second while `s` is the newest: the warp rate
+    // on rails, 1 at physics warp and below (each tick one step of UT).
+    public static double Rate(Snapshot s) => s.WarpRate > PlayoutSettings.MaxPhysicsWarp ? s.WarpRate : 1.0;
 
     // `vessel`'s pose at server time `tau` from the snapshots held; false
     // if no snapshot held has it.
@@ -445,7 +484,8 @@ namespace Nova.Client.Viewer {
       if (double.IsNaN(tau)) return result;
       Tau = tau;
       double dw = double.IsNaN(before) ? 0 : Math.Max(0, wall - before);
-      double ptau = prediction != null ? prediction.Clock(wall, dw) : double.NaN;
+      double pdw = double.IsNaN(before) ? 0 : Math.Max(0, Paced(wall) - Paced(before));
+      double ptau = prediction != null ? prediction.Clock(Paced(wall), pdw) : double.NaN;
       bool Raw(uint id, out Drawn d) {
         if (prediction != null && id == flown && prediction.PredictAt(id, ptau, out d)) return true;
         return Sample(id, tau, out d);

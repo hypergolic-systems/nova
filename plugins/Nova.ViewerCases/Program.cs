@@ -43,6 +43,7 @@ namespace Nova.ViewerCases {
       Run("prediction gives way to the playout where its model does not hold", Cases.PredictionFallback);
       Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
       Run("a pause restarts the clocks", Cases.Pause);
+      Run("at physics warp the clock runs at the server's pace and poses match their UT", Cases.PhysicsWarp);
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
       Run("no interpolation or correction across a cut", Cases.Cut);
       Run("a change of structure revision is a cut", Cases.Revision);
@@ -495,6 +496,62 @@ namespace Nova.ViewerCases {
       var p = new Playout();
       foreach (Snapshot s in snaps) p.Observe(s, s.ServerTime);
       return p;
+    }
+
+    // Architecture §6: at physics warp the server runs more ticks a second
+    // (each one step of UT), so its time passes at the rate times the
+    // wall. A second of real time (50 ticks a second), then 4x physics
+    // warp (200 a second), drawn at 60 frames a second: the clock follows
+    // the new pace after one restart, not by snapping again and again; the
+    // drawn pose is where the vessel is at the UT it is drawn for (it
+    // moves 100 m per UT second, so a pose off its UT by a frame is metres
+    // off); and UT passes at four times the wall.
+    public static string PhysicsWarp() {
+      var p = new Playout();
+      var v = new uint[] { 1 };
+      double w0 = 10.0, wall = w0, frame = 1.0 / 60;
+      ulong tick = 0;
+      double tickWall = w0;
+      Snapshot Make(ulong k, double rate) {
+        Snapshot sn = Snap(k, 1, Moving(1, k * Dt, 0));
+        sn.WarpRate = rate;
+        return sn;
+      }
+      double worst = 0, utStart = double.NaN, wallStart = 0;
+      long snapsAtWarp = -1;
+      int drawn = 0, interpolated = 0;
+      for (int f = 0; f < 6 * 60; f++) {
+        wall += frame;
+        bool warp = wall >= w0 + 1.0;
+        double rate = warp ? 4 : 1;
+        var got = new List<Arrival>();
+        while (tickWall + Dt / rate <= wall) {
+          tickWall += Dt / rate;
+          tick++;
+          got.Add(new Arrival(Make(tick, rate), tickWall + 0.003));
+        }
+        Dictionary<uint, Drawn> d = p.Frame(wall, got, v);
+        if (!warp || wall < w0 + 2.0 || !d.TryGetValue(1, out Drawn x)) continue;
+        if (snapsAtWarp < 0) { snapsAtWarp = p.Snaps; utStart = p.UtAt(p.Tau); wallStart = wall; }
+        drawn++;
+        if (x.Mode == PoseMode.Interpolated) interpolated++;
+        worst = Math.Max(worst, Math.Abs(x.Pose.Position.X - 100 * (x.Ut - 1000)));
+      }
+      double utRate = (p.UtAt(p.Tau) - utStart) / (wall - wallStart);
+      Console.WriteLine(F("     {0} frames at 4x: {1} interpolated, pose off its UT by {2:E2} m at worst; UT at {3:F3}x the wall; {4} pace change(s), {5} snaps",
+        drawn, interpolated, worst, utRate, p.PaceChanges, p.Snaps));
+      if (p.PaceChanges != 1) return F("{0} changes of pace", p.PaceChanges);
+      if (p.Snaps != snapsAtWarp) return F("the clock snapped {0} times at warp", p.Snaps - snapsAtWarp);
+      if (interpolated < drawn * 9 / 10) return F("only {0} of {1} frames interpolated", interpolated, drawn);
+      if (worst > 1e-6) return F("a pose {0} m off where the vessel is at its UT", worst);
+      if (Math.Abs(utRate - 4) > 0.05) return F("UT at {0}x the wall", utRate);
+      // Past the newest snapshot a pose is carried a UT second per server
+      // second at physics warp.
+      Snapshot last = Make(tick, 4);
+      Playout q = Fed(Make(tick - 1, 4), last);
+      if (!q.Sample(1, last.ServerTime + 0.01, out Drawn e) || Math.Abs(e.Ut - (last.Ut + 0.01)) > 1e-9 || Math.Abs(e.Pose.Position.X - 100 * (e.Ut - 1000)) > 1e-6)
+        return F("extrapolated to UT {0}, x = {1}", e.Ut, e.Pose.Position.X);
+      return null;
     }
 
     // Design §5.4 (the `cut` flag), Review Focus 4. Vessel 1 moves at

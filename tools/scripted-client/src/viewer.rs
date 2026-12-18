@@ -306,6 +306,12 @@ pub struct Viewer {
     /// How often the clocks' statistics were restarted after the server's
     /// clock held.
     pub restarts: u64,
+    /// Server seconds per wall second (`pace_of` the newest snapshot), and
+    /// where the paced clock stood (wall, paced) when it last changed.
+    pace: f64,
+    pace_anchor: Option<(f64, f64)>,
+    /// How often the pace changed.
+    pub pace_changes: u64,
     // Statistics.
     pub interval: f64,
     pub spread: f64,
@@ -347,6 +353,9 @@ impl Viewer {
             sas: BTreeMap::new(),
             low: None,
             restarts: 0,
+            pace: 1.0,
+            pace_anchor: None,
+            pace_changes: 0,
             interval: DT,
             spread: 0.0,
             lead: Settings::default().lead_unknown,
@@ -365,6 +374,27 @@ impl Viewer {
         self.sent.clear();
         self.low = None;
         self.restarts += 1;
+    }
+
+    /// `wall` on the paced clock: the wall scaled by the server's pace since
+    /// the pace last changed (architecture §6: at physics warp the server
+    /// runs more ticks a second, and its time passes at the rate times the
+    /// wall). As C#'s `Playout.Paced`.
+    pub fn paced(&self, wall: f64) -> f64 {
+        self.pace_anchor.map_or(wall, |(w, p)| p + (wall - w) * self.pace)
+    }
+
+    /// A snapshot that arrived at `wall` gives the pace: a new one restarts
+    /// the statistics, which were of the clock at the old one.
+    fn take_pace(&mut self, s: &rp::Snapshot, wall: f64) {
+        let p = pace_of(s);
+        if p == self.pace {
+            return;
+        }
+        self.pace_anchor = Some((wall, self.paced(wall)));
+        self.pace = p;
+        self.pace_changes += 1;
+        self.restart();
     }
 
     /// The newest snapshot held.
@@ -398,7 +428,8 @@ impl Viewer {
             self.corrections.clear();
         }
         self.received += 1;
-        let o = s.server_time - wall;
+        self.take_pace(&s, wall);
+        let o = s.server_time - self.paced(wall);
         // The server's clock held (a pause): server time stood while the
         // wall ran on, so every offset since is lower by the pause.
         if self.baseline.is_some_and(|(b, _)| o < b - self.settings.snap) {
@@ -420,7 +451,7 @@ impl Viewer {
         let baseline = self.baseline.map_or(o, |b| b.0);
         if s.echo_client_time != 0.0 && s.echo_client_time != self.last_echo && s.echo_client_time.is_finite() {
             self.last_echo = s.echo_client_time;
-            let late = s.echo_arrived_tick as f64 * DT - (s.echo_client_time + baseline);
+            let late = s.echo_arrived_tick as f64 * DT - (self.paced(s.echo_client_time) + baseline);
             self.echoes.push_back((wall, late));
         }
         while self.arrivals.front().is_some_and(|a| a.0 < wall - self.settings.window) {
@@ -490,7 +521,7 @@ impl Viewer {
     /// The tick a sample read at `wall` is for; `None` before any snapshot.
     pub fn tag(&self, wall: f64) -> Option<u64> {
         let b = self.baseline()?;
-        let x = ((wall + b + self.lead) / DT).ceil();
+        let x = ((self.paced(wall) + b + self.lead) / DT).ceil();
         (x.is_finite() && x >= 0.0).then_some(x as u64 + 1)
     }
 
@@ -505,7 +536,7 @@ impl Viewer {
     /// prediction's.
     pub fn clocks(&mut self, wall: f64) -> Option<(f64, f64)> {
         let baseline = self.baseline()?;
-        let dw = self.last_wall.map_or(0.0, |l| (wall - l).max(0.0));
+        let dw = self.last_wall.map_or(0.0, |l| (self.paced(wall) - self.paced(l)).max(0.0));
         self.last_wall = Some(wall);
         self.delay = self.interval + self.spread + self.settings.safety;
         let slew = |offset: &mut Option<f64>, target: f64, s: &Settings| {
@@ -519,7 +550,8 @@ impl Viewer {
         let settings = self.settings.clone();
         slew(&mut self.play_offset, baseline - self.delay, &settings);
         slew(&mut self.predict_offset, baseline + self.lead, &settings);
-        Some((wall + self.play_offset?, wall + self.predict_offset?))
+        let paced = self.paced(wall);
+        Some((paced + self.play_offset?, paced + self.predict_offset?))
     }
 
     /// `vessel`'s pose at server time `tau` from the snapshots.
@@ -530,7 +562,7 @@ impl Viewer {
         if tau >= last_s.server_time {
             let p = pose_of(last_m);
             let a = v3f(&last_m.acceleration);
-            let mut dt = (tau - last_s.server_time) * last_s.warp_rate.max(0.0);
+            let mut dt = (tau - last_s.server_time) * rate(last_s);
             let mut mode = Mode::Extrapolated;
             if dt > self.settings.max_extrapolate {
                 dt = self.settings.max_extrapolate;
@@ -553,7 +585,7 @@ impl Viewer {
         let (a, c) = (pose_of(ma), pose_of(mc));
         if mc.cut || ma.structure_revision != mc.structure_revision {
             // Not across a discontinuity: the motion before it, carried on.
-            let dt = (tau - sa.server_time) * sa.warp_rate.max(0.0);
+            let dt = (tau - sa.server_time) * rate(sa);
             let acc = v3f(&ma.acceleration);
             let pose = Pose {
                 position: a.position + a.velocity * dt + acc * (0.5 * dt * dt),
@@ -632,7 +664,7 @@ impl Viewer {
             self.predict_tick(vessel, s.tick + 1, mu)?;
             (pose_of(s.vessels.iter().find(|m| m.vessel == vessel)?), s.server_time)
         };
-        let dt = (tau - at).max(0.0) * s.warp_rate.max(0.0);
+        let dt = (tau - at).max(0.0) * rate(s);
         Some(Pose {
             position: base.position + base.velocity * dt,
             rotation: (exp(base.angular_velocity * dt) * base.rotation).normalize(),
@@ -708,6 +740,19 @@ impl Viewer {
         }
         out
     }
+}
+
+/// Server seconds per wall second while `s` is the newest: the warp rate at
+/// physics warp and below real time (that many times 50 ticks a second),
+/// 1 above it.
+pub fn pace_of(s: &rp::Snapshot) -> f64 {
+    if s.warp_rate > 0.0 && s.warp_rate <= MAX_PHYSICS_WARP { s.warp_rate } else { 1.0 }
+}
+
+/// UT seconds per server second while `s` is the newest: the warp rate on
+/// rails, 1 at physics warp and below (each tick one step of UT).
+pub fn rate(s: &rp::Snapshot) -> f64 {
+    if s.warp_rate > MAX_PHYSICS_WARP { s.warp_rate } else { 1.0 }
 }
 
 #[cfg(test)]
@@ -902,5 +947,60 @@ mod tests {
         v.observe(snap(301), 301.0 * DT + 9.03);
         let resumed = ahead(&v, 301.0 * DT + 9.03, 301);
         assert!((resumed - before).abs() <= 1.0, "tags {before} ticks ahead before, {resumed} after a resume");
+    }
+
+    /// Architecture §6: at physics warp the server runs more ticks a second
+    /// (each one step of UT), so its time passes at the rate times the
+    /// wall. A second at real time, then 4x: the clock follows the new pace
+    /// after one restart, not by snapping again and again; a pose drawn is
+    /// where the vessel is at its server time; tags stay a lead ahead.
+    #[test]
+    fn physics_warp_runs_the_clock_at_the_servers_pace() {
+        // A vessel moving 100 m per UT second; UT is server time at and
+        // below physics warp.
+        let snap = |tick: u64, rate: f64| rp::Snapshot {
+            tick,
+            server_time: tick as f64 * DT,
+            ut: tick as f64 * DT,
+            epoch: 1,
+            warp_rate: rate,
+            vessels: vec![rp::VesselMotion {
+                vessel: 1,
+                structure_revision: 1,
+                position: Some(rp::Vec3d { x: 100.0 * tick as f64 * DT, y: 7e5, z: 0.0 }),
+                velocity: Some(rp::Vec3d { x: 100.0, y: 0.0, z: 0.0 }),
+                rotation: Some(rp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut v = Viewer::default();
+        let (mut wall, mut tick, mut tick_wall) = (10.0, 0u64, 10.0);
+        let mut snapped_at_warp = None;
+        let (mut worst, mut frames) = (0.0f64, 0);
+        for _ in 0..360 {
+            wall += 1.0 / 60.0;
+            let rate = if wall >= 11.0 { 4.0 } else { 1.0 };
+            let mut got = Vec::new();
+            while tick_wall + DT / rate <= wall {
+                tick_wall += DT / rate;
+                tick += 1;
+                got.push((snap(tick, rate), tick_wall + 0.003));
+            }
+            let drawn = v.frame(wall, got, &[(1, false, 0.0)]);
+            if wall < 12.0 {
+                continue;
+            }
+            let d = drawn.get(&1).expect("drawn");
+            let play = v.play_offset.unwrap();
+            snapped_at_warp.get_or_insert(play);
+            assert_eq!(d.mode, Mode::Interpolated, "at {wall}");
+            worst = worst.max((d.pose.position.x - 100.0 * d.tau).abs());
+            frames += 1;
+            let ahead = v.tag(wall).unwrap() as f64 * DT - v.paced(wall) - v.baseline().unwrap();
+            assert!((0.0..0.2).contains(&ahead), "a tag {ahead} s past the baseline");
+        }
+        assert_eq!(v.pace_changes, 1);
+        assert!(frames > 200 && worst < 1e-6, "a pose {worst} m off where the vessel is at its time");
     }
 }

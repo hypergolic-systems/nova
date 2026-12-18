@@ -238,7 +238,7 @@ namespace Nova.Client.Viewer {
         b = Playout.PoseOf(Find(s, vessel));
         at = s.ServerTime;
       }
-      double rate = Math.Max(0, s.WarpRate);
+      double rate = Playout.Rate(s);
       double dt = Math.Max(0, tau - at) * rate;
       b.Position = b.Position + b.Velocity * dt;
       b.Rotation = (Quat.Exp(b.AngularVelocity * dt) * b.Rotation).Normalized();
@@ -246,7 +246,8 @@ namespace Nova.Client.Viewer {
       return true;
     }
 
-    // The prediction clock at `wall` (`dw` since the last frame): server
+    // The prediction clock at `wall` (the playout's paced wall, Playout.Paced;
+    // `dw` of it since the last frame): server
     // time at wall + offset, the offset pulled toward `baseline + lead` as
     // the playout clock is pulled toward its target (±2 %, gain 2/s, snap
     // past 250 ms). NaN before any snapshot.

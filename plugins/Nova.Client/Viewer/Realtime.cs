@@ -142,10 +142,11 @@ namespace Nova.Client.Viewer {
 
     // The tick a sample read at `wall` is for: ceil((wall + baseline +
     // lead) / dt) + 1 (architecture §5.11; the playout's baseline and
-    // lead). Null before any snapshot.
+    // lead, the wall paced as the playout paces it). Null before any
+    // snapshot.
     public static ulong? Tag(Playout playout, double wall) {
       if (!playout.HasBaseline) return null;
-      double x = Math.Ceiling((wall + playout.Baseline + playout.Lead) / PlayoutSettings.Dt);
+      double x = Math.Ceiling((playout.Paced(wall) + playout.Baseline + playout.Lead) / PlayoutSettings.Dt);
       if (!Num.IsFinite(x) || x < 0) return null;
       return (ulong)x + 1;
     }
