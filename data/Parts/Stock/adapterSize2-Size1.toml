@@ -19,3 +19,10 @@ capacity_l = 1600
 [[tank]]
 resource = "Liquid Oxygen"
 capacity_l = 2400
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/FuelTank/adapterTanks/Size2-Size1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 20

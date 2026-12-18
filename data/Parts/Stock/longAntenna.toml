@@ -18,3 +18,10 @@ gain = 1
 max_rate_bps = 200         # between two of these at ref_distance_m
 ref_distance_m = 10000
 deploy_animation = "antenna"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Utility/commsDish16/commsAntenna16.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 7

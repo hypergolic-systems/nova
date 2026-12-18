@@ -9,3 +9,10 @@ root_chord_m = 1
 tip_chord_m = 0.5
 sweep_deg = 30
 thickness_ratio = 0.06
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# NovaFixture/Parts/fixtureFin.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 9   # KSP's default: the config gives none

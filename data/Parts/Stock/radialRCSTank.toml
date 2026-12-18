@@ -18,3 +18,10 @@ fixed_contents = true      # built for this: never starts empty (added in portin
 [[tank]]
 resource = "Hydrazine"
 capacity_l = 80
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/FuelTank/RCSTankRadial/radialRCSTank.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 12

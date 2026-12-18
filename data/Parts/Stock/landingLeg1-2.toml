@@ -24,3 +24,10 @@ deploy_s = 3
 deploy_threshold = 1.0     # fraction deployed at which the foot takes load
 requires_staging = true
 starts_deployed = false
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Utility/landingLegLT-2/landingLegLT-2.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 80
+breaking_torque_knm = 80
+crash_tolerance_m_s = 12

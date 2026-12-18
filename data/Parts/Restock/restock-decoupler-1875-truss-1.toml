@@ -12,3 +12,10 @@ dry_mass_kg = 80           # ReStock Plus's mass: the patch leaves it alone
 [decoupler]
 ejection_impulse_ns = 1250 # to each side: ejectionForce = 125 kN, halved, for one 0.02 s frame
 explosive_node = "top"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Coupling/1875/restock-decoupler-1875-truss-1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 150
+breaking_torque_knm = 150
+crash_tolerance_m_s = 6

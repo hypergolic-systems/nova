@@ -335,6 +335,14 @@ pub fn toml(part: &Part, d: &Draft, needs: &[Need], level: Level) -> String {
     if part.physicsless {
         let _ = writeln!(s, "# PhysicsSignificance = 1: KSP gives this part no rigid body and adds its mass to its parent.");
     }
+    match crate::structure::values(&part.node) {
+        Ok(values) => {
+            let _ = write!(s, "\n{}", crate::structure::table(&values));
+        }
+        Err(e) => {
+            let _ = writeln!(s, "\n# [structure] not written: {e}");
+        }
+    }
     s
 }
 

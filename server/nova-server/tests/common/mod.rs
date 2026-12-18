@@ -53,6 +53,11 @@ impl Drop for TestServer {
     }
 }
 
+/// A part's strength, which every part file states (`[structure]`, in
+/// `src/defs.rs`): for tests that write a part file, put last in it.
+#[allow(dead_code)]
+pub const STRUCTURE: &str = "\n[structure]\nbreaking_force_kn = 22\nbreaking_torque_knm = 22\ncrash_tolerance_m_s = 9\n";
+
 /// The fixture GameData the server has compiled in, on disk: `PART`
 /// configs under `NovaFixture`, Nova's definitions under `Nova/Data`.
 pub fn fixture_gamedata() -> PathBuf {

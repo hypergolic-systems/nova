@@ -23,3 +23,10 @@ fixed_contents = true      # built for this: never starts empty (added in portin
 [[tank]]
 resource = "Hydrazine"
 capacity_l = 8400
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/FuelTank/mk3Fuselage/MONO.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 300
+breaking_torque_knm = 300
+crash_tolerance_m_s = 50

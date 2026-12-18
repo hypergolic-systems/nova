@@ -5,10 +5,16 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+default-run = "stock-census"
 
 [[bin]]
 name = "stock-census"
 path = "src/main.rs"
+
+# A one-off: each definition's [structure], transcribed from its PART config.
+[[bin]]
+name = "transcribe-structure"
+path = "src/bin/transcribe_structure.rs"
 
 [dependencies]
 anyhow.workspace = true

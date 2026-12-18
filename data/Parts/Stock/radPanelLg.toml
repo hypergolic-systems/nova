@@ -21,3 +21,10 @@ dry_mass_kg = 50           # stock's mass: the patch leaves it alone
 vacuum_cooling_w = 1000
 atm_cooling_w = 1000
 power_per_cooling_w = 0    # watts of electricity per watt rejected
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Thermal/RadiatorPanels/radPanelLg.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 12

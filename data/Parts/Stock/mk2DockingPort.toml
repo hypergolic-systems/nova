@@ -13,3 +13,10 @@ dry_mass_kg = 300          # stock's mass: the patch leaves it alone
 [docking_port]
 node_type = "size1"
 control_transform = "controlNode"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Utility/mk2DockingPort/mk2DockingPort.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 50
+breaking_torque_knm = 50
+crash_tolerance_m_s = 50

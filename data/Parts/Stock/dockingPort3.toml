@@ -14,3 +14,10 @@ node_type = "size0"
 node_transform = "dockingNode"
 reference_node = "top"
 undock_impulse_ns = 50     # to each side: undockEjectionForce = 5 kN, halved, for one 0.02 s frame
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Utility/dockingPortJr/dockingPortJr.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 10

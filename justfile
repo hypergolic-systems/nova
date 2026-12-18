@@ -644,7 +644,7 @@ harness-nova-failures: harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
     rm -rf "{{harness_missing_part_dir}}" && cp -R "{{harness_nova_dir}}/GameData/Nova/Data" "{{harness_missing_part_dir}}"
-    printf 'part = "novaHarnessNoSuchPart"\ngroup = "structural.separation"\ndry_mass_kg = 1\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
+    printf 'part = "novaHarnessNoSuchPart"\ngroup = "structural.separation"\ndry_mass_kg = 1\n[structure]\nbreaking_force_kn = 22\nbreaking_torque_knm = 22\ncrash_tolerance_m_s = 9\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEFINITIONS="{{harness_missing_part_dir}}" run nova-missing-part
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \

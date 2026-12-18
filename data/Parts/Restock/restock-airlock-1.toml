@@ -19,3 +19,10 @@ node_type = "size0"
 node_transform = "dockingNode"
 reference_node = "bottom"
 undock_impulse_ns = 50     # to each side: undockEjectionForce = 5 kN, halved, for one 0.02 s frame
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Coupling/0625/restock-airlock-1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 150
+breaking_torque_knm = 150
+crash_tolerance_m_s = 5

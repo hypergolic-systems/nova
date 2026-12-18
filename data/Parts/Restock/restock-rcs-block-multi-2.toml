@@ -17,3 +17,10 @@ thruster_transform = "RCSthruster"
 [[rcs.propellant]]
 resource = "Hydrazine"
 ratio = 1                  # by volume
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Control/RCS/restock-rcs-block-multi-2.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 15

@@ -31,3 +31,10 @@ tx_power_w = 5
 gain = 1
 max_rate_bps = 50          # between two of these at ref_distance_m
 ref_distance_m = 1000
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Command/125/restock-pod-sphere-1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 150
+breaking_torque_knm = 150
+crash_tolerance_m_s = 12

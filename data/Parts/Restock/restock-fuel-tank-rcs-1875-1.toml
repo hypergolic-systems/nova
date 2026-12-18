@@ -23,3 +23,10 @@ fixed_contents = true      # built for this: never starts empty (added in portin
 [[tank]]
 resource = "Hydrazine"
 capacity_l = 1600
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/FuelTank/1875/restock-fuel-tank-rcs-1875-1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 350
+breaking_torque_knm = 350
+crash_tolerance_m_s = 6

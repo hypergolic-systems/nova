@@ -30,3 +30,10 @@ ratio = 2                  # by volume
 [[engine.propellant]]
 resource = "Liquid Oxygen"
 ratio = 3                  # by volume
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Engine/125/restock-engine-pug.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 7

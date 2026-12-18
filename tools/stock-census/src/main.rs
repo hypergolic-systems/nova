@@ -24,6 +24,7 @@ mod dv;
 mod gen;
 mod matrix;
 mod model;
+mod structure;
 mod tables;
 
 use std::collections::{BTreeMap, BTreeSet};

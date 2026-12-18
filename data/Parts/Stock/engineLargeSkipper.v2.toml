@@ -40,3 +40,10 @@ transform = "thrustTransform" # _finalize/gimbal-inherit.cfg: from the part's Mo
 waterfall_template = "waterfall-kerolox-sustainer-1"
 waterfall_module_id = "novaSkipperFX"
 waterfall_controllers = ["atmosphereDepth", "random"] # stock Waterfall controllers the template reads
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Engine/liquidEngineSkipper_v2/skipperLiquidEngine_v2.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 200
+breaking_torque_knm = 200
+crash_tolerance_m_s = 8

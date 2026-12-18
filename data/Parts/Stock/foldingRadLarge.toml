@@ -21,3 +21,10 @@ vacuum_cooling_w = 50000
 atm_cooling_w = 70000
 power_per_cooling_w = 2.5e-6 # watts of electricity per watt rejected
 deploy_animation = "Deploy"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Thermal/FoldingRadiators/foldingRadLarge.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 12

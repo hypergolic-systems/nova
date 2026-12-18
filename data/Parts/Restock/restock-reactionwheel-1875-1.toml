@@ -14,3 +14,10 @@ pitch_torque_nm = 22500
 yaw_torque_nm = 22500
 roll_torque_nm = 22500
 power_w = 1125             # with one axis at full torque
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Control/restock-reactionwheel-1875-1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 9

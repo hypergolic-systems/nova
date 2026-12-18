@@ -30,3 +30,10 @@ rate_l_per_s = 0.002381    # at full output
 [[fuel_cell.reactant]]
 resource = "Liquid Oxygen"
 rate_l_per_s = 0.001111    # at full output
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Resources/FuelCell/FuelCellArray.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 7

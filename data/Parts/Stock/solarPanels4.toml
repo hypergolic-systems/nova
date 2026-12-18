@@ -15,3 +15,10 @@ tracking = true
 sun_transform = "panel3"   # what must see the sun
 deploy_animation = "solarpanels4"
 retractable = false
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Electrical/1x6SolarPanels/1x6SolarPanels.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 8

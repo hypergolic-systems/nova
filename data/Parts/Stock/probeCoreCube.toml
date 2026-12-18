@@ -34,3 +34,10 @@ ref_distance_m = 1000
 
 [data_storage]
 capacity_bytes = 102400
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Command/probeCoreCube/probeCoreCube.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 15

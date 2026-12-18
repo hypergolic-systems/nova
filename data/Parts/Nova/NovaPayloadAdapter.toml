@@ -11,3 +11,12 @@ dry_mass_kg = 0
 [shape]
 kind = "adapter"
 diameter_m = { min = 0.3125, max = 10.0, default = 1.25 }
+
+# It never flies (a launch replaces it), so nothing ever loads its joints or
+# meets the ground with it; a definition states a strength all the same:
+# its PART config's crashTolerance (parts/), KSP's default breakingForce
+# and breakingTorque.
+[structure]
+breaking_force_kn = 22
+breaking_torque_knm = 22
+crash_tolerance_m_s = 10

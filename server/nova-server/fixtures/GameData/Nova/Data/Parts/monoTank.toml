@@ -11,3 +11,10 @@ fixed_contents = true      # built for monopropellant: never starts empty
 [[tank]]
 resource = "Hydrazine"
 capacity_l = 250
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# NovaFixture/Parts/monoTank.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 9   # KSP's default: the config gives none

@@ -19,3 +19,10 @@ capacity_l = 20000
 [[tank]]
 resource = "Liquid Oxygen"
 capacity_l = 30000
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/FuelTank/mk3Fuselage/LFO_100.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 300
+breaking_torque_knm = 300
+crash_tolerance_m_s = 50

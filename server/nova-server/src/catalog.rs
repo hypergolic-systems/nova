@@ -501,6 +501,22 @@ pub struct PartDef {
     /// ([`Catalog::shape`]). A procedural part's
     /// shape is its dimensions' ([`crate::shape::aero_mesh`]), never this.
     pub shapes: BTreeMap<ShapeKey, Arc<PartShape>>,
+    /// What the part stands: its joints' strength and its crash tolerance
+    /// (`[structure]`; architecture.md D34).
+    pub structure: StructureDef,
+}
+
+/// A part's strength, stock's figures transcribed into its definition
+/// (architecture.md D34, §5.6): the joint rule in `nova_physics::loads`
+/// takes the weaker of a joint's two parts' as the least it stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StructureDef {
+    /// Stock's `breakingForce`, kN as KSP reads it (before PhysX's ×50).
+    pub breaking_force_kn: f64,
+    /// Stock's `breakingTorque`, kN·m as KSP reads it.
+    pub breaking_torque_knm: f64,
+    /// Stock's `crashTolerance`: the fastest contact the part survives, m/s.
+    pub crash_tolerance_m_s: f64,
 }
 
 /// A wing panel's planform, in the part's axes: the panel lies in the

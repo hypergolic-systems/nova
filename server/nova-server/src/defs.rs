@@ -68,7 +68,20 @@
 //! kind = "payload"           # payload or adapter (`crate::shape`)
 //! diameter_m = { min = 0.625, max = 10.0, default = 2.5 }
 //! length_m = { min = 0.25, max = 20.0, default = 4.0 }
+//!
+//! [structure]                # required: what the part stands (architecture.md D34)
+//! breaking_force_kn = 50     # stock's breakingForce, kN as KSP reads it
+//! breaking_torque_knm = 50   # stock's breakingTorque, kN·m as KSP reads it
+//! crash_tolerance_m_s = 6    # stock's crashTolerance: the fastest contact it survives
 //! ```
+//!
+//! `[structure]` is every part's, all three keys above zero. A joint stands
+//! at least the weaker of its two parts' strengths (KJR's rule in
+//! `nova_physics::loads`, which applies PhysX's ×50 itself); a part that
+//! meets something faster than its crash tolerance is destroyed. For a
+//! stock or ReStock part the values are what KSP gives it, transcribed once
+//! from its `PART` config (`tools/stock-census`, `transcribe-structure`),
+//! KSP's default (22, 22, 9) where the config gives none.
 //!
 //! A `[shape]` names its kind and gives, for every dimension the kind
 //! has and no other, its range and default (`min <= default <= max`,
@@ -128,8 +141,8 @@
 //! a control surface's `chord_fraction` too.
 //!
 //! Units are in the key names: kilograms, litres, joules, watts, newtons,
-//! seconds, metres, square metres, degrees, pascals, atmospheres. Everything but `part`, `group` and `dry_mass_kg` is optional; a
-//! part with only those is structural.
+//! seconds, metres, square metres, degrees, pascals, atmospheres. Everything but `part`, `group`, `dry_mass_kg` and `[structure]` is
+//! optional; a part with only those is structural.
 //!
 //! ## Declared, not yet simulated
 //!
@@ -446,7 +459,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, Console, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, TankDef, TankVolumeDef,
+    AttachNode, Console, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, StructureDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 use crate::shape::ShapeDef;
@@ -587,6 +600,16 @@ struct PartDoc {
     wing: Option<WingDoc>,
     parachute: Option<ParachuteDoc>,
     aero: Option<AeroDoc>,
+    structure: StructureDoc,
+}
+
+/// `[structure]`: what the part stands (architecture.md D34).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StructureDoc {
+    breaking_force_kn: Spanned<f64>,
+    breaking_torque_knm: Spanned<f64>,
+    crash_tolerance_m_s: Spanned<f64>,
 }
 
 /// `[wing]`: a lifting panel's planform (aero.md AERO-10).
@@ -1274,6 +1297,12 @@ fn part(
         group: group_of(place, &doc.group, groups)?,
         command: doc.command,
         ..Default::default()
+    };
+    let structure = &doc.structure;
+    def.structure = StructureDef {
+        breaking_force_kn: place.positive(&structure.breaking_force_kn, "breaking_force_kn")?,
+        breaking_torque_knm: place.positive(&structure.breaking_torque_knm, "breaking_torque_knm")?,
+        crash_tolerance_m_s: place.positive(&structure.crash_tolerance_m_s, "crash_tolerance_m_s")?,
     };
     // What the server will show until KSP's config gives a title.
     def.title = def.name.clone();
@@ -2235,6 +2264,9 @@ pub fn read_dir(dir: &Path, label: &str) -> std::io::Result<Vec<SourceFile>> {
 mod tests {
     use super::*;
 
+    /// A part's strength, which every part file states (`[structure]`): put
+    /// last in a file, after its other tables.
+    const STRUCTURE: &str = "\n[structure]\nbreaking_force_kn = 22\nbreaking_torque_knm = 22\ncrash_tolerance_m_s = 9\n";
     const RESOURCES: &str = "[[resource]]\nname = \"Fuel\"\ndensity_kg_per_l = 0.8\n\n[[resource]]\nname = \"Charge\"\ndensity_kg_per_l = 0\n";
     /// One category of one section, `c.s`, for parts to name.
     const GROUPS: &str = "[[category]]\nkey = \"c\"\ntitle = \"C\"\n[[category.section]]\nkey = \"s\"\ntitle = \"S\"\n";
@@ -2244,7 +2276,7 @@ mod tests {
     }
 
     fn part_with(body: &str) -> Definitions {
-        let text = format!("part = \"thing.one\"\ngroup = \"c.s\"\ndry_mass_kg = 500\n{body}\n");
+        let text = format!("part = \"thing.one\"\ngroup = \"c.s\"\ndry_mass_kg = 500\n{body}\n{STRUCTURE}");
         read(&files(&[("r.toml", RESOURCES), ("g.toml", GROUPS), ("Parts/p.toml", &text)]))
     }
 
@@ -2643,7 +2675,7 @@ max_force_n = 200000"#;
 
     #[test]
     fn the_part_and_its_mass_are_required_and_checked() {
-        let one = |text: &str| read(&files(&[("p.toml", text), ("g.toml", GROUPS)])).problems;
+        let one = |text: &str| read(&files(&[("p.toml", &format!("{text}{STRUCTURE}")), ("g.toml", GROUPS)])).problems;
         let cases = [
             ("dry_mass_kg = 1\n", "p.toml:1:1", "missing field `part`"),
             ("part = \"a\"\n", "p.toml:1:1", "missing field `dry_mass_kg`"),
@@ -2668,8 +2700,34 @@ max_force_n = 200000"#;
     }
 
     #[test]
+    fn a_parts_strength_is_required_and_checked() {
+        let d = part_with("");
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.parts[0].structure, StructureDef { breaking_force_kn: 22.0, breaking_torque_knm: 22.0, crash_tolerance_m_s: 9.0 });
+        let one = |text: &str| read(&files(&[("p.toml", &format!("part = \"a\"\ndry_mass_kg = 1\ngroup = \"c.s\"\n{text}")), ("g.toml", GROUPS)])).problems;
+        let table = |force: &str, torque: &str, crash: &str| format!("[structure]\nbreaking_force_kn = {force}\nbreaking_torque_knm = {torque}\ncrash_tolerance_m_s = {crash}\n");
+        let cases = [
+            (String::new(), "p.toml:1:1", "missing field `structure`"),
+            ("[structure]\nbreaking_force_kn = 1\nbreaking_torque_knm = 1\n".to_string(), "p.toml:4:1", "missing field `crash_tolerance_m_s`"),
+            (format!("{}strength = 1\n", table("1", "1", "1")), "p.toml:8:1", "unknown field `strength`"),
+            (table("0", "1", "1"), "p.toml:5:21", "`breaking_force_kn = 0` is not a number above zero"),
+            (table("1", "-1", "1"), "p.toml:6:23", "`breaking_torque_knm = -1` is not a number above zero"),
+            (table("1", "1", "nan"), "p.toml:7:23", "`crash_tolerance_m_s = NaN` is not a number above zero"),
+        ];
+        let mut unexpected = Vec::new();
+        for (text, place, words) in &cases {
+            let problems = one(text);
+            assert_eq!(problems.len(), 1, "{text:?}: {problems:?}");
+            if !problems[0].starts_with(&format!("{place}: ")) || !problems[0].contains(words) {
+                unexpected.push(format!("{text:?}: {}", problems[0]));
+            }
+        }
+        assert_eq!(unexpected, Vec::<String>::new());
+    }
+
+    #[test]
     fn a_part_defined_in_two_files_is_a_problem_naming_both() {
-        let text = "part = \"a\"\ndry_mass_kg = 1\ngroup = \"c.s\"\n";
+        let text = &format!("part = \"a\"\ndry_mass_kg = 1\ngroup = \"c.s\"\n{STRUCTURE}");
         let d = read(&files(&[("g.toml", GROUPS), ("one.toml", text), ("two.toml", text)]));
         assert_eq!(d.problems, vec!["two.toml:1:8: part \"a\" is already defined in one.toml".to_string()]);
         assert_eq!(d.parts.len(), 1);
@@ -2798,8 +2856,8 @@ nodes = [
         std::fs::create_dir_all(dir.join("Parts/Deep")).unwrap();
         std::fs::write(dir.join("Resources.toml"), RESOURCES).unwrap();
         std::fs::write(dir.join("groups.toml"), GROUPS).unwrap();
-        std::fs::write(dir.join("Parts/Deep/b.toml"), "part = \"b\"\ngroup = \"c.s\"\ndry_mass_kg = 2\n").unwrap();
-        std::fs::write(dir.join("Parts/a.toml"), "part = \"a\"\ngroup = \"c.s\"\ndry_mass_kg = 1\n").unwrap();
+        std::fs::write(dir.join("Parts/Deep/b.toml"), format!("part = \"b\"\ngroup = \"c.s\"\ndry_mass_kg = 2\n{STRUCTURE}")).unwrap();
+        std::fs::write(dir.join("Parts/a.toml"), format!("part = \"a\"\ngroup = \"c.s\"\ndry_mass_kg = 1\n{STRUCTURE}")).unwrap();
         std::fs::write(dir.join("Parts/readme.txt"), "not a definition").unwrap();
         std::fs::write(dir.join("Parts/ksp.cfg"), "PART\n{\n}\n").unwrap();
         let files = read_dir(&dir, "Data").unwrap();

@@ -57,3 +57,10 @@ ratio = 3                  # by volume
 [engine.gimbal]
 range_deg = 1.5            # as stock
 transform = "obj_gimbal"   # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Engine/Size2LFB_v2/part.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 200
+breaking_torque_knm = 200
+crash_tolerance_m_s = 20

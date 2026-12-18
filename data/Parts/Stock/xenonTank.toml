@@ -17,3 +17,10 @@ fixed_contents = true      # built for this: never starts empty (added in portin
 [[tank]]
 resource = "Xenon"
 capacity_l = 36
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/FuelTank/xenonTank/xenonTank.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 50
+breaking_torque_knm = 50
+crash_tolerance_m_s = 6

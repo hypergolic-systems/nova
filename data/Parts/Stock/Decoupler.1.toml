@@ -12,3 +12,10 @@ dry_mass_kg = 40           # stock's mass: the patch leaves it alone
 [decoupler]
 ejection_impulse_ns = 1000 # to each side: ejectionForce = 100 kN, halved, for one 0.02 s frame
 explosive_node = "top"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Coupling/Decoupler_1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 150
+breaking_torque_knm = 150
+crash_tolerance_m_s = 6

@@ -12,3 +12,10 @@ dry_mass_kg = 12.5         # ReStock Plus's mass: the patch leaves it alone
 [decoupler]
 ejection_impulse_ns = 700  # to each side: ejectionForce = 70 kN, halved, for one 0.02 s frame
 explosive_node = "srf"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Coupling/radial/restock-decoupler-radial-tiny-1.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 8

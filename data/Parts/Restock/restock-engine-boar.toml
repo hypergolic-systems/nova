@@ -35,3 +35,10 @@ ratio = 3                  # by volume
 [engine.gimbal]
 range_deg = 3              # as stock
 transform = "B_Gimbal"     # _finalize/gimbal-inherit.cfg: from the part's ModuleGimbal
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Engine/25/restock-engine-boar.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 5000
+breaking_torque_knm = 5000
+crash_tolerance_m_s = 20

@@ -11,3 +11,10 @@ dry_mass_kg = 200          # stock's mass: the patch leaves it alone
 [battery]
 capacity_j = 36000000      # stock: 4000 units of ElectricCharge (9 kJ each)
 max_rate_w = 10000         # in or out
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Electrical/z-4kBattery/z-4kBattery.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 8

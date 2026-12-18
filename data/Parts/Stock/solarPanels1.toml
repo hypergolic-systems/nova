@@ -14,3 +14,10 @@ power_w = 150              # in full sun
 tracking = true
 sun_transform = "panel1"   # what must see the sun
 deploy_animation = "solarpanels"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Electrical/3x2ShroudSolarPanels/3x2ShroudSolarPanels.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 8

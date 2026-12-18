@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     close, copy_dir, extracted_definitions, fixture_gamedata, fixture_part_files, ksp_nodes, loaded_parts, server_args, shipped_definitions,
-    payload_catalog, shipped_part_files, slice_definitions, stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer, SLICE_PARTS,
+    payload_catalog, shipped_part_files, slice_definitions, STRUCTURE, stock_catalog, stock_definitions, stock_shaped_gamedata, TestServer, SLICE_PARTS,
 };
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
@@ -554,7 +554,7 @@ title = "Communication"
 fn grouped(groups: &str, part_body: &str) -> Catalog {
     let files = [
         defs::SourceFile { path: "Data/Parts/groups.toml".into(), text: groups.into() },
-        defs::SourceFile { path: "Data/Parts/thing.toml".into(), text: format!("part = \"thing\"\n{part_body}dry_mass_kg = 1\n") },
+        defs::SourceFile { path: "Data/Parts/thing.toml".into(), text: format!("part = \"thing\"\n{part_body}dry_mass_kg = 1\n{STRUCTURE}") },
     ];
     Catalog::from_sources(None, &files, "test")
 }
@@ -635,7 +635,7 @@ fn groups_that_cannot_be_read_are_one_problem_not_one_per_part() {
     let parts = |groups: Option<&str>| {
         let mut files: Vec<defs::SourceFile> = ["one", "two", "three"]
             .iter()
-            .map(|n| defs::SourceFile { path: format!("Data/Parts/{n}.toml"), text: format!("part = \"{n}\"\ngroup = \"tanks.xenon\"\ndry_mass_kg = 1\n") })
+            .map(|n| defs::SourceFile { path: format!("Data/Parts/{n}.toml"), text: format!("part = \"{n}\"\ngroup = \"tanks.xenon\"\ndry_mass_kg = 1\n{STRUCTURE}") })
             .collect();
         if let Some(g) = groups {
             files.push(defs::SourceFile { path: "Data/Parts/groups.toml".into(), text: g.into() });
@@ -699,6 +699,22 @@ fn every_shipped_definition_has_a_declared_group() {
         assert!(leaves.contains(&p.group), "{}: {}", p.name, p.group);
     }
     assert_eq!(shipped.parts().count(), shipped_part_files(""), "every file read");
+}
+
+/// Every shipped part states its strength: what its joints stand before they
+/// break and the speed of impact it stands (specs/architecture.md D34, §5.6;
+/// the rule in `nova_physics::loads`). Checked on every file shipped.
+#[test]
+fn every_shipped_part_has_structure() {
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    assert_eq!(shipped.problems(), &[] as &[String]);
+    assert_eq!(shipped.parts().count(), shipped_part_files(""), "every file read");
+    for p in shipped.parts() {
+        let s = &p.structure;
+        assert!(s.breaking_force_kn > 0.0 && s.breaking_force_kn.is_finite(), "{}: breaking_force_kn = {}", p.file, s.breaking_force_kn);
+        assert!(s.breaking_torque_knm > 0.0 && s.breaking_torque_knm.is_finite(), "{}: breaking_torque_knm = {}", p.file, s.breaking_torque_knm);
+        assert!(s.crash_tolerance_m_s > 0.0 && s.crash_tolerance_m_s.is_finite(), "{}: crash_tolerance_m_s = {}", p.file, s.crash_tolerance_m_s);
+    }
 }
 
 // ---- Nova's own parts: procedural shapes ------------------------------------
@@ -775,7 +791,7 @@ fn a_shape_table_with_an_unknown_kind_or_a_min_above_max_refuses_the_file() {
             defs::SourceFile { path: "Data/Parts/groups.toml".into(), text: groups.clone() },
             defs::SourceFile {
                 path: "Data/Parts/thing.toml".into(),
-                text: format!("part = \"thing\"\ngroup = \"payload.payload\"\ndry_mass_kg = 0\n[shape]\n{shape}"),
+                text: format!("part = \"thing\"\ngroup = \"payload.payload\"\ndry_mass_kg = 0\n[shape]\n{shape}\n{STRUCTURE}"),
             },
         ];
         let c = Catalog::from_sources(None, &files, "test");
@@ -1000,9 +1016,9 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
 fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     // A definition for a part no PART config under GameData defines.
     let definitions = copy_dir(&slice_definitions(), "ghost");
-    std::fs::write(definitions.join("Parts/ghost.toml"), "part = \"ghostPart\"\ngroup = \"structural.separation\"\ndry_mass_kg = 1\n").unwrap();
+    std::fs::write(definitions.join("Parts/ghost.toml"), format!("part = \"ghostPart\"\ngroup = \"structural.separation\"\ndry_mass_kg = 1\n{STRUCTURE}")).unwrap();
     // And one that names a part by its config name, not by KSP's.
-    std::fs::write(definitions.join("Parts/underscore.toml"), "part = \"Decoupler_1\"\ngroup = \"structural.separation\"\ndry_mass_kg = 1\n").unwrap();
+    std::fs::write(definitions.join("Parts/underscore.toml"), format!("part = \"Decoupler_1\"\ngroup = \"structural.separation\"\ndry_mass_kg = 1\n{STRUCTURE}")).unwrap();
     let dirs = [definitions.clone(), extracted_definitions()];
     let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &dirs);
     assert_eq!(c.problems(), &[] as &[String], "a missing part is not a wrong file");
@@ -1289,7 +1305,7 @@ fn a_broken_definition_file_refuses_the_game_and_names_the_file_line_and_column(
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("capacity_l = 2000"));
     std::fs::write(&path, text.replace("capacity_l = 2000", "capacity_l = -2000")).unwrap();
-    std::fs::write(gamedata.join("Nova/Data/Parts/rtg.toml"), "part = \"rtg\"\ngroup = \"power.generation\"\ndry_mass_kg = 80\n[generator]\npower_watts = 40\n").unwrap();
+    std::fs::write(gamedata.join("Nova/Data/Parts/rtg.toml"), format!("part = \"rtg\"\ngroup = \"power.generation\"\ndry_mass_kg = 80\n[generator]\npower_watts = 40\n{STRUCTURE}")).unwrap();
     let c = Catalog::from_dirs(Some(&gamedata), &[gamedata.join("Nova/Data")]);
     assert_eq!(
         c.problems(),
@@ -1364,7 +1380,7 @@ const AERO_GROUPS: &str = "[[category]]\nkey = \"c\"\ntitle = \"C\"\n[[category.
 fn read_aero_part(text: &str) -> defs::Definitions {
     defs::read(&[
         defs::SourceFile { path: "g.toml".into(), text: AERO_GROUPS.into() },
-        defs::SourceFile { path: "Parts/aero.toml".into(), text: text.into() },
+        defs::SourceFile { path: "Parts/aero.toml".into(), text: format!("{text}{STRUCTURE}") },
     ])
 }
 

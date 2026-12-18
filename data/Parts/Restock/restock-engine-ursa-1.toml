@@ -30,3 +30,10 @@ ratio = 2                  # by volume
 [[engine.propellant]]
 resource = "Liquid Oxygen"
 ratio = 3                  # by volume
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Engine/1875/restock-engine-ursa.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 150
+breaking_torque_knm = 150
+crash_tolerance_m_s = 9

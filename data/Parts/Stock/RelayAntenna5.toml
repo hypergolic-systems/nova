@@ -19,3 +19,10 @@ tx_power_w = 100
 gain = 10
 max_rate_bps = 5000        # between two of these at ref_distance_m
 ref_distance_m = 1500000
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Utility/RelayAntennas/RA-5.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 8

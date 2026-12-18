@@ -26,3 +26,10 @@ tx_power_w = 5
 gain = 1
 max_rate_bps = 50          # between two of these at ref_distance_m
 ref_distance_m = 1000
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Command/probeRoverBody_v2/probeRoverBody_v2.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 12

@@ -43,3 +43,10 @@ ratio = 1                  # by volume
 [decoupler]
 ejection_impulse_ns = 400  # to each side: ejectionForce = 40 kN, halved, for one 0.02 s frame
 explosive_node = "bottom"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# ReStockPlus/Parts/Engine/0625/restock-engine-les-2.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 30
+breaking_torque_knm = 30
+crash_tolerance_m_s = 15
