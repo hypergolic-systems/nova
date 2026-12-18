@@ -1,0 +1,22 @@
+# Mk16 Parachute (stock `parachuteSingle`): a STAND-IN for the KSP harness
+# only (tools/ksp-harness/src/nova_aero.rs, `just harness-nova-aero`), not
+# Nova's design for the part, which nobody has made yet; it is never in
+# data/. The [parachute] is the format's example (server/nova-server/src/defs.rs)
+# with a strength above what the harness's slow drop meets when it opens,
+# and stock's names for the animations and the canopy.
+part = "parachuteSingle"
+group = "structural.landing"
+stand_in = true
+dry_mass_kg = 100
+
+[parachute]
+min_pressure_atm = 0.04
+deploy_altitude_m = 1000
+canopy_area_m2 = 50
+drag_coefficient = 0.8
+semi_deployed_fraction = 0.02
+deploy_s = 2                # semi to full
+max_deploy_q_pa = 20000     # out above this, it breaks off (AERO-17)
+semi_animation = "semiDeploySmall"
+full_animation = "fullyDeploySmall"
+canopy_transform = "canopy"

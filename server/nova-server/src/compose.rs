@@ -45,6 +45,14 @@ fn kind(catalog: &Catalog, p: &CraftPart) -> Option<ShapeKind> {
     catalog.part(&p.part)?.shape.as_ref().map(|s| s.kind)
 }
 
+/// Whether a part with this definition is a Payload Adapter: the one rule
+/// for the part a payload craft goes up without ([`solo`], [`compose`]),
+/// which the editor's aerodynamic model leaves out as the launch does
+/// (`aero::doc_shape`, AERO-15).
+pub fn is_adapter(def: &crate::catalog::PartDef) -> bool {
+    def.shape.as_ref().is_some_and(|s| s.kind == ShapeKind::Adapter)
+}
+
 fn part_title(catalog: &Catalog, name: &str) -> String {
     catalog.part(name).map_or_else(|| name.to_string(), |d| d.title.clone())
 }
@@ -224,7 +232,7 @@ fn strip(catalog: &Catalog, craft: &CraftDef) -> Result<(CraftDef, Mount, bool),
     if !slots(catalog, craft).is_empty() {
         return Err(format!("{title} has payload slots of its own"));
     }
-    let adapters: Vec<usize> = (0..craft.parts.len()).filter(|&i| kind(catalog, &craft.parts[i]) == Some(ShapeKind::Adapter)).collect();
+    let adapters: Vec<usize> = (0..craft.parts.len()).filter(|&i| catalog.part(&craft.parts[i].part).is_some_and(|d| is_adapter(d))).collect();
     let adapter = match adapters.as_slice() {
         [] => return Err(format!("{title} has no payload adapter")),
         [a] => *a,

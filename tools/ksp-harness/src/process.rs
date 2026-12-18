@@ -23,6 +23,11 @@ pub const PORT_ENV: &str = "NOVA_TESTDRIVER_PORT";
 pub const LAUNCHED_ENV: &str = "NOVA_TESTDRIVER_LAUNCHED_UNIX";
 /// Comma-separated test-only start-up shortcuts; see plugins/Nova.TestDriver/FastBoot.cs.
 pub const FASTBOOT_ENV: &str = "NOVA_TESTDRIVER_FASTBOOT";
+/// Dragonglass's telemetry port (its `TelemetryAddon`). Every KSP the
+/// harness starts gets 0, a free port of its own, so that KSPs side by side
+/// do not fight over Dragonglass's default (8787) and log a failed bind;
+/// `--ksp-env DRAGONGLASS_TELEMETRY_PORT=<n>` overrides it.
+pub const DRAGONGLASS_PORT_ENV: &str = "DRAGONGLASS_TELEMETRY_PORT";
 /// Where `just test-driver-install` puts the addon, relative to the KSP dir.
 pub const DRIVER_DLL: &str = "GameData/NovaTestDriver/Nova.TestDriver.dll";
 
@@ -157,6 +162,8 @@ impl Ksp {
             .args(&opts.args)
             .env(PORT_ENV, port.to_string())
             .env(LAUNCHED_ENV, format!("{:.3}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64()))
+            .env(DRAGONGLASS_PORT_ENV, "0")
+            // After the defaults: `--ksp-env` overrides them.
             .envs(opts.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(stdout)

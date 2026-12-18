@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+nova-aero = { path = "../../server/nova-aero" }
 nova-proto = { path = "../../server/nova-proto" }
 nova-server = { path = "../../server/nova-server" }
 nova-sim = { path = "../../server/nova-sim" }

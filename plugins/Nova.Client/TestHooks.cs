@@ -59,6 +59,24 @@ namespace Nova.Client {
         case "separations": return new List<object>(separationLog.ToArray());
         case "attach_nodes": return HookAttachNodes(Text(args, "part", ""));
         case "reported_parts": return HookReportedParts();
+        case "part_meshes": return HookPartMeshes();
+        // What the mod would answer a SendMeshes asking for every mesh of
+        // a part's FIXED report, base64 (nothing is sent).
+        case "part_meshes_answer": {
+          string part = Text(args, "part", "");
+          List<P.PartMeshes> sent = PartMeshes.Reported(part) ?? throw new ArgumentException("no meshes reported for " + part);
+          var request = new P.SendMeshes();
+          foreach (P.PartMeshes state in sent)
+            for (int i = 0; i < state.Meshes.Count; i++) request.Wanteds.Add(new P.MeshWanted { Part = part, State = state.State, Mesh = (uint)i });
+          var answers = new List<object>();
+          foreach (P.PartMeshes answer in PartMeshes.Answer(request)) {
+            using (var buffer = new System.IO.MemoryStream()) {
+              ProtoBuf.Serializer.Serialize(buffer, answer);
+              answers.Add(Convert.ToBase64String(buffer.ToArray()));
+            }
+          }
+          return answers;
+        }
         case "prefabs": return HookPrefabs();
         case "switch_to": SwitchTo(Convert.ToUInt32(args["vessel"], System.Globalization.CultureInfo.InvariantCulture)); return true;
         // Stock's way of switching vessel (the [ and ] keys, the map view),
@@ -209,6 +227,7 @@ namespace Nova.Client {
         }
         // ---- The world beyond the flight scene ------------------------------
         case "ksp_vessels": return HookKspVessels();
+        case "aero": return HookAero(args);
         case "tracking": return HookTracking();
         case "notices": return new List<object>(notices.ToArray());
         // What is holding stock's controls (time warp among them) locked.
@@ -336,6 +355,85 @@ namespace Nova.Client {
       Number(args, "argp", 0) * 180.0 / Math.PI, Number(args, "mna", 0), Number(args, "epoch", 0),
       FlightGlobals.Bodies[(int)Number(args, "body", FlightGlobals.GetHomeBodyIndex())]);
 
+    // The aerodynamics of a vessel's parts in the last physics step (the
+    // active vessel, or `vessel` by the server's id): per simulated part,
+    // the model it flew on (vessel, serial) and whether alone, the altitude
+    // and the server's air used, the flow and the forces in the part's axes
+    // (N) and the forces in the world (kN, as applied); and the vessel's
+    // models as the server sent them, base64 protobuf, once each, so that
+    // the harness can evaluate the same model in Rust.
+    object HookAero(Dictionary<string, object> args) {
+      Vessel v = FlightGlobals.ActiveVessel;
+      if (args.TryGetValue("vessel", out object which) && which != null) {
+        uint id = Convert.ToUInt32(which, System.Globalization.CultureInfo.InvariantCulture);
+        v = live.TryGetValue(id, out LiveVessel lv) ? lv.Vessel : null;
+      }
+      if (v == null || !v.loaded) return new Dictionary<string, object> { ["vessel"] = null };
+      List<object> V(Aero.Vec3d x) => new List<object> { x.X, x.Y, x.Z };
+      List<object> U(Vector3 x) => new List<object> { (double)x.x, (double)x.y, (double)x.z };
+      var parts = new List<object>();
+      var models = new Dictionary<string, object>();
+      foreach (Part part in v.parts) {
+        NovaPartModule nova = part.FindModuleImplementing<NovaPartModule>();
+        if (nova == null) continue;
+        Aero.AeroForces a = nova.Aerodynamics;
+        Aero.Models.Held held = Aero.Models.Of(part.persistentId);
+        var entry = new Dictionary<string, object> {
+          ["id"] = part.persistentId,
+          ["name"] = part.partInfo.name,
+          ["has_model"] = held != null,
+          ["evaluated"] = a.Evaluated,
+        };
+        if (held != null) {
+          entry["model_vessel"] = held.Vessel;
+          entry["model_serial"] = (long)held.Serial;
+          string key = held.Vessel.ToString();
+          if (!models.ContainsKey(key)) {
+            P.AeroModel model = Aero.Models.OfVessel(held.Vessel);
+            if (model != null) {
+              using (var buffer = new System.IO.MemoryStream()) {
+                ProtoBuf.Serializer.Serialize(buffer, model);
+                models[key] = Convert.ToBase64String(buffer.ToArray());
+              }
+            }
+          }
+        }
+        if (a.Evaluated) {
+          entry["alone"] = a.Alone;
+          entry["altitude"] = a.AltitudeM;
+          entry["air"] = new Dictionary<string, object> {
+            ["density"] = a.Air.DensityKgM3,
+            ["speed_of_sound"] = a.Air.SpeedOfSoundMS,
+            ["temperature"] = a.Air.TemperatureK,
+            ["adiabatic_index"] = a.Air.AdiabaticIndex,
+          };
+          Aero.PartFlow f = a.Flow;
+          entry["flow"] = new Dictionary<string, object> {
+            ["velocity"] = V(f.Velocity),
+            ["angular_velocity"] = V(f.AngularVelocity),
+            ["exhaust"] = f.Exhaust,
+            ["chute"] = f.Chute,
+          };
+          entry["dynamic_pressure"] = a.DynamicPressurePa;
+          var local = new List<object>();
+          var world = new List<object>();
+          for (int i = 0; i < a.Forces.Count; i++) {
+            local.Add(new Dictionary<string, object> { ["point"] = V(a.Forces[i].Point), ["force"] = V(a.Forces[i].Force) });
+            world.Add(new Dictionary<string, object> { ["point"] = U(a.WorldPoints[i]), ["force"] = U(a.WorldForces[i]) });
+          }
+          entry["forces"] = local;
+          entry["world_forces"] = world;
+        }
+        parts.Add(entry);
+      }
+      return new Dictionary<string, object> {
+        ["vessel"] = v.persistentId,
+        ["atmospheres_ready"] = Aero.Atmospheres.Ready,
+        ["parts"] = parts,
+        ["models"] = models,
+      };
+    }
+
     // Every vessel KSP holds, whatever the server knows of it: the scene's
     // vessels must be exactly the server's.
     object HookKspVessels() {
@@ -455,6 +553,28 @@ namespace Nova.Client {
       if (enter) node.OnPointerEnter(null); else node.OnPointerExit(null);
     }
 
+    // Stock's air at fixed altitudes (0, 1, 5, 10, 20 and 40 km, half the
+    // depth, 1 m below the top), as CelestialBody gives it; null for a body
+    // with none.
+    static object StockAir(CelestialBody body) {
+      if (!body.atmosphere) return null;
+      var samples = new List<object>();
+      double depth = body.atmosphereDepth;
+      foreach (double h in new[] { 0.0, 1000.0, 5000.0, 10000.0, 20000.0, 40000.0, depth / 2.0, depth - 1.0 }) {
+        double kpa = body.GetPressure(h);
+        double k = body.GetTemperature(h);
+        double density = body.GetDensity(kpa, k);
+        samples.Add(new Dictionary<string, object> {
+          ["altitude_m"] = h,
+          ["pa"] = kpa * 1000.0,
+          ["k"] = k,
+          ["kg_m3"] = density,
+          ["m_s"] = body.GetSpeedOfSound(kpa, density),
+        });
+      }
+      return new Dictionary<string, object> { ["depth_m"] = depth, ["samples"] = samples };
+    }
+
     // The bodies as KSP has them now, and where its own orbits put them at
     // the UTs asked for (`uts`), each relative to its parent in the
     // protocol's frame: the server's ephemeris is checked against these.
@@ -477,7 +597,9 @@ namespace Nova.Client {
           ["rotation_period"] = body.rotationPeriod,
           ["initial_rotation"] = body.initialRotation * Math.PI / 180.0,
           ["tidally_locked"] = body.tidallyLocked,
-          ["atmosphere_depth"] = body.atmosphere ? body.atmosphereDepth : 0.0,
+          // Stock's own air, for the harness to hold Nova's data against
+          // (nova-ephemeris); nothing of Nova's reads it.
+          ["air"] = StockAir(body),
           // Where the scene has it now, from its transform: what is drawn,
           // and what a vessel's position is measured from.
           ["scene_position"] = parent != null && parent != body ? Vec(Frames.DirectionToInertial(body.position - parent.position)) : Vec(Vector3d.zero),
@@ -594,6 +716,33 @@ namespace Nova.Client {
         });
       }
       return parts;
+    }
+
+    // Each part's mesh assembly as it was first reported (before any
+    // SendMeshes answer): per part and state, the placements counted by
+    // how they are given, and the PartMeshes message itself, base64.
+    static object HookPartMeshes() {
+      var list = new List<object>();
+      foreach (var part in PartMeshes.Reports()) {
+        foreach (P.PartMeshes state in part.Value) {
+          int files = 0, triangles = 0;
+          foreach (P.MeshPlacement m in state.Meshes) {
+            if (m.Triangles != null) triangles++;
+            else files++;
+          }
+          using (var buffer = new System.IO.MemoryStream()) {
+            ProtoBuf.Serializer.Serialize(buffer, state);
+            list.Add(new Dictionary<string, object> {
+              ["name"] = state.Name,
+              ["state"] = state.State.ToString(),
+              ["files"] = files,
+              ["triangles"] = triangles,
+              ["proto"] = Convert.ToBase64String(buffer.ToArray()),
+            });
+          }
+        }
+      }
+      return list;
     }
 
     static Dictionary<string, object> Described(P.AttachNode node) => new Dictionary<string, object> {
@@ -858,6 +1007,10 @@ namespace Nova.Client {
                 ["rcs_thrust"] = Objects(output != null ? output.RcsThrusts : null),
                 ["wheel_torque"] = output != null && output.WheelTorque != null
                   ? new List<object> { output.WheelTorque.X, output.WheelTorque.Y, output.WheelTorque.Z } : new List<object> { 0.0, 0.0, 0.0 },
+                // A parachute's share of its canopy's drag at this UT, and
+                // its state, as the server sent them.
+                ["chute"] = output != null && output.Chute != null ? output.Chute.Value + output.Chute.Rate * (ut - output.Chute.Ut) : 0.0,
+                ["chute_state"] = output != null ? output.ChuteState.ToString() : P.ChuteState.ChuteStateUnspecified.ToString(),
                 ["modules"] = modules,
                 ["resources"] = part.Resources.Count,
                 ["state"] = part.State.ToString(),

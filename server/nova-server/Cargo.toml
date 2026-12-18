@@ -19,7 +19,9 @@ anyhow.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 ksp-cfg = { path = "../ksp-cfg" }
+ksp-mu = { path = "../ksp-mu" }
 log.workspace = true
+nova-aero = { path = "../nova-aero" }
 nova-highs = { path = "../nova-highs" }
 nova-proto = { path = "../nova-proto" }
 nova-sim = { path = "../nova-sim" }

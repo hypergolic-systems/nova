@@ -1,0 +1,45 @@
+# Kerbin's air: stock KSP 1.12.5's, transcribed once from the running game
+# (CelestialBody.atmospherePressureCurve, atmosphereTemperatureCurve,
+# atmosphereDepth, atmosphereMolarMass, atmosphereAdiabaticIndex; read
+# 2026-12-16). Pressure is stock's kilopascals with the point moved three
+# places. Format: server/nova-server/src/defs.rs.
+body = "Kerbin"
+
+[atmosphere]
+depth_m = 70000
+molar_mass_kg_per_mol = 0.0289644002914429
+adiabatic_index = 1.39999997615814
+pressure = [
+  { altitude_m = 0, pa = 101325, in_pa_per_m = 0, out_pa_per_m = -15.01631 },
+  { altitude_m = 1241.025, pa = 84029.16, in_pa_per_m = -12.89846, out_pa_per_m = -12.89826 },
+  { altitude_m = 2439.593, pa = 69681.38, in_pa_per_m = -11.07876, out_pa_per_m = -11.07859 },
+  { altitude_m = 3597.11, pa = 57780.01, in_pa_per_m = -9.515483, out_pa_per_m = -9.515338 },
+  { altitude_m = 4714.942, pa = 47908.62, in_pa_per_m = -8.17254, out_pa_per_m = -8.172415 },
+  { altitude_m = 5794.409, pa = 39721.48, in_pa_per_m = -7.01892, out_pa_per_m = -7.018813 },
+  { altitude_m = 6836.791, pa = 32931.69, in_pa_per_m = -6.027969, out_pa_per_m = -6.027877 },
+  { altitude_m = 7843.328, pa = 27301.09, in_pa_per_m = -5.176778, out_pa_per_m = -5.1767 },
+  { altitude_m = 8815.22, pa = 22632.06, in_pa_per_m = -4.445662, out_pa_per_m = -4.445578 },
+  { altitude_m = 10786.42, pa = 15368.4, in_pa_per_m = -3.016528, out_pa_per_m = -3.01646 },
+  { altitude_m = 12101.4, pa = 11873.13, in_pa_per_m = -2.329273, out_pa_per_m = -2.32922 },
+  { altitude_m = 13417.05, pa = 9172.798, in_pa_per_m = -1.798594, out_pa_per_m = -1.798554 },
+  { altitude_m = 16678.47, pa = 4842.261, in_pa_per_m = -0.9448537, out_pa_per_m = -0.9448319 },
+  { altitude_m = 21143.1, pa = 2050.097, in_pa_per_m = -0.3894095, out_pa_per_m = -0.3894005 },
+  { altitude_m = 26977.92, pa = 690.5929, in_pa_per_m = -0.1252565, out_pa_per_m = -0.1252534 },
+  { altitude_m = 33593.82, pa = 220.1734, in_pa_per_m = -0.03626878, out_pa_per_m = -0.03626788 },
+  { altitude_m = 42081.87, pa = 57.68469, in_pa_per_m = -0.009063159, out_pa_per_m = -0.009062975 },
+  { altitude_m = 49312.13, pa = 17.53794, in_pa_per_m = -0.003029397, out_pa_per_m = -0.003029335 },
+  { altitude_m = 56669.95, pa = 4.591824, in_pa_per_m = -0.0008827175, out_pa_per_m = -0.0008826996 },
+  { altitude_m = 62300.84, pa = 1.497072, in_pa_per_m = -0.0003077091, out_pa_per_m = -0.0003077031 },
+  { altitude_m = 70000, pa = 0, in_pa_per_m = 0, out_pa_per_m = 0 },
+]
+temperature = [
+  { altitude_m = 0, k = 288.15, in_k_per_m = 0, out_k_per_m = -0.008125 },
+  { altitude_m = 8815.22, k = 216.65, in_k_per_m = -0.008096968, out_k_per_m = 0 },
+  { altitude_m = 16050.39, k = 216.65, in_k_per_m = 0, out_k_per_m = 0.001242164 },
+  { altitude_m = 25729.23, k = 228.65, in_k_per_m = 0.001237475, out_k_per_m = 0.003464929 },
+  { altitude_m = 37879.44, k = 270.65, in_k_per_m = 0.00344855, out_k_per_m = 0 },
+  { altitude_m = 41129.24, k = 270.65, in_k_per_m = 0, out_k_per_m = -0.003444189 },
+  { altitude_m = 57440.13, k = 214.65, in_k_per_m = -0.003422425, out_k_per_m = -0.002444589 },
+  { altitude_m = 68797.88, k = 186.946, in_k_per_m = -0.002433851, out_k_per_m = 0 },
+  { altitude_m = 70000, k = 186.946, in_k_per_m = 0, out_k_per_m = 0 },
+]

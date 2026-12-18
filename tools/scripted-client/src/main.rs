@@ -65,6 +65,10 @@ struct Args {
     /// tools/scripted-client/fixtures/power/GameData --definitions data`).
     #[arg(long)]
     flight: Option<String>,
+    /// Fly with no aerodynamic forces (the server's models are still
+    /// received, and not used).
+    #[arg(long)]
+    no_aero: bool,
 }
 
 fn main() -> Result<()> {
@@ -78,6 +82,7 @@ fn main() -> Result<()> {
         None => (args.control.clone(), args.token.clone()),
     };
     let mut client = ScriptedClient::connect(&control, &token)?;
+    client.aero = !args.no_aero;
     eprintln!("connected to nova-server {} at {control}; topics at {}", client.welcome.build, client.welcome.topics_url);
     if let Some(craft) = &args.editor {
         let mut session = nova_scripted_client::editor_session::open(&mut client, craft)?;

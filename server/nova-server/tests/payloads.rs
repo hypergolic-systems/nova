@@ -790,3 +790,43 @@ fn changing_a_payload_keeps_launcher_picks_and_drops_the_old_payloads() {
         (1, 1, 1, "PC".to_string(), String::new()),
     ]);
 }
+
+/// A model with its part ids replaced by their index: a launch gives the
+/// vessel's parts new ids, in the document's order.
+fn model_by_index(model: &nova_aero::model::Model) -> nova_aero::model::Model {
+    let mut m = model.clone();
+    let index = |id: u32| model.parts.iter().position(|p| p.id == id).expect("a part of the model") as u32;
+    m.unshaped = model.unshaped.iter().map(|id| index(*id)).collect();
+    for (i, p) in m.parts.iter_mut().enumerate() {
+        p.id = i as u32;
+    }
+    m
+}
+
+/// AERO-15 with PAY-8, PAY-14: a payload craft flies without its adapter, so the
+/// editor's aerodynamic model of it has no adapter either, and is the
+/// model of the vessel it launches.
+#[test]
+fn the_editors_model_of_a_payload_craft_has_no_adapter() {
+    use nova_server::aero::{doc_shape, vessel_shape};
+    let mut s = mission_session("aero-adapter-leaf");
+    let ids = save_payload(&mut s);
+    let doc = s.doc();
+    let shape = doc_shape(&doc);
+    assert!(shape.parts.iter().all(|p| p.id != ids[3]), "the adapter is left out");
+    assert_eq!(shape.parts.len(), ids.len() - 1);
+    to_space_centre(&mut s);
+    let r = launch_mission(&mut s, "P", &[]);
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let world = s.core.world();
+    let v = &world.vessels[&world.active_vessel];
+    let (editor, flight) = (nova_aero::build::build(&shape), nova_aero::build::build(&vessel_shape(v)));
+    assert_eq!(model_by_index(&editor), model_by_index(&flight), "AERO-15: editor and flight");
+
+    // An adapter at the root hands it to the part it holds, as the launch
+    // re-roots the craft there.
+    let mut s = mission_session("aero-adapter-root");
+    let ids = build_on_nodes(&mut s, "Q", &[(ADAPTER, None), ("vacEngine", Some((0, "top", "bottom"))), ("boosterTank", Some((1, "top", "bottom")))]);
+    let shape = doc_shape(&s.doc());
+    assert_eq!(shape.parts.iter().map(|p| (p.id, p.parent)).collect::<Vec<_>>(), vec![(ids[1], 0), (ids[2], ids[1])]);
+}

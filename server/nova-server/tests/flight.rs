@@ -102,6 +102,11 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let started = std::time::Instant::now();
     let server = TestServer::start(&[]);
     let mut c = server.client();
+    // Written on vacuum ballistics: with air the dropped booster (the
+    // fixture's parts all at one point, a degenerate shape) falls behind
+    // the upper stage out of physics range before the quicksave, and the
+    // reuse counted at the quickload is of one vessel, not two.
+    c.aero = false;
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Clock, 0).unwrap();
     ui.subscribe(TopicKind::Session, 0).unwrap();
@@ -409,6 +414,9 @@ fn ui_sync_amount(ui: &mut TopicProbe, vessel: u32, resource: &str, ut: f64) -> 
 fn a_short_hop_ends_in_a_crash_and_the_vessel_is_gone_everywhere() {
     let server = TestServer::start(&[]);
     let mut c = server.client();
+    // The coast is checked against vacuum: the stand-in conserves orbital
+    // energy only with no air.
+    c.aero = false;
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Session, 0).unwrap();
     ui.subscribe(TopicKind::Vessels, 0).unwrap();
@@ -519,4 +527,257 @@ fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     assert!(close(ui.amount(v, "RP-1", c.ut), 1350.0 - rp1 * (c.ut - dry_ut), 1e-6));
     let log = server.process.log_text();
     assert!(!log.contains("\"level\":\"ERROR\"") && !log.contains("\"level\":\"WARN\""), "{log}");
+}
+
+/// AERO-2 (D29): the scripted client keeps the air the server sends it, as
+/// KSP does: the fixture's Kerbin, by the fixture's id, before any report.
+#[test]
+fn the_scripted_client_keeps_the_server_s_air() {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    c.new_game().unwrap();
+    assert_eq!(c.atmosphere_directives, 1, "one SetAtmospheres after Welcome");
+    assert_eq!(c.atmospheres.keys().copied().collect::<Vec<_>>(), vec![nova_sim::fixtures::ids::KERBIN.0]);
+    assert_eq!(c.atmospheres.get(&nova_sim::fixtures::ids::KERBIN.0), Some(&nova_sim::fixtures::kerbin_atmosphere()));
+}
+
+// ---- Aerodynamics (aero.md) --------------------------------------------------
+
+use common::aero_flight::{angle, model_load, model_load_at, put, through_air, turn_z_to};
+use nova_scripted_client::physics;
+
+/// A new game, `craft` placed in orbit 100 km up (no air) and flown, off
+/// rails, with its model received.
+fn placed_in_orbit(server: &TestServer, craft: &str) -> (ScriptedClient, u32) {
+    let mut c = server.client();
+    c.new_game().unwrap();
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = c.place_in_orbit(craft, "Test", orbit, true).unwrap();
+    assert_eq!(c.request_scene(cp::Scene::Flight).unwrap().status, cp::Status::Ok as i32);
+    c.run_until(5.0, |c| {
+        c.vessels.get(&v).is_some_and(|s| !s.packed) && c.mass(&c.vessels[&v]).is_some() && c.models.contains_key(&v)
+    })
+    .unwrap();
+    (c, v)
+}
+
+/// The dart launched and burnt `seconds` at full throttle straight up,
+/// then the throttle cut and a frame for the cut to reach the physics.
+fn dart_after_burn(c: &mut ScriptedClient, seconds: f64) -> u32 {
+    c.new_game().unwrap();
+    let v = c.launch("dart").unwrap();
+    c.throttle = 1.0;
+    c.stage().unwrap();
+    c.run_for(seconds).unwrap();
+    c.throttle = 0.0;
+    c.run_for(2.0 * DT).unwrap();
+    assert_eq!(c.thrust(&c.vessels[&v]), 0.0);
+    v
+}
+
+/// AERO-2: a coasting vessel is pushed and turned by its model and nothing
+/// else. Over one step, the change in velocity less gravity's is the force
+/// the server's model gives at the reported state, evaluated here on the
+/// whole model, over the mass; the change in angular momentum is its
+/// moment.
+#[test]
+fn a_coasting_vessel_decelerates_by_its_model() {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    let v = dart_after_burn(&mut c, 8.0);
+    c.run_for(1.0).unwrap();
+    let s = c.vessels[&v].clone();
+    assert!(c.altitude(&s) < 30_000.0 && physics::norm(through_air(&c, &s)) > 50.0, "coasting fast in air: {} m", c.altitude(&s));
+    let mass = c.mass(&s).unwrap();
+    let (force, moment) = model_load(&c, &s);
+    let inertia = inertia(&c, &s);
+    c.step().unwrap();
+    let after = &c.vessels[&v];
+    let gravity = physics::scale(physics::add(c.body.gravity(s.position), c.body.gravity(after.position)), DT / 2.0);
+    let by_air = physics::sub(physics::sub(after.velocity, s.velocity), gravity);
+    let expected = physics::scale(force, DT / mass);
+    assert!(physics::dot(expected, through_air(&c, &s)) < 0.0, "the model's force is a drag: {force:?}");
+    assert!(
+        physics::norm(physics::sub(by_air, expected)) <= 1e-6 * physics::norm(expected),
+        "{by_air:?} against the model's {expected:?}"
+    );
+    // The angular momentum (inertial) the step added: the moment, turned
+    // by the attitude at its start, times the step.
+    let momentum = |q: physics::Quat, w: physics::V3| {
+        let local = physics::quat_rotate(physics::quat_conj(q), w);
+        physics::quat_rotate(q, [0, 1, 2].map(|i| physics::dot(inertia[i], local)))
+    };
+    let turned = physics::sub(momentum(after.rotation, after.angular_velocity), momentum(s.rotation, s.angular_velocity));
+    let expected = physics::scale(physics::quat_rotate(s.rotation, moment), DT);
+    assert!(physics::norm(expected) > 0.0, "the model turns it");
+    assert!(
+        physics::norm(physics::sub(turned, expected)) <= 1e-6 * physics::norm(expected),
+        "{turned:?} against the model's {expected:?}"
+    );
+}
+
+/// The vessel's inertia about its centre of mass, root axes, as the
+/// scripted client's rigid body has it.
+fn inertia(c: &ScriptedClient, v: &nova_scripted_client::SimVessel) -> physics::Mat {
+    let masses: Vec<physics::Mass> = v
+        .parts
+        .iter()
+        .map(|p| {
+            let m = c.outputs[&p.id].mass.as_ref().unwrap();
+            physics::Mass { kg: m.value + m.rate * (c.ut - m.ut), position: v.rest_pose(p).0 }
+        })
+        .collect();
+    physics::mass_properties(&masses).2
+}
+
+/// The highest a vertical flight of the dart reaches.
+fn dart_apex(aero: bool) -> f64 {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    c.aero = aero;
+    let v = dart_after_burn(&mut c, 8.0);
+    // Until it climbs no more.
+    c.run_until(300.0, |c| physics::dot(c.vessels[&v].velocity, physics::unit(c.vessels[&v].position)) < 0.0).unwrap();
+    c.altitude(&c.vessels[&v])
+}
+
+/// AERO-2: with the air on, the same burn reaches a lower apoapsis.
+#[test]
+fn drag_lowers_the_apoapsis() {
+    let (with_air, without) = (dart_apex(true), dart_apex(false));
+    assert!(with_air < 0.99 * without, "{with_air} m with air, {without} m without");
+}
+
+/// AERO-14: a stable craft turns into the airflow. The dart at 2 km and
+/// 200 m/s, its axis put 10° off its path: the angle shrinks.
+#[test]
+fn a_stable_dart_turns_into_the_airflow() {
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = placed_in_orbit(&server, "dart");
+    let position = [c.body.radius + 2000.0, 0.0, 0.0];
+    let path = [0.0, 1.0, 0.0];
+    // Turned off it sideways (about the vertical), where gravity's bending
+    // of the path does not bring them together.
+    let off = physics::quat_rotate(physics::quat_exp([10f64.to_radians(), 0.0, 0.0]), path);
+    let velocity = physics::add(c.body.surface_velocity(position), physics::scale(path, 200.0));
+    put(&mut c, v, position, velocity, turn_z_to(off));
+    // The dart's nose is its root's KSP +Y: protocol +Z.
+    let off_path = |c: &ScriptedClient| {
+        let s = &c.vessels[&v];
+        angle(physics::quat_rotate(s.rotation, [0.0, 0.0, 1.0]), through_air(c, s)).to_degrees()
+    };
+    assert!((off_path(&c) - 10.0).abs() < 1e-9);
+    let mut angles = Vec::new();
+    for _ in 0..(3.0 / DT) as usize {
+        c.step().unwrap();
+        angles.push(off_path(&c));
+    }
+    let last_second = &angles[angles.len() - (1.0 / DT) as usize..];
+    let worst = last_second.iter().cloned().fold(0.0, f64::max);
+    assert!(worst < 5.0, "still {worst} degrees off its path after 2 s: {angles:?}");
+}
+
+/// AERO-16: the chute brings a falling probe down to the speed where its
+/// model's drag in the air there equals its weight. The probe placed
+/// falling through 3 km at 80 m/s (a load its canopy bears semi-deployed)
+/// above the pole (no wind from the body's turning), staged; below 500 m
+/// it falls at that speed, within 2 %.
+#[test]
+fn a_chute_brings_a_falling_probe_to_its_terminal_speed() {
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = placed_in_orbit(&server, "chute-probe");
+    let up = [0.0, 0.0, 1.0];
+    let radius = c.body.radius;
+    put(&mut c, v, [0.0, 0.0, radius + 3000.0], [0.0, 0.0, -80.0], physics::IDENTITY);
+    c.stage().unwrap();
+    c.run_until(120.0, |c| c.altitude(&c.vessels[&v]) < 500.0).unwrap();
+    assert_eq!(c.vessels.len(), 1, "the chute held");
+    let s = c.vessels[&v].clone();
+    let chute = c.vessels[&v].parts.iter().find(|p| p.name == "fixtureChute").unwrap().id;
+    let share = c.outputs[&chute].chute.as_ref().map(|r| r.value + r.rate * (c.ut - r.ut)).unwrap();
+    assert!(share >= 1.0, "the chute is fully out: {share}");
+    let weight = c.mass(&s).unwrap() * physics::norm(c.body.gravity(s.position));
+    let lift = |speed: f64| physics::dot(model_load_at(&c, &s, physics::scale(up, -speed)).0, up);
+    let (mut lo, mut hi) = (0.1, 200.0);
+    assert!(lift(lo) < weight && lift(hi) > weight);
+    for _ in 0..100 {
+        let mid = (lo + hi) / 2.0;
+        if lift(mid) < weight {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let speed = physics::norm(through_air(&c, &s));
+    assert!((speed - lo).abs() < 0.02 * lo, "falling at {speed} m/s, terminal {lo} m/s");
+}
+
+/// AERO-17: a chute opened in dynamic pressure above its strength breaks
+/// off, and the server learns of the break-up as of any other: the chute
+/// is a vessel of its own on both channels.
+#[test]
+fn a_chute_opened_too_fast_breaks_off() {
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = placed_in_orbit(&server, "chute-probe");
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::Vessels, 0).unwrap();
+    let radius = c.body.radius;
+    put(&mut c, v, [0.0, 0.0, radius + 8000.0], [0.0, 0.0, -400.0], physics::IDENTITY);
+    let chute = c.vessels[&v].parts.iter().find(|p| p.name == "fixtureChute").unwrap().id;
+    c.stage().unwrap();
+    c.run_until(5.0, |c| c.vessels.len() == 2).unwrap();
+    c.run_for(3.0 * DT).unwrap();
+    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
+    let away = c.vessels.values().find(|s| s.has_part(chute)).unwrap();
+    assert_ne!(away.id, v);
+    assert_eq!(away.parts.len(), 1, "the chute alone");
+    assert!(!c.vessels[&v].has_part(chute));
+    ui.sync().unwrap();
+    assert_eq!(ui.vessels.keys().copied().collect::<BTreeSet<_>>(), c.vessels.keys().copied().collect());
+}
+
+/// AERO-17: a chute breaks off once, until its canopy is stowed: the piece
+/// that broke away, rooted at the chute, keeps the part above it.
+#[test]
+fn a_chute_breaks_off_once() {
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = placed_in_orbit(&server, "chute-stack");
+    let radius = c.body.radius;
+    put(&mut c, v, [0.0, 0.0, radius + 8000.0], [0.0, 0.0, -400.0], physics::IDENTITY);
+    let chute = c.vessels[&v].parts.iter().find(|p| p.name == "fixtureChute").unwrap().id;
+    c.stage().unwrap();
+    c.run_until(5.0, |c| c.vessels.len() == 2).unwrap();
+    c.run_for(1.0).unwrap();
+    assert!(c.event_failures.is_empty(), "{:?}", c.event_failures);
+    assert_eq!(c.vessels.len(), 2, "one break-up");
+    let away = c.vessels.values().find(|s| s.has_part(chute)).unwrap();
+    let names: Vec<&str> = away.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["fixtureChute", "fixtureNoseCone"], "the chute and the part above it");
+}
+
+/// AERO-5: a vessel on rails moves as its orbit says, air or no air; off
+/// rails, at the same place, the air takes energy from it.
+#[test]
+fn no_drag_on_rails() {
+    let server = TestServer::start(&["--dev-commands"]);
+    let mut c = server.client();
+    c.new_game().unwrap();
+    // 60 km up: inside Kerbin's air, which ends at 70 km.
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 660_000.0, ..Default::default() };
+    let v = c.place_in_orbit("dart", "Skimmer", orbit, true).unwrap();
+    c.set_rails_warp(5.0);
+    assert_eq!(c.request_scene(cp::Scene::Flight).unwrap().status, cp::Status::Ok as i32);
+    c.run_until(5.0, |c| c.models.contains_key(&v) && c.mass(&c.vessels[&v]).is_some()).unwrap();
+    let energy = |c: &ScriptedClient| c.body.energy(c.vessels[&v].position, c.vessels[&v].velocity);
+    let e0 = energy(&c);
+    for _ in 0..100 {
+        c.step().unwrap();
+        assert!(c.vessels[&v].packed);
+        assert!(((energy(&c) - e0) / e0).abs() < 1e-9, "on rails the orbit's energy is kept: {} against {e0}", energy(&c));
+    }
+    c.set_rails_warp(0.0);
+    c.run_until(5.0, |c| !c.vessels[&v].packed).unwrap();
+    let e1 = energy(&c);
+    c.run_for(2.0).unwrap();
+    assert!(energy(&c) < e1 - 1.0, "off rails the air takes energy: {} J/kg from {e1}", energy(&c));
 }

@@ -348,3 +348,24 @@ fn many_more_groups_than_workers_through_the_protocol() {
     assert!(fan_outs > 20);
     assert_same(&serial, &parallel, "150 groups: 1 worker against 4");
 }
+
+/// The aerodynamic models (aero Decision 11) are built on the worker pool
+/// and merged in id order: every model, and its serial, is the same on one
+/// worker and on four.
+#[test]
+fn aero_models_are_the_same_bytes_on_any_number_of_workers() {
+    use nova_server::aero::AeroModels;
+    use nova_server::pool::Pool;
+    let mut rig = Rig::new("aero", 1);
+    let crafts = ["two-stage", "power-sat", "probe", "drop-tanks", "solid-boosters"];
+    let ids: Vec<u32> = (0..8).map(|i| rig.place(crafts[i % crafts.len()], i)).collect();
+    let world = rig.core.world();
+    let models = |workers: usize| {
+        let mut m = AeroModels::default();
+        let built = m.build_now(&Pool::new(workers), world, &ids, world.ut);
+        assert_eq!(built, ids, "every vessel built, in id order");
+        ids.iter().map(|id| format!("{:?}", m.get(*id).expect("a model"))).collect::<Vec<String>>()
+    };
+    let serial = models(1);
+    assert_eq!(serial, models(4), "one worker against four");
+}

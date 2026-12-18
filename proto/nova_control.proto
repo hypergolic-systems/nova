@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 20;
+  PROTOCOL_VERSION_CURRENT = 25;
 }
 
 // ---------------------------------------------------------------------------
@@ -124,6 +124,9 @@ message ServerToClient {
     DevEval dev_eval = 21;
     DevScreenshot dev_screenshot = 22;
     EditorShapes editor_shapes = 23;
+    SendMeshes send_meshes = 24;
+    SetAtmospheres set_atmospheres = 25;
+    SetAeroModel set_aero_model = 26;
   }
 }
 
@@ -376,7 +379,6 @@ message SeparationNote {
 message VesselInput {
   uint32 vessel = 1;
   Kinematics kinematics = 2;
-  double static_pressure_kpa = 3;
   // On rails (packed). The kinematics of a packed vessel are informational;
   // the server's orbit is authoritative.
   bool packed = 4;
@@ -471,6 +473,25 @@ message PartOutput {
   // this, opposite the nozzle's exhaust, as it applies `thrust` for an
   // engine; the server burns propellant for exactly this.
   repeated double rcs_thrust = 9;
+  // Parachutes (aero.md AERO-16): the share of the canopy's full drag
+  // (`AeroModel`'s `Canopy`) it makes, as a ramp in UT (clamp to 0..1),
+  // sent when it changes: 0 stowed or armed, the definition's semi-deployed
+  // fraction semi-deployed, rising from it to 1 over its deploy time once
+  // fully deploying. The client evaluates it at its own UT, draws the
+  // canopy from it (ParachuteDrawing) and breaks the part off when the
+  // canopy is out (above 0) in dynamic pressure above the canopy's
+  // `max_deploy_q_pa` (AERO-17). Unset for a part with no parachute.
+  Ramp chute = 10;
+  ChuteState chute_state = 11;
+}
+
+// Where a parachute is in its deployment (aero.md AERO-16).
+enum ChuteState {
+  CHUTE_STATE_UNSPECIFIED = 0;  // not a parachute
+  CHUTE_STATE_STOWED = 1;
+  CHUTE_STATE_ARMED = 2;        // its stage has fired; waiting for air
+  CHUTE_STATE_SEMI = 3;         // semi-deployed in air dense enough
+  CHUTE_STATE_FULL = 4;         // fully deploying, below its altitude
 }
 
 // ---------------------------------------------------------------------------
@@ -747,6 +768,8 @@ message Stage {}
 // --dev-commands (or NOVA_DEV_COMMANDS=1 in its environment, which is how
 // the KSP harness asks for it). The result names the new vessel.
 message DevPlace {
+  // A fixture craft by name; empty for the document open in the editor,
+  // as Launch takes it (no crew is seated).
   string craft = 1;
   string name = 2;  // the vessel's name; the craft's title if empty
   oneof place {
@@ -1186,6 +1209,22 @@ message SimulatedPart {
   string rcs_transform = 6;
   // Engines with a gimbal: the model transform KSP swings (empty when none).
   string gimbal_transform = 7;
+  // Every simulated part has one: report its mesh assembly
+  // (ReportPartGeometry.meshes).
+  ShapeRequest shape = 8;
+  // Parachutes: what draws the canopy (unset for any other part).
+  ParachuteDrawing parachute = 9;
+}
+
+// How KSP draws a parachute's canopy, as its definition names it: the
+// animations posed at the part's `PartOutput.chute` share (semi-deployed,
+// then fully), and the model's object that is the canopy, hidden while
+// the chute is stowed and left out of the part's shape. Empty where the
+// definition names none.
+message ParachuteDrawing {
+  string semi_animation = 1;
+  string full_animation = 2;
+  string canopy_transform = 3;
 }
 
 message SolarModel {
@@ -1201,11 +1240,213 @@ message SolarModel {
 }
 
 // What KSP's models say about the parts the server named in
-// InstallCheck.parts[].solar, sent once after InstallCheck. Accepted at
-// any time; it replaces what was said before for the parts it names.
+// InstallCheck.parts[] (`solar`, `antenna_deploy_animation`, `shape`),
+// sent after InstallCheck. Accepted at any time; it replaces what was said
+// before for the parts it names (`parts`), and for the part and state each
+// PartMeshes names (`meshes`). A report may come in several messages.
 message ReportPartGeometry {
   repeated PartGeometry parts = 1;
+  // Each simulated part's mesh assembly, per state its ShapeRequest asks
+  // for: FIXED for a part with no deploy animation, FOLDED and EXTENDED for
+  // one with; another state is refused. A part and state named twice in
+  // one message is refused. The server reads the model files itself (from
+  // its GameData) and asks with SendMeshes for the meshes it could not
+  // read; the client answers with a ReportPartGeometry holding the whole
+  // PartMeshes again, those placements carrying `triangles` (empty
+  // MeshTriangles: KSP has no triangles for that mesh). Each mesh is asked
+  // for once: a placement asked for and then sent as a file reference
+  // again, or answered empty, is no mesh, and the part's shape in that
+  // state is made of the rest (none at all if nothing is left).
+  repeated PartMeshes meshes = 2;
 }
+
+// What the server asks of a simulated part's shape (aero.md AERO-2).
+message ShapeRequest {
+  // Report the part's mesh assembly (PartMeshes). If set, at both ends of
+  // this animation (FOLDED at its start, EXTENDED at its end); else FIXED.
+  string deploy_animation = 1;
+}
+
+enum ShapeState {
+  SHAPE_STATE_UNSPECIFIED = 0;
+  SHAPE_STATE_FIXED = 1;     // a part that does not change shape
+  SHAPE_STATE_FOLDED = 2;    // at the start of its deploy animation
+  SHAPE_STATE_EXTENDED = 3;  // at the end of its deploy animation
+}
+
+// What a mesh is to Unity.
+enum MeshKind {
+  MESH_KIND_UNSPECIFIED = 0;
+  MESH_KIND_RENDERER = 1;          // a MeshFilter's mesh with a MeshRenderer
+  MESH_KIND_SKINNED = 2;           // a SkinnedMeshRenderer's mesh
+  MESH_KIND_MESH_COLLIDER = 3;
+  MESH_KIND_BOX_COLLIDER = 4;
+  MESH_KIND_SPHERE_COLLIDER = 5;
+  MESH_KIND_CAPSULE_COLLIDER = 6;
+}
+
+// A part's meshes in one state: every active mesh and collider, renderers
+// and colliders alike (the server chooses which to use).
+//
+// Limits, per part and state. A report that is not sound is refused whole
+// (STATUS_INVALID_ARGUMENT, naming the part, nothing taken): more than 256
+// placements; a vertex not finite or more than 1000 m from the part's
+// origin once placed; an index out of range; vertices or indices not in
+// whole triples; a `to_part` not 12 finite numbers with a determinant of
+// magnitude in [1e-9, 1e9]; a path more than 256 deep; a kind or state
+// that is not one. A part with more than 262,144 triangles in a placement,
+// or in the meshes the server chooses, is left with no shape in that state
+// (a warning in the server's log naming it) and the rest of the report is
+// taken. Triangles of zero area are dropped.
+message PartMeshes {
+  string name = 1;             // AvailablePart.name
+  // The base variant's name; empty for none. Informational (logs and
+  // messages): assemblies are always of the base variant, and the server
+  // does not check it.
+  string variant = 2;
+  ShapeState state = 3;
+  repeated MeshPlacement meshes = 4;
+}
+
+message MeshPlacement {
+  MeshKind kind = 1;
+  // GameDatabase URL of the .mu (relative to GameData, no extension);
+  // empty with `triangles`.
+  string model = 2;
+  // Child indices from the model's root object, file order.
+  repeated uint32 path = 3;
+  // Its index among the object's components of `kind` (0 for a renderer).
+  uint32 component = 4;
+  // 12 numbers: the rows of the 3x4 affine map from the mesh's own space
+  // to the part's axes, row by row; empty with `triangles`.
+  repeated double to_part = 5;
+  // A mesh with no file (made at run time, or skinned and baked in the
+  // state's pose), or one the server asked for: in the part's axes.
+  MeshTriangles triangles = 6;
+  int32 layer = 7;             // the object's Unity layer
+  bool trigger = 8;            // a collider that is a trigger
+  string object = 9;           // the object's name, for messages
+}
+
+message MeshTriangles {
+  repeated float vertices = 1;  // x,y,z triples
+  repeated uint32 indices = 2;  // three indices a triangle
+}
+
+// Directive: send the triangles of these meshes, which the server could
+// not read from their files. Answered with ReportPartGeometry.
+message SendMeshes {
+  repeated MeshWanted wanted = 1;
+}
+
+message MeshWanted {
+  string part = 1;             // PartMeshes.name
+  ShapeState state = 2;
+  uint32 mesh = 3;             // index into that PartMeshes' meshes
+}
+
+// Directive: the air of every body that has any, as the server has it
+// (Nova's data, data/Bodies). Sent after Welcome, and again after the
+// InstallCheck of every accepted ReportInstall (the table it is keyed by
+// has changed). The client keeps the latest and evaluates it as
+// nova_sim::atmosphere does (server/nova-sim/src/atmosphere.rs is the
+// normative definition): density p·M/(R·T), speed of sound √(γRT/M),
+// R = 8.31446261815324, no air at or above depth_m. A body not listed has
+// no air.
+message SetAtmospheres { repeated BodyAtmosphere bodies = 1; }
+
+message BodyAtmosphere {
+  uint32 body = 1;                       // BodyDef.index (the fixture's id before a report)
+  double depth_m = 2;
+  repeated CurveKey pressure_pa = 3;
+  repeated CurveKey temperature_k = 4;
+  double molar_mass_kg_per_mol = 5;
+  double adiabatic_index = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Aerodynamic models
+// ---------------------------------------------------------------------------
+
+// A vessel's aerodynamic model (specs/architecture.md §5.8, D28; aero.md).
+// The evaluation is server/nova-aero/src/eval.rs, normative; KSP runs a
+// line-by-line port (plugins/Nova.Client/Aero/AeroEval.cs). Every vector
+// and point is in KSP's own part axes as AttachNode.position has them
+// (Y up the stack), NOT swapped as Kinematics, PartPose and the actuator
+// fields are. A model is built when the vessel's shape changes, at most
+// once per 1.6 s of UT; Reconcile and Separate carry their vessels'
+// models built at once (aero plan Decision 11).
+//
+// The client adopts a Separate's models when it carries the directive out
+// and a Reconcile's when it applies the world, so that models and
+// structure change in the order the server sent them; a SetAeroModel on
+// arrival. A model whose serial is not above the one the client holds for
+// that vessel is ignored.
+message AeroModel {
+  uint32 vessel = 1;
+  uint64 serial = 2;               // increases with every model this server process builds or takes
+  double reference_length_m = 3;   // the body's Reynolds length for a part in this vessel
+  repeated PartAero parts = 4;
+  Vec3d axis = 5;                  // the main axis toward the nose, the first part's axes
+  double nose_m = 6;
+  double span_m = 7;
+  repeated uint32 unshaped = 8;    // parts with no shape, in part order
+}
+
+message PartAero {
+  uint32 part = 1;
+  BodyAero body = 2;               // its share of this vessel's body
+  BodyAero alone = 3;              // alone in the airflow (Decision 11)
+  WingAero wing = 4;               // unset: not a wing
+  Canopy canopy = 5;               // unset: no parachute
+  repeated double exposed_faces_m2 = 6;  // +x,-x,+y,-y,+z,-z, part axes; six or none
+  double wetted_m2 = 7;
+  bool shielded = 8;
+  Vec3d position = 9;              // rest pose relative to the vessel's first part
+  Quatd rotation = 10;
+}
+
+// Each `repeated double` curve holds one value per Mach knot of
+// nova_aero::curve::MACH_KNOTS, in that order: 0, 0.3, 0.5, 0.6, 0.7, 0.8,
+// 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.2, 1.35, 1.5, 1.75, 2, 2.5, 3, 4, 5, 7,
+// 10, 15, 25 (25 values).
+message BodyAero {
+  Vec3d axis = 1; Vec3d flat_normal = 2; double flatness = 3; double reference_length_m = 4;
+  repeated double skin_m2 = 5;
+  repeated double axial_forward_m2 = 6;
+  repeated double axial_backward_m2 = 7;
+  repeated double base_m2 = 8;
+  Vec3d axial_point = 9;
+  double potential_forward_m2 = 10; Vec3d potential_forward_point = 11;
+  double potential_backward_m2 = 12; Vec3d potential_backward_point = 13;
+  double crossflow_m2 = 14; Vec3d crossflow_point = 15; double crossflow_diameter_m = 16;
+  repeated double moment_forward_m3 = 17; repeated double moment_backward_m3 = 18; double roll_damping_m = 19;
+}
+
+message WingAero {
+  Vec3d normal = 1; Vec3d chord = 2; Vec3d span = 3;
+  double area_m2 = 4; double mac_m = 5; double aspect_ratio = 6; double downwash_factor = 7; double exposure = 8;
+  repeated double lift_slope_per_rad = 9; repeated double stall_angle_rad = 10;
+  repeated double wave_drag = 11; repeated double induced_factor = 12;
+  Vec3d ac_subsonic = 13; Vec3d ac_supersonic = 14;
+  repeated double k_le = 15;
+}
+
+// A parachute's canopy fully deployed; how much of it is out is the part's
+// `PartOutput.chute`. `max_deploy_q_pa`: the dynamic pressure, pascals,
+// above which a canopy that is out breaks the part off (AERO-17); 0 for
+// none.
+message Canopy { double area_m2 = 1; double drag_coefficient = 2; Vec3d point = 3; double max_deploy_q_pa = 4; }
+
+// Directive: a vessel's model, rebuilt since it was last sent (its shape
+// changed). Adopted on arrival, unless the client holds one of a higher
+// serial for the vessel.
+message SetAeroModel { AeroModel model = 1; }
+
+// A key of a curve against altitude, as KSP's FloatCurve keys: between two
+// keys the cubic Hermite with the left key's out-tangent and the right
+// key's in-tangent (per metre of altitude).
+message CurveKey { double altitude_m = 1; double value = 2; double in_tangent = 3; double out_tangent = 4; }
 
 message PartGeometry {
   string name = 1;
@@ -1253,9 +1494,9 @@ message BodyDef {
   double initial_rotation = 9;
   bool tidally_locked = 10;
   Orbit orbit = 11;  // about `parent`; `body` in it is ignored. Unset for the root.
-  // Height of the top of the atmosphere above `radius`, metres; 0 for a
-  // body with none.
-  double atmosphere_depth = 12;
+  // No air: each body's atmosphere is Nova's (data/Bodies, read by the
+  // server), never KSP's, and is sent back to the client with
+  // SetAtmospheres.
 }
 
 // Where a craft is put by Launch. A craft stands on a site with its root
@@ -1343,6 +1584,10 @@ message DesiredVessel {
   // FrameOutput restates the vessel in full all the same.
   repeated PartOutput outputs = 7;
   VesselKind kind = 8;
+  // The vessel's aerodynamic model, always set: the client adopts it when
+  // it applies this Reconcile, unless it holds one of a higher serial for
+  // the vessel.
+  AeroModel aero = 9;
 }
 
 // A vessel of the world that is not materialised: no parts, no modules.
@@ -1454,6 +1699,11 @@ message Separate {
   double impulse = 4;
   // The vessels that now exist: `vessel` first, then the new one.
   repeated VesselIdentity result = 5;
+  // Their aerodynamic models, built at once whatever the rebuild interval:
+  // `vessel`'s, then the new one's. The client adopts them when it carries
+  // the directive out, so that models and structure change in the order
+  // the server sent them.
+  repeated AeroModel aero = 6;
 }
 
 // The server has chosen the vessel the player flies. It is the server's

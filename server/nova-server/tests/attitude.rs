@@ -424,6 +424,7 @@ fn geometry() -> cp::ReportPartGeometry {
                 ..Default::default()
             },
         ],
+        meshes: vec![],
     }
 }
 

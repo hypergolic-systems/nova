@@ -1,0 +1,31 @@
+# Laythe's air: stock KSP 1.12.5's, transcribed once from the running game
+# (CelestialBody.atmospherePressureCurve, atmosphereTemperatureCurve,
+# atmosphereDepth, atmosphereMolarMass, atmosphereAdiabaticIndex; read
+# 2026-12-16). Pressure is stock's kilopascals with the point moved three
+# places. Format: server/nova-server/src/defs.rs.
+body = "Laythe"
+
+[atmosphere]
+depth_m = 50000
+molar_mass_kg_per_mol = 0.0289644002914429
+adiabatic_index = 1.39999997615814
+pressure = [
+  { altitude_m = 0, pa = 60795, in_pa_per_m = 0, out_pa_per_m = -5.216384 },
+  { altitude_m = 5250, pa = 33408.98, in_pa_per_m = -4.252711, out_pa_per_m = -4.252711 },
+  { altitude_m = 10000, pa = 17786.05, in_pa_per_m = -2.407767, out_pa_per_m = -2.407767 },
+  { altitude_m = 17000, pa = 7100.577, in_pa_per_m = -1.092064, out_pa_per_m = -1.092064 },
+  { altitude_m = 22000, pa = 3812.421, in_pa_per_m = -0.4677011, out_pa_per_m = -0.4677011 },
+  { altitude_m = 31000, pa = 1312.482, in_pa_per_m = -0.1961767, out_pa_per_m = -0.1961767 },
+  { altitude_m = 38000, pa = 510.4055, in_pa_per_m = -0.07855808, out_pa_per_m = -0.07855808 },
+  { altitude_m = 50000, pa = 0, in_pa_per_m = 0, out_pa_per_m = 0 },
+]
+temperature = [
+  { altitude_m = 0, k = 277, in_k_per_m = 0, out_k_per_m = -0.009285714 },
+  { altitude_m = 5250, k = 206, in_k_per_m = -0.009253677, out_k_per_m = 0 },
+  { altitude_m = 10000, k = 206, in_k_per_m = 0, out_k_per_m = 0.001419616 },
+  { altitude_m = 17000, k = 217.8, in_k_per_m = 0.001414257, out_k_per_m = 0.003959919 },
+  { altitude_m = 22000, k = 235.5, in_k_per_m = 0.0039412, out_k_per_m = -0.0002581542 },
+  { altitude_m = 31000, k = 203, in_k_per_m = -0.003911343, out_k_per_m = -0.0007623209 },
+  { altitude_m = 38000, k = 199, in_k_per_m = 0, out_k_per_m = 0.001478429 },
+  { altitude_m = 50000, k = 214, in_k_per_m = 0, out_k_per_m = 0 },
+]

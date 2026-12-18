@@ -2,6 +2,8 @@
 //! determinism, and structural events that the point-mass stand-in cannot
 //! produce (docking, a part destroyed mid-tree, rails).
 
+mod common;
+
 use std::path::PathBuf;
 
 use nova_proto::control as cp;
@@ -379,6 +381,71 @@ fn a_frame_claiming_an_impossible_time_is_answered_and_not_followed() {
     assert_eq!(frame_output(&out).simulated_through_ut, 6.0);
 }
 
+/// Every Clock frame the UI was sent in `out`.
+fn clocks(out: &Output) -> Vec<tp::Clock> {
+    topic_events(out)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::Clock(k)) => Some(*k),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A single long gap between two frames is a hitch (KSP stopped, or the
+/// server was busy answering the frame before, as an aerodynamic build
+/// keeps it), not a rate: the clock's rate stays the rate UT moves at
+/// either side of it (specs/topic-protocol.md §5, "the rate actually
+/// observed").
+#[test]
+fn a_hitch_between_two_frames_does_not_set_the_clock_s_rate() {
+    let (mut c, _, _) = session("hitch", &["two-stage"]);
+    let epoch = c.epoch();
+    let warp = 20.0;
+    let mut now = 1.0;
+    c.handle(now, subscribe(1, TopicKind::Clock, 0));
+    let mut sent = Vec::new();
+    let mut seq = 0;
+    let mut ut = 0.0;
+    let mut fly = |c: &mut Core, now: f64, ut: f64, sent: &mut Vec<tp::Clock>| {
+        seq += 1;
+        let input = cp::FrameInput { seq, epoch, ut, warp_rate: warp, ..Default::default() };
+        sent.extend(clocks(&c.handle(now, control(cp::client_to_server::Kind::Frame(input)))));
+    };
+    // A second of frames at 20x, then one that comes 1.4 s late with one
+    // physics step of UT, then a second more at 20x.
+    for _ in 0..1000 {
+        fly(&mut c, now, ut, &mut sent);
+        now += 0.001;
+        ut += 0.02;
+    }
+    now += 1.4;
+    fly(&mut c, now, ut, &mut sent);
+    for _ in 0..1000 {
+        now += 0.001;
+        ut += 0.02;
+        fly(&mut c, now, ut, &mut sent);
+    }
+    assert!(!sent.is_empty(), "the clock was sent");
+    for k in &sent {
+        assert!(!k.paused && k.rate == warp, "the rate UT moves at, not the hitch's: {k:?}");
+    }
+
+    // A pace of long gaps is not a hitch: KSP keeping one physics step
+    // every 0.6 s is a rate, and it is the one reported.
+    sent.clear();
+    for _ in 0..5 {
+        now += 0.6;
+        ut += 0.02;
+        fly(&mut c, now, ut, &mut sent);
+    }
+    let last = sent.last().expect("the clock was corrected");
+    assert!((last.rate - 0.02 / 0.6).abs() < 1e-9, "the pace KSP keeps: {last:?}");
+}
+
 #[test]
 fn an_editor_action_with_no_ksp_to_carry_it_out_is_unavailable() {
     let (mut c, _, _) = session("editor-action-no-ksp", &[]);
@@ -476,6 +543,602 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
     assert!(c3.world().vessels.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Part meshes (aero plan Task 10; Decisions 2, 19, 20) ----------------------
+
+/// A core with KSP connected and welcomed, nothing else.
+fn connected(mut c: Core) -> Core {
+    c.handle(0.001, Input::ControlOpened(KSP));
+    c.handle(
+        0.002,
+        control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() })),
+    );
+    c
+}
+
+fn command_result(out: &Output) -> &cp::CommandResult {
+    out.control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Result(r)) => Some(r),
+            _ => None,
+        })
+        .expect("a command result")
+}
+
+fn send_meshes(out: &Output) -> Vec<&cp::SendMeshes> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SendMeshes(s)) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A box of `size` about `center`, as KSP sends a mesh it has no file for.
+fn box_triangles(center: [f64; 3], size: [f64; 3]) -> cp::MeshTriangles {
+    let shape = nova_aero::geometry::box_mesh(center, size);
+    cp::MeshTriangles {
+        vertices: shape.vertices.iter().flat_map(|v| v.map(|c| c as f32)).collect(),
+        indices: shape.triangles.iter().flatten().copied().collect(),
+    }
+}
+
+fn given(t: cp::MeshTriangles) -> cp::MeshPlacement {
+    cp::MeshPlacement { kind: cp::MeshKind::Renderer as i32, triangles: Some(t), object: "body".into(), ..Default::default() }
+}
+
+fn part_meshes(name: &str, meshes: Vec<cp::MeshPlacement>) -> cp::PartMeshes {
+    cp::PartMeshes { name: name.into(), variant: String::new(), state: cp::ShapeState::Fixed as i32, meshes }
+}
+
+fn report_meshes(c: &mut Core, id: u32, meshes: Vec<cp::PartMeshes>) -> Output {
+    c.handle(1.0 + f64::from(id), command(id, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![], meshes })))
+}
+
+/// The shape as the core holds it: what KSP's triangles become.
+fn shape_of(t: &cp::MeshTriangles) -> nova_aero::geometry::PartShape {
+    nova_aero::geometry::PartShape::new(
+        t.vertices.as_chunks::<3>().0.iter().map(|v| v.map(f64::from)).collect(),
+        t.indices.as_chunks::<3>().0.to_vec(),
+    )
+    .unwrap()
+}
+
+/// KSP's install report in outline: these parts, a sun and one planet.
+fn install_report(parts: Vec<cp::LoadedPart>) -> cp::ReportInstall {
+    let body = |index: u32, name: &str, parent: i32| cp::BodyDef {
+        index,
+        name: name.into(),
+        parent,
+        mu: 3.5316e12,
+        radius: 600_000.0,
+        soi_radius: if parent < 0 { f64::INFINITY } else { 84_159_286.0 },
+        rotates: true,
+        rotation_period: 21_549.425,
+        orbit: (parent >= 0).then(|| cp::Orbit { body: parent as u32, semi_major_axis: 13_599_840_256.0, ..Default::default() }),
+        ..Default::default()
+    };
+    cp::ReportInstall { parts, bodies: vec![body(0, "Sun", -1), body(1, "Kerbin", 0)], launch_sites: vec![] }
+}
+
+/// AERO-2 (the shape the air sees is the part's own): the answer to KSP's
+/// install report asks every simulated part for its meshes, at both ends
+/// of the animation that unfolds a solar panel, antenna or radiator.
+#[test]
+fn install_check_asks_for_every_simulated_part_s_meshes() {
+    let catalog = nova_server::catalog::Catalog::from_dirs(None, &[common::shipped_definitions()]);
+    let mut c = connected(Core::with_catalog(
+        Config {
+            data_dir: data_dir("install-shapes"),
+            dev: false,
+            dev_commands: false,
+            token: "t".into(),
+            build: "b".into(),
+            instance: "i".into(),
+            topics_url: "ws://x/topics".into(),
+            log_path: String::new(),
+        },
+        catalog,
+    ));
+    let parts = ["largeSolarPanel", "commDish", "foldingRadSmall", "fuelTank", "probeCoreOcto.v2"];
+    let report = install_report(parts.iter().map(|p| cp::LoadedPart { name: p.to_string(), ..Default::default() }).collect());
+    let out = c.handle(1.0, command(5, cp::command::Op::ReportInstall(report)));
+    let r = command_result(&out);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let install = r.install.as_ref().expect("an install check");
+    let mut asked: Vec<(&str, &str)> = install
+        .parts
+        .iter()
+        .map(|p| (p.name.as_str(), p.shape.as_ref().expect("every simulated part is asked for its meshes").deploy_animation.as_str()))
+        .collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        vec![
+            ("commDish", "dish"),
+            ("foldingRadSmall", "Deploy"),
+            ("fuelTank", ""),
+            ("largeSolarPanel", "bigsolarpanel"),
+            ("probeCoreOcto.v2", ""),
+        ]
+    );
+}
+
+/// Decision 2: what KSP reports of a part's meshes replaces what its
+/// config assembles to.
+#[test]
+fn reported_meshes_replace_the_config_s() {
+    let mut c = connected(core("meshes-replace"));
+    let config = c.catalog().shape("boosterTank", nova_server::meshes::ShapeKey::Fixed).unwrap().clone();
+    let cube = box_triangles([0.0, 0.5, 0.0], [1.25, 3.0, 1.25]);
+    let out = report_meshes(&mut c, 5, vec![part_meshes("boosterTank", vec![given(cube.clone())])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(send_meshes(&out).is_empty());
+    let shape = c.catalog().shape("boosterTank", nova_server::meshes::ShapeKey::Fixed).unwrap();
+    assert_eq!(**shape, shape_of(&cube));
+    assert_ne!(**shape, *config);
+    // A part the server does not simulate is passed over.
+    let out = report_meshes(&mut c, 6, vec![part_meshes("noSuchPart", vec![given(cube)])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32);
+}
+
+/// Decision 20: a placement still naming a file reached the core because
+/// the server could not read it: the part keeps its shape, and one
+/// `SendMeshes` asks for that part, state and placement; KSP's answer with
+/// the triangles is taken.
+#[test]
+fn meshes_the_server_cannot_read_are_asked_for() {
+    let mut c = connected(core("meshes-ask"));
+    let key = nova_server::meshes::ShapeKey::Fixed;
+    let before = c.catalog().shape("boosterTank", key).unwrap().clone();
+    let lower = box_triangles([0.0, -1.0, 0.0], [1.25, 1.0, 1.25]);
+    let upper = box_triangles([0.0, 1.0, 0.0], [1.25, 1.0, 1.25]);
+    let file = cp::MeshPlacement {
+        kind: cp::MeshKind::Renderer as i32,
+        model: "NovaFixture/Models/noSuchModel".into(),
+        to_part: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        object: "upper".into(),
+        ..Default::default()
+    };
+    let out = report_meshes(&mut c, 5, vec![part_meshes("boosterTank", vec![given(lower.clone()), file])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    let wanted = cp::MeshWanted { part: "boosterTank".into(), state: cp::ShapeState::Fixed as i32, mesh: 1 };
+    assert_eq!(send_meshes(&out), vec![&cp::SendMeshes { wanted: vec![wanted] }]);
+    assert_eq!(c.catalog().shape("boosterTank", key), Some(&before), "kept until the triangles come");
+
+    let out = report_meshes(&mut c, 6, vec![part_meshes("boosterTank", vec![given(lower.clone()), given(upper.clone())])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(send_meshes(&out).is_empty());
+    let mut expected = shape_of(&lower);
+    expected.append(&shape_of(&upper), &nova_aero::geometry::Affine::IDENTITY).unwrap();
+    assert_eq!(**c.catalog().shape("boosterTank", key).unwrap(), expected);
+}
+
+/// Review Focus 4 (Decision 19): hostile meshes from KSP are refused with
+/// INVALID_ARGUMENT, naming the part by its title, with the catalogue
+/// unchanged and no panic; a good part in the same report is not taken
+/// either.
+#[test]
+fn report_part_geometry_refuses_bad_meshes() {
+    use nova_server::meshes::MAX_MESHES_PER_PART;
+    let mut c = connected(core("meshes-refuse"));
+    let key = nova_server::meshes::ShapeKey::Fixed;
+    let title = c.catalog().part("boosterTank").unwrap().title.clone();
+    let tank = c.catalog().shape("boosterTank", key).unwrap().clone();
+    let decoupler = c.catalog().shape("decoupler", key).unwrap().clone();
+    let triangle = |a: [f32; 3]| cp::MeshTriangles { vertices: [a, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].concat(), indices: vec![0, 1, 2] };
+    let file = |to_part: Vec<f64>| cp::MeshPlacement {
+        kind: cp::MeshKind::Renderer as i32,
+        model: "NovaFixture/Models/boosterTank".into(),
+        to_part,
+        ..Default::default()
+    };
+    let identity = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let mut singular = identity.clone();
+    singular[5] = 0.0;
+    let mut nan_matrix = identity.clone();
+    nan_matrix[3] = f64::NAN;
+    let cases: Vec<(&str, cp::PartMeshes)> = vec![
+        ("a vertex that is not a number", part_meshes("boosterTank", vec![given(triangle([f32::NAN, 0.0, 0.0]))])),
+        ("a vertex 1e6 m out", part_meshes("boosterTank", vec![given(triangle([1.0e6, 0.0, 0.0]))])),
+        ("a matrix of 11 numbers", part_meshes("boosterTank", vec![file(identity[..11].to_vec())])),
+        ("a singular matrix", part_meshes("boosterTank", vec![file(singular)])),
+        ("a matrix that is not a number", part_meshes("boosterTank", vec![file(nan_matrix)])),
+        (
+            "an index out of range",
+            part_meshes("boosterTank", vec![given(cp::MeshTriangles { vertices: vec![0.0; 9], indices: vec![0, 1, 3] })]),
+        ),
+        (
+            "a vertex list that is not whole triples",
+            part_meshes("boosterTank", vec![given(cp::MeshTriangles { vertices: vec![0.0; 8], indices: vec![0, 1, 2] })]),
+        ),
+        (
+            "a path deeper than a model nests",
+            part_meshes(
+                "boosterTank",
+                vec![cp::MeshPlacement { path: vec![0; ksp_mu::MAX_DEPTH + 1], ..file(identity.clone()) }],
+            ),
+        ),
+        (
+            "a state it does not have",
+            cp::PartMeshes { state: cp::ShapeState::Folded as i32, ..part_meshes("boosterTank", vec![given(triangle([0.0, 0.0, 1.0]))]) },
+        ),
+        ("too many placements", part_meshes("boosterTank", vec![given(triangle([0.0, 0.0, 1.0])); MAX_MESHES_PER_PART + 1])),
+        ("no kind", part_meshes("boosterTank", vec![cp::MeshPlacement { kind: 0, ..given(triangle([0.0, 0.0, 1.0])) }])),
+        ("no state", cp::PartMeshes { state: 0, ..part_meshes("boosterTank", vec![given(triangle([0.0, 0.0, 1.0]))]) }),
+        (
+            "triangles and a matrix",
+            part_meshes("boosterTank", vec![cp::MeshPlacement { to_part: identity.clone(), ..given(triangle([0.0, 0.0, 1.0])) }]),
+        ),
+        ("neither a model nor triangles", part_meshes("boosterTank", vec![cp::MeshPlacement::default()])),
+    ];
+    for (i, (what, bad)) in cases.into_iter().enumerate() {
+        // A good part first: refused with the rest.
+        let good = part_meshes("decoupler", vec![given(box_triangles([0.0; 3], [1.0; 3]))]);
+        let out = report_meshes(&mut c, 10 + i as u32, vec![good, bad]);
+        let r = command_result(&out);
+        assert_eq!(r.status, cp::Status::InvalidArgument as i32, "{what}: {}", r.message);
+        assert!(r.message.contains(&title), "{what}: named by title: {}", r.message);
+        assert!(send_meshes(&out).is_empty(), "{what}");
+        assert_eq!(c.catalog().shape("boosterTank", key), Some(&tank), "{what}: unchanged");
+        assert_eq!(c.catalog().shape("decoupler", key), Some(&decoupler), "{what}: unchanged");
+    }
+    // The same part and state twice in one report is refused, even if
+    // each would do.
+    let twice = part_meshes("boosterTank", vec![given(triangle([0.0, 0.0, 1.0]))]);
+    let out = report_meshes(&mut c, 50, vec![twice.clone(), twice]);
+    assert_eq!(command_result(&out).status, cp::Status::InvalidArgument as i32);
+    assert!(command_result(&out).message.contains(&title));
+    assert_eq!(c.catalog().shape("boosterTank", key), Some(&tank));
+    // A solar geometry that is not a number refuses the command before
+    // any mesh is taken.
+    let out = c.handle(
+        60.0,
+        command(
+            60,
+            cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry {
+                parts: vec![cp::PartGeometry { name: "solarPanel".into(), deploy_seconds: f64::NAN, ..Default::default() }],
+                meshes: vec![part_meshes("boosterTank", vec![given(box_triangles([0.0; 3], [1.0; 3]))])],
+            }),
+        ),
+    );
+    assert_eq!(command_result(&out).status, cp::Status::InvalidArgument as i32);
+    assert_eq!(c.catalog().shape("boosterTank", key), Some(&tank), "no side effect");
+}
+
+/// Decision 19: a part over the triangle limit, in one placement or in
+/// the meshes the server chooses, is left with no shape in that state,
+/// and the rest of KSP's report is taken.
+#[test]
+fn a_part_over_the_triangle_limit_is_left_unshaped_and_the_rest_is_taken() {
+    use nova_aero::geometry::MAX_TRIANGLES_PER_PART;
+    let mut c = connected(core("meshes-over"));
+    let key = nova_server::meshes::ShapeKey::Fixed;
+    // `n` triangles, all on one vertex triple.
+    let many = |n: usize| cp::MeshTriangles { vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], indices: [0u32, 1, 2].repeat(n) };
+    let cube = box_triangles([0.0; 3], [1.0; 3]);
+    let out = report_meshes(
+        &mut c,
+        5,
+        vec![
+            part_meshes("boosterTank", vec![given(many(MAX_TRIANGLES_PER_PART + 1))]),
+            part_meshes("boosterEngine", vec![given(many(MAX_TRIANGLES_PER_PART / 2 + 1)), given(many(MAX_TRIANGLES_PER_PART / 2 + 1))]),
+            part_meshes("decoupler", vec![given(cube.clone())]),
+        ],
+    );
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(c.catalog().shape("boosterTank", key).is_none(), "one placement over the limit: no shape");
+    assert!(c.catalog().shape("boosterEngine", key).is_none(), "the chosen meshes over the limit: no shape");
+    assert_eq!(**c.catalog().shape("decoupler", key).unwrap(), shape_of(&cube), "the rest is taken");
+
+    // A deployable part (the shipped large solar panel) over the limit when
+    // extended has no shape extended: not its config's `Fixed` assembly.
+    let catalog = nova_server::catalog::Catalog::from_dirs(None, &[common::shipped_definitions()]);
+    let mut c = connected(Core::with_catalog(
+        Config {
+            data_dir: data_dir("meshes-over-deployable"),
+            dev: false,
+            dev_commands: false,
+            token: "t".into(),
+            build: "b".into(),
+            instance: "i".into(),
+            topics_url: "ws://x/topics".into(),
+            log_path: String::new(),
+        },
+        catalog,
+    ));
+    let parts = vec![cp::LoadedPart { name: "largeSolarPanel".into(), ..Default::default() }];
+    let out = c.handle(1.0, command(4, cp::command::Op::ReportInstall(install_report(parts))));
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    use nova_server::meshes::ShapeKey::{Extended, Fixed, Folded};
+    let state = |s: cp::ShapeState, meshes| cp::PartMeshes { state: s as i32, ..part_meshes("largeSolarPanel", meshes) };
+    let out = report_meshes(
+        &mut c,
+        5,
+        vec![
+            state(cp::ShapeState::Folded, vec![given(cube.clone())]),
+            state(cp::ShapeState::Extended, vec![given(many(MAX_TRIANGLES_PER_PART + 1))]),
+        ],
+    );
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    let catalog = c.catalog();
+    assert_eq!(**catalog.shape("largeSolarPanel", Folded).unwrap(), shape_of(&cube));
+    assert!(catalog.shape("largeSolarPanel", Extended).is_none(), "no shape extended, not a stand-in");
+    // A state never reported still falls back to `Fixed` (none here: no
+    // config was read, so there is none).
+    assert_eq!(catalog.shape("largeSolarPanel", Fixed), None);
+}
+
+/// Decision 20: each mesh is asked for once. A placement asked for and
+/// sent as a reference again, or answered with no triangles, is no mesh:
+/// no second `SendMeshes`, and the part has no shape if nothing is left.
+#[test]
+fn a_mesh_is_asked_for_once() {
+    let mut c = connected(core("meshes-once"));
+    let key = nova_server::meshes::ShapeKey::Fixed;
+    let reference = cp::MeshPlacement {
+        kind: cp::MeshKind::Renderer as i32,
+        model: "NovaFixture/Models/noSuchModel".into(),
+        to_part: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        object: "body".into(),
+        ..Default::default()
+    };
+    for name in ["boosterTank", "decoupler"] {
+        let out = report_meshes(&mut c, 5, vec![part_meshes(name, vec![reference.clone()])]);
+        assert_eq!(send_meshes(&out).len(), 1, "{name}: asked once");
+        assert!(c.catalog().shape(name, key).is_some(), "{name}: keeps its shape meanwhile");
+    }
+    // Sent as a reference again: no mesh, not asked again.
+    let out = report_meshes(&mut c, 6, vec![part_meshes("boosterTank", vec![reference.clone()])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32);
+    assert!(send_meshes(&out).is_empty(), "not asked again");
+    assert!(c.catalog().shape("boosterTank", key).is_none(), "nothing left: no shape");
+    // Answered with no triangles: no mesh either.
+    let empty = given(cp::MeshTriangles::default());
+    let out = report_meshes(&mut c, 7, vec![part_meshes("decoupler", vec![empty])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(send_meshes(&out).is_empty());
+    assert!(c.catalog().shape("decoupler", key).is_none());
+}
+
+/// A part with a definition that KSP did not load is not simulated: its
+/// meshes are passed over, nothing is asked for and nothing refused.
+#[test]
+fn meshes_of_a_part_ksp_did_not_load_are_passed_over() {
+    let mut c = connected(core("meshes-unloaded"));
+    let parts = common::loaded_parts(&common::fixture_gamedata()).into_iter().filter(|p| p.name != "boosterTank").collect();
+    let out = c.handle(1.0, command(4, cp::command::Op::ReportInstall(install_report(parts))));
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(c.catalog().part("boosterTank").is_none());
+    let reference = cp::MeshPlacement {
+        kind: cp::MeshKind::Renderer as i32,
+        model: "NovaFixture/Models/noSuchModel".into(),
+        to_part: vec![f64::NAN; 12],
+        ..Default::default()
+    };
+    let out = report_meshes(&mut c, 5, vec![part_meshes("boosterTank", vec![reference])]);
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    assert!(send_meshes(&out).is_empty());
+}
+
+/// AERO-15 (the editor sees what flight does): a mesh report while a
+/// document is open gives the document's parts their new definition.
+#[test]
+fn a_mesh_report_reaches_the_open_document() {
+    let mut c = connected(core("meshes-editor"));
+    let mut now = 1.0;
+    let mut run = |c: &mut Core, id: u32, op: cp::command::Op| {
+        now += 0.01;
+        let out = c.handle(now, command(id, op));
+        assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+        out
+    };
+    run(&mut c, 2, cp::command::Op::NewGame(cp::NewGame::default()));
+    run(&mut c, 3, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    let out = run(&mut c, 4, cp::command::Op::NewCraft(cp::NewCraft::default()));
+    let based_on = out
+        .control
+        .iter()
+        .find_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SetEditorCraft(d)) => Some(d.directive),
+            _ => None,
+        })
+        .unwrap_or_default();
+    run(
+        &mut c,
+        5,
+        cp::command::Op::StructureChanged(cp::StructureChanged {
+            name: "Tank".into(),
+            based_on,
+            parts: vec![cp::EditorPart { id: 0, part_name: "boosterTank".into(), parent: -1, ..Default::default() }],
+            ..Default::default()
+        }),
+    );
+    let key = nova_server::meshes::ShapeKey::Fixed;
+    let def = |c: &Core| c.world().editor.as_ref().unwrap().parts[0].def.clone().expect("a definition");
+    let cube = box_triangles([0.0; 3], [1.0; 3]);
+    assert_ne!(def(&c).shapes.get(&key).map(|s| (**s).clone()), Some(shape_of(&cube)));
+    run(&mut c, 6, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![], meshes: vec![part_meshes("boosterTank", vec![given(cube.clone())])] }));
+    assert_eq!(def(&c).shapes.get(&key).map(|s| (**s).clone()), Some(shape_of(&cube)));
+    assert!(std::sync::Arc::ptr_eq(&def(&c), c.catalog().part("boosterTank").unwrap()));
+}
+
+// ---- The air (aero plan Task 11; Decision 21, D29) ------------------------------
+
+/// The depths the bodies topic gives, by body name.
+fn atmosphere_depths(out: &Output) -> Vec<(String, f64)> {
+    topic_events(out)
+        .iter()
+        .find_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(tp::topic_data::Payload::Bodies(l)) => Some(l.bodies.iter().map(|b| (b.name.clone(), b.atmosphere_depth)).collect()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the bodies topic")
+}
+
+/// AERO-2: the air is the server's own. Before KSP reports, the fixture's
+/// Kerbin has the data's atmosphere; after a report, which carries no air,
+/// KSP's Kerbin has it too, and a body with no file has none.
+#[test]
+fn the_server_flies_on_its_own_air_after_a_report() {
+    let stock = nova_sim::fixtures::kerbin_atmosphere();
+    let mut c = connected(core("own-air"));
+    c.handle(0.5, Input::TopicOpened(UI));
+    c.handle(0.55, topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, token: "t".into(), ..Default::default() })));
+    let before = atmosphere_depths(&c.handle(0.6, subscribe(1, TopicKind::Bodies, 0)));
+    assert!(before.contains(&("Kerbin".to_string(), stock.depth_m)), "{before:?}");
+    let kerbin = |c: &Core| c.bodies().bodies().iter().find(|b| b.name == "Kerbin").unwrap().atmosphere.clone();
+    assert_eq!(kerbin(&c).as_ref(), Some(&stock));
+
+    let out = c.handle(1.0, command(5, cp::command::Op::ReportInstall(install_report(vec![]))));
+    let r = command_result(&out);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let after = atmosphere_depths(&c.handle(1.1, subscribe(2, TopicKind::Bodies, 0)));
+    assert_eq!(after, vec![("Sun".to_string(), 0.0), ("Kerbin".to_string(), stock.depth_m)]);
+    assert_eq!(kerbin(&c).as_ref(), Some(&stock));
+}
+
+fn set_atmospheres(out: &Output) -> Vec<&cp::SetAtmospheres> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::SetAtmospheres(a)) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+/// AERO-2 (D29: the air is the server's): KSP is sent every body's air
+/// once it is welcomed, keyed by the bodies the server holds (the
+/// fixture's before a report), and again after the InstallCheck of every
+/// accepted install report, keyed by KSP's indices. A refused report
+/// sends none.
+#[test]
+fn the_air_is_sent_after_welcome_and_after_an_accepted_report() {
+    let mut c = core("air-sent");
+    let kerbin = c.catalog().atmospheres().get("Kerbin").cloned().expect("the fixture's Kerbin has air");
+    c.handle(0.001, Input::ControlOpened(KSP));
+    let out = c.handle(
+        0.002,
+        control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() })),
+    );
+    let kinds: Vec<_> = out.control.iter().map(|(_, m)| m.kind.as_ref()).collect();
+    assert!(matches!(kinds.first(), Some(Some(cp::server_to_client::Kind::Welcome(_)))), "Welcome first");
+    let welcomed = set_atmospheres(&out);
+    assert_eq!(welcomed.len(), 1, "one SetAtmospheres after Welcome");
+    let fixture_kerbin = nova_sim::fixtures::ids::KERBIN.0;
+    let entry = welcomed[0].bodies.iter().find(|b| b.body == fixture_kerbin).expect("Kerbin's air, by the fixture's id");
+    assert_eq!(nova_server::aero::atmosphere_from_proto(entry).as_ref(), Some(&kerbin));
+
+    // KSP's report, with its own indices: here Kerbin is 0 and the Sun 1
+    // (the fixture has them the other way round).
+    let mut report = install_report(vec![]);
+    report.bodies[0].index = 1;
+    report.bodies[1].index = 0;
+    report.bodies[1].parent = 1;
+    report.bodies[1].orbit.as_mut().unwrap().body = 1;
+    let out = c.handle(1.0, command(5, cp::command::Op::ReportInstall(report)));
+    assert_eq!(command_result(&out).status, cp::Status::Ok as i32, "{}", command_result(&out).message);
+    let position = |out: &Output, f: fn(&cp::server_to_client::Kind) -> bool| {
+        out.control.iter().position(|(_, m)| m.kind.as_ref().is_some_and(f)).expect("sent")
+    };
+    assert!(
+        position(&out, |k| matches!(k, cp::server_to_client::Kind::Result(_)))
+            < position(&out, |k| matches!(k, cp::server_to_client::Kind::SetAtmospheres(_))),
+        "the air follows the InstallCheck"
+    );
+    let reported = set_atmospheres(&out);
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].bodies.iter().map(|b| b.body).collect::<Vec<_>>(), vec![0]);
+    assert_eq!(nova_server::aero::atmosphere_from_proto(&reported[0].bodies[0]).as_ref(), Some(&kerbin));
+
+    // A report that is refused changes no air and sends none.
+    let mut bad = install_report(vec![]);
+    bad.bodies[1].mu = -1.0;
+    let out = c.handle(2.0, command(6, cp::command::Op::ReportInstall(bad)));
+    assert_ne!(command_result(&out).status, cp::Status::Ok as i32);
+    assert!(set_atmospheres(&out).is_empty(), "a refused report sends no air");
+}
+
+/// AERO-2: a body with no air (no file in Nova's data) is not listed; the
+/// client takes one not listed to have none.
+#[test]
+fn a_body_with_no_air_is_not_listed() {
+    let mut c = connected(core("air-unlisted"));
+    let out = c.handle(1.0, command(5, cp::command::Op::ReportInstall(install_report(vec![]))));
+    let sent = set_atmospheres(&out);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].bodies.iter().map(|b| b.body).collect::<Vec<_>>(), vec![1], "the Sun has no air");
+}
+
+/// AERO-2: every shipped body's air and the fixture's go through the
+/// protocol unchanged, key for key; a table the definition reader would
+/// refuse comes back as none.
+#[test]
+fn atmospheres_round_trip_through_the_protocol() {
+    use nova_server::aero::{atmosphere_from_proto, atmospheres_to_proto};
+    let shipped = common::shipped_catalog();
+    assert!(shipped.atmospheres().len() >= 6, "{:?}", shipped.atmospheres().keys());
+    let mut bodies: Vec<nova_sim::Body> = Vec::new();
+    for (i, (_, air)) in shipped.atmospheres().iter().enumerate() {
+        let mut b = nova_sim::fixtures::kerbol_bodies().remove(1);
+        b.id = nova_sim::BodyId(10 + i as u32);
+        b.parent = None;
+        b.orbit = None;
+        b.atmosphere = Some(air.clone());
+        bodies.push(b);
+    }
+    let mut fixture = nova_sim::fixtures::kerbol_bodies().remove(1);
+    fixture.atmosphere = Some(nova_sim::fixtures::kerbin_atmosphere());
+    fixture.parent = None;
+    fixture.orbit = None;
+    bodies.push(fixture);
+    let mut airless = nova_sim::fixtures::kerbol_bodies().remove(2);
+    airless.parent = None;
+    airless.orbit = None;
+    airless.atmosphere = None;
+    bodies.push(airless);
+    // Shuffled ids: the message is in ascending id whatever the order.
+    bodies.reverse();
+    let ephemeris = nova_sim::Ephemeris::new(bodies.clone());
+    let sent = atmospheres_to_proto(&ephemeris);
+    let ids: Vec<u32> = sent.bodies.iter().map(|b| b.body).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    assert_eq!(sent.bodies.len(), bodies.len() - 1, "the airless body is left out");
+    for p in &sent.bodies {
+        let b = bodies.iter().find(|b| b.id.0 == p.body).unwrap();
+        assert_eq!(atmosphere_from_proto(p).as_ref(), b.atmosphere.as_ref(), "{}", b.name);
+    }
+
+    let good = sent.bodies.iter().find(|b| b.body == nova_sim::fixtures::ids::KERBIN.0).unwrap().clone();
+    type Spoil = (&'static str, fn(&mut cp::BodyAtmosphere));
+    let spoils: [Spoil; 13] = [
+        ("a NaN pressure", |b| b.pressure_pa[1].value = f64::NAN),
+        ("an infinite tangent", |b| b.temperature_k[1].out_tangent = f64::INFINITY),
+        ("a NaN altitude", |b| b.pressure_pa[2].altitude_m = f64::NAN),
+        ("keys out of order", |b| b.pressure_pa.swap(1, 2)),
+        ("two keys at one altitude", |b| b.temperature_k[2].altitude_m = b.temperature_k[1].altitude_m),
+        ("a first key above 0", |b| b.pressure_pa[0].altitude_m = 1.0),
+        ("a key above the top", |b| b.depth_m = b.pressure_pa[3].altitude_m),
+        ("one key", |b| b.temperature_k.truncate(1)),
+        ("a negative pressure", |b| b.pressure_pa[1].value = -1.0),
+        ("a temperature of 0", |b| b.temperature_k[1].value = 0.0),
+        ("no gas", |b| b.molar_mass_kg_per_mol = 0.0),
+        ("an adiabatic index of 1", |b| b.adiabatic_index = 1.0),
+        ("an infinite depth", |b| b.depth_m = f64::INFINITY),
+    ];
+    assert!(atmosphere_from_proto(&good).is_some());
+    for (what, spoil) in spoils {
+        let mut b = good.clone();
+        spoil(&mut b);
+        assert_eq!(atmosphere_from_proto(&b), None, "{what}");
+    }
 }
 
 /// The vessels with what attitude control works out frame by frame set

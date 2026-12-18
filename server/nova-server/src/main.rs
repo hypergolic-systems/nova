@@ -255,15 +255,17 @@ fn main() -> ExitCode {
 
         // After the announcement, so that the parent is not kept waiting;
         // a client that connects meanwhile waits in the listener's queue.
-        let catalog = if args.gamedata.is_none() && args.definitions.is_empty() {
-            Catalog::builtin().clone()
+        // The model files the catalogue read stay parsed for KSP's reports
+        // (`net::run`); the built-in catalogue's are compiled in.
+        let (catalog, meshes) = if args.gamedata.is_none() && args.definitions.is_empty() {
+            (Catalog::builtin().clone(), nova_server::meshes::MeshLibrary::new(None))
         } else {
             let began = Instant::now();
             let definitions = match (&args.gamedata, args.definitions.is_empty()) {
                 (Some(gamedata), true) => vec![gamedata.join("Nova").join("Data")],
                 _ => args.definitions.clone(),
             };
-            let catalog = Catalog::from_dirs(args.gamedata.as_deref(), &definitions);
+            let (catalog, meshes) = Catalog::from_dirs_keeping(args.gamedata.as_deref(), &definitions);
             log::info!(
                 target: "install",
                 "read the definitions in {}: {} parts simulated ({} stand-ins), {} resources, {} crafts, in {:.0} ms",
@@ -286,7 +288,7 @@ fn main() -> ExitCode {
                     log::warn!(target: "install", "{warning}");
                 }
             }
-            catalog
+            (catalog, meshes)
         };
         let mut core = Core::with_catalog(
             Config {
@@ -311,7 +313,7 @@ fn main() -> ExitCode {
             watch_stdin: !args.dev && !args.no_parent_watch,
             data_dir: args.data_dir.clone(),
         };
-        let reason = net::run(core, listeners, opts, start).await;
+        let reason = net::run(core, listeners, opts, meshes, start).await;
         log::info!(target: "server", "stopping: {reason}");
         if let Some(path) = &args.announce_file {
             let _ = std::fs::remove_file(path);

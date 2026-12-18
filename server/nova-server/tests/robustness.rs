@@ -176,7 +176,6 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
         cp::VesselInput {
             vessel: v,
             kinematics: Some(cp::Kinematics { position: nan, ..Default::default() }),
-            static_pressure_kpa: f64::NAN,
             packed: false,
             poses: vec![
                 cp::PartPose { part: 1, position: nan, rotation: None },

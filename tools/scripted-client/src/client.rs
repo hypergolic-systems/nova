@@ -9,9 +9,13 @@
 //! [`ScriptedClient::reconcile`] is the table in §7.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
+use nova_aero::eval::{evaluate_part, PartFlow, WingState};
+use nova_aero::frame::Pose;
+use nova_aero::model::Model;
 use nova_proto::control as cp;
 use nova_proto::control::{client_to_server, command, event, server_to_client};
 
@@ -145,6 +149,13 @@ impl SimVessel {
     }
 }
 
+/// A part's rest pose as the craft gives it (stock `orgPos`, `orgRot`), as
+/// the aerodynamic model takes it: KSP's part axes, not swapped; the
+/// rotation of unit length, as the server's `aero::rest_pose` makes it.
+fn ksp_pose(position: V3, rotation: Quat) -> Pose {
+    Pose { position, rotation: physics::quat_unit(rotation) }
+}
+
 fn quat(q: &Option<cp::Quatd>) -> Quat {
     q.as_ref().map_or(physics::IDENTITY, |q| physics::quat_unit([q.x, q.y, q.z, q.w]))
 }
@@ -155,6 +166,39 @@ fn v3(a: V3) -> cp::Vec3d {
 
 fn arr(v: &Option<cp::Vec3d>) -> V3 {
     v.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z])
+}
+
+/// A vessel's aerodynamic model as the server last sent it (AERO-2;
+/// proto/nova_control.proto AeroModel), read by the server's own decoder
+/// (`aero::model_from_proto`).
+#[derive(Clone, Debug)]
+pub struct HeldModel {
+    pub serial: u64,
+    pub model: Arc<Model>,
+}
+
+/// The model a part flies on: the latest that holds it, which may be
+/// another vessel's (a piece broken off, before its own arrives).
+#[derive(Clone, Debug)]
+struct HeldPart {
+    vessel: u32,
+    serial: u64,
+    model: Arc<Model>,
+    /// Its index in `model.parts`.
+    index: usize,
+    /// Its canopy's strength (`Canopy.max_deploy_q_pa`), Pa; 0 for none.
+    max_deploy_q_pa: f64,
+}
+
+/// What turns a vessel and pushes it besides its engines' thrust, in root
+/// axes ([`ScriptedClient::actuation`]).
+struct Actuation {
+    mass: f64,
+    inertia: physics::Mat,
+    torque: V3,
+    force: V3,
+    /// Parachutes whose canopy is out above its strength (AERO-17).
+    breaks: Vec<u32>,
 }
 
 /// What happened to the live scene in reconciles, for tests of §7.
@@ -200,6 +244,38 @@ pub struct ScriptedClient {
     /// Every EditorShapes directive received, in order: the dimensions
     /// procedural parts of the editor's craft were given.
     pub editor_shapes: Vec<cp::EditorShapes>,
+    /// Every SendMeshes directive received, in order: the meshes the
+    /// server could not read from their files. The scripted client has
+    /// none of its own to send.
+    pub send_meshes: Vec<cp::SendMeshes>,
+    /// Each body's air, by body index, from the latest SetAtmospheres: a
+    /// table the server's reader would refuse is left out
+    /// (`aero::atmosphere_from_proto`). The air every aerodynamic force is
+    /// evaluated in; none before the first.
+    pub atmospheres: BTreeMap<u32, nova_sim::Atmosphere>,
+    /// How many SetAtmospheres directives have been received.
+    pub atmosphere_directives: u32,
+    /// Fly on the server's aerodynamic models (AERO-2): on by default; off
+    /// for a test of vacuum figures, as `--no-aero` for the binary.
+    pub aero: bool,
+    /// Each vessel's latest aerodynamic model, by vessel id, adopted as KSP
+    /// adopts them (`plugins/Nova.Client/Aero/Models.cs`): from a
+    /// Reconcile when it is applied, a Separate when it is carried out, a
+    /// SetAeroModel on arrival; one of a serial not above the one held is
+    /// ignored.
+    pub models: BTreeMap<u32, HeldModel>,
+    /// The model each part flies on, by part id: a part keeps the latest
+    /// model that held it until its own vessel's arrives.
+    aero_parts: BTreeMap<u32, HeldPart>,
+    /// Models the decoder refused, (vessel, serial): each is noted once.
+    pub refused_models: BTreeSet<(u32, u64)>,
+    /// Each wing's stall, by part id, kept between steps.
+    pub wings: BTreeMap<u32, WingState>,
+    /// Chutes that broke off (AERO-17), until their canopy is stowed again:
+    /// a chute breaks once, as KSP's `AeroForces.BreakUnderLoad` latches it,
+    /// so the piece that broke away, rooted at the chute, is not broken
+    /// again.
+    broken_chutes: BTreeSet<u32>,
     pub throttle: f64,
     /// The player's attitude input for the active vessel, each -1..1:
     /// pitch, yaw, roll, then translation along the control reference's
@@ -305,6 +381,15 @@ impl ScriptedClient {
             ignore_dev_requests: false,
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
+            send_meshes: Vec::new(),
+            atmospheres: BTreeMap::new(),
+            atmosphere_directives: 0,
+            aero: true,
+            models: BTreeMap::new(),
+            aero_parts: BTreeMap::new(),
+            refused_models: BTreeSet::new(),
+            wings: BTreeMap::new(),
+            broken_chutes: BTreeSet::new(),
             throttle: 0.0,
             input: [0.0; 6],
             answer_delay: 0,
@@ -449,6 +534,21 @@ impl ScriptedClient {
             }
             Some(Kind::EditorAction(a)) => self.editor_actions.push(a),
             Some(Kind::EditorShapes(s)) => self.editor_shapes.push(s),
+            Some(Kind::SendMeshes(s)) => self.send_meshes.push(s),
+            Some(Kind::SetAtmospheres(a)) => {
+                // The latest replaces the last whole.
+                self.atmospheres = a
+                    .bodies
+                    .iter()
+                    .filter_map(|b| nova_server::aero::atmosphere_from_proto(b).map(|air| (b.body, air)))
+                    .collect();
+                self.atmosphere_directives += 1;
+            }
+            Some(Kind::SetAeroModel(m)) => {
+                if let Some(model) = &m.model {
+                    self.adopt_model(model);
+                }
+            }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }
@@ -471,6 +571,10 @@ impl ScriptedClient {
             self.outputs.clear();
             self.waiting.clear();
             self.settings.clear();
+            self.models.clear();
+            self.aero_parts.clear();
+            self.wings.clear();
+            self.broken_chutes.clear();
         } else if !self.hold_separations {
             // Directives and desired worlds are applied in the order they
             // were sent: this world includes these separations.
@@ -568,7 +672,14 @@ impl ScriptedClient {
                 self.outputs.insert(o.part, o.clone());
                 self.settings.insert(o.part, Setting::of(o));
             }
+            if let Some(model) = &d.aero {
+                self.adopt_model(model);
+            }
         }
+        // A vessel that is not materialised (torn down, or a ghost) keeps
+        // no model.
+        self.models.retain(|id, _| desired.contains(id));
+        self.aero_parts.retain(|_, h| desired.contains(&h.vessel));
         self.reconciles.push(r);
     }
 
@@ -614,6 +725,9 @@ impl ScriptedClient {
                 note: format!("part {} was not attached within vessel {} any more", d.part, d.vessel),
             });
             self.adopt(&d, None);
+        }
+        for model in &d.aero {
+            self.adopt_model(model);
         }
         self.separations_applied = d.id;
     }
@@ -741,6 +855,112 @@ impl ScriptedClient {
         self.push_event(event::Kind::PartDestroyed(cp::PartDestroyed { vessel, part }));
     }
 
+    // ---- Aerodynamics ------------------------------------------------------
+
+    /// Take a vessel's model unless one of the same or a higher serial is
+    /// held for it. A model the server's decoder refuses is not flown: it
+    /// is noted once in [`Self::refused_models`] and dropped whole.
+    fn adopt_model(&mut self, p: &cp::AeroModel) {
+        if self.models.get(&p.vessel).is_some_and(|h| h.serial >= p.serial) || self.refused_models.contains(&(p.vessel, p.serial)) {
+            return;
+        }
+        let Some(model) = nova_server::aero::model_from_proto(p) else {
+            eprintln!("scripted client: the aerodynamic model {} of vessel {} cannot be read; it is not flown", p.serial, p.vessel);
+            self.refused_models.insert((p.vessel, p.serial));
+            return;
+        };
+        let model = Arc::new(model);
+        for (index, part) in model.parts.iter().enumerate() {
+            if self.aero_parts.get(&part.id).is_some_and(|h| h.serial >= p.serial) {
+                continue;
+            }
+            let max_deploy_q_pa = p.parts.get(index).and_then(|a| a.canopy.as_ref()).map_or(0.0, |c| c.max_deploy_q_pa);
+            self.aero_parts
+                .insert(part.id, HeldPart { vessel: p.vessel, serial: p.serial, model: model.clone(), index, max_deploy_q_pa });
+        }
+        self.models.insert(p.vessel, HeldModel { serial: p.serial, model });
+    }
+
+    /// How far a part's canopy is out at the client's UT, 0 to 1: its
+    /// `chute` ramp from the server, 0 for a part with none.
+    fn chute_share(&self, part: u32) -> f64 {
+        self.outputs.get(&part).and_then(|o| o.chute.as_ref()).map_or(0.0, |r| {
+            let c = r.value + r.rate * (self.ut - r.ut);
+            if c > 0.0 {
+                c.min(1.0)
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// A vessel has ended: its models go.
+    fn drop_models(&mut self, vessel: u32) {
+        self.models.remove(&vessel);
+        self.aero_parts.retain(|_, h| h.vessel != vessel);
+    }
+
+    /// The aerodynamic force and moment on `v` about `com` (root protocol
+    /// axes), from the models its parts fly on, in the server's air at the
+    /// vessel's altitude (AERO-2), with the chutes whose canopy is out
+    /// above its strength (AERO-17). Each part is evaluated as KSP
+    /// evaluates it (`plugins/Nova.Client/Aero/AeroForces.cs`): at its
+    /// rest pose relative to the vessel's first part in KSP's axes (the
+    /// model's frame, unswapped), in the flow at its origin, on its
+    /// `alone` body where its model is another vessel's (Decision 11); its
+    /// forces are summed in KSP's axes and turned into the protocol's at
+    /// the end. `exhaust` is the part's `thrust_fraction` (AERO-7), the
+    /// chute its `chute` ramp at the client's UT. Nothing with aerodynamics
+    /// off or no air; a packed vessel is never flown here (AERO-5).
+    fn aero_load(&self, v: &SimVessel, com: V3, wings: &mut BTreeMap<u32, WingState>) -> (V3, V3, Vec<u32>) {
+        let nothing = ([0.0; 3], [0.0; 3], Vec::new());
+        if !self.aero || v.packed {
+            return nothing;
+        }
+        let air = nova_server::aero::air(self.atmospheres.get(&v.body), self.altitude(v));
+        // The vessel's velocity through the air and its spin, in the
+        // root's axes, then KSP's.
+        let back = physics::quat_conj(physics::quat_unit(v.rotation));
+        let through_air = physics::sub(v.velocity, self.body.surface_velocity(v.position));
+        let velocity = physics::to_ksp(physics::quat_rotate(back, through_air));
+        let spin = physics::from_ksp_axial(physics::quat_rotate(back, v.angular_velocity));
+        let com = physics::to_ksp(com);
+        let root = v.parts.first().map_or(Pose::IDENTITY, |r| ksp_pose(r.org_pos, r.org_rot)).inverse();
+        let (mut force, mut moment, mut breaks) = nothing;
+        let mut no_wing = WingState::default();
+        for p in &v.parts {
+            let Some(held) = self.aero_parts.get(&p.id) else { continue };
+            let Some(part) = held.model.parts.get(held.index) else { continue };
+            let pose = root.then(&ksp_pose(p.org_pos, p.org_rot));
+            let inv = pose.inverse();
+            let at_origin = physics::add(velocity, physics::cross(spin, physics::sub(pose.position, com)));
+            let output = self.outputs.get(&p.id);
+            let chute = self.chute_share(p.id);
+            let alone = held.vessel != v.id;
+            let flow = PartFlow {
+                velocity: inv.rotate(at_origin),
+                angular_velocity: inv.rotate(spin),
+                exhaust: output.map_or(0.0, |o| o.thrust_fraction),
+                chute,
+                alone,
+            };
+            let length = if alone { part.alone.reference_length_m } else { held.model.reference_length_m };
+            let state = if part.wing.is_some() { wings.entry(p.id).or_default() } else { &mut no_wing };
+            for a in evaluate_part(part, &air, &flow, length, state, false) {
+                let (at, f) = (pose.apply(a.point), pose.rotate(a.force));
+                force = physics::add(force, f);
+                moment = physics::add(moment, physics::cross(physics::sub(at, com), f));
+            }
+            // AERO-17: a canopy out in dynamic pressure above its strength
+            // (none where it is not a positive number) breaks off.
+            let q = 0.5 * air.density_kg_m3 * physics::dot(flow.velocity, flow.velocity);
+            if chute > 0.0 && !self.broken_chutes.contains(&p.id) && part.canopy.is_some() && held.max_deploy_q_pa > 0.0 && q > held.max_deploy_q_pa {
+                breaks.push(p.id);
+            }
+        }
+        (physics::from_ksp_polar(force), physics::from_ksp_axial(moment), breaks)
+    }
+
     // ---- The frame ---------------------------------------------------------
 
     /// What turns `v` and pushes it besides its engines' thrust, from the
@@ -749,9 +969,10 @@ impl ScriptedClient {
     /// torque; each RCS nozzle pushes opposite its exhaust with the thrust
     /// the server sent for it;
     /// each engine's thrust acts along its thrust lines turned by its
-    /// gimbal's deflection about the pivot. `None` until the server has
+    /// gimbal's deflection about the pivot; the aerodynamic force and
+    /// moment are added ([`Self::aero_load`]). `None` until the server has
     /// stated every part's mass.
-    fn actuation(&self, v: &SimVessel) -> Option<(f64, physics::Mat, V3, V3)> {
+    fn actuation(&self, v: &SimVessel, wings: &mut BTreeMap<u32, WingState>) -> Option<Actuation> {
         let table = physics::actuators();
         let mut masses = Vec::with_capacity(v.parts.len());
         for p in &v.parts {
@@ -793,20 +1014,23 @@ impl ScriptedClient {
                 }
             }
         }
-        Some((mass, inertia, torque, force))
+        let (aero_force, aero_moment, breaks) = self.aero_load(v, com, wings);
+        Some(Actuation { mass, inertia, torque: physics::add(torque, aero_moment), force: physics::add(force, aero_force), breaks })
     }
 
     fn integrate(&mut self, dt: f64) {
         let body = self.body;
         let ids: Vec<u32> = self.vessels.keys().copied().collect();
         let mut new_events = Vec::new();
+        let mut wings = std::mem::take(&mut self.wings);
+        let mut breaks = Vec::new();
         for id in ids {
             let Some(v) = self.vessels.get(&id) else { continue };
             if v.packed {
                 continue;
             }
             // A vessel whose mass the server has not stated yet is held.
-            let Some((mass, inertia, torque, rcs_force)) = self.actuation(v) else { continue };
+            let Some(Actuation { mass, inertia, torque, force, breaks: broken }) = self.actuation(v, &mut wings) else { continue };
             let thrust = self.thrust(v);
             for p in &v.parts {
                 if let Some(o) = self.outputs.get(&p.id) {
@@ -820,13 +1044,15 @@ impl ScriptedClient {
             let landed = v.landed();
             let Some(v) = self.vessels.get_mut(&id) else { continue };
             if landed && thrust <= weight {
-                // Clamped to the pad: carried round with the ground.
+                // Clamped to the pad: carried round with the ground, the
+                // air's force on it taken by the clamps.
                 v.position = body.rotate_with_surface(v.position, dt);
                 v.velocity = body.surface_velocity(v.position);
                 v.angular_velocity = [0.0, 0.0, body.omega()];
                 v.rotation = physics::quat_unit(physics::quat_mul(physics::quat_exp([0.0, 0.0, body.omega() * dt]), v.rotation));
                 continue;
             }
+            breaks.extend(broken.into_iter().map(|part| (id, part)));
             if landed {
                 v.situation = cp::Situation::Flying;
                 new_events.push(cp::Event {
@@ -837,17 +1063,37 @@ impl ScriptedClient {
                 });
             }
             // The scripted pilot holds the engines' thrust straight up,
-            // whichever way the vessel turns; RCS pushes the way the vessel
-            // is turned.
-            let a = physics::add(physics::scale(up, thrust / mass), physics::scale(physics::quat_rotate(v.rotation, rcs_force), 1.0 / mass));
+            // whichever way the vessel turns; RCS and the air push the way
+            // the vessel is turned.
+            let a = physics::add(physics::scale(up, thrust / mass), physics::scale(physics::quat_rotate(v.rotation, force), 1.0 / mass));
             (v.position, v.velocity) = physics::step(&body, v.position, v.velocity, a, dt);
             (v.rotation, v.angular_velocity) = physics::turn(v.rotation, v.angular_velocity, &inertia, torque, dt);
         }
+        self.wings = wings;
         for v in &mut self.limbo {
             (v.position, v.velocity) = physics::step(&body, v.position, v.velocity, [0.0; 3], dt);
             v.rotation = physics::quat_unit(physics::quat_mul(physics::quat_exp(physics::scale(v.angular_velocity, dt)), v.rotation));
         }
         self.pending_events.append(&mut new_events);
+        // AERO-17: an overloaded canopy breaks its part off, reported as any
+        // break-up; a chute that is its vessel's root breaks off everything
+        // attached to it. Once, until the canopy is stowed again.
+        let stowed: Vec<u32> = self.broken_chutes.iter().copied().filter(|&c| self.chute_share(c) <= 0.0).collect();
+        for c in stowed {
+            self.broken_chutes.remove(&c);
+        }
+        for (vessel, part) in breaks {
+            self.broken_chutes.insert(part);
+            let Some(v) = self.vessels.get(&vessel) else { continue };
+            if v.parts.first().is_some_and(|r| r.id == part) {
+                let children: Vec<u32> = v.parts.iter().filter(|p| p.parent == part).map(|p| p.id).collect();
+                for child in children {
+                    self.break_joint(vessel, child);
+                }
+            } else {
+                self.break_joint(vessel, part);
+            }
+        }
 
         // No collision: a vessel below the surface has crashed.
         let crashed: Vec<u32> = self
@@ -858,6 +1104,7 @@ impl ScriptedClient {
             .collect();
         for id in crashed {
             self.vessels.remove(&id);
+            self.drop_models(id);
             self.crashes.push((id, self.ut + dt));
             self.pending_events
                 .push(cp::Event { kind: Some(event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: id })) });
@@ -983,7 +1230,6 @@ impl ScriptedClient {
                 .map(|v| cp::VesselInput {
                     vessel: v.id,
                     kinematics: Some(v.kinematics(&body)),
-                    static_pressure_kpa: 0.0,
                     packed: v.packed,
                     // The actuators' poses: at rest, nothing flexes here.
                     poses: v
@@ -1135,6 +1381,7 @@ impl ScriptedClient {
     /// A whole vessel is destroyed.
     pub fn destroy_vessel(&mut self, vessel: u32) {
         self.vessels.remove(&vessel);
+        self.drop_models(vessel);
         self.push_event(event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel }));
     }
 

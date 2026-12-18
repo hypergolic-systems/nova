@@ -240,6 +240,8 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.Welcome:
           welcome = message.Welcome;
           State = Link.Up;
+          Aero.Atmospheres.Connected();
+          Aero.Models.Clear();
           Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
             (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
           UiHandoff.Publish(welcome);
@@ -292,6 +294,16 @@ namespace Nova.Client {
           break;
         case P.ServerToClient.KindOneofCase.EditorShapes:
           OnEditorShapes(message.EditorShapes);
+          break;
+        case P.ServerToClient.KindOneofCase.SendMeshes:
+          foreach (P.PartMeshes answer in PartMeshes.Answer(message.SendMeshes)) SendMeshes(new List<P.PartMeshes> { answer });
+          break;
+        case P.ServerToClient.KindOneofCase.SetAtmospheres:
+          Aero.Atmospheres.Set(message.SetAtmospheres);
+          break;
+        case P.ServerToClient.KindOneofCase.SetAeroModel:
+          // Adopted on arrival, on the timeline it was sent on.
+          Aero.Models.Adopt(message.SetAeroModel.Model, receivedEpoch != 0 ? receivedEpoch : epoch);
           break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
@@ -444,6 +456,9 @@ namespace Nova.Client {
           Refuse(result.Message);
           return;
         }
+        // The SetAtmospheres that follows this answer is keyed by KSP's own
+        // body indices.
+        Aero.Atmospheres.InstallAccepted();
         if (result.Install != null) installWarnings.AddRange(result.Install.Warnings);
         foreach (string warning in installWarnings) Log.Warn("a Nova definition is not in use: " + warning);
         Install.TakeOver(result.Install != null ? result.Install.Parts : new List<P.SimulatedPart>());
@@ -454,6 +469,7 @@ namespace Nova.Client {
             if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the parts' geometry: " + r.Message);
           });
         }
+        foreach (List<P.PartMeshes> part in Install.Meshes) SendMeshes(part);
         // The editor lists craft files from these folders and logs an error
         // if they are missing. They stay empty: craft files are the
         // server's, and KSP's save path writes nothing.
@@ -474,6 +490,33 @@ namespace Nova.Client {
         PhysicsGlobals.KerbalCrewMass = 0f;
         installAccepted = true;
       });
+    }
+
+    // A part's mesh assembly, one message for the part (each report stands
+    // alone, so a part the server refuses takes no other with it), or one a
+    // state where together they would be large. A state that alone would
+    // be more than MeshMessageBytes has its largest meshes sent as empty
+    // triangles until it fits: the server makes its shape of the rest.
+    const long MeshMessageBytes = 8L << 20;
+
+    void SendMeshes(List<P.PartMeshes> states) {
+      var batches = new List<List<P.PartMeshes>>();
+      long total = 0;
+      foreach (P.PartMeshes state in states) total += PartMeshes.Size(state);
+      if (total <= MeshMessageBytes) {
+        batches.Add(states);
+      } else {
+        foreach (P.PartMeshes state in states) batches.Add(new List<P.PartMeshes> { PartMeshes.Within(state, MeshMessageBytes) });
+      }
+      foreach (List<P.PartMeshes> batch in batches) {
+        if (batch.Count == 0) continue;
+        var report = new P.ReportPartGeometry();
+        report.Meshes.AddRange(batch);
+        string part = batch[0].Name;
+        Send("report_part_geometry", new P.Command { ReportPartGeometry = report }, r => {
+          if (r.Status != P.Status.StatusOk) Log.Error("the server did not take the meshes of " + part + ": " + r.Message);
+        });
+      }
     }
 
     // ---- Scenes -----------------------------------------------------------

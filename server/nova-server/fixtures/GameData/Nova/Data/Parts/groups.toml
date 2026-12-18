@@ -67,3 +67,19 @@ title = "Payload"
 [[category.section]]
 key = "payload"
 title = "Payload"
+
+[[category]]
+key = "aero"
+title = "Aerodynamics"
+
+[[category.section]]
+key = "nose-cones"
+title = "Nose cones"
+
+[[category.section]]
+key = "fins"
+title = "Fins"
+
+[[category.section]]
+key = "parachutes"
+title = "Parachutes"

@@ -100,6 +100,18 @@ impl Pool {
     }
 }
 
+/// The pool as the aerodynamic model build's fork-join (aero task 12b): a
+/// build fans its voxeliser's lines, its oblique cuts and its parts by
+/// themselves out on the same workers the vessels are built on, and merges
+/// them in a fixed order. Called from inside [`Pool::map`] (a vessel's
+/// build on a worker), the tasks go to the same pool.
+impl nova_aero::fork::ForkJoin for Pool {
+    fn run(&self, tasks: usize, f: &(dyn Fn(usize) + Sync)) {
+        let mut tasks: Vec<usize> = (0..tasks).collect();
+        self.map(&mut tasks, |i| f(*i));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

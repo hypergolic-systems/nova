@@ -47,6 +47,7 @@ namespace Nova.Client {
     void Adopt(P.Reconcile world) {
       ResetTimeline(world.Epoch);
       TakeOutputs(world);
+      TakeAeroModels(world);
       live.Clear();
       limbo.Clear();
       foreach (P.DesiredVessel desired in world.Vessels) {
@@ -73,6 +74,21 @@ namespace Nova.Client {
     static void TakeOutputs(P.Reconcile world) {
       foreach (P.DesiredVessel desired in world.Vessels)
         foreach (P.PartOutput output in desired.Outputs) outputs[output.Part] = output;
+    }
+
+    // The aerodynamic models a Reconcile carries, taken as it is applied
+    // (proto/nova_control.proto AeroModel): a model received on another
+    // timeline is gone, each vessel's is adopted unless one of a higher
+    // serial is held, and a vessel that is not materialised (torn down, or
+    // a ghost) keeps none.
+    static void TakeAeroModels(P.Reconcile world) {
+      Aero.Models.Timeline(world.Epoch);
+      var materialised = new HashSet<uint>();
+      foreach (P.DesiredVessel desired in world.Vessels) {
+        materialised.Add(desired.Vessel);
+        Aero.Models.Adopt(desired.Aero, world.Epoch);
+      }
+      Aero.Models.Keep(materialised);
     }
 
     // D18, checked: the parts stock built carry the server's ids.
@@ -103,6 +119,7 @@ namespace Nova.Client {
         if (FloatingOrigin.fetch != null) FloatingOrigin.fetch.outOfFrameAdditional = Vector3d.zero;
       }
       TakeOutputs(world);
+      TakeAeroModels(world);
 
       var wanted = new Dictionary<uint, P.DesiredVessel>();
       foreach (P.DesiredVessel desired in world.Vessels) wanted[desired.Vessel] = desired;

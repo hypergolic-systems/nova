@@ -284,3 +284,61 @@ pub fn build_on_nodes(s: &mut Session, name: &str, parts: &[(&str, Option<(usize
     }
     ids
 }
+
+/// The fixture catalogue with its solar panel made one that unfolds in
+/// half a second, folded a shape of its own: the panel at half its size
+/// (a part that changes shape, aero Decision 12, AERO-4).
+pub fn dart_catalog() -> Catalog {
+    use nova_server::catalog::{DeployDef, PartDef};
+    use nova_server::meshes::ShapeKey;
+    use std::sync::Arc;
+    let mut catalog = Catalog::builtin().clone();
+    let mut panel = PartDef::clone(catalog.part("solarPanel").unwrap());
+    panel.solar.as_mut().unwrap().deploy = Some(DeployDef { animation: "deploy".into(), retractable: true, seconds: Some(0.5) });
+    let mut folded = PartDef::clone(&panel).shape(ShapeKey::Fixed).expect("the panel has a shape").as_ref().clone();
+    for v in &mut folded.vertices {
+        *v = v.map(|c| c * 0.5);
+    }
+    panel.shapes.insert(ShapeKey::Folded, Arc::new(folded));
+    catalog.insert_part_for_test(Arc::new(panel));
+    catalog
+}
+
+/// Builds the dart in the editor: a nose cone on a monopropellant tank
+/// (full, never drawn on: ballast forward) on a probe core, on a tank and
+/// an engine, with four fins at 90° round the engine (cruciform: stable in
+/// pitch and in yaw) and a solar panel low on the tank between two fins,
+/// aft of the centre of mass, as KSP's editor places them
+/// (fixtures/make_models.py: each part's origin at its middle). On
+/// [`dart_catalog`] the panel unfolds.
+pub fn build_dart(s: &mut Session) {
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    s.command(cp::command::Op::NewCraft(cp::NewCraft {}));
+    let mut e = Editor::new("Dart");
+    let probe = e.pick("probeCore");
+    // Ballast forward: a monopropellant tank, full and never drawn on.
+    let ballast = e.add("monoTank", probe);
+    e.place(ballast, [0.0, 0.6, 0.0], None);
+    let nose = e.add("fixtureNoseCone", ballast);
+    e.place(nose, [0.0, 1.2, 0.0], None);
+    let tank = e.add("boosterTank", probe);
+    e.place(tank, [0.0, -1.7, 0.0], None);
+    let engine = e.add("boosterEngine", tank);
+    e.place(engine, [0.0, -3.8, 0.0], None);
+    // A fin's span is along its −X: one as it is on the −X side, the
+    // others turned about Y so that the span points out of the engine.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    for (at, turn) in [
+        ([-0.625, -4.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+        ([0.625, -4.0, 0.0], [0.0, 1.0, 0.0, 0.0]),
+        ([0.0, -4.0, 0.625], [0.0, half, 0.0, half]),
+        ([0.0, -4.0, -0.625], [0.0, -half, 0.0, half]),
+    ] {
+        let fin = e.add("fixtureFin", engine);
+        e.place(fin, at, None);
+        e.rotate(fin, turn);
+    }
+    let panel = e.add("solarPanel", tank);
+    e.place(panel, [0.442, -2.4, 0.442], None);
+    s.report(&mut e);
+}

@@ -14,6 +14,7 @@ These specs say what the game does: what the player sees and can do, and what th
 | Crew: the roster, seats and their consoles, who sits where | [`crew.md`](crew.md) | `CREW-` |
 | Science: instruments, files, storage, the archive | [`science.md`](science.md) | `SCI-` |
 | Heat: the heat bus, radiators, RTG heat | [`thermal.md`](thermal.md) | `THERM-` |
+| Aerodynamics: drag, lift, stability, parachutes, aerodynamic loads | [`aero.md`](aero.md) | `AERO-` |
 | The editor's craft | [`editor.md`](editor.md) | `EDIT-` |
 | Payloads: launchers, payload crafts, composition at launch | [`payloads.md`](payloads.md) | `PAY-` |
 | Vessels: break-up, which vessel is flown | [`vessels.md`](vessels.md) | `VES-` |

@@ -189,6 +189,7 @@ fn inspection_answers_text_and_changes_nothing() {
         ("craft", 0),
         ("clients", 0),
         ("config", 0),
+        ("shapes", 0),
     ] {
         let text = p.inspect(root, id).unwrap().unwrap_or_else(|e| panic!("{root}: {e}"));
         assert!(!text.is_empty(), "{root}");

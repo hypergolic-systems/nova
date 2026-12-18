@@ -2470,6 +2470,265 @@ fn an_editor_action_that_is_not_one_or_comes_outside_the_editor_is_refused_and_n
     assert_eq!(told(&mut c, 0), vec![]);
 }
 
+// ---- The editor's aerodynamics: EDITOR_AERO (AERO-19) -----------------------
+
+fn subscribe_aero(s: &mut Session) {
+    s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 88, topic: Some(tp::TopicRef { kind: TopicKind::EditorAero as i32, id: 0 }) }));
+}
+
+/// The EDITOR_AERO frames in `outs`, in the order they were sent.
+fn aero_frames(outs: &[nova_server::core::Output]) -> Vec<tp::EditorAero> {
+    outs.iter()
+        .flat_map(|o| &o.topics)
+        .flat_map(|(_, m)| &m.events)
+        .filter_map(|e| match &e.kind {
+            Some(Ev::Data(tp::TopicData { payload: Some(tp::topic_data::Payload::EditorAero(a)), .. })) => Some(a.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_aero(s: &Session) -> tp::EditorAero {
+    aero_frames(&s.outs).pop().expect("an EDITOR_AERO frame")
+}
+
+fn condition(mach: f64, altitude_m: f64, alpha_deg: f64) -> Op {
+    Op::SetAeroCondition(tp::SetAeroCondition { condition: Some(tp::AeroCondition { mach, altitude_m, alpha_deg }) })
+}
+
+/// AERO-19, plan Decision 13: the analysis is of the document's revision
+/// and is sent when that changes; never twice for the same revision and
+/// condition (not for a save, which changes only `unsaved`, nor for a
+/// report that restates the document).
+#[test]
+fn editor_aero_follows_the_document_revision() {
+    let (mut s, mut e) = editing("aero-revision");
+    subscribe_craft(&mut s);
+    subscribe_aero(&mut s);
+    let empty = last_aero(&s);
+    assert_eq!(empty.revision, s.doc().revision);
+    assert_eq!(empty.problem, "the craft has no parts");
+    assert_eq!(empty.condition, Some(tp::AeroCondition { mach: 0.5, altitude_m: 1000.0, alpha_deg: 5.0 }), "the default condition");
+
+    let probe = e.pick("probeCore");
+    s.report(&mut e);
+    let one = last_aero(&s);
+    assert_eq!(one.revision, s.doc().revision);
+    assert!(one.revision > empty.revision);
+    assert_eq!(one.problem, "");
+    assert!(one.drag_n > 0.0, "a probe core alone has drag: {one:?}");
+    e.add("boosterTank", probe);
+    s.report(&mut e);
+    let two = last_aero(&s);
+    assert_eq!(two.revision, s.doc().revision);
+    assert!(two.revision > one.revision);
+    assert!(two.drag_n != one.drag_n);
+
+    let sent = aero_frames(&s.outs).len();
+    s.report(&mut e);
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "Aero".into() }));
+    assert!(last_craft(&s).saved_file == "Aero", "the save was shown on EDITOR_CRAFT");
+    assert_eq!(aero_frames(&s.outs).len(), sent, "nothing about the analysis changed");
+
+    let frames = aero_frames(&s.outs);
+    let keys: BTreeSet<(u64, String)> = frames.iter().map(|a| (a.revision, format!("{:?}", a.condition))).collect();
+    assert_eq!(keys.len(), frames.len(), "never two frames for one revision and condition");
+}
+
+/// AERO-19: `SetAeroCondition` works the analysis out again at the new
+/// condition, its frame before its result; a condition outside the
+/// analysis's range is refused with a message for the player, and
+/// changes nothing.
+#[test]
+fn set_aero_condition_recomputes_and_refuses_nonsense() {
+    let (mut s, mut e) = editing("aero-condition");
+    let probe = e.pick("probeCore");
+    e.add("boosterTank", probe);
+    s.report(&mut e);
+    subscribe_aero(&mut s);
+    let before = last_aero(&s);
+    let sent = aero_frames(&s.outs).len();
+    let invalid = tp::CommandStatus::InvalidArgument as i32;
+    for (op, message) in [
+        (condition(30.0, 1000.0, 5.0), "Mach 30 is outside 0 to 25"),
+        (condition(-0.1, 1000.0, 5.0), "Mach -0.1 is outside 0 to 25"),
+        (condition(f64::NAN, 1000.0, 5.0), "Mach NaN is outside 0 to 25"),
+        (condition(0.9, -1.0, 5.0), "-1 m is outside the atmosphere of Kerbin, 0 to 70000 m"),
+        (condition(0.9, 80_000.0, 5.0), "80000 m is outside the atmosphere of Kerbin, 0 to 70000 m"),
+        (condition(0.9, 1000.0, 95.0), "an angle of attack of 95° is outside −90° to 90°"),
+        (condition(0.9, 1000.0, f64::INFINITY), "an angle of attack of inf° is outside −90° to 90°"),
+        (Op::SetAeroCondition(tp::SetAeroCondition { condition: None }), "the command gives no condition"),
+    ] {
+        let r = s.ui_result(op);
+        assert_eq!((r.status, r.message.as_str()), (invalid, message));
+    }
+    assert_eq!(aero_frames(&s.outs).len(), sent, "a refusal changes nothing");
+
+    let id = s.next;
+    s.ui(condition(0.9, 1000.0, 5.0));
+    let events: Vec<&tp::ServerEvent> = s.outs.last().unwrap().topics.iter().flat_map(|(_, m)| &m.events).collect();
+    let frame = events.iter().position(|e| matches!(&e.kind, Some(Ev::Data(tp::TopicData { payload: Some(tp::topic_data::Payload::EditorAero(_)), .. }))));
+    let result = events.iter().position(|e| matches!(&e.kind, Some(Ev::Result(r)) if r.id == id));
+    assert!(frame.is_some() && frame < result, "the frame precedes the result");
+    let at = last_aero(&s);
+    assert_eq!(at.condition.unwrap().mach, 0.9);
+    assert_eq!(at.revision, before.revision);
+    assert!(at.drag_n > before.drag_n, "faster, more drag: {} against {}", at.drag_n, before.drag_n);
+
+    let sent = aero_frames(&s.outs).len();
+    s.ui(condition(0.9, 1000.0, 5.0));
+    assert_eq!(aero_frames(&s.outs).len(), sent, "the same condition again sends nothing");
+
+    // Mach 0: still air, finite figures (no force, no NaN).
+    s.ui(condition(0.0, 1000.0, 5.0));
+    let still = last_aero(&s);
+    assert_eq!(still.condition.unwrap().mach, 0.0);
+    assert_eq!(still.problem, "");
+    let d = still.derivatives.unwrap();
+    let mut numbers = vec![still.lift_n, still.drag_n, still.lift_over_drag, still.stall_angle_deg, still.trim_alpha_deg];
+    numbers.extend(still.drag_area.iter().flat_map(|p| [p.mach, p.drag_area_m2]));
+    numbers.extend(still.margins.iter().flat_map(|m| [m.com_start_m, m.com_end_m, m.cop_m, m.margin_start, m.margin_end]));
+    numbers.extend(still.modes.iter().flat_map(|m| [m.real, m.imag]));
+    numbers.extend([d.cl_alpha, d.cd_alpha, d.cm_alpha, d.cy_beta, d.croll_beta, d.cn_beta, d.cm_q, d.croll_p, d.cn_r, d.cz_q, d.cy_p, d.cn_p, d.cy_r, d.croll_r, d.cl_mach, d.cd_mach, d.cm_mach]);
+    assert!(numbers.iter().all(|x| x.is_finite()), "{still:?}");
+    assert_eq!((still.lift_n, still.drag_n), (0.0, 0.0), "no speed, no force");
+}
+
+/// Review Focus 1, AERO-3: a part with no shape is left out of the body
+/// and named; the rest has its figures. A craft with no part with a shape
+/// has none, and says so.
+#[test]
+fn editor_aero_names_parts_without_a_shape() {
+    let mut catalog = Catalog::builtin().clone();
+    let mut rtg = nova_server::catalog::PartDef::clone(catalog.part("rtg").unwrap());
+    rtg.shapes.clear();
+    catalog.insert_part_for_test(std::sync::Arc::new(rtg));
+    let (mut s, mut e) = common::session::editing_with("aero-unshaped", catalog.clone());
+    let probe = e.pick("probeCore");
+    let tank = e.add("boosterTank", probe);
+    let rtg = e.add("rtg", tank);
+    s.report(&mut e);
+    subscribe_aero(&mut s);
+    let a = last_aero(&s);
+    assert_eq!(a.problem, "");
+    assert_eq!(a.unshaped_parts, vec![e.id(rtg)]);
+    assert!(a.drag_n > 0.0 && !a.area.is_empty() && !a.margins.is_empty(), "{a:?}");
+
+    let (mut s, mut e) = common::session::editing_with("aero-no-shape", catalog);
+    e.pick("rtg");
+    s.report(&mut e);
+    subscribe_aero(&mut s);
+    let a = last_aero(&s);
+    assert_eq!(a.problem, "no part of the craft has a shape");
+    assert_eq!((a.drag_n, a.margins.len()), (0.0, 0));
+}
+
+/// AERO-14, AERO-19: a rocket with a nose cone, ballast forward and four
+/// fins round its tail is statically stable in pitch and in yaw: its
+/// centre of pressure is well behind its centre of mass (a margin of at
+/// least 5 % of its length) at every stage, as it fires and as it burns
+/// out, and a turn away from the airflow in pitch or yaw makes a moment
+/// turning it back.
+#[test]
+fn a_finned_rocket_is_stable_in_the_editor() {
+    let mut s = Session::new("aero-dart", common::session::dart_catalog());
+    common::session::build_dart(&mut s);
+    subscribe_aero(&mut s);
+    let a = last_aero(&s);
+    assert_eq!(a.problem, "");
+    assert!(!a.margins.is_empty());
+    for m in &a.margins {
+        assert!(m.margin_start > 0.05 && m.margin_end > 0.05, "stage {}: {m:?}", m.stage);
+        assert!(m.cop_m > m.com_start_m && m.cop_m > m.com_end_m, "stage {}: {m:?}", m.stage);
+    }
+    let d = a.derivatives.unwrap();
+    assert!(d.cm_alpha < 0.0 && d.cn_beta > 0.0, "stable in pitch and yaw: {d:?}");
+    let stages: Vec<u32> = s.doc().stages.iter().map(|x| x.id).collect();
+    assert_eq!(a.margins.iter().map(|m| m.stage).collect::<Vec<_>>(), stages, "a margin per stage, in firing order");
+}
+
+/// AERO-15: the lift and drag the editor shows are what the launched
+/// vessel's own model gives in flight at the same condition, air and
+/// centre of mass.
+#[test]
+fn the_editor_and_flight_see_the_same_aerodynamics() {
+    let mut s = Session::new("aero-same", common::session::dart_catalog());
+    common::session::build_dart(&mut s);
+    subscribe_aero(&mut s);
+    let a = last_aero(&s);
+    assert_eq!(a.problem, "");
+    let c = a.condition.unwrap();
+    let stages = nova_server::preview::stage_masses(&s.doc(), s.core.catalog()).unwrap();
+    let (mut sum, mut mass) = ([0.0; 3], 0.0);
+    for p in &stages[0].start {
+        for (s, x) in sum.iter_mut().zip(p.position) {
+            *s += x * p.mass_kg;
+        }
+        mass += p.mass_kg;
+    }
+    let com = sum.map(|x| x / mass);
+
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: String::new(), site: "LaunchPad".into(), crew: vec![] })).vessel;
+    let ut = s.core.world().ut;
+    frame_at(&mut s, 1, ut, 0.0);
+    let (model, _) = s.core.aero_models().get(v).expect("the launched vessel's model");
+    let site = s.core.catalog().site("LaunchPad").unwrap().body;
+    let body = s.core.bodies().bodies().iter().find(|b| b.id.0 == site).unwrap();
+    let air = nova_server::aero::air(body.atmosphere.as_ref(), c.altitude_m);
+
+    // The analysis's axes (nova_aero::stability): x the main axis, z down
+    // (the root's +Z made square to x), the flow at α in the x–z plane.
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: [f64; 3]| a.map(|x| x / dot(a, a).sqrt());
+    let x = unit(model.axis);
+    let z = unit([-x[0] * x[2], -x[1] * x[2], 1.0 - x[2] * x[2]]);
+    let alpha = c.alpha_deg.to_radians();
+    let along = [0, 1, 2].map(|i| x[i] * alpha.cos() + z[i] * alpha.sin());
+    let lift_dir = [0, 1, 2].map(|i| x[i] * alpha.sin() - z[i] * alpha.cos());
+    let speed = c.mach * air.speed_of_sound_m_s;
+    let (f, _) = nova_aero::eval::evaluate(
+        model,
+        &air,
+        along.map(|a| a * speed),
+        [0.0; 3],
+        com,
+        &Default::default(),
+        &Default::default(),
+        &mut Default::default(),
+        true,
+    );
+    let (lift, drag) = (dot(f, lift_dir), -dot(f, along));
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());
+    assert!(drag > 0.0 && lift != 0.0, "lift {lift}, drag {drag}");
+    assert!(close(a.lift_n, lift), "lift: editor {} flight {lift}", a.lift_n);
+    assert!(close(a.drag_n, drag), "drag: editor {} flight {drag}", a.drag_n);
+}
+
+/// STAGE-29: the previews are of the document open now. Two craft files
+/// opened one after the other both start at revision 1; the second's
+/// delta-v is its own, not the first's.
+#[test]
+fn an_opened_craft_has_its_own_preview_whatever_its_revision() {
+    let mut s = Session::new("preview-open", Catalog::builtin().clone());
+    subscribe_craft(&mut s);
+    build(&mut s, "A", &[("probeCore", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "A".into() }));
+    build(&mut s, "B", &[("probeCore", None), ("cryoTank", Some(0)), ("vacEngine", Some(1))]);
+    s.ui(Op::SaveCraft(tp::SaveCraft { name: "B".into() }));
+    let delta_v = |s: &Session| -> Vec<f64> { last_craft(s).stages.iter().map(|st| st.preview.unwrap_or_default().delta_v).collect() };
+    let own = |s: &Session| -> Vec<f64> { nova_server::preview::Preview::of(&s.doc(), s.core.catalog()).stages.iter().map(|st| st.delta_v).collect() };
+
+    s.ui(Op::OpenCraft(tp::OpenCraft { name: "A".into() }));
+    assert_eq!(s.doc().revision, 1);
+    let a = delta_v(&s);
+    assert_eq!(a, own(&s));
+    s.ui(Op::OpenCraft(tp::OpenCraft { name: "B".into() }));
+    assert_eq!(s.doc().revision, 1);
+    let b = delta_v(&s);
+    assert_eq!(b, own(&s), "B's preview, not A's");
+    assert!(a != b && b.iter().all(|dv| *dv > 0.0), "A {a:?}, B {b:?}");
+}
+
 // ---- Seat titles (CREW-13) ----------------------------------
 
 /// A Mk1-3 command pod on its own in the editor, on the shipped

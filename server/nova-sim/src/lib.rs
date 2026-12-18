@@ -26,7 +26,7 @@ pub mod systems;
 pub mod world;
 pub mod world_context;
 
-pub use atmosphere::{Atmosphere, FloatCurve, FloatCurveKey};
+pub use atmosphere::{check_atmosphere, Atmosphere, AtmosphereCurve, AtmosphereFault, FloatCurve, FloatCurveKey, KeyField, KeyRule};
 pub use buffer::Buffer;
 pub use comms::{
     Antenna, CommsSystem, Endpoint, EndpointId, EndpointKind, GraphSnapshot, GroundStationSpec,

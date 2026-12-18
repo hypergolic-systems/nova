@@ -1,0 +1,11 @@
+[package]
+name = "ksp-mu"
+description = "A reader for KSP's .mu model files, following stock KSP 1.12.5's PartReader entry by entry: the object tree, meshes and colliders."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "ksp_mu"
+path = "src/lib.rs"

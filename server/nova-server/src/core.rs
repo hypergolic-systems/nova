@@ -37,6 +37,10 @@ use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
 /// Clock drift, in seconds of real time, tolerated before a correction is
 /// sent (specs/topic-protocol.md §12, question 2).
 const CLOCK_TOLERANCE: f64 = 0.02;
+/// The least real time, in seconds, a rate is measured over. A gap this
+/// long between two frames that follows a shorter one is a hitch (one
+/// stop), not a rate; a run of them is the pace KSP keeps.
+const CLOCK_MEASURE: f64 = 0.5;
 
 pub const QUICKSAVE: &str = "quicksave";
 /// The single persistent save (`<data_dir>/saves/persistent.nvs`), auto-saved
@@ -137,6 +141,62 @@ struct PendingSave {
     origin: Origin,
 }
 
+/// The launch site the editor's craft is analysed at (its body's air and
+/// gravity): the one a craft launched from the editor goes to.
+const EDITOR_SITE: &str = "LaunchPad";
+
+/// Which document something worked out from the editor's document is of
+/// (the previews, EDITOR_AERO). Not its revision alone: a new or opened
+/// document starts its revisions again. The document is kept without its
+/// parts' definitions, which are compared by identity: a definition is
+/// replaced, never changed in place, when the catalogue changes (a part's
+/// shape reported by KSP).
+#[derive(Debug)]
+struct DocOf {
+    doc: CraftDoc,
+    defs: Vec<Option<std::sync::Arc<catalog::PartDef>>>,
+}
+
+impl DocOf {
+    fn bare(doc: &CraftDoc) -> CraftDoc {
+        let mut bare = doc.clone();
+        for p in &mut bare.parts {
+            p.def = None;
+        }
+        bare
+    }
+
+    fn new(doc: &CraftDoc) -> DocOf {
+        DocOf { doc: Self::bare(doc), defs: doc.parts.iter().map(|p| p.def.clone()).collect() }
+    }
+
+    fn is(&self, doc: &CraftDoc) -> bool {
+        self.defs.len() == doc.parts.len()
+            && self.defs.iter().zip(&doc.parts).all(|(a, p)| match (a, &p.def) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            })
+            && self.doc == Self::bare(doc)
+    }
+}
+
+/// EDITOR_AERO as last worked out, and what it is of: the document, the
+/// condition and the site's body.
+#[derive(Debug)]
+struct EditorAeroOf {
+    of: DocOf,
+    condition: tp::AeroCondition,
+    site: Option<u32>,
+    frame: tp::EditorAero,
+}
+
+impl EditorAeroOf {
+    fn is_of(&self, doc: &CraftDoc, condition: &tp::AeroCondition, site: Option<u32>) -> bool {
+        self.condition == *condition && self.site == site && self.of.is(doc)
+    }
+}
+
 /// A separation the server has made and the client has not yet said it
 /// carried out (proto/nova_control.proto, Separate): the client's frames
 /// still describe `original` as one vessel.
@@ -208,6 +268,9 @@ struct Clock {
     /// The rate the client last said it was attempting.
     nominal: f64,
     paused: bool,
+    /// Server time of the last frame observed, and the gap before it.
+    frame_time: f64,
+    frame_gap: f64,
 }
 
 /// The result of an operation, in the control channel's vocabulary.
@@ -353,6 +416,14 @@ fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSe
         rcs_thrust,
         wheel_torque: Some(wheel_torque),
         deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
+        chute: p.chute_share(ut).map(|l| cp::Ramp { ut: l.ut, value: l.value, rate: l.rate }),
+        chute_state: match p.chute {
+            None => cp::ChuteState::Unspecified,
+            Some(world::ChuteState::Stowed) => cp::ChuteState::Stowed,
+            Some(world::ChuteState::Armed) => cp::ChuteState::Armed,
+            Some(world::ChuteState::Semi) => cp::ChuteState::Semi,
+            Some(world::ChuteState::Full { .. }) => cp::ChuteState::Full,
+        } as i32,
     }
 }
 
@@ -405,6 +476,33 @@ fn reported_poses(v: &Vessel, poses: &[cp::PartPose]) -> BTreeMap<PartId, Pose> 
         out.insert(p.part, Pose { position, rotation: rotation.map(|x| x / n) });
     }
     out
+}
+
+/// The aerodynamic moment the attitude prediction steps for `v`
+/// ([`crate::aero::prediction_torque`]): of the model `models` holds for
+/// it, if that is of its parts, in the air at its altitude, with each
+/// engine's exhaust and each canopy's share at `ut`. `None` with no model
+/// or no air (above the atmosphere, or a body with none).
+fn aero_moment<'a>(
+    models: &'a crate::aero::AeroModels,
+    bodies: &nova_sim::Ephemeris,
+    v: &Vessel,
+    ut: f64,
+) -> Option<impl Fn(&attitude::sas::State, [f64; 3]) -> [f64; 3] + 'a> {
+    let (model, _) = models.get(v.id)?;
+    if !crate::aero::model_is_of(model, v) {
+        return None;
+    }
+    let body = trajectory::body(bodies, v.kinematics.body)?;
+    let p = v.kinematics.position;
+    let altitude = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius;
+    let air = crate::aero::air(body.atmosphere.as_ref(), altitude);
+    if air.density_kg_m3.is_nan() || air.density_kg_m3 <= 0.0 {
+        return None;
+    }
+    let exhaust = v.parts.iter().filter(|p| p.def().is_some_and(|d| d.engine.is_some())).map(|p| (p.id, p.thrust_fraction)).collect();
+    let chutes = v.parts.iter().filter_map(|p| p.chute_share(ut).map(|l| (p.id, l.at(ut, 1.0)))).collect();
+    Some(crate::aero::prediction_torque(model, air, crate::aero::air_velocity(body, &v.kinematics), exhaust, chutes))
 }
 
 /// Answers worked out for a structure the vessel no longer has are dropped
@@ -620,6 +718,12 @@ pub struct Core {
     history: craft::History,
     /// The editor's previews of the open document (`refresh_preview`).
     preview: Option<crate::preview::Preview>,
+    /// The document `preview` is of.
+    preview_of: Option<DocOf>,
+    /// The meshes asked of KSP with `SendMeshes` since its install report,
+    /// by part, state and placement: each is asked for once
+    /// (`op_report_part_geometry`).
+    asked_meshes: BTreeSet<(String, crate::meshes::ShapeKey, u32)>,
     /// What the open document was when it was last saved to a craft file
     /// or opened from one, and which file: what "unsaved" is measured
     /// against. `None`: nothing was saved or opened since the document
@@ -674,6 +778,17 @@ pub struct Core {
     /// editor's document. Not saved.
     last_payloads: BTreeMap<String, Vec<String>>,
 
+    /// Each materialised vessel's aerodynamic model (aero.md AERO-3,
+    /// AERO-4): derived, never saved.
+    aero: crate::aero::AeroModels,
+    /// The condition the editor's aerodynamic analysis is at
+    /// (`SetAeroCondition`): of this server session, not saved.
+    aero_condition: tp::AeroCondition,
+    /// EDITOR_AERO as last worked out (`refresh_editor_aero`).
+    editor_aero: Option<EditorAeroOf>,
+    /// The vessels whose model has been built since it was last sent.
+    aero_pending: BTreeSet<VesselId>,
+
     out: Output,
 }
 
@@ -703,7 +818,11 @@ impl Core {
         let mut world = World::new("Nova");
         world.scene = Scene::MainMenu;
         world.kerbal_mass_kg = catalog.kerbal_mass_kg();
-        let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+        // The fixture's bodies until KSP reports its own, with Nova's air; a
+        // body file naming none of them is simply unused until then.
+        let mut bodies = nova_sim::fixtures::kerbol_bodies();
+        crate::catalog::with_air(&mut bodies, &catalog);
+        let bodies = nova_sim::Ephemeris::new(bodies);
         let comms = crate::comms::CommsNetwork::new(&catalog, &bodies);
         Core {
             cfg,
@@ -718,7 +837,7 @@ impl Core {
             remote_broadcasts: BTreeMap::new(),
             science_packets: BTreeMap::new(),
             epoch: 1,
-            clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true },
+            clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true, frame_time: 0.0, frame_gap: 0.0 },
             awaiting_frame: false,
             now: 0.0,
             control_unwelcomed: BTreeSet::new(),
@@ -752,6 +871,8 @@ impl Core {
             in_game: false,
             history: craft::History::default(),
             preview: None,
+            preview_of: None,
+            asked_meshes: BTreeSet::new(),
             saved: None,
             unsaved_at: std::cell::Cell::new(None),
             craft_files: Vec::new(),
@@ -768,6 +889,10 @@ impl Core {
             launch_setup: None,
             launch_roster: Vec::new(),
             last_payloads: BTreeMap::new(),
+            aero: crate::aero::AeroModels::default(),
+            aero_condition: crate::aero::default_condition(),
+            editor_aero: None,
+            aero_pending: BTreeSet::new(),
             out: Output::default(),
         }
     }
@@ -799,6 +924,16 @@ impl Core {
     /// The vessels the control client has been told to materialise.
     pub fn bubble(&self) -> &BTreeSet<VesselId> {
         &self.bubble
+    }
+
+    /// The materialised vessels' aerodynamic models.
+    pub fn aero_models(&self) -> &crate::aero::AeroModels {
+        &self.aero
+    }
+
+    /// The vessels whose model was built since it was last sent.
+    pub fn aero_pending(&self) -> &BTreeSet<VesselId> {
+        &self.aero_pending
     }
 
     /// Bound the events one vessel's resource simulation may process in one
@@ -1004,6 +1139,40 @@ impl Core {
             let name = body.name.clone();
             if crate::science::observe(v, &name, altitude, ut) {
                 self.pending.science.insert(id);
+            }
+        }
+    }
+
+    /// Each armed or semi-deployed parachute on a vessel physics holds
+    /// (AERO-5) meets the air where the vessel is now (AERO-16): armed, it
+    /// semi-deploys in air at its `min_pressure_atm` or more; semi-deployed,
+    /// it deploys fully at or below its `deploy_altitude_m` above the
+    /// body's radius (the server has no terrain). A change is sent.
+    fn update_chutes(&mut self, unpacked: &BTreeSet<VesselId>) {
+        let ut = self.world.ut;
+        for id in unpacked {
+            let Some(v) = self.world.vessels.get_mut(id) else { continue };
+            if !v.parts.iter().any(|p| matches!(p.chute, Some(world::ChuteState::Armed | world::ChuteState::Semi))) {
+                continue;
+            }
+            let Some(body) = trajectory::body(&self.bodies, v.kinematics.body) else { continue };
+            let p = v.kinematics.position;
+            let altitude = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius;
+            // No air, or no altitude: nothing opens.
+            let pressure_atm = body.atmosphere.as_ref().map_or(0.0, |a| a.pressure_atm(altitude));
+            for part in &mut v.parts {
+                let Some(def) = part.def.as_deref().and_then(|d| d.parachute.as_ref()) else { continue };
+                let mut state = part.chute;
+                if state == Some(world::ChuteState::Armed) && pressure_atm >= def.min_pressure_atm {
+                    state = Some(world::ChuteState::Semi);
+                }
+                if state == Some(world::ChuteState::Semi) && altitude <= def.deploy_altitude_m {
+                    state = Some(world::ChuteState::Full { since: ut });
+                }
+                if state != part.chute {
+                    part.chute = state;
+                    self.out_parts.entry(*id).or_default().insert(part.id);
+                }
             }
         }
     }
@@ -1244,6 +1413,53 @@ impl Core {
         self.send_control(cp::server_to_client::Kind::Notice(cp::Notice { text }));
     }
 
+    /// The launch site's body, which the editor's craft is analysed over.
+    fn site_body(&self) -> Option<&nova_sim::Body> {
+        let site = self.catalog.site(EDITOR_SITE)?;
+        self.bodies.bodies().iter().find(|b| b.id.0 == site.body)
+    }
+
+    /// Whether a UI watches a world topic of this kind.
+    fn watches(&self, kind: tp::TopicKind) -> bool {
+        self.topic_conns.values().filter(|c| c.welcomed).flat_map(|c| c.subs.values()).any(|(k, _)| *k == kind)
+    }
+
+    /// The editor's aerodynamic analysis (`aero::editor_analysis`), worked
+    /// out again when a UI watches it and the open document, the
+    /// condition or the site's body is not what it is of: on a change,
+    /// never per frame (AERO-19). `true` if it changed, or went with the
+    /// document.
+    fn refresh_editor_aero(&mut self) -> bool {
+        let Some(doc) = &self.world.editor else {
+            return self.editor_aero.take().is_some();
+        };
+        if !self.watches(tp::TopicKind::EditorAero) {
+            return false;
+        }
+        let site = self.site_body().map(|b| b.id.0);
+        if self.editor_aero.as_ref().is_some_and(|a| a.is_of(doc, &self.aero_condition, site)) {
+            return false;
+        }
+        let frame = crate::aero::editor_analysis(doc, &self.catalog, &self.bodies, site, &self.aero_condition, self.sims.pool());
+        self.editor_aero = Some(EditorAeroOf { of: DocOf::new(doc), condition: self.aero_condition, site, frame });
+        true
+    }
+
+    /// Set the condition the editor's analysis is at (topic-protocol.md
+    /// §5.14).
+    fn op_set_aero_condition(&mut self, c: &tp::SetAeroCondition) -> Outcome {
+        let Some(condition) = c.condition else {
+            return Outcome::new(cp::Status::InvalidArgument, "the command gives no condition");
+        };
+        let body = self.site_body().map(|b| (b.name.as_str(), b.atmosphere.as_ref()));
+        if let Err(why) = crate::aero::check_condition(&condition, body) {
+            return Outcome::new(cp::Status::InvalidArgument, why);
+        }
+        self.aero_condition = condition;
+        self.pending.editor_aero = true;
+        Outcome::ok()
+    }
+
     /// The editor's previews, worked out again when the open document is
     /// not the one they are of (`preview::Preview::of`): on a change, never
     /// per frame.
@@ -1252,10 +1468,11 @@ impl Core {
             self.preview = None;
             return;
         };
-        if self.preview.as_ref().is_some_and(|p| p.revision == doc.revision) {
+        if self.preview.is_some() && self.preview_of.as_ref().is_some_and(|of| of.is(doc)) {
             return;
         }
         self.preview = Some(crate::preview::Preview::of(doc, &self.catalog));
+        self.preview_of = Some(DocOf::new(doc));
     }
 
     /// The figures of the stages still to fire of `vessels`
@@ -1309,6 +1526,9 @@ impl Core {
         if pending.is_empty() && results.is_empty() {
             return;
         }
+        if pending.editor || pending.editor_aero || pending.reset {
+            pending.editor_aero = self.refresh_editor_aero();
+        }
         if pending.editor {
             self.refresh_preview();
             // The dialog over the editor shows the document as it is now.
@@ -1340,6 +1560,7 @@ impl Core {
             craft_files: &self.craft_files,
             launch_setup: self.launch_setup.as_ref(),
             preview: self.preview.as_ref(),
+            editor_aero: self.editor_aero.as_ref().map(|a| &a.frame),
             staging: &staging,
             comms: &self.comms,
             science_packets: &self.science_packets,
@@ -1390,6 +1611,12 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Every body's air to the control client (`SetAtmospheres`).
+    fn send_atmospheres(&mut self) {
+        let air = crate::aero::atmospheres_to_proto(&self.bodies);
+        self.send_control(cp::server_to_client::Kind::SetAtmospheres(air));
     }
 
     fn send_control(&mut self, kind: cp::server_to_client::Kind) {
@@ -1489,6 +1716,19 @@ impl Core {
         self.solve_dirty();
         self.world.settle(&self.bodies);
         let ut = self.world.ut;
+        // Every vessel to materialise carries its model, built at once if
+        // it has none of its shape as it is now (aero Decision 11).
+        self.aero.retain(&self.bubble);
+        self.aero_pending.retain(|v| self.bubble.contains(v));
+        let stale: Vec<VesselId> = self
+            .bubble
+            .iter()
+            .copied()
+            .filter(|id| self.world.vessels.get(id).is_some_and(|v| !self.aero.is_current(v)))
+            .collect();
+        if !stale.is_empty() {
+            self.aero.build_now(self.sims.pool(), &self.world, &stale, ut);
+        }
         let mut reconcile = cp::Reconcile {
             epoch: self.epoch,
             ut,
@@ -1511,7 +1751,9 @@ impl Core {
                     throttle: v.throttle,
                     outputs: vessel_part_outputs(v, &self.world.roster, ut, self.world.kerbal_mass_kg, None),
                     kind: kind_to_proto(v.kind) as i32,
+                    aero: self.aero.get(v.id).map(|(model, serial)| crate::aero::model_to_proto(v, serial, model)),
                 });
+                self.aero_pending.remove(&v.id);
                 self.out_full.insert(v.id);
             } else {
                 reconcile.ghosts.push(cp::GhostVessel {
@@ -1539,6 +1781,8 @@ impl Core {
         self.history.clear();
         self.set_saved(None);
         self.sims.clear();
+        self.aero.clear();
+        self.aero_pending.clear();
         self.comms.reset(&self.catalog, &self.bodies);
         // The network's jobs went with it.
         self.command_broadcast = None;
@@ -1974,8 +2218,21 @@ impl Core {
         if !(self.cfg.dev || self.cfg.dev_commands) {
             return Outcome::new(cp::Status::Refused, "development commands are off: start nova-server with --dev-commands");
         }
-        let Some(craft) = self.catalog.craft(&place.craft) else {
-            return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", place.craft));
+        // The craft: a named fixture, or with no name the document open in
+        // the editor, as `Launch` takes it.
+        let craft: std::sync::Arc<catalog::CraftDef> = if place.craft.is_empty() {
+            if self.world.editor.is_none() {
+                return Outcome::new(cp::Status::Unavailable, "no craft is open in the editor");
+            }
+            match self.mission(&tp::LaunchDraft::default()).craft {
+                Ok(craft) => std::sync::Arc::new(craft),
+                Err(why) => return Outcome::new(cp::Status::Refused, why),
+            }
+        } else {
+            match self.catalog.craft(&place.craft) {
+                Some(craft) => craft.clone(),
+                None => return Outcome::new(cp::Status::UnknownTarget, format!("no craft named {:?}", place.craft)),
+            }
         };
         let ut = self.world.ut;
         let root_height = craft.root_height;
@@ -2017,7 +2274,7 @@ impl Core {
             }
             None => return Outcome::new(cp::Status::InvalidArgument, "DevPlace without a place"),
         };
-        let id = match self.world.launch_from(&self.catalog, &place.craft, kinematics) {
+        let id = match self.world.launch_craft(&self.catalog, &craft, kinematics) {
             Ok(id) => id,
             Err(e) => return e.into(),
         };
@@ -2186,6 +2443,8 @@ impl Core {
             log_path: self.cfg.log_path.clone(),
             dev_commands: self.cfg.dev || self.cfg.dev_commands,
         }));
+        // The air, once per connection (AERO-2, D29): KSP evaluates it.
+        self.send_atmospheres();
         self.send_desired_world(true);
     }
 
@@ -2194,6 +2453,10 @@ impl Core {
         let c = &mut self.clock;
         let mut changed = self.awaiting_frame || c.paused != paused || c.nominal != nominal;
         self.awaiting_frame = false;
+        let gap = self.now - c.frame_time;
+        let hitch = gap >= CLOCK_MEASURE && c.frame_gap < CLOCK_MEASURE;
+        c.frame_time = self.now;
+        c.frame_gap = gap;
         if c.nominal != nominal {
             c.nominal = nominal;
             c.rate = nominal;
@@ -2205,7 +2468,11 @@ impl Core {
                 changed = true;
                 // KSP does not hold its nominal rate under load: report the
                 // rate actually observed, once there is enough to measure.
-                if !paused && elapsed >= 0.5 {
+                // Not across a hitch: one long gap after frames that came in
+                // time (KSP stopped, or this server was busy answering the
+                // frame before, as an aerodynamic build keeps it) says
+                // nothing of the rate UT moves at either side of it.
+                if !paused && elapsed >= CLOCK_MEASURE && !hitch {
                     let observed = (ut - c.ut) / elapsed;
                     if observed.is_finite() && observed > 0.0 {
                         c.rate = observed;
@@ -2286,9 +2553,6 @@ impl Core {
                     v.kinematics = k;
                 }
             }
-            if vi.static_pressure_kpa.is_finite() {
-                v.static_pressure_kpa = vi.static_pressure_kpa.max(0.0);
-            }
         }
 
         // Separations the client had not carried out when it sent this
@@ -2351,10 +2615,12 @@ impl Core {
         // for the new vessel either.
         self.hold_separated();
         self.observe_science();
+        self.update_chutes(&unpacked);
 
         self.proximity();
         self.watch_physics();
         self.solve_dirty();
+        self.build_aero();
 
         // Attitude control: an answer for every vessel physics holds.
         let delay = if frame.applied < frame.seq { (frame.seq - 1 - frame.applied).min(MAX_IN_FLIGHT) as usize } else { 0 };
@@ -2401,9 +2667,30 @@ impl Core {
                 event_results,
             })),
         ));
+        // Then each model built since it was last sent, ascending id.
+        for id in std::mem::take(&mut self.aero_pending) {
+            let (Some(v), Some((model, serial))) = (self.world.vessels.get(&id), self.aero.get(id)) else { continue };
+            let model = crate::aero::model_to_proto(v, serial, model);
+            self.send_control(cp::server_to_client::Kind::SetAeroModel(cp::SetAeroModel { model: Some(model) }));
+        }
         // After the answer: a scene change the frame's events caused.
         self.finish_flight();
         self.send_warp_limit();
+    }
+
+    /// Build the models of the materialised vessels that are due (aero
+    /// Decision 11), on the worker pool, and keep them to be sent. Models
+    /// of vessels no longer materialised are dropped.
+    fn build_aero(&mut self) {
+        self.aero_pending.retain(|v| self.bubble.contains(v));
+        self.aero.retain(&self.bubble);
+        let ut = self.world.ut;
+        let due = self.aero.due(&self.world, &self.bubble, ut);
+        if due.is_empty() {
+            return;
+        }
+        let built = self.aero.build_now(self.sims.pool(), &self.world, &due, ut);
+        self.aero_pending.extend(built);
     }
 
     /// Before the world advances over the step a frame ends: each vessel's
@@ -2477,13 +2764,20 @@ impl Core {
     /// told to the UI.
     fn control_attitude(&mut self, seq: u64, unpacked: &BTreeSet<VesselId>, input: &[f64; 6], dt: f64, delay: usize) {
         let World { vessels, roster, kerbal_mass_kg, active_vessel, ut, .. } = &mut self.world;
+        let (models, bodies) = (&self.aero, &self.bodies);
         let mut told = BTreeMap::new();
         for (id, v) in vessels.iter_mut() {
             drop_stale_answers(v);
             let before = v.attitude.authority;
             let allocation = if unpacked.contains(id) {
                 let input = (*id == *active_vessel).then_some(input);
-                attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay)
+                // The moment its model gives in the air where it is, which
+                // the prediction steps (architecture §5.1) and SAS takes out
+                // (CTL-10).
+                match aero_moment(models, bodies, v, *ut) {
+                    Some(moment) => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay, &moment),
+                    None => attitude::control_vessel(v, roster, *kerbal_mass_kg, input, *ut, dt, delay, &|_, _| [0.0; 3]),
+                }
             } else {
                 v.attitude.authority = Authority::default();
                 None
@@ -3094,7 +3388,17 @@ impl Core {
                 Some(on) => self.op_set_rcs(self.control_target_id(t.vessel), !on),
                 None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
             },
-            Op::ReportInstall(r) => self.op_report_install(r),
+            Op::ReportInstall(r) => {
+                let outcome = self.op_report_install(r);
+                // The bodies are KSP's now, keyed by its indices: the air
+                // again, after the InstallCheck it follows.
+                if outcome.status == cp::Status::Ok {
+                    self.reply(origin, outcome);
+                    self.send_atmospheres();
+                    return;
+                }
+                outcome
+            }
             Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
             Op::NewCraft(_) => self.op_new_craft(),
             Op::StructureChanged(s) => self.op_structure_changed(&s),
@@ -4133,7 +4437,7 @@ impl Core {
         if report.parts.len() > MAX_PARTS || report.launch_sites.len() > MAX_PARTS {
             return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec!["the report is too large".into()]);
         }
-        let bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
+        let mut bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
             Ok(bodies) => bodies,
             Err(why) => return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec![format!("KSP's body table is not usable: {why}")]),
         };
@@ -4169,10 +4473,23 @@ impl Core {
                     .and_then(|a| a.deploy.as_ref())
                     .map(|d| d.animation.clone())
                     .unwrap_or_default(),
+                // Every simulated part's meshes (Decision 2), at both ends
+                // of the animation that unfolds it where it has one.
+                shape: Some(cp::ShapeRequest {
+                    deploy_animation: crate::meshes::deploy_animation(p).unwrap_or_default().to_string(),
+                }),
+                parachute: p.parachute.as_ref().map(|c| cp::ParachuteDrawing {
+                    semi_animation: c.semi_animation.clone(),
+                    full_animation: c.full_animation.clone(),
+                    canopy_transform: c.canopy_transform.clone(),
+                }),
             })
             .collect();
+        // The air is Nova's, by body name.
+        let mut warnings = self.catalog.warnings().to_vec();
+        warnings.extend(crate::catalog::with_air(&mut bodies, &self.catalog));
         // Not a refusal: the definition is left out and the game goes on.
-        for warning in self.catalog.warnings() {
+        for warning in &warnings {
             log::warn!(target: "install", "{warning}");
         }
         log::info!(
@@ -4182,62 +4499,208 @@ impl Core {
             simulated.len(),
             self.catalog.origin(),
             self.catalog.parts().filter(|p| p.stand_in).count(),
-            self.catalog.warnings().len(),
+            self.catalog.not_in_use(),
             self.catalog.crafts().count(),
             bodies.len()
         );
         self.bodies = nova_sim::Ephemeris::new(bodies);
         self.comms.reconfigure_ground(&self.catalog, &self.bodies);
         self.install_failure = None;
+        self.asked_meshes.clear();
         // Snapshots to revert to were built on the old bodies.
         self.launch_snapshot = None;
         self.prelaunch_snapshot = None;
         Outcome {
-            install: Some(cp::InstallCheck { parts: simulated, warnings: self.catalog.warnings().to_vec(), problems: vec![] }),
+            install: Some(cp::InstallCheck { parts: simulated, warnings, problems: vec![] }),
             ..Outcome::ok()
         }
     }
 
-    /// What KSP's models say of the solar panels the server named in its
-    /// answer to the install report: where each faces and how long it takes
-    /// to unfold. Parts of the world and of the editor's document take it
-    /// up at once.
+    /// What KSP's models say of the parts the server named in its answer
+    /// to the install report: where each solar panel faces and how long a
+    /// panel or antenna takes to unfold (`parts`), and each simulated
+    /// part's meshes per state (`meshes`; Decisions 2, 12, 19, 20). Parts of
+    /// the world and of the editor's document take the new definitions up at
+    /// once.
+    ///
+    /// The meshes reach the core resolved to triangles where `net.rs` could
+    /// read their files. A part whose meshes are all triangles takes FAR's
+    /// choice of them as its shape in that state. One with a placement still
+    /// a file reference keeps its shape, and one `SendMeshes` asks KSP for
+    /// every such placement of the report; a placement asked for once and
+    /// sent as a reference again, or answered with no triangles, is no mesh
+    /// (dropped, and logged), never asked for again. A part over the
+    /// triangle limit is left with no shape in that state, with a warning
+    /// naming its title, and the rest is taken. A report that is not sound
+    /// (a value that is not a number, an index out of range, a matrix that
+    /// is not one, a state the part does not have, a part and state twice)
+    /// is refused whole, naming the part by title, with nothing taken.
     fn op_report_part_geometry(&mut self, report: &cp::ReportPartGeometry) -> Outcome {
-        let mut taken = 0;
+        use crate::meshes::{MeshSource, MeshesRefused, ShapeKey};
+        // Checked first: a refused command changes nothing.
         for g in &report.parts {
-            match actuator_geometry(g) {
-                Some(a) => {
-                    self.catalog.set_actuator_geometry(&g.name, a);
-                }
-                None => log::warn!(target: "install", "the actuator geometry of {} is not a number: ignored", g.name),
-            }
             let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
             if axis.iter().any(|x| !x.is_finite()) || !(g.deploy_seconds.is_finite() && g.deploy_seconds >= 0.0) {
                 return Outcome::new(cp::Status::InvalidArgument, format!("the geometry of {} is not a number", g.name));
             }
+        }
+        let mut shapes = 0;
+        let mut wanted = Vec::new();
+        if !report.meshes.is_empty() {
+            let mut next = self.catalog.clone();
+            let mut asked = self.asked_meshes.clone();
+            let mut changed = BTreeSet::new();
+            let mut seen = BTreeSet::new();
+            for pm in &report.meshes {
+                // A part the server does not simulate has no shape to take.
+                let Some(def) = next.part(&pm.name).cloned() else { continue };
+                let title = &def.title;
+                let refuse = |e: &str| Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {title}: {e}"));
+                let Some(key) = crate::meshes::shape_key(pm.state) else {
+                    return refuse(&format!("shape state {} is not one", pm.state));
+                };
+                let deployable = crate::meshes::deploy_animation(&def).is_some();
+                if deployable == (key == ShapeKey::Fixed) {
+                    return refuse(&format!("a {key:?} shape, which it does not have"));
+                }
+                if !seen.insert((pm.name.clone(), key)) {
+                    return refuse(&format!("its {key:?} shape twice in one report"));
+                }
+                let placements = match crate::meshes::from_proto(pm) {
+                    Ok((_, placements)) => placements,
+                    Err(MeshesRefused::Malformed(e)) => return refuse(&e),
+                    Err(MeshesRefused::OverLimit(e)) => {
+                        log::warn!(target: "install", "the meshes of {title}: {e}; it has no {key:?} shape");
+                        let _ = next.set_part_meshes(&pm.name, key, &[]);
+                        changed.insert(pm.name.clone());
+                        continue;
+                    }
+                };
+                let mut given = Vec::new();
+                let mut ask = Vec::new();
+                for (i, p) in (0u32..).zip(placements) {
+                    match &p.source {
+                        MeshSource::Triangles(shape) => {
+                            if shape.is_empty() {
+                                log::info!(target: "install", "KSP has no triangles for {title}'s mesh {:?} ({key:?})", p.object);
+                            }
+                            given.push(p);
+                        }
+                        MeshSource::File { model, .. } if asked.contains(&(pm.name.clone(), key, i)) => {
+                            log::warn!(target: "install", "KSP did not send {title}'s mesh {:?} of {model}.mu ({key:?}): left out", p.object);
+                        }
+                        MeshSource::File { .. } => ask.push(i),
+                    }
+                }
+                if !ask.is_empty() {
+                    let state = crate::meshes::shape_state(key) as i32;
+                    for mesh in ask {
+                        asked.insert((pm.name.clone(), key, mesh));
+                        wanted.push(cp::MeshWanted { part: pm.name.clone(), state, mesh });
+                    }
+                    continue;
+                }
+                let resolved = match given.iter().map(crate::meshes::resolve_given).collect::<Result<Vec<_>, _>>() {
+                    Ok(r) => r,
+                    Err(e) => return refuse(&e),
+                };
+                if let Err(e) = next.set_part_meshes(&pm.name, key, &resolved) {
+                    log::warn!(target: "install", "the meshes of {e}; it has no {key:?} shape");
+                    let _ = next.set_part_meshes(&pm.name, key, &[]);
+                }
+                changed.insert(pm.name.clone());
+                shapes += 1;
+            }
+            self.catalog = next;
+            self.asked_meshes = asked;
+            // A shape changes nothing the resources simulate.
+            self.redefine(&changed, false);
+        }
+        let mut taken = 0;
+        let mut actuated = BTreeSet::new();
+        for g in &report.parts {
+            match actuator_geometry(g) {
+                Some(a) => {
+                    if self.catalog.set_actuator_geometry(&g.name, a) {
+                        actuated.insert(g.name.clone());
+                    }
+                }
+                None => log::warn!(target: "install", "the actuator geometry of {} is not a number: ignored", g.name),
+            }
+            let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
             if self.catalog.set_solar_geometry(&g.name, axis, g.deploy_seconds) {
                 taken += 1;
             }
         }
-        // Parts hold their definition: give them the new one.
+        if !report.parts.is_empty() {
+            // Parts hold their definition: the deployable ones and those
+            // whose actuators KSP described take the new one.
+            let mut redefined: BTreeSet<String> = self
+                .catalog
+                .parts()
+                .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
+                .map(|d| d.name.clone())
+                .collect();
+            redefined.append(&mut actuated);
+            self.redefine(&redefined, true);
+            self.comms.invalidate();
+        }
+        // A report of meshes only describes no part's geometry: said only
+        // for one that does.
+        if !report.parts.is_empty() {
+            log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
+        }
+        if !report.meshes.is_empty() {
+            log::info!(
+                target: "install",
+                "KSP described the meshes of {} part state(s): {shapes} taken, {} mesh(es) asked for",
+                report.meshes.len(),
+                wanted.len()
+            );
+        }
+        if !wanted.is_empty() {
+            self.send_control(cp::server_to_client::Kind::SendMeshes(cp::SendMeshes { wanted }));
+        }
+        Outcome::ok()
+    }
+
+    /// Give every part named in `names`, in the world and in the editor's
+    /// document, its definition as the catalogue now has it. `dirty`: the
+    /// vessels holding one rebuild their resource problem. The document's
+    /// previews are worked out again (AERO-15: the editor sees what flight
+    /// does). The snapshots a revert goes back to (`launch_snapshot`,
+    /// `prelaunch_snapshot`) need nothing: they are saves, which name parts
+    /// and take their definitions from the catalogue as it is when they are
+    /// restored (`save::decode_with`).
+    fn redefine(&mut self, names: &BTreeSet<String>, dirty: bool) {
+        if names.is_empty() {
+            return;
+        }
         let catalog = &self.catalog;
+        let mut reshaped = Vec::new();
         for v in self.world.vessels.values_mut() {
-            for p in &mut v.parts {
-                if let Some(def) = catalog.part(&p.name).filter(|d| {
-                    d.solar.is_some()
-                        || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some())
-                        || d.rcs.is_some()
-                        || d.engine.is_some()
-                        || d.geometry != Default::default()
-                }) {
-                    p.def = Some(def.clone());
-                    v.dirty = true;
-                }
+            for p in v.parts.iter_mut().filter(|p| names.contains(&p.name)) {
+                p.def = catalog.part(&p.name).cloned();
+                v.dirty |= dirty;
+            }
+            if v.parts.iter().any(|p| names.contains(&p.name)) {
+                reshaped.push(v.id);
             }
         }
-        self.comms.invalidate();
-        log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
-        Outcome::ok()
+        // A definition's shape may have changed with no change of key: the
+        // model is built again.
+        self.aero.forget(reshaped.into_iter());
+        let mut document = false;
+        if let Some(doc) = self.world.editor.as_mut() {
+            for p in doc.parts.iter_mut().filter(|p| names.contains(&p.name)) {
+                p.def = catalog.part(&p.name).cloned();
+                document = true;
+            }
+        }
+        if document {
+            self.preview = None;
+            self.pending.editor = true;
+        }
     }
 
     /// Fire the active vessel's next stage. Engines ignite; for each
@@ -4254,9 +4717,15 @@ impl Core {
         let stage = v.stages.remove(0);
         self.pending.staging.insert(id);
         let mut decouplers = Vec::new();
+        let mut armed = Vec::new();
         for part_id in stage.parts {
             let Some(part) = v.part_mut(part_id) else { continue };
             part.fired = true;
+            // A parachute is armed by its stage (AERO-16).
+            if part.chute == Some(world::ChuteState::Stowed) {
+                part.chute = Some(world::ChuteState::Armed);
+                armed.push(part_id);
+            }
             if part.is_decoupler() {
                 decouplers.push(part_id);
             }
@@ -4264,6 +4733,9 @@ impl Core {
                 part.ignited = true;
                 v.dirty = true;
             }
+        }
+        if !armed.is_empty() {
+            self.out_parts.entry(id).or_default().extend(armed);
         }
         // Each releases at its explosive node (STAGE-10): the joint there
         // may be a child's, and then the decoupler stays. Worked out
@@ -4313,7 +4785,18 @@ impl Core {
         log::info!(target: "control", "separation {id}: vessel {vessel} at part {part}; the piece is vessel {new}");
         if self.control.is_some() && self.world.scene == Scene::Flight {
             self.pending_separations.push(PendingSeparation { id, original: vessel, new, pose });
-            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result }));
+            // Both vessels' models, built at once whatever the interval
+            // (aero Decision 11): what has been built before is kept.
+            let ut = self.world.ut;
+            self.aero.build_now(self.sims.pool(), &self.world, &[vessel, new], ut);
+            let mut aero = Vec::with_capacity(2);
+            for of in [vessel, new] {
+                self.aero_pending.remove(&of);
+                if let (Some(v), Some((model, serial))) = (self.world.vessels.get(&of), self.aero.get(of)) {
+                    aero.push(crate::aero::model_to_proto(v, serial, model));
+                }
+            }
+            self.send_control(cp::server_to_client::Kind::Separate(cp::Separate { id, vessel, part, impulse, result, aero }));
         }
     }
 
@@ -4617,7 +5100,26 @@ impl Core {
                     self.sims.workers(),
                 )
             }
-            other => return Err(format!("no root {other:?}: world, vessel <id>, group <id>, trajectory <id>, proximity, craft, clients, config")),
+            "shapes" => {
+                let mut text = String::new();
+                for p in self.catalog.parts() {
+                    text.push_str(&format!("{} ({:?})\n", p.name, p.title));
+                    if p.shapes.is_empty() {
+                        text.push_str("  no shape\n");
+                    }
+                    for (key, shape) in &p.shapes {
+                        let source = if self.catalog.shape_reported(&p.name, *key) { "KSP" } else { "config" };
+                        text.push_str(&format!(
+                            "  {key:?}: from {source}, {} triangles, {} vertices, bounds {:?}\n",
+                            shape.triangles.len(),
+                            shape.vertices.len(),
+                            shape.bounds()
+                        ));
+                    }
+                }
+                text
+            }
+            other => return Err(format!("no root {other:?}: world, vessel <id>, group <id>, trajectory <id>, proximity, craft, clients, config, shapes")),
         })
     }
 
@@ -4710,6 +5212,9 @@ impl Core {
                 if kind == tp::TopicKind::EditorCraft {
                     self.refresh_preview();
                 }
+                if kind == tp::TopicKind::EditorAero {
+                    self.refresh_editor_aero();
+                }
                 let staging = if kind == tp::TopicKind::VesselStaging {
                     let burning = self.burning(topic.id);
                     self.figures_at.insert(topic.id, (self.now, burning));
@@ -4729,6 +5234,7 @@ impl Core {
             craft_files: &self.craft_files,
             launch_setup: self.launch_setup.as_ref(),
             preview: self.preview.as_ref(),
+            editor_aero: self.editor_aero.as_ref().map(|a| &a.frame),
             staging: &staging,
             comms: &self.comms,
             science_packets: &self.science_packets,
@@ -4816,6 +5322,7 @@ impl Core {
                 None => self.op_clear_launch_draft(),
             },
             Op::LaunchMission(m) => self.op_launch_mission(&m.draft.unwrap_or_default()),
+            Op::SetAeroCondition(c) => self.op_set_aero_condition(&c),
         };
         self.reply(origin, outcome);
     }

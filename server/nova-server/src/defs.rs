@@ -4,7 +4,7 @@
 //! These are Nova's own files, in TOML, kept apart from KSP's configs. The
 //! server reads every `*.toml` below each definitions directory it is given
 //! (`--definitions`; in an install, `GameData/Nova/Data`). A file is one of
-//! five things, told apart by its top-level keys.
+//! six things, told apart by its top-level keys.
 //!
 //! # A part: `part = "<KSP part name>"`
 //!
@@ -85,8 +85,50 @@
 //! The attach nodes of a part with a shape are the shape's
 //! (`shape::nodes`), whatever KSP or an extracted file says.
 //!
+//! What the air does with a part (`specs/design/aero.md`) comes from its
+//! shape, which is KSP's model, never written here; a definition adds
+//! only what a shape cannot say:
+//!
+//! ```toml
+//! [wing]                      # a lifting panel (specs/design/aero.md AERO-10..12)
+//! span_m = 4                  # root to tip, along the part's -X
+//! root_chord_m = 2
+//! tip_chord_m = 1
+//! sweep_deg = 25              # of the quarter-chord line
+//! incidence_deg = 0           # optional
+//! thickness_ratio = 0.08      # unused: the wing model uses a fixed 4.8 % section
+//! root_offset_m = [0, 0, 0]   # optional: the root chord's middle, part axes
+//! max_load_pa = 20000         # unused: load per area it breaks at (AERO-17)
+//! [wing.control]              # unused: a control surface (AERO-13)
+//! chord_fraction = 0.3
+//! range_deg = 15
+//! flap_positions_deg = []
+//! spoiler = false
+//!
+//! [parachute]                 # AERO-16
+//! min_pressure_atm = 0.04
+//! deploy_altitude_m = 1000
+//! canopy_area_m2 = 50
+//! drag_coefficient = 0.8
+//! semi_deployed_fraction = 0.02
+//! deploy_s = 2                # semi to full
+//! max_deploy_q_pa = 5000      # optional: out above this, it breaks off (AERO-17)
+//! semi_animation = "semiDeploySmall"     # optional, drawing only
+//! full_animation = "fullyDeploySmall"    # optional, drawing only
+//! canopy_transform = "canopy"            # optional, drawing only
+//!
+//! [aero]                      # unused: any part's strength (AERO-17)
+//! max_force_n = 200000
+//! ```
+//!
+//! Every length, area and coefficient is finite and above zero, except
+//! that a tip chord may be zero (a pointed tip) and a root offset is any
+//! point. Incidence and sweep may be zero or negative; the sweep is
+//! between -80° and 80°. `semi_deployed_fraction` is above 0 and at most 1;
+//! a control surface's `chord_fraction` too.
+//!
 //! Units are in the key names: kilograms, litres, joules, watts, newtons,
-//! seconds. Everything but `part`, `group` and `dry_mass_kg` is optional; a
+//! seconds, metres, square metres, degrees, pascals, atmospheres. Everything but `part`, `group` and `dry_mass_kg` is optional; a
 //! part with only those is structural.
 //!
 //! ## Declared, not yet simulated
@@ -332,6 +374,43 @@
 //! wrong, that is the one problem: the parts' groups are not checked
 //! against a tree that is not there.
 //!
+//! # Bodies: `body = "<KSP body name>"`
+//!
+//! One body per file (`Bodies/<body>.toml`): its air. Each body's
+//! atmosphere is Nova's design, the server's alone (stock's, transcribed
+//! once from a running KSP); KSP's own is never read. A body KSP reports
+//! with no file has no air, for the server and every client.
+//!
+//! ```toml
+//! body = "Kerbin"                 # the body as KSP names it (CelestialBody.bodyName)
+//!
+//! [atmosphere]
+//! depth_m = 70000                 # the top, above the body's radius: no air at or above it
+//! molar_mass_kg_per_mol = 0.0289644
+//! adiabatic_index = 1.4           # the gas's ratio of specific heats, cp/cv
+//! # Curves against altitude above the body's radius, as KSP's FloatCurve keys:
+//! # between two keys the cubic Hermite through both values, with the left
+//! # key's out-tangent and the right key's in-tangent (Unity's AnimationCurve);
+//! # below the first key the first value, above the last the last.
+//! pressure = [
+//!   { altitude_m = 0, pa = 101325, in_pa_per_m = 0, out_pa_per_m = -15.01631 },
+//!   # ...
+//! ]
+//! temperature = [
+//!   { altitude_m = 0, k = 288.15, in_k_per_m = 0, out_k_per_m = -0.008125 },
+//!   # ...
+//! ]
+//! ```
+//!
+//! `[atmosphere]` is the only table and is required. `depth_m` and
+//! `molar_mass_kg_per_mol` are above 0, `adiabatic_index` above 1. Each
+//! curve has at least two keys, the first at altitude 0, altitudes strictly
+//! increasing and none above `depth_m`; every number is finite, no
+//! pressure is below 0 and no temperature at or below 0. Density and the
+//! speed of sound follow from the ideal gas law (`nova_sim::Atmosphere`).
+//! A file naming a body KSP's report does not have is a warning, and the
+//! game goes on; a body defined in two files is a problem.
+//!
 //! # Attach nodes: `[[attach_nodes]]`
 //!
 //! Generated, not written by hand (`just extract-attach-nodes`): what KSP's
@@ -388,6 +467,10 @@ pub const UNUSED_ATTRIBUTES: &[&str] = &[
     "tank_volume",
     "engine.class",
     "decoupler.crossfeed",
+    "wing.thickness_ratio",
+    "wing.max_load_pa",
+    "wing.control",
+    "aero.max_force_n",
 ];
 
 /// What a set of tanks takes of a tank volume, litres: each tank's
@@ -442,11 +525,23 @@ pub struct Definitions {
     pub attach_nodes: BTreeMap<String, NodeSet>,
     /// The editor's tree of parts: the categories, in the order declared.
     pub groups: Vec<GroupNode>,
+    /// Sound body files, one per body.
+    pub bodies: Vec<BodyDef>,
     /// What a kerbal weighs, kg: `None` when no file says.
     pub kerbal_mass_kg: Option<f64>,
     /// What is wrong, each naming its file and place. See the module
     /// documentation.
     pub problems: Vec<String>,
+}
+
+/// A body's air, from its file (`Bodies/<body>.toml`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyDef {
+    /// KSP's name for the body (`CelestialBody.bodyName`).
+    pub name: String,
+    pub atmosphere: nova_sim::Atmosphere,
+    /// The file, for messages.
+    pub file: String,
 }
 
 // ---- The files, as written ---------------------------------------------------
@@ -489,6 +584,60 @@ struct PartDoc {
     radiator: Option<Spanned<RadiatorDoc>>,
     effects: Option<Spanned<EffectsDoc>>,
     shape: Option<Spanned<ShapeDoc>>,
+    wing: Option<WingDoc>,
+    parachute: Option<ParachuteDoc>,
+    aero: Option<AeroDoc>,
+}
+
+/// `[wing]`: a lifting panel's planform (aero.md AERO-10).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WingDoc {
+    span_m: Spanned<f64>,
+    root_chord_m: Spanned<f64>,
+    tip_chord_m: Spanned<f64>,
+    sweep_deg: Spanned<f64>,
+    incidence_deg: Option<Spanned<f64>>,
+    thickness_ratio: Spanned<f64>,
+    root_offset_m: Option<Spanned<[f64; 3]>>,
+    max_load_pa: Option<Spanned<f64>>,
+    control: Option<WingControlDoc>,
+}
+
+/// `[wing.control]`: the moving share of a panel (AERO-13).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WingControlDoc {
+    chord_fraction: Spanned<f64>,
+    range_deg: Spanned<f64>,
+    #[serde(default)]
+    flap_positions_deg: Vec<Spanned<f64>>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    spoiler: bool,
+}
+
+/// `[parachute]` (AERO-16).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParachuteDoc {
+    min_pressure_atm: Spanned<f64>,
+    deploy_altitude_m: Spanned<f64>,
+    canopy_area_m2: Spanned<f64>,
+    drag_coefficient: Spanned<f64>,
+    semi_deployed_fraction: Spanned<f64>,
+    deploy_s: Spanned<f64>,
+    max_deploy_q_pa: Option<Spanned<f64>>,
+    semi_animation: Option<Spanned<String>>,
+    full_animation: Option<Spanned<String>>,
+    canopy_transform: Option<Spanned<String>>,
+}
+
+/// `[aero]`: what any part stands of the air (AERO-17).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AeroDoc {
+    max_force_n: Spanned<f64>,
 }
 
 /// `[shape]`: every dimension any kind has, each optional here; the kind
@@ -876,12 +1025,51 @@ struct SubsectionDoc {
     title: Spanned<String>,
 }
 
+/// A body file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BodyDoc {
+    body: Spanned<String>,
+    atmosphere: Option<AtmosphereDoc>,
+}
+
 /// The file that says what a kerbal is.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CrewDoc {
     kerbal: KerbalDoc,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AtmosphereDoc {
+    depth_m: Spanned<f64>,
+    molar_mass_kg_per_mol: Spanned<f64>,
+    adiabatic_index: Spanned<f64>,
+    pressure: Spanned<Vec<PressureKeyDoc>>,
+    temperature: Spanned<Vec<TemperatureKeyDoc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PressureKeyDoc {
+    altitude_m: Spanned<f64>,
+    pa: Spanned<f64>,
+    in_pa_per_m: Spanned<f64>,
+    out_pa_per_m: Spanned<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemperatureKeyDoc {
+    altitude_m: Spanned<f64>,
+    k: Spanned<f64>,
+    in_k_per_m: Spanned<f64>,
+    out_k_per_m: Spanned<f64>,
+}
+
+/// One key of a curve as written: altitude, value, in- and out-tangent.
+type CurveKeyDoc<'a> = [&'a Spanned<f64>; 4];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -997,6 +1185,25 @@ impl Place<'_> {
             Ok(x)
         } else {
             Err(self.problem(value.span(), format!("`{key} = {x}` is not a number above zero")))
+        }
+    }
+
+    fn finite(&self, value: &Spanned<f64>, key: &str) -> Result<f64, String> {
+        let x = *value.get_ref();
+        if x.is_finite() {
+            Ok(x)
+        } else {
+            Err(self.problem(value.span(), format!("`{key} = {x}` is not a finite number")))
+        }
+    }
+
+    /// A share: above 0 and at most 1.
+    fn fraction(&self, value: &Spanned<f64>, key: &str) -> Result<f64, String> {
+        let x = *value.get_ref();
+        if x > 0.0 && x <= 1.0 {
+            Ok(x)
+        } else {
+            Err(self.problem(value.span(), format!("`{key} = {x}` is not a number above 0 and at most 1")))
         }
     }
 
@@ -1238,6 +1445,15 @@ fn part(
     if let Some(shape) = &doc.shape {
         def.shape = Some(shape_def(place, shape)?);
     }
+    if let Some(wing) = &doc.wing {
+        def.wing = Some(wing_def(place, wing)?);
+    }
+    if let Some(chute) = &doc.parachute {
+        def.parachute = Some(parachute_def(place, chute)?);
+    }
+    if let Some(aero) = &doc.aero {
+        place.positive(&aero.max_force_n, "max_force_n")?;
+    }
 
     // Declared, not simulated: checked, and kept as written.
     let declared = |name: &str, span: Range<usize>| -> Result<toml::Value, String> {
@@ -1392,6 +1608,62 @@ fn part(
     Ok(def)
 }
 
+/// A `[wing]`, checked; what is unused of it is checked too, and kept by
+/// the caller as written.
+fn wing_def(place: &Place, doc: &WingDoc) -> Result<crate::catalog::WingDef, String> {
+    let sweep = place.finite(&doc.sweep_deg, "sweep_deg")?;
+    if !(-80.0 < sweep && sweep < 80.0) {
+        return Err(place.problem(doc.sweep_deg.span(), format!("`sweep_deg = {sweep}` is not a number between -80 and 80")));
+    }
+    let def = crate::catalog::WingDef {
+        span_m: place.positive(&doc.span_m, "span_m")?,
+        root_chord_m: place.positive(&doc.root_chord_m, "root_chord_m")?,
+        // A pointed tip (a delta, a fin's point) is a planform.
+        tip_chord_m: place.finite_at_least(&doc.tip_chord_m, 0.0, "tip_chord_m")?,
+        sweep_deg: sweep,
+        incidence_deg: doc.incidence_deg.as_ref().map_or(Ok(0.0), |i| place.finite(i, "incidence_deg"))?,
+        root_offset_m: match &doc.root_offset_m {
+            Some(offset) => {
+                let point = *offset.get_ref();
+                if !point.iter().all(|x| x.is_finite()) {
+                    return Err(place.problem(offset.span(), format!("`root_offset_m = {point:?}` is not a point")));
+                }
+                point
+            }
+            None => [0.0; 3],
+        },
+    };
+    place.positive(&doc.thickness_ratio, "thickness_ratio")?;
+    if let Some(load) = &doc.max_load_pa {
+        place.positive(load, "max_load_pa")?;
+    }
+    if let Some(control) = &doc.control {
+        place.fraction(&control.chord_fraction, "chord_fraction")?;
+        place.positive(&control.range_deg, "range_deg")?;
+        for flap in &control.flap_positions_deg {
+            place.finite(flap, "flap_positions_deg")?;
+        }
+    }
+    Ok(def)
+}
+
+/// A `[parachute]`, checked.
+fn parachute_def(place: &Place, doc: &ParachuteDoc) -> Result<crate::catalog::ParachuteDef, String> {
+    let name = |value: &Option<Spanned<String>>, key: &str| value.as_ref().map_or(Ok(String::new()), |v| place.name(v, key));
+    Ok(crate::catalog::ParachuteDef {
+        min_pressure_atm: place.positive(&doc.min_pressure_atm, "min_pressure_atm")?,
+        deploy_altitude_m: place.positive(&doc.deploy_altitude_m, "deploy_altitude_m")?,
+        canopy_area_m2: place.positive(&doc.canopy_area_m2, "canopy_area_m2")?,
+        drag_coefficient: place.positive(&doc.drag_coefficient, "drag_coefficient")?,
+        semi_deployed_fraction: place.fraction(&doc.semi_deployed_fraction, "semi_deployed_fraction")?,
+        deploy_s: place.positive(&doc.deploy_s, "deploy_s")?,
+        max_deploy_q_pa: doc.max_deploy_q_pa.as_ref().map(|q| place.positive(q, "max_deploy_q_pa")).transpose()?,
+        semi_animation: name(&doc.semi_animation, "semi_animation")?,
+        full_animation: name(&doc.full_animation, "full_animation")?,
+        canopy_transform: name(&doc.canopy_transform, "canopy_transform")?,
+    })
+}
+
 /// The most seats a part may have.
 const MAX_SEATS: usize = 1000;
 
@@ -1524,6 +1796,98 @@ fn node_set(place: &Place, doc: &NodesDoc) -> Result<(String, NodeSet), String> 
     Ok((name, set))
 }
 
+/// A body file, checked (the module documentation, "Bodies"): the numbers
+/// as written make an atmosphere, which `nova_sim::check_atmosphere` holds
+/// to the rules (the one place they are checked, for files and peers
+/// alike); the first rule broken is a problem at the number that breaks it.
+fn body(place: &Place, doc: &BodyDoc) -> Result<BodyDef, String> {
+    use nova_sim::{AtmosphereCurve, AtmosphereFault, KeyField, KeyRule};
+    let name = place.name(&doc.body, "body")?;
+    let span = doc.body.span();
+    let Some(air) = &doc.atmosphere else {
+        return Err(place.problem(span, format!("body {name:?} has no [atmosphere]")));
+    };
+    let pressure: Vec<CurveKeyDoc> =
+        air.pressure.get_ref().iter().map(|k| [&k.altitude_m, &k.pa, &k.in_pa_per_m, &k.out_pa_per_m]).collect();
+    let temperature: Vec<CurveKeyDoc> =
+        air.temperature.get_ref().iter().map(|k| [&k.altitude_m, &k.k, &k.in_k_per_m, &k.out_k_per_m]).collect();
+    let curve = |keys: &[CurveKeyDoc]| {
+        nova_sim::FloatCurve::new(
+            keys.iter()
+                .map(|[t, v, i, o]| nova_sim::FloatCurveKey {
+                    time: *t.get_ref(),
+                    value: *v.get_ref(),
+                    in_tangent: *i.get_ref(),
+                    out_tangent: *o.get_ref(),
+                })
+                .collect(),
+        )
+    };
+    let atmosphere = nova_sim::Atmosphere {
+        depth_m: *air.depth_m.get_ref(),
+        pressure_curve_pa: curve(&pressure),
+        temperature_curve_k: curve(&temperature),
+        molar_mass_kg_per_mol: *air.molar_mass_kg_per_mol.get_ref(),
+        adiabatic_index: *air.adiabatic_index.get_ref(),
+    };
+    let Err(fault) = nova_sim::check_atmosphere(&atmosphere) else {
+        return Ok(BodyDef { name, atmosphere, file: place.file.path.clone() });
+    };
+    // Each curve as written: its name, its keys, the names of a key's
+    // numbers, and the bound on its values.
+    let written = |c: AtmosphereCurve| match c {
+        AtmosphereCurve::Pressure => ("pressure", air.pressure.span(), &pressure, ["altitude_m", "pa", "in_pa_per_m", "out_pa_per_m"], "at least"),
+        AtmosphereCurve::Temperature => ("temperature", air.temperature.span(), &temperature, ["altitude_m", "k", "in_k_per_m", "out_k_per_m"], "above"),
+    };
+    let scalar = |value: &Spanned<f64>, key: &str, bound: &str| {
+        place.problem(value.span(), format!("`{key} = {}` is not a number above {bound}", value.get_ref()))
+    };
+    Err(match fault {
+        AtmosphereFault::Depth => scalar(&air.depth_m, "depth_m", "zero"),
+        AtmosphereFault::MolarMass => scalar(&air.molar_mass_kg_per_mol, "molar_mass_kg_per_mol", "zero"),
+        AtmosphereFault::AdiabaticIndex => scalar(&air.adiabatic_index, "adiabatic_index", "1"),
+        AtmosphereFault::TooFewKeys { curve } => {
+            let (name, span, keys, _, _) = written(curve);
+            place.problem(span, format!("the {name} curve has {} keys, not at least two", keys.len()))
+        }
+        AtmosphereFault::Key { curve, key, rule } => {
+            let (name, _, keys, names, bound) = written(curve);
+            let at = |field: usize| (keys[key][field].span(), *keys[key][field].get_ref());
+            let (altitude_span, time) = at(0);
+            match rule {
+                KeyRule::NotFinite(field) => {
+                    let field = match field {
+                        KeyField::Altitude => 0,
+                        KeyField::Value => 1,
+                        KeyField::InTangent => 2,
+                        KeyField::OutTangent => 3,
+                    };
+                    let (span, x) = at(field);
+                    place.problem(span, format!("`{} = {x}` is not a finite number", names[field]))
+                }
+                KeyRule::ValueTooLow => {
+                    let (span, x) = at(1);
+                    place.problem(span, format!("`{} = {x}` is not a number {bound} 0", names[1]))
+                }
+                KeyRule::FirstNotAtZero => place.problem(altitude_span, format!("the {name} curve starts at `altitude_m = {time}`, not 0")),
+                KeyRule::NotIncreasing => {
+                    let previous = *keys[key - 1][0].get_ref();
+                    place.problem(altitude_span, format!("`altitude_m = {time}` is not above the key before it ({previous})"))
+                }
+                KeyRule::AboveTop => place.problem(
+                    altitude_span,
+                    format!("`altitude_m = {time}` is above the top of the atmosphere ({})", air.depth_m.get_ref()),
+                ),
+            }
+        }
+    })
+}
+
+/// Whether a file is a body's: `body` at the top.
+fn is_body(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("body"))
+}
+
 /// Which of the two shapes a file has: one with `[[resource]]`,
 /// `[[attach_nodes]]`, `[[category]]` or `[kerbal]` at the top is data,
 /// anything else is a part.
@@ -1610,9 +1974,31 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     let mut groups_unread = false;
     let mut crew_file: Option<&str> = None;
 
+    let mut body_files: BTreeMap<String, String> = BTreeMap::new();
+
     // Resources, groups and extracted nodes first: parts name them.
     for file in files {
         let place = Place { file };
+        if is_body(&file.text) {
+            let doc: BodyDoc = match toml::from_str(&file.text) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    out.problems.push(place.toml(&e));
+                    continue;
+                }
+            };
+            match body(&place, &doc) {
+                Ok(def) => match body_files.get(&def.name) {
+                    Some(first) => out.problems.push(place.problem(doc.body.span(), format!("body {:?} is already defined in {first}", def.name))),
+                    None => {
+                        body_files.insert(def.name.clone(), file.path.clone());
+                        out.bodies.push(def);
+                    }
+                },
+                Err(why) => out.problems.push(why),
+            }
+            continue;
+        }
         if !is_data(&file.text) {
             part_files.push(file);
             continue;
@@ -2086,7 +2472,27 @@ deploy_animation = "Deploy"
 [effects]
 waterfall_template = "waterfall-kerolox-sustainer-1"
 waterfall_module_id = "novaSkipperFX"
-waterfall_controllers = ["atmosphereDepth", "random"]"#;
+waterfall_controllers = ["atmosphereDepth", "random"]
+[wing]
+span_m = 4
+root_chord_m = 2
+tip_chord_m = 1
+sweep_deg = 25
+thickness_ratio = 0.08
+max_load_pa = 20000
+[wing.control]
+chord_fraction = 0.3
+range_deg = 15
+[parachute]
+min_pressure_atm = 0.04
+deploy_altitude_m = 1000
+canopy_area_m2 = 50
+drag_coefficient = 0.8
+semi_deployed_fraction = 0.02
+deploy_s = 2
+max_deploy_q_pa = 5000
+[aero]
+max_force_n = 200000"#;
 
     #[test]
     fn the_fixture_attitude_parts_are_defined_and_an_rcs_nozzle_burns_by_volume() {

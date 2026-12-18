@@ -239,9 +239,10 @@ pub fn tank_volume(def: &PartDef) -> Option<f64> {
 }
 
 /// Whether a part of this definition fires with a stage: engines ignite,
-/// decouplers separate. Nothing else is staged yet.
+/// decouplers separate, parachutes are armed (aero.md AERO-16). Nothing
+/// else is staged yet.
 pub fn stageable(def: &PartDef) -> bool {
-    def.engine.is_some() || def.decoupler.is_some()
+    def.engine.is_some() || def.decoupler.is_some() || def.parachute.is_some()
 }
 
 /// A stage of the document. Its parts include loose ones: a held part

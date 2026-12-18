@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::core::{Core, Input, Output};
 use crate::ksp_log::KspLogFile;
+use crate::meshes::{resolve_report, MeshLibrary};
 use crate::topics::ConnId;
 
 /// Path of the topic channel on the topics listener.
@@ -484,8 +485,11 @@ impl Relays {
     }
 }
 
-/// Serve until told to stop. Returns the reason.
-pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Instant) -> String {
+/// Serve until told to stop. Returns the reason. `meshes` is the library
+/// the model files KSP's mesh reports name are read through: the one the
+/// catalogue was built with ([`crate::catalog::Catalog::from_dirs_keeping`]),
+/// so that a model is parsed once in the server's life.
+pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes: MeshLibrary, start: Instant) -> String {
     let (events_tx, mut events) = mpsc::channel::<Event>(4096);
     let mut router = Router { control: HashMap::new(), topics: HashMap::new(), debug: HashMap::new() };
     let mut relays = Relays::default();
@@ -497,6 +501,9 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
     // each Welcome.
     let mut ksp_log = KspLogFile::new(&opts.data_dir);
     let mut log_conn: Option<ConnId> = None;
+    // The model files KSP's mesh reports name are read here (`meshes`),
+    // before the core sees the report (plan Decision 20): the core holds
+    // triangles only.
 
     if opts.watch_stdin {
         // A plain thread: a blocked read of stdin must not keep the runtime
@@ -633,6 +640,18 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, start: Ins
                         let _ = tx.try_send(Out::Close);
                     }
                     continue;
+                }
+                // The welcomed KSP's mesh report: its file references
+                // resolved to triangles where the files can be read.
+                Input::Control(id, mut msg) if log_conn == Some(id) => {
+                    if let Some(cp::client_to_server::Kind::Command(cp::Command {
+                        op: Some(cp::command::Op::ReportPartGeometry(report)),
+                        ..
+                    })) = &mut msg.kind
+                    {
+                        resolve_report(&mut meshes, report);
+                    }
+                    Input::Control(id, msg)
                 }
                 other => other,
             };

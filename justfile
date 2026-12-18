@@ -357,6 +357,13 @@ client-proto:
 client-build config="Release": client-proto
     dotnet build plugins/Nova.Client/Nova.Client.csproj -c {{config}}
 
+# Check the client's C# ports of the server's air and of the aerodynamic
+# evaluator against the cases the Rust writes (plugins/Nova.AeroCases,
+# net8.0; `cargo test -p nova-server --test atmosphere_cases` and
+# `cargo test -p nova-aero --test cases` keep the files current).
+aero-cases:
+    dotnet run --project plugins/Nova.AeroCases -- server/nova-server/tests/atmosphere-cases.txt server/nova-aero/tests/cases.txt
+
 # Build the KSP plugins that run without Dragonglass: Nova.Client and the test driver.
 plugins-build config="Release": (client-build config) (test-driver-build config)
 
@@ -548,6 +555,36 @@ harness-nova-install: test-driver-install harness-build
 #   just harness-nova nova-connect        one scenario
 harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves nova-debug nova-attitude": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
+
+# Aerodynamics in KSP (tools/ksp-harness/src/nova_aero.rs), on a clone of
+# its own: the parts of harness-nova and stock's Mk16 parachute, which Nova
+# has no design for and the harness gives a stand-in definition
+# (tools/ksp-harness/fixtures/aero). nova-launch compares the checked-in
+# attach nodes with every simulated part KSP reports, so it is not run here.
+#   just harness-nova-aero                 both scenarios, one KSP (~8 min)
+#   just harness-nova-aero nova-aero-drag  one
+harness_nova_aero_dir := env_var_or_default('KSP_HARNESS_NOVA_AERO_DIR', justfile_directory() / 'target/ksp-nova-aero')
+
+harness-nova-aero-install: test-driver-install harness-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_aero_dir}}" --force \
+        --no-expansions --no-kspedia --keep-parts "{{nova_parts}},parachuteSingle,structuralPanel1"
+    just client-install "{{harness_nova_aero_dir}}"
+    parts="{{harness_nova_aero_dir}}/GameData/Nova/Data/Parts"
+    rm -rf "$parts"
+    mkdir -p "$parts/Stock" "$parts/Nova" "$parts/Harness"
+    cp data/Parts/groups.toml "$parts/"
+    cp data/Parts/Nova/*.toml "$parts/Nova/"
+    IFS=, read -ra kept <<< "{{nova_parts}}"
+    for part in "${kept[@]}"; do
+        cp "data/Parts/Stock/$part.toml" "$parts/Stock/"
+    done
+    cp tools/ksp-harness/fixtures/aero/*.toml "$parts/Harness/"
+
+harness-nova-aero scenarios="nova-aero-drag nova-aero-chute": harness-nova-aero-install
+    target/release/ksp-harness --ksp-dir "{{harness_nova_aero_dir}}" --run-dir target/ksp-harness-nova-aero \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
 # The scenarios for the world beyond one flight (tools/ksp-harness/src/nova_fleet.rs):

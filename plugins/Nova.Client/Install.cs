@@ -187,7 +187,7 @@ namespace Nova.Client {
           RotationPeriod = body.rotationPeriod,
           InitialRotation = body.initialRotation * Math.PI / 180.0,
           TidallyLocked = body.tidallyLocked,
-          AtmosphereDepth = body.atmosphere ? body.atmosphereDepth : 0.0,
+          // No air: each body's atmosphere is Nova's (data/Bodies), never KSP's.
         };
         if (def.Parent >= 0) {
           Orbit o = body.orbit;
@@ -216,8 +216,11 @@ namespace Nova.Client {
     // Resolve a deploy animation clip on `prefab` by name, falling back to
     // the model's first animation's first clip (mods that replace meshes
     // rename clips). Returns the clip duration in seconds (0 if none).
-    static double ResolveDeployClip(Part prefab, string animationName, out string clip) {
+    static double ResolveDeployClip(Part prefab, string animationName, out string clip) => ResolveDeployClip(prefab, animationName, out clip, out _);
+
+    static double ResolveDeployClip(Part prefab, string animationName, out string clip, out Animation animation) {
       clip = "";
+      animation = null;
       if (string.IsNullOrEmpty(animationName)) return 0.0;
       Animation[] animations = prefab.FindModelAnimators(animationName);
       Animation found = animations != null && animations.Length > 0 ? animations[0] : null;
@@ -238,6 +241,7 @@ namespace Nova.Client {
         clip = "";
         return 0.0;
       }
+      animation = found;
       return c.length;
     }
 
@@ -341,8 +345,13 @@ namespace Nova.Client {
     // (useZaxis, a docking port's control transform) are gone.
     static readonly Dictionary<string, P.PartGeometry> measured = new Dictionary<string, P.PartGeometry>();
 
+    // Each simulated part's mesh assembly, one list per part (PartMeshes),
+    // answered with ReportPartGeometry once the parts are taken over.
+    public static readonly List<List<P.PartMeshes>> Meshes = new List<List<P.PartMeshes>>();
+
     public static void TakeOver(IEnumerable<P.SimulatedPart> parts) {
       Geometry.Clear();
+      Meshes.Clear();
       var own = new List<string>();
       foreach (P.SimulatedPart simulated in parts) {
         AvailablePart info = PartLoader.getPartInfoByName(simulated.Name);
@@ -358,6 +367,9 @@ namespace Nova.Client {
           if (!Simulated.Contains(info.name)) Simulated.Add(info.name);
           if (measured.TryGetValue(simulated.Name, out P.PartGeometry again)) Geometry.Add(again);
           if (prefab.FindModuleImplementing<NovaShapeModule>() != null) own.Add(info.name);
+          // Its meshes as they were reported when it was taken over.
+          List<P.PartMeshes> before = PartMeshes.Reported(info.name);
+          if (before != null) Meshes.Add(before);
           continue;
         }
         // A part with variants (ModulePartVariants) has every variant's
@@ -408,6 +420,32 @@ namespace Nova.Client {
           }
         }
 
+        // A parachute's canopy is not part of its shape (aero plan Decision
+        // 14): the model term `Canopy` is its drag. Stock's ModuleParachute,
+        // which hid it while stowed, comes off below, so it is hidden here,
+        // before the meshes are described; NovaPartModule shows it while
+        // the canopy is out.
+        P.ParachuteDrawing chute = simulated.Parachute;
+        if (chute != null && !string.IsNullOrEmpty(chute.CanopyTransform)) {
+          Transform canopy = prefab.FindModelTransform(chute.CanopyTransform);
+          if (canopy != null) canopy.gameObject.SetActive(false);
+          else Log.Warn("the canopy " + chute.CanopyTransform + " of " + info.name + " was not found in its model");
+        }
+
+        // The mesh assembly (aero.md AERO-2), of the model as it now shows
+        // (the base variant's objects, no shrouds) and before the modules
+        // come off: a module may have built a mesh of its own.
+        try {
+          string deploy = simulated.Shape != null ? simulated.Shape.DeployAnimation : "";
+          ResolveDeployClip(prefab, deploy, out string shapeClip, out Animation animation);
+          if (!string.IsNullOrEmpty(deploy) && animation == null)
+            Log.Warn("the deploy animation " + deploy + " of " + info.name + " was not found; its shapes are its rest pose");
+          string variant = variants != null && prefab.baseVariant != null ? prefab.baseVariant.Name : "";
+          Meshes.Add(PartMeshes.Report(prefab, info.name, variant, !string.IsNullOrEmpty(deploy), animation, shapeClip));
+        } catch (Exception e) {
+          Log.Error("could not describe the meshes of " + info.name + ": " + e);
+        }
+
         for (int i = prefab.Modules.Count - 1; i >= 0; i--) prefab.RemoveModule(prefab.Modules[i]);
         prefab.Resources.Clear();
         prefab.SimulationResources?.Clear();
@@ -422,6 +460,9 @@ namespace Nova.Client {
         nova.controlTransformName = controlTransform;
         nova.command = simulated.Command;
         nova.deployAnimation = clip;
+        nova.semiAnimation = chute != null ? chute.SemiAnimation ?? "" : "";
+        nova.fullAnimation = chute != null ? chute.FullAnimation ?? "" : "";
+        nova.canopyTransform = chute != null ? chute.CanopyTransform ?? "" : "";
         // Stock staging has nothing to stage on this part.
         prefab.stagingIcon = "";
         prefab.inverseStage = -1;

@@ -40,6 +40,9 @@ pub struct View<'a> {
     pub launch_setup: Option<&'a pb::LaunchSetup>,
     /// The editor's previews of the open document, as of its revision.
     pub preview: Option<&'a crate::preview::Preview>,
+    /// The editor's aerodynamic analysis of the open document at the
+    /// session's condition (EDITOR_AERO), if it is worked out.
+    pub editor_aero: Option<&'a pb::EditorAero>,
     /// The figures of the stages still to fire of the vessels whose
     /// staging is to be sent ([`crate::preview::vessel_stages`]).
     pub staging: &'a BTreeMap<VesselId, VesselPreview>,
@@ -121,6 +124,8 @@ pub struct Pending {
     pub craft_files: bool,
     /// The launch being set up changed, appeared or went.
     pub launch_setup: bool,
+    /// The editor's aerodynamic analysis was worked out again, or went.
+    pub editor_aero: bool,
     /// Per vessel: parts whose tank state changed, and parts that left.
     pub tanks: BTreeMap<VesselId, (BTreeSet<PartId>, BTreeSet<PartId>)>,
     /// Per vessel: parts whose electrical state changed, and parts that left.
@@ -136,6 +141,7 @@ impl Pending {
             && !self.catalog
             && !self.craft_files
             && !self.launch_setup
+            && !self.editor_aero
             && self.upserted.is_empty()
             && self.removed.is_empty()
             && self.structure.is_empty()
@@ -977,6 +983,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
             Some(setup) => data(sub, false, Payload::LaunchSetup(setup.clone())),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
+        TopicKind::EditorAero => match view.editor_aero {
+            Some(aero) => data(sub, false, Payload::EditorAero(aero.clone())),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
         TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
     }
 }
@@ -1251,6 +1261,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             TopicKind::Catalog if pending.catalog => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::CraftFiles if pending.craft_files => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::LaunchSetup if pending.launch_setup => out.push(snapshot(view, clock, sub, kind, id)),
+            TopicKind::EditorAero if pending.editor_aero => out.push(snapshot(view, clock, sub, kind, id)),
             TopicKind::Vessels
                 if !pending.upserted.is_empty() || !pending.removed.is_empty() || !pending.summary.is_empty() =>
             {

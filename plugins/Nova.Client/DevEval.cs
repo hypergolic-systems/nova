@@ -25,6 +25,14 @@ namespace Nova.Client {
     readonly Errors errors = new Errors();
     readonly HashSet<Assembly> referenced = new HashSet<Assembly>();
     int assembliesSeen;
+    // Keyed by the code's text: the same text runs the method first compiled
+    // for it, so a declaration sent again (`var x = ...;`) re-runs against
+    // the field that first compilation made, not a new one.
+    readonly Dictionary<string, CompiledMethod> compiledByCode = new Dictionary<string, CompiledMethod>();
+
+    // Evaluator.Evaluate's own sentinel for "no value" (the type object of
+    // its private QuitValue), which a compiled method leaves in place.
+    static readonly object NoValue = typeof(Evaluator).GetNestedType("QuitValue", BindingFlags.NonPublic);
 
     // The evaluator references the core library itself; referencing it
     // again makes every type in it ambiguous.
@@ -82,31 +90,50 @@ namespace Nova.Client {
     Outcome Evaluate(string code, int depth, int maxBytes) {
       ReferenceNew();
       errors.Clear();
-      object result;
-      bool hasResult;
-      string remains;
+      object result = null;
+      bool hasResult = false;
       try {
-        remains = evaluator.Evaluate(code, out result, out hasResult);
-        // The evaluator's parser reads `a * b` at the start of the input as
-        // the declaration of a pointer `b` of type `a*`, and fails on
-        // `n * 10`. Code that did not compile ran not at all; as an
-        // expression in parentheses it may compile, and its own errors are
-        // the ones shown if it does not.
-        string trimmed = code.Trim();
-        if (errors.Count > 0 && trimmed.Length > 0 && !trimmed.EndsWith(";", StringComparison.Ordinal) && !trimmed.EndsWith("}", StringComparison.Ordinal)) {
-          string first = errors.Text;
-          errors.Clear();
-          remains = evaluator.Evaluate("(" + trimmed + ")", out result, out hasResult);
-          if (errors.Count > 0) {
+        // Every compilation is a dynamic assembly, which Mono never frees,
+        // and each registers GC roots for good; Unity's Boehm collector
+        // pushes every root at once and aborts ("Unexpected mark stack
+        // overflow") past a few thousand. So code already compiled is run
+        // again, not compiled again: a peer that polls (the harness's
+        // scenarios) costs one compilation per distinct text.
+        if (!compiledByCode.TryGetValue(code, out CompiledMethod compiled)) {
+          string remains = evaluator.Compile(code, out compiled);
+          // The evaluator's parser reads `a * b` at the start of the input as
+          // the declaration of a pointer `b` of type `a*`, and fails on
+          // `n * 10`. Code that did not compile ran not at all; as an
+          // expression in parentheses it may compile, and its own errors are
+          // the ones shown if it does not.
+          string trimmed = code.Trim();
+          if (errors.Count > 0 && trimmed.Length > 0 && !trimmed.EndsWith(";", StringComparison.Ordinal) && !trimmed.EndsWith("}", StringComparison.Ordinal)) {
+            string first = errors.Text;
             errors.Clear();
-            return new Outcome { Error = "compile error:\n" + first };
+            remains = evaluator.Compile("(" + trimmed + ")", out compiled);
+            if (errors.Count > 0) {
+              errors.Clear();
+              return new Outcome { Error = "compile error:\n" + first };
+            }
+          }
+          if (errors.Count > 0) return new Outcome { Error = "compile error:\n" + errors.Text };
+          if (remains != null) return new Outcome { Error = "incomplete input (a statement or block is not closed): " + remains };
+          // Null for what compiles to nothing to run (a `using`).
+          if (compiled != null) compiledByCode[code] = compiled;
+        }
+        if (compiled != null) {
+          // As Evaluator.Evaluate: the method leaves its sentinel in place
+          // when the code has no value.
+          object value = NoValue;
+          compiled(ref value);
+          if (!ReferenceEquals(value, NoValue)) {
+            hasResult = true;
+            result = value;
           }
         }
       } catch (Exception e) {
         return new Outcome { Error = "exception: " + Describe(e, true) };
       }
-      if (errors.Count > 0) return new Outcome { Error = "compile error:\n" + errors.Text };
-      if (remains != null) return new Outcome { Error = "incomplete input (a statement or block is not closed): " + remains };
       // CHOICE: a statement (a declaration, an assignment to a variable, a
       // call to a void method) ran and has no value. That is not a failure:
       // it is answered with an object saying so, never with JSON null,
@@ -120,13 +147,17 @@ namespace Nova.Client {
     }
 
     // The exception, and where it was thrown: in the evaluated code, the
-    // frames down to the evaluator's own (which are the same every time).
+    // frames down to the evaluator's or this class's own (the same every
+    // time).
     static string Describe(Exception e, bool evaluated = false) {
       while (e is TargetInvocationException && e.InnerException != null) e = e.InnerException;
       string trace = e.StackTrace ?? "";
       if (evaluated) {
-        int cut = trace.IndexOf("  at Mono.CSharp.Evaluator.", StringComparison.Ordinal);
-        if (cut >= 0) trace = trace.Substring(0, cut);
+        // Code run again is called from here, not from the evaluator.
+        foreach (string frame in new[] { "  at Mono.CSharp.Evaluator.", "  at Nova.Client.DevEvaluator." }) {
+          int cut = trace.IndexOf(frame, StringComparison.Ordinal);
+          if (cut >= 0) trace = trace.Substring(0, cut);
+        }
       }
       return e.GetType().FullName + ": " + e.Message + (trace.Trim().Length > 0 ? "\n" + trace.TrimEnd() : "");
     }

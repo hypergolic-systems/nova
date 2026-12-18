@@ -11,6 +11,8 @@
 //! | That a part exists | KSP: its report of what it loaded; before one, the `PART` configs the server read |
 //! | Attach nodes, per variant | KSP: reported from the compiled prefabs; before a report, the extracted file ([`crate::defs`]) |
 //! | Bodies, launch sites | KSP's report ([`bodies_from_proto`]); before one, fixtures |
+//! | Atmospheres | Nova's definition files ([`crate::defs`], `Bodies/`), attached to the bodies by [`with_air`] |
+//! | A part's shape for the air | KSP's `.mu` model files; which meshes and where: KSP's report, before one the `PART` config's `MODEL` nodes, `rescaleFactor`, base variant and shrouds, as KSP's loader reads them ([`crate::meshes`]) |
 //!
 //! Nothing else is read from a `PART`: in particular not its `mass`, which
 //! KSP no longer uses either once the server states every part's mass.
@@ -23,7 +25,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: fifteen parts of its own) and two
+//! compiled into it (`fixtures/GameData`: twenty-one parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -34,8 +36,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use nova_aero::geometry::PartShape;
 use nova_proto::control as cp;
 use nova_proto::save as pb;
+
+use crate::meshes::{MeshLibrary, Resolved, ShapeKey};
 
 use crate::defs::{self, NodeSet, SourceFile};
 
@@ -485,6 +490,61 @@ pub struct PartDef {
     /// A procedural part: the dimensions the player sets, their ranges and
     /// defaults ([`crate::shape`]). Its attach nodes are the shape's.
     pub shape: Option<crate::shape::ShapeDef>,
+    /// A lifting panel (aero.md AERO-10 to AERO-12).
+    pub wing: Option<WingDef>,
+    /// A parachute (aero.md AERO-16).
+    pub parachute: Option<ParachuteDef>,
+    /// The part's shape for the air, in its own axes, by state ([`crate::meshes`]):
+    /// what KSP reported of its meshes, else what its `PART` config
+    /// assembles to. An empty entry: KSP's report left the part with no
+    /// shape in that state, which no other state stands in for
+    /// ([`Catalog::shape`]). A procedural part's
+    /// shape is its dimensions' ([`crate::shape::aero_mesh`]), never this.
+    pub shapes: BTreeMap<ShapeKey, Arc<PartShape>>,
+}
+
+/// A wing panel's planform, in the part's axes: the panel lies in the
+/// part's X–Y plane, span along its −X, leading edge toward +Y
+/// (aero.md AERO-10). The section's thickness is not used: the wing model
+/// has a fixed 4.8 % section.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WingDef {
+    /// Root to tip, metres.
+    pub span_m: f64,
+    pub root_chord_m: f64,
+    /// Zero for a pointed tip.
+    pub tip_chord_m: f64,
+    /// Of the quarter-chord line, degrees; negative is swept forward.
+    pub sweep_deg: f64,
+    /// Of the chord to the part's Y axis, about the span, degrees.
+    pub incidence_deg: f64,
+    /// The root chord's middle, part axes, metres.
+    pub root_offset_m: [f64; 3],
+}
+
+/// A parachute: a canopy's drag, and when it opens (aero.md AERO-16).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParachuteDef {
+    /// It semi-deploys, once armed, in air at this pressure or more.
+    pub min_pressure_atm: f64,
+    /// It deploys fully below this altitude, metres.
+    pub deploy_altitude_m: f64,
+    /// Fully deployed.
+    pub canopy_area_m2: f64,
+    pub drag_coefficient: f64,
+    /// The share of the full drag it makes semi-deployed, in (0, 1].
+    pub semi_deployed_fraction: f64,
+    /// Seconds from semi-deployed to full.
+    pub deploy_s: f64,
+    /// Out (semi or fully deployed) above this dynamic pressure, pascals,
+    /// it breaks off (AERO-17); `None` for no limit.
+    pub max_deploy_q_pa: Option<f64>,
+    /// Animations and the transform KSP poses to draw the canopy; empty
+    /// where the definition names none. The canopy's object is also left
+    /// out of the part's shape (aero Decision 14).
+    pub semi_animation: String,
+    pub full_animation: String,
+    pub canopy_transform: String,
 }
 
 /// What a seat faces (CREW-8).
@@ -655,6 +715,40 @@ impl PartDef {
     pub fn node(&self, id: &str) -> Option<(usize, &AttachNode)> {
         self.attach_nodes.iter().enumerate().find(|(_, n)| n.id == id)
     }
+
+    /// Its shape in a state: that state's, else (no report for that state)
+    /// its `Fixed` one. `None`: no shape in that state (KSP's report left
+    /// it empty, or there is no `Fixed` shape to stand in).
+    pub fn shape(&self, key: ShapeKey) -> Option<&Arc<PartShape>> {
+        self.shapes.get(&key).or_else(|| self.shapes.get(&ShapeKey::Fixed)).filter(|s| !s.is_empty())
+    }
+
+    /// It has a deploy animation (a panel, a folding radiator, an antenna
+    /// that unfolds): its shape is `Folded` or `Extended`, never `Fixed`
+    /// (aero Decision 12).
+    pub fn deployable(&self) -> bool {
+        self.panel_deploy().is_some() || self.antenna_deploy().is_some()
+    }
+
+    /// The deploy animation of its solar panel or folding radiator.
+    pub fn panel_deploy(&self) -> Option<&DeployDef> {
+        self.solar.as_ref().and_then(|s| s.deploy.as_ref()).or(self.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
+    }
+
+    /// The deploy animation of its antenna.
+    pub fn antenna_deploy(&self) -> Option<&DeployDef> {
+        self.antenna.as_ref().and_then(|a| a.deploy.as_ref())
+    }
+
+}
+
+/// Whether parts with these definitions have something to command them
+/// from ([`crate::world::has_command_hardware`]), whoever is aboard: the
+/// voxel budget of a vessel's aerodynamic model, for a vessel in flight
+/// ([`crate::aero::vessel_shape`]) and for the editor's document
+/// ([`crate::aero::doc_shape`]) alike, so that the two build the same model.
+pub fn has_command_part<'a>(defs: impl IntoIterator<Item = Option<&'a PartDef>>) -> bool {
+    defs.into_iter().any(|d| d.is_some_and(crate::world::has_command_hardware))
 }
 
 /// A fuel cell on a two-level controller: it starts when the vessel's
@@ -822,6 +916,10 @@ pub struct Catalog {
     /// The editor's tree of parts: the categories, in the order declared.
     pub groups: Vec<GroupNode>,
     resources: BTreeMap<String, Arc<ResourceDef>>,
+    /// Each body's air, by body name.
+    atmospheres: BTreeMap<String, nova_sim::Atmosphere>,
+    /// The file each atmosphere was read from, by body name, for warnings.
+    atmosphere_files: BTreeMap<String, String>,
     /// The parts in use: every sound definition whose part exists.
     parts: BTreeMap<String, Arc<PartDef>>,
     crafts: BTreeMap<String, Arc<CraftDef>>,
@@ -838,6 +936,12 @@ pub struct Catalog {
     /// What KSP's models say of solar panels: the axis, in part axes, and
     /// how long the deploy animation takes (`ReportPartGeometry`).
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
+    /// Each defined part's `Fixed` shape as its `PART` config assembles
+    /// ([`crate::meshes::assemble_from_config`]), and what was wrong with it.
+    config_shapes: BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>)>,
+    /// The shapes KSP reported, by part and state ([`Self::set_part_meshes`]);
+    /// an empty one: KSP has no mesh for the part in that state.
+    reported_shapes: BTreeMap<String, BTreeMap<ShapeKey, Arc<PartShape>>>,
     /// What KSP's models say of actuators (`ReportPartGeometry`), by part.
     actuator_geometry: BTreeMap<String, ActuatorGeometry>,
 
@@ -848,8 +952,11 @@ pub struct Catalog {
     /// What is wrong with the definition files. Not empty: no game starts.
     problems: Vec<String>,
     /// Definitions that are not in use because their part does not exist,
-    /// and a kerbal's mass that no file gives.
+    /// then what is wrong with the shapes of the parts in use, and a
+    /// kerbal's mass that no file gives.
     warnings: Vec<String>,
+    /// How many definitions are not in use.
+    not_in_use: usize,
     /// Where it was read from, for messages.
     origin: String,
 }
@@ -857,6 +964,11 @@ pub struct Catalog {
 impl Catalog {
     pub fn resource(&self, name: &str) -> Option<&ResourceDef> {
         self.resources.get(name).map(Arc::as_ref)
+    }
+
+    /// Each body's air, by body name: the definition files' `Bodies/`.
+    pub fn atmospheres(&self) -> &BTreeMap<String, nova_sim::Atmosphere> {
+        &self.atmospheres
     }
 
     /// Take what KSP's model says of a solar panel or deployable antenna:
@@ -879,6 +991,42 @@ impl Catalog {
         self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
         self.parts.insert(name.to_string(), Arc::new(part));
         true
+    }
+
+    /// Take what KSP reported of a part's meshes in one state, resolved to
+    /// triangles: from here on the part's shape in that state is FAR's
+    /// choice of them ([`crate::meshes::choose`]), not what its config
+    /// assembles to. `Ok(false)` for a part that is not simulated; `Err`
+    /// (nothing changed) for meshes over Decision 19's limit, naming the
+    /// part by title.
+    pub fn set_part_meshes(&mut self, name: &str, key: ShapeKey, meshes: &[Resolved]) -> Result<bool, String> {
+        let Some(part) = self.parts.get(name) else { return Ok(false) };
+        let shape = Arc::new(crate::meshes::choose(meshes).map_err(|e| format!("{}: {e}", part.title))?);
+        self.reported_shapes.entry(name.to_string()).or_default().insert(key, shape.clone());
+        let mut part = PartDef::clone(part);
+        if key == ShapeKey::Fixed {
+            // KSP's word replaces the config's, warnings and all.
+            part.shapes.remove(&ShapeKey::Fixed);
+            self.config_shapes.remove(name);
+        }
+        // Kept when empty: no shape in that state, not the `Fixed` one.
+        part.shapes.insert(key, shape);
+        self.parts.insert(name.to_string(), Arc::new(part));
+        Ok(true)
+    }
+
+    /// A part's shape in a state: that state's, else (no report for that
+    /// state) its `Fixed` one. `None`: the part is not simulated, or has no
+    /// shape in that state (KSP's report left it empty, or there is no
+    /// `Fixed` shape to stand in).
+    pub fn shape(&self, name: &str, key: ShapeKey) -> Option<&Arc<PartShape>> {
+        self.parts.get(name)?.shape(key)
+    }
+
+    /// Whether the part's shape in this state is the one KSP reported
+    /// ([`Self::set_part_meshes`]), not the one its config assembles to.
+    pub fn shape_reported(&self, name: &str, key: ShapeKey) -> bool {
+        self.reported_shapes.get(name).is_some_and(|s| s.contains_key(&key))
     }
 
     /// Take what KSP's model says of a part's actuators. Returns whether
@@ -944,6 +1092,12 @@ impl Catalog {
         &self.warnings
     }
 
+    /// How many definitions are not in use because their part does not
+    /// exist (each one of [`Self::warnings`]).
+    pub fn not_in_use(&self) -> usize {
+        self.not_in_use
+    }
+
     pub fn origin(&self) -> &str {
         &self.origin
     }
@@ -977,6 +1131,12 @@ impl Catalog {
     /// [`Self::problems`]. Launch sites are the fixture's until KSP reports
     /// its own.
     pub fn from_sources(configs: Option<&[ksp_cfg::File]>, definitions: &[SourceFile], origin: &str) -> Catalog {
+        Catalog::from_sources_with(configs, definitions, origin, &mut MeshLibrary::new(None))
+    }
+
+    /// [`Self::from_sources`], each defined part's shape assembled from its
+    /// `PART` config with the models in `library`.
+    fn from_sources_with(configs: Option<&[ksp_cfg::File]>, definitions: &[SourceFile], origin: &str, library: &mut MeshLibrary) -> Catalog {
         let read = defs::read(definitions);
         let mut c = Catalog {
             definitions: read.parts,
@@ -990,7 +1150,14 @@ impl Catalog {
         for r in read.resources {
             c.resources.insert(r.name.clone(), Arc::new(r));
         }
+        for b in read.bodies {
+            c.atmosphere_files.insert(b.name.clone(), b.file);
+            c.atmospheres.insert(b.name, b.atmosphere);
+        }
         c.configs = configs.map(config_parts);
+        if let Some(files) = configs {
+            c.config_shapes = config_shapes(files, &c.definitions, library);
+        }
         c.sites = fixture_sites();
         c.rebuild();
         c
@@ -1000,6 +1167,13 @@ impl Catalog {
     /// configs; optional) and Nova's definitions. A directory that cannot
     /// be read is a problem, not a failure.
     pub fn from_dirs(gamedata: Option<&Path>, definitions: &[PathBuf]) -> Catalog {
+        Catalog::from_dirs_keeping(gamedata, definitions).0
+    }
+
+    /// [`Catalog::from_dirs`], and the model files it read, parsed, for the
+    /// network's edge to resolve KSP's reports from without reading them
+    /// again (`net::run`).
+    pub fn from_dirs_keeping(gamedata: Option<&Path>, definitions: &[PathBuf]) -> (Catalog, MeshLibrary) {
         let mut unreadable = Vec::new();
         let configs = gamedata.and_then(|dir| match ksp_cfg::read_gamedata(dir) {
             Ok(files) => Some(files),
@@ -1021,14 +1195,17 @@ impl Catalog {
             }
         }
         let origin = definitions.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
-        let mut c = Catalog::from_sources(configs.as_deref(), &sources, &origin);
+        // The models are read from the same GameData; with none, there are
+        // no configs to assemble them from either.
+        let mut library = MeshLibrary::new(gamedata);
+        let mut c = Catalog::from_sources_with(configs.as_deref(), &sources, &origin, &mut library);
         unreadable.append(&mut c.problems);
         c.problems = unreadable;
-        c
+        (c, library)
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): fifteen parts of its own, the crafts built from
+    /// (`fixtures/GameData`): twenty-one parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -1052,6 +1229,8 @@ impl Catalog {
     fn rebuild(&mut self) {
         self.parts.clear();
         self.warnings.clear();
+        let mut shape_warnings = Vec::new();
+        self.not_in_use = 0;
         if self.kerbal_mass.is_none() && self.problems.is_empty() {
             self.warnings.push(format!("no file gives a kerbal's mass ([kerbal], in Crew/kerbal.toml, under {}): kerbals weigh nothing", self.origin));
         }
@@ -1077,6 +1256,7 @@ impl Catalog {
                 };
                 let hint = if dotted != def.name && known(&dotted) { format!(" (KSP's name for it is {dotted:?})") } else { String::new() };
                 self.warnings.push(format!("{}: defines part {:?}, which {who}{hint}; the definition is not used", def.file, def.name));
+                self.not_in_use += 1;
                 continue;
             }
             let mut part = def.clone();
@@ -1111,11 +1291,31 @@ impl Catalog {
                     deploy.seconds = Some(*seconds);
                 }
             }
+            part.shapes = self.reported_shapes.get(&def.name).cloned().unwrap_or_default();
+            // What KSP reported of the part's fixed state replaces its config's.
+            if let std::collections::btree_map::Entry::Vacant(fixed) = part.shapes.entry(ShapeKey::Fixed) {
+                if let Some((shape, warnings)) = self.config_shapes.get(&def.name) {
+                    shape_warnings.extend(warnings.iter().cloned());
+                    if let Some(shape) = shape {
+                        fixed.insert(shape.clone());
+                    }
+                }
+            }
+            // An empty config assembly is no shape; an empty reported one
+            // stays, so that the state does not fall back to `Fixed`.
+            if part.shapes.get(&ShapeKey::Fixed).is_some_and(|s| s.is_empty())
+                && !self.reported_shapes.get(&def.name).is_some_and(|r| r.contains_key(&ShapeKey::Fixed))
+            {
+                part.shapes.remove(&ShapeKey::Fixed);
+            }
             if let Some(g) = self.actuator_geometry.get(&def.name) {
                 part.geometry = g.clone();
             }
             self.parts.insert(part.name.clone(), Arc::new(part));
         }
+        // What is wrong with the shapes of the parts in use, after what is
+        // wrong with the definitions.
+        self.warnings.append(&mut shape_warnings);
         // Crafts are built from the parts in use.
         self.crafts.clear();
         crate::crafts::add_known(self);
@@ -1203,6 +1403,53 @@ fn config_parts(files: &[ksp_cfg::File]) -> BTreeMap<String, ConfigPart> {
     parts
 }
 
+/// The `Fixed` shape of each defined part that has a `PART` config, as the
+/// config assembles ([`crate::meshes::assemble_from_config`]), with the
+/// warnings that name what could not be placed: each names the config file
+/// and the part. A procedural part (one with a `[shape]`) is left out: its
+/// shape is its dimensions'.
+fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut MeshLibrary) -> BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>)> {
+    // The first config of each name, as `config_parts` takes it.
+    let mut nodes: BTreeMap<String, (&ksp_cfg::File, &ksp_cfg::Node)> = BTreeMap::new();
+    for f in files {
+        for node in f.parsed.root.nodes_named("PART") {
+            let Some(name) = node.get("name").filter(|n| !n.is_empty()) else { continue };
+            nodes.entry(name.replace('_', ".")).or_insert((f, node));
+        }
+    }
+    let mut out = BTreeMap::new();
+    for def in definitions.iter().filter(|d| d.shape.is_none()) {
+        if out.contains_key(&def.name) {
+            continue;
+        }
+        let Some((file, node)) = nodes.get(&def.name) else { continue };
+        let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let dir_models = library.models_in(dir);
+        let (placements, mut reasons) = crate::meshes::assemble_from_config(node, dir, &dir_models, library, def.parachute.as_ref().map(|c| c.canopy_transform.as_str()));
+        let mut resolved = Vec::new();
+        for p in &placements {
+            match library.resolve(p) {
+                Ok(r) => resolved.push(r),
+                Err(e) => reasons.push(format!("part {:?}: a mesh is left out: {e}", def.name)),
+            }
+        }
+        let shape = crate::meshes::choose(&resolved).unwrap_or_else(|e| {
+            reasons.push(format!("part {:?}: {e}", def.name));
+            PartShape::default()
+        });
+        // One warning for a part with no shape, saying why; else one for
+        // each thing left out of it.
+        let warnings = if shape.is_empty() {
+            let why = if reasons.is_empty() { format!("part {:?}: its model has no meshes", def.name) } else { reasons.join("; ") };
+            vec![format!("{}: {why}; so part {:?} has no shape for the air", file.path, def.name)]
+        } else {
+            reasons.into_iter().map(|w| format!("{}: {w}", file.path)).collect()
+        };
+        out.insert(def.name.clone(), ((!shape.is_empty()).then(|| Arc::new(shape)), warnings));
+    }
+    out
+}
+
 /// The attach nodes a client reports for one part, checked.
 fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     const MAX_NODES: usize = 1000;
@@ -1250,7 +1497,7 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its fifteen
+/// The fixture's KSP side, compiled in: the `PART` configs of its twenty-one
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
@@ -1258,6 +1505,9 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/crewPod.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/crewPod.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
+    ("NovaFixture/Parts/fixtureChute.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureChute.cfg")),
+    ("NovaFixture/Parts/fixtureFin.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureFin.cfg")),
+    ("NovaFixture/Parts/fixtureNoseCone.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureNoseCone.cfg")),
     ("NovaFixture/Parts/fuelCell.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fuelCell.cfg")),
     ("NovaFixture/Parts/gimbalEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/gimbalEngine.cfg")),
     ("NovaFixture/Parts/hotRtg.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/hotRtg.cfg")),
@@ -1273,15 +1523,46 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/wheelCore.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/wheelCore.cfg")),
 ];
 
+/// The fixture's models, compiled in: what [`crate::meshes::MeshLibrary`]
+/// reads with no GameData. Written by `fixtures/make_models.py`; a test
+/// checks the list against the directory.
+pub const FIXTURE_MODELS: &[(&str, &[u8])] = &[
+    ("NovaFixture/Models/boosterEngine.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/boosterEngine.mu")),
+    ("NovaFixture/Models/boosterTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/boosterTank.mu")),
+    ("NovaFixture/Models/crewPod.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/crewPod.mu")),
+    ("NovaFixture/Models/cryoTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/cryoTank.mu")),
+    ("NovaFixture/Models/decoupler.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/decoupler.mu")),
+    ("NovaFixture/Models/fixtureChute.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureChute.mu")),
+    ("NovaFixture/Models/fixtureFin.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureFin.mu")),
+    ("NovaFixture/Models/fixtureNoseCone.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureNoseCone.mu")),
+    ("NovaFixture/Models/fuelCell.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fuelCell.mu")),
+    ("NovaFixture/Models/gimbalEngine.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/gimbalEngine.mu")),
+    ("NovaFixture/Models/hotRtg.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/hotRtg.mu")),
+    ("NovaFixture/Models/monoTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/monoTank.mu")),
+    ("NovaFixture/Models/probeCore.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/probeCore.mu")),
+    ("NovaFixture/Models/radiator.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/radiator.mu")),
+    ("NovaFixture/Models/rcsBlock.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/rcsBlock.mu")),
+    ("NovaFixture/Models/rtg.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/rtg.mu")),
+    ("NovaFixture/Models/serviceTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/serviceTank.mu")),
+    ("NovaFixture/Models/solarPanel.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/solarPanel.mu")),
+    ("NovaFixture/Models/solidBooster.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/solidBooster.mu")),
+    ("NovaFixture/Models/vacEngine.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/vacEngine.mu")),
+    ("NovaFixture/Models/wheelCore.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/wheelCore.mu")),
+];
+
 /// The fixture's Nova side, compiled in: its definition files, at the
 /// paths they have below the fixture GameData.
 pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
+    ("Nova/Data/Bodies/Kerbin.toml", include_str!("../fixtures/GameData/Nova/Data/Bodies/Kerbin.toml")),
     ("Nova/Data/Crew/kerbal.toml", include_str!("../fixtures/GameData/Nova/Data/Crew/kerbal.toml")),
     ("Nova/Data/Parts/boosterEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterEngine.toml")),
     ("Nova/Data/Parts/boosterTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/boosterTank.toml")),
     ("Nova/Data/Parts/crewPod.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/crewPod.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
+    ("Nova/Data/Parts/fixtureChute.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureChute.toml")),
+    ("Nova/Data/Parts/fixtureFin.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureFin.toml")),
+    ("Nova/Data/Parts/fixtureNoseCone.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureNoseCone.toml")),
     ("Nova/Data/Parts/fuelCell.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fuelCell.toml")),
     ("Nova/Data/Parts/gimbalEngine.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/gimbalEngine.toml")),
     ("Nova/Data/Parts/groups.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/groups.toml")),
@@ -1401,9 +1682,8 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
             mu: positive(b.mu, &what("mu"))?,
             radius: positive(b.radius, &what("radius"))?,
             soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
-            // The depth alone: the curves stay in KSP.
-            atmosphere: (num(b.atmosphere_depth, &what("atmosphere depth"), 0.0)? > 0.0)
-                .then(|| nova_sim::Atmosphere { depth_m: b.atmosphere_depth, ..Default::default() }),
+            // KSP's report has no air: it is Nova's ([`with_air`]).
+            atmosphere: None,
             rotation: nova_sim::BodyRotation {
                 rotates,
                 period_seconds: if rotates { b.rotation_period } else { 0.0 },
@@ -1415,6 +1695,21 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
     }
     bodies.sort_by_key(|b| b.id.0);
     Ok(bodies)
+}
+
+/// Give each body the catalogue's air for its name, or none: KSP's air is
+/// never read. Returns a warning for each body file that names no body in
+/// `bodies` (the game goes on without it).
+pub fn with_air(bodies: &mut [nova_sim::Body], catalog: &Catalog) -> Vec<String> {
+    for b in bodies.iter_mut() {
+        b.atmosphere = catalog.atmospheres.get(&b.name).cloned();
+    }
+    catalog
+        .atmosphere_files
+        .iter()
+        .filter(|(name, _)| !bodies.iter().any(|b| &b.name == *name))
+        .map(|(name, file)| format!("{file}: KSP has no body {name}"))
+        .collect()
 }
 
 /// A part of the built-in fixture. For tests.

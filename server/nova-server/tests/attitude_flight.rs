@@ -211,3 +211,88 @@ fn gimbal_burn_straight() {
     assert!(turned < 1.0, "turned {turned} degrees under thrust");
     assert!((part_mass(&c, tank) - hydrazine).abs() < 1e-9, "RCS fired to cancel: {} kg -> {} kg", hydrazine, part_mass(&c, tank));
 }
+
+/// CTL-10 with the aerodynamic moment (architecture §5.1): SAS holds the
+/// `attitude` craft in air, four steps late, against a moment that at 5°
+/// off the airflow is half its wheel's authority. The craft is flown in
+/// still air coming straight along its axis, at the speed the test works
+/// out from its model and VESSEL_CONTROL's authority; its translation is
+/// held there each step (the scripted client owns its physics state), so
+/// that the flow does not change while its attitude is judged. Kicked 5°
+/// off, it settles back without lasting oscillation, as
+/// `sas_holds_after_kick` judges a settled hold. The air is unstable for
+/// this craft at this dynamic pressure (its destabilising stiffness is
+/// above the hold loop's): SAS holds because it takes out the moment it
+/// foresees, not because its loop outlasts it.
+#[test]
+fn sas_holds_against_an_aerodynamic_moment_four_steps_late() {
+    use common::aero_flight::{model_load_at, put};
+    use nova_scripted_client::physics::{self, quat_exp, IDENTITY};
+    use nova_scripted_client::TopicProbe;
+    use nova_proto::topics as tp;
+
+    let server = TestServer::start(&["--dev-commands"]);
+    let (mut c, v) = in_orbit(&server);
+    let mut ui: TopicProbe = server.probe();
+    ui.subscribe(tp::TopicKind::VesselControl, v).unwrap();
+    ui.sync().unwrap();
+    let control = ui.control[&v];
+    let (pos, neg) = (control.torque_pos.unwrap(), control.torque_neg.unwrap());
+    // The wheel's: RCS is off. About pitch and yaw, the weaker way.
+    let authority = [pos.x, pos.y, neg.x, neg.y].into_iter().fold(f64::INFINITY, f64::min);
+    assert!(authority > 0.0, "{control:?}");
+
+    // Above the pole, so that the air is still in the inertial frame; the
+    // root's +z (KSP's +Y, the stack's axis) up, the air coming down it.
+    let altitude = 5000.0;
+    let position = [0.0, 0.0, c.body.radius + altitude];
+    let up = [0.0, 0.0, 1.0];
+    put(&mut c, v, position, [0.0; 3], IDENTITY);
+    // The moment 5° off at `speed`: the speed where it is half the wheel's
+    // authority.
+    let tilted = quat_exp([5f64.to_radians(), 0.0, 0.0]);
+    let moment_at = |c: &ScriptedClient, speed: f64| {
+        let mut s = c.vessels[&v].clone();
+        s.rotation = tilted;
+        norm(model_load_at(c, &s, physics::scale(up, -speed)).1)
+    };
+    let (mut lo, mut hi) = (1.0, 2000.0);
+    assert!(moment_at(&c, hi) > authority / 2.0, "the air can push this hard: {} N m", moment_at(&c, hi));
+    for _ in 0..60 {
+        let mid = (lo + hi) / 2.0;
+        if moment_at(&c, mid) < authority / 2.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let velocity = physics::scale(up, -lo);
+    put(&mut c, v, position, velocity, IDENTITY);
+    let hold = |c: &mut ScriptedClient| {
+        let s = c.vessels.get_mut(&v).unwrap();
+        s.position = position;
+        s.velocity = velocity;
+    };
+
+    c.answer_delay = 4;
+    toggle_sas(&mut c, v);
+    for _ in 0..(10.0 / DT) as usize {
+        c.step().unwrap();
+        hold(&mut c);
+    }
+    let held = c.vessels[&v].rotation;
+    c.vessels.get_mut(&v).unwrap().rotation = quat_mul(tilted, held);
+    let mut run = Vec::new();
+    for _ in 0..(30.0 / DT) as usize {
+        c.step().unwrap();
+        hold(&mut c);
+        let s = &c.vessels[&v];
+        run.push((quat_angle_between(held, s.rotation).to_degrees(), norm(s.angular_velocity)));
+    }
+    assert!(run.iter().any(|r| r.0 > 4.0), "the kick took it off");
+    let (err, rate) = *run.last().unwrap();
+    assert!(err < 0.5 && rate < 0.001, "four steps late against the air: {err} degrees, {rate} rad/s after 30 s");
+    let last: Vec<f64> = run[run.len() - (2.0 / DT) as usize..].iter().map(|r| r.0).collect();
+    let p2p = last.iter().cloned().fold(f64::MIN, f64::max) - last.iter().cloned().fold(f64::MAX, f64::min);
+    assert!(p2p < 0.05, "peak to peak {p2p} degrees in the last 2 s");
+}

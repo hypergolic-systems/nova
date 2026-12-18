@@ -1,0 +1,11 @@
+# Fixture Fin (fixture: test data, not design). The format: server/nova-server/src/defs.rs.
+part = "fixtureFin"
+group = "aero.fins"
+dry_mass_kg = 20
+
+[wing]
+span_m = 1
+root_chord_m = 1
+tip_chord_m = 0.5
+sweep_deg = 30
+thickness_ratio = 0.06

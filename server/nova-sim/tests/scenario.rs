@@ -64,8 +64,8 @@ fn kerbin_atmosphere_sea_level_is_one_atm() {
     let atm = kerbin_atmosphere();
     assert_relative_eq!(atm.pressure_atm(0.0), 1.0);
     assert_relative_eq!(atm.pressure_atm(70_000.0), 0.0);
-    assert!(atm.pressure_atm(35_000.0) > 0.4);
-    assert!(atm.pressure_atm(35_000.0) < 0.6);
+    // Stock's curve: 174.5 Pa at 35 km, half the depth.
+    assert_relative_eq!(atm.pressure_pa(35_000.0), 174.53, max_relative = 1e-4);
 }
 
 #[test]

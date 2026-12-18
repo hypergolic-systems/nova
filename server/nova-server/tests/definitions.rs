@@ -67,7 +67,6 @@ fn body(index: u32, name: &str, parent: i32, mu: f64, radius: f64, period: f64, 
         initial_rotation: 1.5707963,
         tidally_locked: false,
         orbit: (parent >= 0).then(|| cp::Orbit { body: parent as u32, semi_major_axis: sma, ..Default::default() }),
-        atmosphere_depth: 0.0,
     }
 }
 
@@ -123,9 +122,22 @@ fn stack_y(craft: &nova_server::catalog::CraftDef) -> Vec<f64> {
     craft.parts.iter().map(|p| p.placement.org_pos.as_ref().unwrap().y as f64).collect()
 }
 
+/// The stock-shaped install has no model files: each of its parts has no
+/// shape for the air, a warning each, and the game goes on (plan Review
+/// Focus 1). Every other warning is one these tests are about.
+fn shapeless(warning: &str) -> bool {
+    warning.contains("has no shape for the air")
+}
+
+/// The warnings that are not [`shapeless`] ones.
+fn definition_warnings(warnings: &[String]) -> Vec<String> {
+    warnings.iter().filter(|w| !shapeless(w)).cloned().collect()
+}
+
 fn no_warnings(server: &TestServer) {
     let log = server.process.log_text();
-    assert!(!log.contains("\"WARN\"") && !log.contains("\"ERROR\""), "{log}");
+    let wrong: Vec<&str> = log.lines().filter(|l| (l.contains("\"WARN\"") && !shapeless(l)) || l.contains("\"ERROR\"")).collect();
+    assert!(wrong.is_empty(), "{log}");
 }
 
 // ---- Reading definitions ---------------------------------------------------
@@ -233,8 +245,11 @@ fn a_kerbal_weighs_what_novas_data_says() {
     let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &[definitions, extracted_definitions()]);
     assert_eq!(c.problems(), &[] as &[String]);
     assert_eq!(c.kerbal_mass_kg(), 0.0);
-    assert_eq!(c.warnings().len(), 1, "{:?}", c.warnings());
-    assert!(c.warnings()[0].contains("no file gives a kerbal's mass"), "{}", c.warnings()[0]);
+    // (The stock-shaped install has no model files: its parts' shapeless
+    // warnings are not about the crew.)
+    let warnings = definition_warnings(c.warnings());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("no file gives a kerbal's mass"), "{}", warnings[0]);
     assert!(c.craft("slice").is_some());
 }
 
@@ -374,7 +389,13 @@ fn declares(doc: &toml::Table, path: &str) -> bool {
 fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them() {
     // On an install shaped like stock's, with the extracted attach nodes.
     let c = stock_catalog();
-    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
+    assert_eq!((c.problems(), definition_warnings(c.warnings())), (&[] as &[String], Vec::new()));
+    // No model files there: each part has no shape, and says so.
+    assert_eq!(c.warnings().len(), SLICE_PARTS.len(), "{:?}", c.warnings());
+    for name in SLICE_PARTS {
+        assert!(c.part(name).unwrap().shapes.is_empty());
+        assert!(c.warnings().iter().any(|w| shapeless(w) && w.contains(&format!("{name:?}"))), "{name}");
+    }
     assert_eq!(c.parts().count(), SLICE_PARTS.len(), "the strut has a PART config and no definition: it is not simulated");
     assert!(c.part("strutCube").is_none());
     let part = |name: &str| c.part(name).unwrap();
@@ -925,7 +946,7 @@ fn a_report_is_answered_with_the_parts_the_server_simulates() {
     let result = send_report(&mut c, r);
     assert_eq!(result.status, cp::Status::Ok as i32, "{}", result.message);
     let install = result.install.unwrap();
-    assert_eq!((install.warnings, install.problems), (Vec::<String>::new(), Vec::<String>::new()));
+    assert_eq!((definition_warnings(&install.warnings), install.problems), (Vec::<String>::new(), Vec::<String>::new()));
     let mut names: Vec<&str> = install.parts.iter().map(|p| p.name.as_str()).collect();
     names.sort_unstable();
     let mut expected = SLICE_PARTS.to_vec();
@@ -954,13 +975,14 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
     assert_eq!(result.status, cp::Status::Ok as i32, "not a refusal: {}", result.message);
     let install = result.install.unwrap();
     assert_eq!(install.problems, Vec::<String>::new());
-    assert_eq!(install.warnings.len(), 1, "{:?}", install.warnings);
-    let warning = &install.warnings[0];
+    let warnings = definition_warnings(&install.warnings);
+    assert_eq!(warnings.len(), 1, "{:?}", install.warnings);
+    let warning = &warnings[0];
     assert!(warning.contains("/Parts/Stock/fuelTank.toml: defines part \"fuelTank\", which KSP did not load; the definition is not used"), "{warning}");
     assert_eq!(install.parts.len(), SLICE_PARTS.len() - 1);
     assert!(install.parts.iter().all(|p| p.name != "fuelTank"), "the part is not handed over as simulated");
     let log = server.process.log_text();
-    let warned: Vec<&str> = log.lines().filter(|l| l.contains("\"WARN\"")).collect();
+    let warned: Vec<&str> = log.lines().filter(|l| l.contains("\"WARN\"") && !shapeless(l)).collect();
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(warned[0].contains("fuelTank.toml") && warned[0].contains("fuelTank") && !log.contains("\"ERROR\""), "{}", warned[0]);
 
@@ -970,7 +992,7 @@ fn a_definition_naming_a_part_ksp_did_not_load_is_a_warning_naming_the_part_and_
 
     // A KSP that has it: the warning is gone and the craft is back.
     let result = send_report(&mut c, report(&gamedata));
-    assert_eq!(result.install.unwrap().warnings, Vec::<String>::new());
+    assert_eq!(definition_warnings(&result.install.unwrap().warnings), Vec::<String>::new());
     c.launch("slice").unwrap();
 }
 
@@ -984,9 +1006,10 @@ fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     let dirs = [definitions.clone(), extracted_definitions()];
     let c = Catalog::from_dirs(Some(&stock_shaped_gamedata()), &dirs);
     assert_eq!(c.problems(), &[] as &[String], "a missing part is not a wrong file");
-    assert_eq!(c.warnings().len(), 2, "{:?}", c.warnings());
-    assert!(c.warnings()[0].ends_with("Parts/ghost.toml: defines part \"ghostPart\", which no PART config defines; the definition is not used"), "{}", c.warnings()[0]);
-    assert!(c.warnings()[1].contains("Parts/underscore.toml: defines part \"Decoupler_1\", which no PART config defines (KSP's name for it is \"Decoupler.1\")"), "{}", c.warnings()[1]);
+    let warnings = definition_warnings(c.warnings());
+    assert_eq!(warnings.len(), 2, "{:?}", c.warnings());
+    assert!(warnings[0].ends_with("Parts/ghost.toml: defines part \"ghostPart\", which no PART config defines; the definition is not used"), "{}", warnings[0]);
+    assert!(warnings[1].contains("Parts/underscore.toml: defines part \"Decoupler_1\", which no PART config defines (KSP's name for it is \"Decoupler.1\")"), "{}", warnings[1]);
     assert!(c.part("ghostPart").is_none() && c.part("Decoupler_1").is_none());
     assert_eq!(c.parts().count(), SLICE_PARTS.len(), "the rest are in use");
     assert!(c.craft("slice").is_some());
@@ -1003,8 +1026,9 @@ fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     loaded.push(cp::LoadedPart { name: "ghostPart".into(), ..Default::default() });
     c.accept_report(&loaded, &[], &Default::default()).unwrap();
     assert!(c.reported());
-    assert_eq!(c.warnings().len(), 1, "{:?}", c.warnings());
-    assert!(c.warnings()[0].contains("\"Decoupler_1\", which KSP did not load (KSP's name for it is \"Decoupler.1\")"));
+    let warnings = definition_warnings(c.warnings());
+    assert_eq!(warnings.len(), 1, "{:?}", c.warnings());
+    assert!(warnings[0].contains("\"Decoupler_1\", which KSP did not load (KSP's name for it is \"Decoupler.1\")"));
     let ghost = c.part("ghostPart").unwrap();
     assert_eq!(ghost.title, "ghostPart", "a part with no config the server read is called by its name");
 
@@ -1295,6 +1319,422 @@ fn a_broken_definition_file_refuses_the_game_and_names_the_file_line_and_column(
     let _ = std::fs::remove_dir_all(gamedata);
 }
 
+// ---- Aerodynamics: [wing], [parachute], [aero] (specs/design/aero.md) ------
+
+/// The format's example (`src/defs.rs`): a wing with a control surface, a
+/// parachute and a part's strength, on one part.
+const AERO_EXAMPLE: &str = r#"part = "aeroThing"
+group = "c.s"
+dry_mass_kg = 10
+
+[wing]
+span_m = 4
+root_chord_m = 2
+tip_chord_m = 1
+sweep_deg = 25
+incidence_deg = 0
+thickness_ratio = 0.08
+root_offset_m = [0, 0, 0]
+max_load_pa = 20000
+[wing.control]
+chord_fraction = 0.3
+range_deg = 15
+flap_positions_deg = []
+spoiler = false
+
+[parachute]
+min_pressure_atm = 0.04
+deploy_altitude_m = 1000
+canopy_area_m2 = 50
+drag_coefficient = 0.8
+semi_deployed_fraction = 0.02
+deploy_s = 2
+max_deploy_q_pa = 5000
+semi_animation = "semiDeploySmall"
+full_animation = "fullyDeploySmall"
+canopy_transform = "canopy"
+
+[aero]
+max_force_n = 200000
+"#;
+
+/// One category of one section, `c.s`, for the part to name.
+const AERO_GROUPS: &str = "[[category]]\nkey = \"c\"\ntitle = \"C\"\n[[category.section]]\nkey = \"s\"\ntitle = \"S\"\n";
+
+fn read_aero_part(text: &str) -> defs::Definitions {
+    defs::read(&[
+        defs::SourceFile { path: "g.toml".into(), text: AERO_GROUPS.into() },
+        defs::SourceFile { path: "Parts/aero.toml".into(), text: text.into() },
+    ])
+}
+
+/// AERO-10..AERO-12 and AERO-16: a wing's planform and a parachute's
+/// canopy are read into their typed fields; a wrong one is a problem
+/// naming the file, line and column, and the definition is not used.
+#[test]
+fn wing_parachute_and_aero_tables_read_strictly() {
+    use nova_server::catalog::{ParachuteDef, WingDef};
+    let d = read_aero_part(AERO_EXAMPLE);
+    assert_eq!(d.problems, Vec::<String>::new());
+    let p = &d.parts[0];
+    assert_eq!(
+        p.wing,
+        Some(WingDef { span_m: 4.0, root_chord_m: 2.0, tip_chord_m: 1.0, sweep_deg: 25.0, incidence_deg: 0.0, root_offset_m: [0.0; 3] })
+    );
+    assert_eq!(
+        p.parachute,
+        Some(ParachuteDef {
+            min_pressure_atm: 0.04,
+            deploy_altitude_m: 1000.0,
+            canopy_area_m2: 50.0,
+            drag_coefficient: 0.8,
+            semi_deployed_fraction: 0.02,
+            deploy_s: 2.0,
+            max_deploy_q_pa: Some(5000.0),
+            semi_animation: "semiDeploySmall".into(),
+            full_animation: "fullyDeploySmall".into(),
+            canopy_transform: "canopy".into(),
+        })
+    );
+
+    // The optional keys: incidence 0, root offset at the origin, no
+    // animations to pose; a pointed tip and a forward sweep are planforms.
+    let bare = "part = \"aeroThing\"\ngroup = \"c.s\"\ndry_mass_kg = 10\n[wing]\nspan_m = 1\nroot_chord_m = 1\ntip_chord_m = 0\nsweep_deg = -30\nthickness_ratio = 0.06\n[parachute]\nmin_pressure_atm = 0.04\ndeploy_altitude_m = 1000\ncanopy_area_m2 = 50\ndrag_coefficient = 0.8\nsemi_deployed_fraction = 1\ndeploy_s = 2\n";
+    let d = read_aero_part(bare);
+    assert_eq!(d.problems, Vec::<String>::new());
+    let p = &d.parts[0];
+    let w = p.wing.as_ref().unwrap();
+    assert_eq!((w.tip_chord_m, w.sweep_deg, w.incidence_deg, w.root_offset_m), (0.0, -30.0, 0.0, [0.0; 3]));
+    let c = p.parachute.as_ref().unwrap();
+    assert_eq!((c.semi_deployed_fraction, c.max_deploy_q_pa, c.semi_animation.as_str(), c.full_animation.as_str(), c.canopy_transform.as_str()), (1.0, None, "", "", ""));
+    assert!(p.unused.is_empty() || p.unused.keys().all(|k| k == "wing.thickness_ratio"));
+
+    // Each case changes one line of the example: what is wrong, the
+    // place, and the words.
+    let wrong: &[(&str, &str, &str, &str, &str)] = &[
+        ("a negative span", "span_m = 4", "span_m = -4", "Parts/aero.toml:6:10", "`span_m = -4` is not a number above zero"),
+        ("a root chord of nothing", "root_chord_m = 2", "root_chord_m = 0", "Parts/aero.toml:7:16", "`root_chord_m = 0` is not a number above zero"),
+        ("a negative tip chord", "tip_chord_m = 1", "tip_chord_m = -1", "Parts/aero.toml:8:15", "`tip_chord_m = -1` is not a number of at least 0"),
+        ("a sweep past 80°", "sweep_deg = 25", "sweep_deg = 80", "Parts/aero.toml:9:13", "`sweep_deg = 80` is not a number between -80 and 80"),
+        ("an incidence that is not a number", "incidence_deg = 0", "incidence_deg = nan", "Parts/aero.toml:10:17", "`incidence_deg = NaN` is not a finite number"),
+        ("a root offset that is not a point", "root_offset_m = [0, 0, 0]", "root_offset_m = [0, 0]", "Parts/aero.toml:12:17", "invalid length 2"),
+        ("an unknown key", "span_m = 4", "span_m = 4\nwingspan_m = 4", "Parts/aero.toml:7:1", "unknown field `wingspan_m`"),
+        ("an unknown key in a control surface", "spoiler = false", "spoiler = false\nflaps = 2", "Parts/aero.toml:19:1", "unknown field `flaps`"),
+        ("a control surface of no chord", "chord_fraction = 0.3", "chord_fraction = 0", "Parts/aero.toml:15:18", "`chord_fraction = 0`"),
+        ("no semi-deployed drag", "semi_deployed_fraction = 0.02", "semi_deployed_fraction = 0", "Parts/aero.toml:25:26", "`semi_deployed_fraction = 0` is not a number above 0 and at most 1"),
+        ("more than full drag semi-deployed", "semi_deployed_fraction = 0.02", "semi_deployed_fraction = 1.5", "Parts/aero.toml:25:26", "`semi_deployed_fraction = 1.5`"),
+        ("a canopy of no area", "canopy_area_m2 = 50", "canopy_area_m2 = 0", "Parts/aero.toml:23:18", "`canopy_area_m2 = 0` is not a number above zero"),
+        ("a parachute that never opens", "deploy_altitude_m = 1000", "deploy_altitude_m = -1", "Parts/aero.toml:22:21", "`deploy_altitude_m = -1` is not a number above zero"),
+        ("a tearing load of nothing", "max_deploy_q_pa = 5000", "max_deploy_q_pa = 0", "Parts/aero.toml:27:19", "`max_deploy_q_pa = 0` is not a number above zero"),
+        ("an animation that is not a name", "semi_animation = \"semiDeploySmall\"", "semi_animation = \"\"", "Parts/aero.toml:28:18", "`semi_animation = \"\"` is not a name"),
+        ("an unknown key in a parachute", "deploy_s = 2", "deploy_s = 2\nopen_s = 1", "Parts/aero.toml:27:1", "unknown field `open_s`"),
+        ("a strength of nothing", "max_force_n = 200000", "max_force_n = -1", "Parts/aero.toml:33:15", "`max_force_n = -1` is not a number above zero"),
+        ("an unknown key in [aero]", "max_force_n = 200000", "max_force_n = 200000\nmax_heat_k = 2000", "Parts/aero.toml:34:1", "unknown field `max_heat_k`"),
+    ];
+    for (what, from, to, at, words) in wrong {
+        assert!(AERO_EXAMPLE.contains(from), "{what}: the case changes the file");
+        let d = read_aero_part(&AERO_EXAMPLE.replacen(from, to, 1));
+        assert_eq!(d.problems.len(), 1, "{what}: {:?}", d.problems);
+        assert!(d.problems[0].starts_with(&format!("{at}: ")) && d.problems[0].contains(words), "{what}: {}", d.problems[0]);
+        assert!(d.parts.is_empty(), "{what}: a wrong definition is not used");
+    }
+}
+
+/// What the aerodynamics does not act on yet is read, checked and kept as
+/// written: the section's thickness (FAR's fixed 4.8 %), a wing's and a
+/// part's strength (AERO-17) and control surfaces (AERO-13). A canopy's
+/// strength is used: it travels in the model (AERO-17).
+#[test]
+fn unused_aero_attributes_are_kept() {
+    let d = read_aero_part(AERO_EXAMPLE);
+    assert_eq!(d.problems, Vec::<String>::new());
+    let p = &d.parts[0];
+    let paths = ["aero.max_force_n", "wing.control", "wing.max_load_pa", "wing.thickness_ratio"];
+    for path in paths {
+        assert!(defs::UNUSED_ATTRIBUTES.contains(&path), "{path} is listed as unused");
+    }
+    assert_eq!(p.unused.keys().map(String::as_str).collect::<Vec<_>>(), paths);
+    assert_eq!(p.unused["wing.thickness_ratio"].as_float(), Some(0.08));
+    assert_eq!(p.unused["wing.max_load_pa"].as_integer(), Some(20_000));
+    assert_eq!(p.unused["wing.control"]["chord_fraction"].as_float(), Some(0.3));
+    assert_eq!(p.unused["wing.control"]["spoiler"].as_bool(), Some(false));
+    assert!(!defs::UNUSED_ATTRIBUTES.contains(&"parachute.max_deploy_q_pa"), "a canopy's strength is used");
+    assert_eq!(p.parachute.as_ref().and_then(|c| c.max_deploy_q_pa), Some(5000.0));
+    assert_eq!(p.unused["aero.max_force_n"].as_integer(), Some(200_000));
+    assert!(p.inert.is_empty(), "the wing and the parachute are simulated, not inert");
+}
+
+/// The fixture has a nose cone, a fin and a parachute to build aero
+/// models from (plan Decision 16): test data, not design.
+#[test]
+fn the_fixture_catalogue_has_the_aero_fixture_parts() {
+    let c = Catalog::builtin();
+    assert_eq!((c.problems(), c.warnings()), (&[] as &[String], &[] as &[String]));
+    let part = |name: &str| c.part(name).unwrap_or_else(|| panic!("{name} is in the fixture"));
+
+    let nose = part("fixtureNoseCone");
+    assert_eq!((nose.dry_mass, nose.wing.is_none(), nose.parachute.is_none()), (50.0, true, true));
+
+    let fin = part("fixtureFin");
+    assert_eq!(fin.dry_mass, 20.0);
+    let w = fin.wing.as_ref().expect("the fin is a wing");
+    assert_eq!((w.span_m, w.root_chord_m, w.tip_chord_m, w.sweep_deg, w.incidence_deg, w.root_offset_m), (1.0, 1.0, 0.5, 30.0, 0.0, [0.0; 3]));
+    assert_eq!(fin.unused["wing.thickness_ratio"].as_float(), Some(0.06));
+
+    let chute = part("fixtureChute");
+    assert_eq!(chute.dry_mass, 100.0);
+    let p = chute.parachute.as_ref().expect("the chute is a parachute");
+    assert_eq!(
+        (p.min_pressure_atm, p.deploy_altitude_m, p.canopy_area_m2, p.drag_coefficient, p.semi_deployed_fraction, p.deploy_s, p.max_deploy_q_pa),
+        (0.04, 1000.0, 50.0, 0.8, 0.02, 2.0, Some(5000.0))
+    );
+    assert_eq!((p.semi_animation.as_str(), p.full_animation.as_str(), p.canopy_transform.as_str()), ("", "", "canopy"), "its canopy is the model's `canopy` object");
+}
+
+// ---- Bodies: each body's air in Nova's data (aero plan Task 11, D29) ------------
+
+/// Stock's air at the altitudes the `bodies` test hook samples (0, 1, 5,
+/// 10, 20 and 40 km, half the depth, 1 m below the top): stock KSP
+/// 1.12.5's `CelestialBody.GetPressure` (× 1000, Pa), `GetTemperature`
+/// (K), `GetDensity` (kg/m³) and `GetSpeedOfSound` (m/s), read from a
+/// running game with the debug channel on 2026-12-16 (every number
+/// printed with "R": nothing rounded).
+const STOCK_AIR: &[(&str, f64, f64, f64, f64, f64)] = &[
+    ("Sun", 0.0, 16000.0, 5840.0, 0.0007249286157282296, 5617.982478910309),
+    ("Sun", 1000.0, 15444.319725036621, 5577.60205078125, 0.0007326716148406234, 5490.32077912833),
+    ("Sun", 5000.0, 8300.000190734863, 4823.06640625, 0.00045534751272986685, 5105.468225143991),
+    ("Sun", 10000.0, 680.0000071525574, 4465.0, 4.029726412459255e-05, 4912.297812953407),
+    ("Sun", 20000.0, 256.530225276947, 4324.361328125, 1.569656690363382e-05, 4834.314989232033),
+    ("Sun", 40000.0, 241.470605134964, 4085.89208984375, 1.5637433857700864e-05, 4699.129386647534),
+    ("Sun", 300000.0, 131.47719204425812, 5841.9453125, 5.9549900609232554e-06, 5618.91808007456),
+    ("Sun", 599999.0, -5.4569682106375694e-09, 9999.935546875, 0.0, 0.0),
+    ("Kerbin", 0.0, 101324.99694824219, 288.1499938964844, 1.2249770572558254, 340.29716921006724),
+    ("Kerbin", 1000.0, 87185.05096435547, 280.0265808105469, 1.084607837482932, 335.46611395081095),
+    ("Kerbin", 5000.0, 45624.51171875, 247.56480407714844, 0.6420063122053469, 315.42308852735647),
+    ("Kerbin", 10000.0, 17932.945251464844, 216.64999389648438, 0.28835196259614815, 295.0722508877357),
+    ("Kerbin", 20000.0, 2546.128034591675, 221.55227661132812, 0.04003446156424372, 298.39197404115157),
+    ("Kerbin", 40000.0, 78.98525893688202, 270.6499938964844, 0.0010166418766024146, 329.8018138486722),
+    ("Kerbin", 35000.0, 174.53274130821228, 260.7145080566406, 0.0023320705310125385, 323.6917485283624),
+    ("Kerbin", 69999.0, 1.1641532182693481e-07, 186.9459991455078, 2.1693215877030607e-12, 274.09878890944367),
+    ("Eve", 0.0, 506625.0, 420.0, 6.238371388856237, 312.17514852011095),
+    ("Eve", 1000.0, 463664.6728515625, 409.5423889160156, 5.855163787654651, 308.26421434039787),
+    ("Eve", 5000.0, 316277.40478515625, 366.05780029296875, 4.4684036777584835, 291.43956809685073),
+    ("Eve", 10000.0, 182072.44873046875, 315.31573486328125, 2.9862935031182762, 270.487066269855),
+    ("Eve", 20000.0, 44334.922790527344, 257.17535400390625, 0.8915598651217199, 244.2802495393707),
+    ("Eve", 40000.0, 3500.0, 190.22213745117188, 0.09515703177646608, 210.08943373417316),
+    ("Eve", 45000.0, 1125.089406967163, 182.65847778320312, 0.03185525612862134, 205.87025328424656),
+    ("Eve", 89999.0, 2.5727786123752594e-05, 249.99411010742188, 5.322388103329064e-10, 240.84551879923444),
+    ("Duna", 0.0, 6755.000114440918, 233.0, 0.14993510888175884, 232.5153571035579),
+    ("Duna", 1000.0, 6076.035976409912, 232.8000030517578, 0.13498056904370712, 232.41554520437225),
+    ("Duna", 5000.0, 3774.068593978882, 226.3909912109375, 0.08621534054299011, 229.19400427840367),
+    ("Duna", 10000.0, 1797.1301078796387, 209.7161407470703, 0.044318143838183395, 220.59192488719304),
+    ("Duna", 20000.0, 240.9999966621399, 167.97836303710938, 0.007419892129325903, 197.4241851437081),
+    ("Duna", 40000.0, 4.917612299323082, 150.0, 0.00016954966145539012, 186.560334317225),
+    ("Duna", 25000.0, 91.7263776063919, 153.6999969482422, 0.0030864147357906463, 188.84722662737332),
+    ("Duna", 49999.0, 1.862645149230957e-06, 159.99624633789062, 6.020800424695585e-11, 192.67642459464093),
+    ("Jool", 0.0, 5066250.0, 200.0, 6.702622055284341, 1039.6543175498286),
+    ("Jool", 1000.0, 4434429.19921875, 198.81546020507812, 5.901680341099616, 1036.5709655481169),
+    ("Jool", 5000.0, 2620889.892578125, 194.0478973388672, 3.5737810773836545, 1024.0671480140397),
+    ("Jool", 10000.0, 1519875.0, 188.03480529785156, 2.1387387440321692, 1008.0755606318099),
+    ("Jool", 20000.0, 772776.123046875, 175.90988159179688, 1.1623892071143378, 975.0324771919425),
+    ("Jool", 40000.0, 482627.99072265625, 152.9441680908203, 0.8349638912922057, 909.1602186759787),
+    ("Jool", 100000.0, 73015.80810546875, 121.66053771972656, 0.15880174657207988, 810.8655123912026),
+    ("Jool", 199999.0, -4.470348358154297e-05, 349.912841796875, 0.0, 0.0),
+    ("Laythe", 0.0, 60794.99816894531, 277.0, 0.7645714041262083, 333.6482978398081),
+    ("Laythe", 1000.0, 55430.01937866211, 265.5950927734375, 0.7270343896682974, 326.7074608402652),
+    ("Laythe", 5000.0, 34494.56024169922, 208.46072387695312, 0.5764429623420846, 289.44173298769283),
+    ("Laythe", 10000.0, 17786.05079650879, 206.0, 0.3007753758440717, 287.7283393986416),
+    ("Laythe", 20000.0, 4782.405853271484, 228.33270263671875, 0.0729639407943934, 302.9235847979868),
+    ("Laythe", 40000.0, 363.48921060562134, 202.16448974609375, 0.006263493347623804, 285.0371493763323),
+    ("Laythe", 25000.0, 2671.47159576416, 229.33743286132812, 0.04057939654042794, 303.58932912253795),
+    ("Laythe", 49999.0, 5.9604644775390625e-05, 214.0, 9.702782604705928e-10, 293.26208349386394),
+];
+
+/// Whether `ours` is KSP's figure `ksp`. KSP evaluates its curves in
+/// `float`, so it is 1e-5 relative, and as near zero as a `float` can say
+/// next to `scale`, the curve's largest value: 1 m below the top KSP's
+/// pressure is rounding (Jool's and the Sun's are below zero there).
+fn stock_close(ours: f64, ksp: f64, scale: f64) -> bool {
+    (ours - ksp).abs() <= 1e-5 * ksp.abs() + f64::from(f32::EPSILON) * scale
+}
+
+/// AERO-2: the air the server evaluates is stock's, body by body: every
+/// file in `data/Bodies` gives KSP's pressure, temperature, density and
+/// speed of sound at the sampled altitudes, and every body stock gives
+/// air has a file.
+#[test]
+fn stock_atmospheres_are_ksps() {
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    assert_eq!(shipped.problems(), &[] as &[String]);
+    let air = shipped.atmospheres();
+    let mut bodies: Vec<&str> = STOCK_AIR.iter().map(|s| s.0).collect();
+    bodies.dedup();
+    assert_eq!(air.keys().map(String::as_str).collect::<Vec<_>>(), {
+        let mut sorted = bodies.clone();
+        sorted.sort_unstable();
+        sorted
+    });
+    for &(body, h, pa, k, kg_m3, m_s) in STOCK_AIR {
+        let a = &air[body];
+        let p0 = a.pressure_pa(0.0);
+        let rho0 = a.density_kg_m3(0.0);
+        let got = (a.pressure_pa(h), a.temperature_k(h), a.density_kg_m3(h), a.speed_of_sound_m_s(h));
+        let at = format!("{body} at {h} m: ours {got:?}, KSP's {:?}", (pa, k, kg_m3, m_s));
+        assert!(stock_close(got.0, pa, p0), "pressure, {at}");
+        assert!(stock_close(got.1, k, 0.0), "temperature, {at}");
+        assert!(stock_close(got.2, kg_m3, rho0), "density, {at}");
+        assert!(stock_close(got.3, m_s, 0.0), "speed of sound, {at}");
+    }
+}
+
+/// The fixture's Kerbin is stock's: `data/Bodies/Kerbin.toml`, the
+/// fixture's copy and `nova_sim::fixtures::kerbin_atmosphere()` are the
+/// same atmosphere, key for key.
+#[test]
+fn the_fixture_kerbin_is_stocks() {
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    let fixture = Catalog::builtin();
+    let rust = nova_sim::fixtures::kerbin_atmosphere();
+    assert_eq!(shipped.atmospheres()["Kerbin"], rust);
+    assert_eq!(fixture.atmospheres()["Kerbin"], rust);
+    assert_eq!(
+        std::fs::read_to_string(shipped_definitions().join("Bodies/Kerbin.toml")).unwrap(),
+        std::fs::read_to_string(fixture_gamedata().join("Nova/Data/Bodies/Kerbin.toml")).unwrap(),
+        "the fixture's file is a copy of the shipped one"
+    );
+    assert_eq!(fixture.atmospheres().keys().collect::<Vec<_>>(), vec!["Kerbin"]);
+}
+
+const BODY: &str = r#"body = "Kerbin"
+
+[atmosphere]
+depth_m = 70000
+molar_mass_kg_per_mol = 0.029
+adiabatic_index = 1.4
+pressure = [
+  { altitude_m = 0, pa = 101325, in_pa_per_m = 0, out_pa_per_m = -10 },
+  { altitude_m = 70000, pa = 0, in_pa_per_m = 0, out_pa_per_m = 0 },
+]
+temperature = [
+  { altitude_m = 0, k = 288, in_k_per_m = 0, out_k_per_m = 0 },
+  { altitude_m = 70000, k = 200, in_k_per_m = 0, out_k_per_m = 0 },
+]
+"#;
+
+fn read_bodies(files: &[(&str, &str)]) -> defs::Definitions {
+    defs::read(&files.iter().map(|(path, text)| defs::SourceFile { path: path.to_string(), text: text.to_string() }).collect::<Vec<_>>())
+}
+
+/// `path:line:column` of the first `needle` in `text`.
+fn place_of(path: &str, text: &str, needle: &str) -> String {
+    let offset = text.find(needle).unwrap_or_else(|| panic!("{needle:?} in {text}"));
+    let line = text[..offset].matches('\n').count() + 1;
+    let column = offset - text[..offset].rfind('\n').map_or(0, |i| i + 1) + 1;
+    format!("{path}:{line}:{column}")
+}
+
+/// A body file is read strictly: each thing wrong with one is a problem
+/// naming the file, line and column, and the body has no air from it.
+#[test]
+fn body_files_are_read_strictly() {
+    let path = "Bodies/Kerbin.toml";
+    let sound = read_bodies(&[(path, BODY)]);
+    assert_eq!(sound.problems, Vec::<String>::new());
+    assert_eq!(sound.bodies.len(), 1);
+    let kerbin = &sound.bodies[0];
+    assert_eq!((kerbin.name.as_str(), kerbin.file.as_str(), kerbin.atmosphere.depth_m), ("Kerbin", path, 70_000.0));
+    assert_eq!(kerbin.atmosphere.pressure_pa(0.0), 101_325.0);
+    assert_eq!(kerbin.atmosphere.pressure_curve_pa.keys[0].out_tangent, -10.0);
+
+    // (what replaces what, where the problem is, what it says)
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("adiabatic_index = 1.4", "adiabatic_index = 1.4\ncolour = 1", "colour", "unknown field `colour`"),
+        ("pa = 101325,", "pa = 101325, hpa = 1,", "hpa", "unknown field `hpa`"),
+        ("body = \"Kerbin\"", "body = \"\"", "\"\"", "is not a name"),
+        ("depth_m = 70000", "depth_m = 0", "0\nmolar", "`depth_m = 0` is not a number above zero"),
+        ("depth_m = 70000", "depth_m = nan", "nan", "`depth_m = NaN` is not a number above zero"),
+        ("molar_mass_kg_per_mol = 0.029", "molar_mass_kg_per_mol = -1", "-1", "`molar_mass_kg_per_mol = -1` is not a number above zero"),
+        ("adiabatic_index = 1.4", "adiabatic_index = 1", "1\npressure", "`adiabatic_index = 1` is not a number above 1"),
+        ("adiabatic_index = 1.4", "adiabatic_index = inf", "inf", "`adiabatic_index = inf` is not a number above 1"),
+        (
+            "  { altitude_m = 70000, pa = 0, in_pa_per_m = 0, out_pa_per_m = 0 },\n",
+            "",
+            "[\n  { altitude_m = 0, pa",
+            "the pressure curve has 1 keys, not at least two",
+        ),
+        ("altitude_m = 0, pa", "altitude_m = 10, pa", "10, pa", "the pressure curve starts at `altitude_m = 10`, not 0"),
+        ("altitude_m = 70000, k", "altitude_m = 0, k", "0, k = 200", "`altitude_m = 0` is not above the key before it (0)"),
+        ("altitude_m = 70000, k", "altitude_m = 80000, k", "80000", "`altitude_m = 80000` is above the top of the atmosphere (70000)"),
+        ("out_pa_per_m = -10", "out_pa_per_m = nan", "nan", "`out_pa_per_m = NaN` is not a finite number"),
+        ("pa = 0,", "pa = -1,", "-1,", "`pa = -1` is not a number at least 0"),
+        ("k = 200", "k = 0", "0, in_k_per_m = 0, out_k_per_m = 0 },\n]", "`k = 0` is not a number above 0"),
+        ("k = 288", "k = -inf", "-inf", "`k = -inf` is not a finite number"),
+    ];
+    for (from, to, at, says) in cases {
+        assert!(BODY.contains(from), "{from}");
+        let text = BODY.replacen(from, to, 1);
+        let read = read_bodies(&[(path, &text)]);
+        let want = format!("{}: ", place_of(path, &text, at));
+        assert_eq!(read.problems.len(), 1, "{to}: {:?}", read.problems);
+        assert!(read.problems[0].starts_with(&want) && read.problems[0].contains(says), "{to}: {:?}, not {want}{says}", read.problems[0]);
+        assert!(read.bodies.is_empty(), "{to}");
+    }
+
+    // No [atmosphere]: it is a body file's only table, and not optional.
+    let bare = "body = \"Kerbin\"\n";
+    let read = read_bodies(&[(path, bare)]);
+    assert_eq!(read.problems, vec![format!("{path}:1:8: body \"Kerbin\" has no [atmosphere]")]);
+
+    // A second file for the same body: there is no telling which is meant.
+    let read = read_bodies(&[(path, BODY), ("Other/Kerbin.toml", BODY)]);
+    assert_eq!(read.problems, vec!["Other/Kerbin.toml:1:8: body \"Kerbin\" is already defined in Bodies/Kerbin.toml".to_string()]);
+    assert_eq!(read.bodies.len(), 1);
+}
+
+/// A body file naming a body KSP's report does not have is a warning
+/// naming the file, as a definition of a part KSP did not load is; the
+/// game goes on.
+#[test]
+fn a_body_file_for_a_body_ksp_lacks_is_a_warning() {
+    let gamedata = stock_shaped_gamedata();
+    let bodies = copy_dir(&shipped_definitions().join("Bodies"), "bodies");
+    let mut definitions = stock_definitions();
+    definitions.push(bodies.clone());
+    let server = server_with(&gamedata, &definitions);
+    let mut c = server.client();
+    // The report has the Sun, Kerbin and the Mun: no Eve, Duna, Jool or Laythe.
+    let result = send_report(&mut c, report(&gamedata));
+    assert_eq!(result.status, cp::Status::Ok as i32, "not a refusal: {}", result.message);
+    let install = result.install.unwrap();
+    assert_eq!(install.problems, Vec::<String>::new());
+    let warnings = definition_warnings(&install.warnings);
+    let want: Vec<String> = ["Duna", "Eve", "Jool", "Laythe"]
+        .iter()
+        .map(|b| format!("{}/{b}.toml: KSP has no body {b}", bodies.display()))
+        .collect();
+    assert_eq!(warnings, want);
+    let log = server.process.log_text();
+    assert!(log.contains("Laythe.toml: KSP has no body Laythe") && !log.contains("\"ERROR\""), "{log}");
+    c.new_game().unwrap();
+    c.launch("slice").unwrap();
+}
+
+/// KSP's report carries no air: its bodies come from `bodies_from_proto`
+/// with none, and `with_air` gives each the data's by name, or none.
+#[test]
+fn bodies_from_proto_carries_no_air() {
+    let r = report(&stock_shaped_gamedata());
+    let mut bodies = nova_server::catalog::bodies_from_proto(&r.bodies).unwrap();
+    assert!(bodies.iter().all(|b| b.atmosphere.is_none()), "KSP's air is never read");
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    let warnings = nova_server::catalog::with_air(&mut bodies, &shipped);
+    let air = |name: &str| bodies.iter().find(|b| b.name == name).unwrap().atmosphere.clone();
+    assert_eq!(air("Kerbin").as_ref(), shipped.atmospheres().get("Kerbin"));
+    assert_eq!(air("Sun").as_ref(), shipped.atmospheres().get("Sun"));
+    assert_eq!(air("Mun"), None, "a body with no file has no air");
+    assert_eq!(warnings.len(), 4, "Eve, Duna, Jool and Laythe are not in this report: {warnings:?}");
+}
+
 /// CTL-21: what KSP measures of the actuators is kept by the catalogue
 /// beside the definition, survives a new install report, and a report for
 /// a part the catalogue lacks, or with a number that is not finite, changes
@@ -1355,7 +1795,7 @@ fn actuator_geometry_reported_by_ksp_is_kept_across_install_reports() {
     };
     let bad = cp::PartGeometry { name: "rcsBlock".into(), rcs_nozzles: vec![nozzle([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0])], ..Default::default() };
     let missing = cp::PartGeometry { name: "noSuchPart".into(), rcs_nozzles: rcs.clone(), ..Default::default() };
-    assert_eq!(command(&mut core, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![block, engine, missing] })), ok);
+    assert_eq!(command(&mut core, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![block, engine, missing], meshes: vec![] })), ok);
 
     let check = |core: &Core| {
         let c = core.catalog();
@@ -1379,7 +1819,7 @@ fn actuator_geometry_reported_by_ksp_is_kept_across_install_reports() {
     check(&core);
 
     // A report with a non-number leaves that part as it was.
-    assert_eq!(command(&mut core, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![bad] })), ok);
+    assert_eq!(command(&mut core, cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry { parts: vec![bad], meshes: vec![] })), ok);
     check(&core);
 
     // A second install report rebuilds the catalogue and keeps it.

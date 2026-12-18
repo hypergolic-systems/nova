@@ -25,4 +25,8 @@ nova-scripted-client = { path = "../scripted-client" }
 # The definition-file format, for the attach nodes the harness extracts.
 nova-server = { path = "../../server/nova-server" }
 nova-sim = { path = "../../server/nova-sim" }
+# The aerodynamic evaluator, for the Rust side of what KSP applies.
+nova-aero = { path = "../../server/nova-aero" }
+# KSP's PART configs, for the mesh assembly the server makes with no KSP.
+ksp-cfg = { path = "../../server/ksp-cfg" }
 prost.workspace = true

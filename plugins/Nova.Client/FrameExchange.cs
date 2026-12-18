@@ -116,7 +116,6 @@ namespace Nova.Client {
           var vi = new P.VesselInput {
             Vessel = lv.Id,
             Kinematics = Frames.Of(lv.Vessel, true),
-            StaticPressureKpa = lv.Vessel.staticPressurekPa,
             Packed = lv.Vessel.packed,
           };
           Poses(lv, vi);
@@ -464,6 +463,10 @@ namespace Nova.Client {
       record["result"] = identities;
       separationLog.Add(record);
 
+      // Its models (`vessel`'s, then the new one's), now that the scene has
+      // its structure.
+      foreach (P.AeroModel model in directive.Aeroes) Aero.Models.Adopt(model, epoch);
+
       separationsApplied = directive.Id;
       if (note != null) {
         separationNotes.Add(new P.SeparationNote { Id = directive.Id, Note = note });
@@ -563,6 +566,7 @@ namespace Nova.Client {
         if (where.Count == 0) {
           QueueEvent(new P.Event { VesselDestroyed = new P.VesselDestroyed { Vessel = lv.Id } });
           foreach (uint id in lv.Parts) outputs.Remove(id);
+          Aero.Models.Drop(lv.Id);
           (gone ?? (gone = new List<LiveVessel>())).Add(lv);
           continue;
         }
@@ -651,6 +655,8 @@ namespace Nova.Client {
         Update(original, identity);
         exists = true;
       }
+      // The vessel's models stay: its surviving pieces fly on their
+      // `alone` coefficients (aero plan Decision 11) until theirs come.
       if (!exists) live.Remove(original.Id);
     }
 

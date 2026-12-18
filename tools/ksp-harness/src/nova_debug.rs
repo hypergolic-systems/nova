@@ -25,14 +25,14 @@ pub const ALL: &[Scenario] = &[Scenario {
 }];
 
 /// A debug peer of the server, blocking.
-struct Peer {
+pub(crate) struct Peer {
     stream: TcpStream,
     next: u32,
 }
 
 impl Peer {
     /// From the announcement the server wrote into its data directory.
-    fn connect(data_dir: &Path) -> Result<Self> {
+    pub(crate) fn connect(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join("server.json");
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         let announcement: Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
@@ -49,7 +49,7 @@ impl Peer {
         }
     }
 
-    fn ask(&mut self, kind: debug_request::Kind) -> Result<debug_response::Kind> {
+    pub(crate) fn ask(&mut self, kind: debug_request::Kind) -> Result<debug_response::Kind> {
         let id = self.next;
         self.next += 1;
         framing::write(&mut self.stream, &dp::DebugRequest { id, kind: Some(kind) })?;
@@ -78,6 +78,19 @@ impl Peer {
             Ok(json) => Ok((serde_json::from_str(&json).with_context(|| format!("`{code}` answered with JSON that does not parse: {json}"))?, json.len())),
             Err(e) => bail!("`{code}` failed: {e}"),
         }
+    }
+}
+
+/// A part of the server's state as text (`Inspect`), through a debug peer
+/// of the server the mod started or attached to.
+pub(crate) fn inspect(ctx: &mut Ctx, root: &str, id: u32) -> Result<String> {
+    let s = status(ctx)?;
+    let log = s["server_log"].as_str().ok_or_else(|| anyhow!("no server log path"))?;
+    let data_dir = Path::new(log).parent().ok_or_else(|| anyhow!("the server log {log} is in no directory"))?.to_path_buf();
+    let mut peer = Peer::connect(&data_dir)?;
+    match peer.ask(debug_request::Kind::Inspect(dp::Inspect { root: root.into(), id }))? {
+        debug_response::Kind::Text(t) => Ok(t),
+        other => bail!("Inspect {root} {id} was answered with {other:?}"),
     }
 }
 

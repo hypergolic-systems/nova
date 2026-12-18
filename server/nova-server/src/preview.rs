@@ -42,6 +42,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use nova_aero::stability::StageMasses;
+
 use crate::catalog::{Catalog, CraftDef, PartDef};
 use crate::craft::{CraftDoc, DocPart, StageId};
 use crate::resources::Sims;
@@ -218,6 +220,40 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
 
 /// Burn the craft stage by stage (see the module notes).
 fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> {
+    burn_watched(doc, catalog, |_, _, _, _| {})
+}
+
+/// Each stage's masses as the preview's burn finds them (AERO-14,
+/// AERO-19): every part still on the craft, its mass and rest position
+/// ([`crate::aero::mass_points`]), when the stage has fired (after what it
+/// drops) and when its burn ends; first stage first. The burn is
+/// [`Preview::of`]'s, so the centre of mass moves as the propellant the
+/// delta-v counts is spent. A craft with no stage that fires has one entry,
+/// stage 0, of the craft as launched.
+pub fn stage_masses(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StageMasses>, String> {
+    let mut out: Vec<StageMasses> = Vec::new();
+    burn_watched(doc, catalog, |world, v, stage, end| {
+        let points = world.vessels.get(&v).map_or_else(Vec::new, |x| crate::aero::mass_points(x, world.ut, world.kerbal_mass_kg));
+        if end {
+            if let Some(last) = out.last_mut() {
+                last.end = points;
+            }
+        } else {
+            out.push(StageMasses { stage, start: points.clone(), end: points });
+        }
+    })?;
+    if out.is_empty() {
+        let craft = doc.to_craft(catalog)?;
+        let (world, v) = scratch_launch(catalog, &craft, &planned_crew(catalog, &craft))?;
+        let points = world.vessels.get(&v).map_or_else(Vec::new, |x| crate::aero::mass_points(x, world.ut, world.kerbal_mass_kg));
+        out.push(StageMasses { stage: 0, start: points.clone(), end: points });
+    }
+    Ok(out)
+}
+
+/// [`burn`], telling `at` of the vessel when each stage has fired
+/// (`false`) and when its burn has ended (`true`).
+fn burn_watched(doc: &CraftDoc, catalog: &Catalog, mut at: impl FnMut(&World, VesselId, StageId, bool)) -> Result<Vec<StagePreview>, String> {
     let craft = doc.to_craft(catalog)?;
     // The document's stages that hold parts of the craft, in firing order:
     // the craft's stage indices count those (`CraftDoc::to_craft`).
@@ -225,10 +261,7 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
     let fired: Vec<StageId> = doc.stages.iter().filter(|s| s.parts.iter().any(|p| in_craft.contains(p))).map(|s| s.id).collect();
     let mut out: BTreeMap<StageId, StagePreview> = doc.stages.iter().map(|s| (s.id, StagePreview { stage: s.id, ..Default::default() })).collect();
 
-    // The planned crew (CREW-16): a kerbal in every titled seat, as the
-    // pre-fill would seat them.
-    let planned: Vec<(usize, u32)> = crate::crew::seat_rows(catalog, &craft, &[]).iter().filter(|r| !r.title.is_empty()).map(|r| (r.index, r.seat)).collect();
-    let (mut world, v) = scratch_launch(catalog, &craft, &planned)?;
+    let (mut world, v) = scratch_launch(catalog, &craft, &planned_crew(catalog, &craft))?;
     world.vessels.get_mut(&v).ok_or("no vessel")?.throttle = 1.0;
     let bodies = nova_sim::Ephemeris::new(Vec::new());
     let mut sims = Sims::with_workers(1);
@@ -236,11 +269,20 @@ fn burn(doc: &CraftDoc, catalog: &Catalog) -> Result<Vec<StagePreview>, String> 
 
     for stage_id in fired {
         let preview = out.get_mut(&stage_id).ok_or("no stage")?;
-        if !fire_and_burn(&mut world, &mut sims, &bodies, v, preview)? {
+        if !fire(&mut world, &mut sims, &bodies, v) {
             break;
         }
+        at(&world, v, stage_id, false);
+        burn_stage(&mut world, &mut sims, &bodies, v, preview)?;
+        at(&world, v, stage_id, true);
     }
     Ok(doc.stages.iter().filter_map(|s| out.remove(&s.id)).collect())
+}
+
+/// The planned crew (CREW-16): a kerbal in every titled seat, as the
+/// pre-fill would seat them ((part index in the craft, seat)).
+fn planned_crew(catalog: &Catalog, craft: &CraftDef) -> Vec<(usize, u32)> {
+    crate::crew::seat_rows(catalog, craft, &[]).iter().filter(|r| !r.title.is_empty()).map(|r| (r.index, r.seat)).collect()
 }
 
 /// The craft launched into a world of its own, nowhere, with a kerbal in
@@ -292,12 +334,12 @@ fn nowhere() -> Kinematics {
     }
 }
 
-/// Fire the vessel's next stage, as `core::op_stage` does, and burn it
-/// ([`burn_stage`]). `false` if there was none to fire.
-fn fire_and_burn(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: VesselId, preview: &mut StagePreview) -> Result<bool, String> {
-    let Some(vessel) = world.vessels.get_mut(&v) else { return Ok(false) };
+/// Fire the vessel's next stage, as `core::op_stage` does. `false` if
+/// there was none to fire.
+fn fire(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeris, v: VesselId) -> bool {
+    let Some(vessel) = world.vessels.get_mut(&v) else { return false };
     if vessel.stages.is_empty() {
-        return Ok(false);
+        return false;
     }
     let stage = vessel.stages.remove(0);
     let cuts = vessel.decoupler_cuts();
@@ -323,8 +365,7 @@ fn fire_and_burn(world: &mut World, sims: &mut Sims, bodies: &nova_sim::Ephemeri
         }
     }
     sims.sync(world, bodies);
-    burn_stage(world, sims, bodies, v, preview)?;
-    Ok(true)
+    true
 }
 
 /// A vessel's figures in flight: what is burning now and what each stage
@@ -393,7 +434,9 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
     let mut out = Vec::with_capacity(order.len());
     for stage in order {
         let mut preview = StagePreview { stage, ..StagePreview::default() };
-        fire_and_burn(&mut scratch, &mut sims, &bodies, id, &mut preview)?;
+        if fire(&mut scratch, &mut sims, &bodies, id) {
+            burn_stage(&mut scratch, &mut sims, &bodies, id, &mut preview)?;
+        }
         out.push(preview);
     }
     Ok((burning, out))

@@ -23,6 +23,21 @@
 //!
 //! These four have no rest poses: nothing draws them.
 //!
+//! `chute-probe`: a probe core with a parachute on top, the chute in the
+//! only stage (aero.md AERO-16). Its parts are at the rest poses their
+//! fixture models give them ([`placed`]).
+//!
+//! `chute-stack`: `chute-probe` with a nose cone on the parachute, so that
+//! a chute that breaks off takes a part with it (AERO-17).
+//!
+//! `dart`: a stable rocket for flying in air (aero.md AERO-14): a nose cone
+//! on a monopropellant tank (ballast forward, never drawn on) on a probe
+//! core, on a kerolox tank and engine, with four fins at right angles round
+//! the engine. Firing order: the engine. The layout of the editor's dart
+//! (`tests/common/session.rs`, `build_dart`) without its solar panel, at
+//! the rest poses its fixture models give it ([`placed`],
+//! [`placed_turned`]).
+//!
 //! `attitude`: everything attitude control acts with
 //! (specs/design/control.md). A wheel probe core over a hydrazine tank
 //! with four RCS blocks around it at right angles, a cryogenic tank below,
@@ -50,6 +65,14 @@
 //! Firing order: the engine. The stack is placed by attach nodes as
 //! `slice` is; the radial parts as stock's editor puts a part on a
 //! surface ([`on_surface`]).
+//!
+//! `drop`: a Mk16 parachute on an OKTO probe core, for bringing a probe
+//! down through the air in KSP (aero.md AERO-16, AERO-17). Firing order:
+//! the chute. Stacked by attach nodes as `slice` is, and rooted at the
+//! core. Nova has no design
+//! for the Mk16; the KSP harness gives it a stand-in definition
+//! (`tools/ksp-harness/fixtures/aero`), and with none the craft is not
+//! offered.
 
 use nova_proto::save as pb;
 
@@ -58,6 +81,7 @@ use crate::world::NEVER_DISCARDED;
 
 pub const SLICE: &str = "slice";
 pub const ATTITUDE_STOCK: &str = "attitude-stock";
+pub const DROP: &str = "drop";
 
 /// How the slice craft fills its FL-T100 (500 L): methane and oxygen at
 /// the LV-909's 4:5 by volume, in round numbers.
@@ -118,6 +142,14 @@ fn placed(name: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3])
         },
         ..part(name, parent, stage)
     }
+}
+
+/// A part at rest pose `at`, turned by `turn` (stock's `orgRot`, `[x, y,
+/// z, w]`, KSP part axes).
+fn placed_turned(name: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3], turn: [f32; 4]) -> CraftPart {
+    let mut p = placed(name, parent, stage, at);
+    p.placement.org_rot = Some(pb::Quat { x: turn[0], y: turn[1], z: turn[2], w: turn[3] });
+    p
 }
 
 fn feeding(name: &str, parent: Option<usize>, feeds: &[i32]) -> CraftPart {
@@ -292,7 +324,44 @@ pub fn add_known(catalog: &mut Catalog) {
             placed("gimbalEngine", Some(6), Some(0), [0.1, -4.0, 0.0]),
         ],
     );
-    for (name, title, mut parts) in fixtures.into_iter().chain([attitude]) {
+    let chute_probe = (
+        "chute-probe",
+        "Nova Lander",
+        vec![
+            // The fixture models' half-heights: the core's 0.2 m, the
+            // pack's 0.15 m (fixtures/make_models.py).
+            placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+            placed("fixtureChute", Some(0), Some(0), [0.0, 0.35, 0.0]),
+        ],
+    );
+    let chute_stack = (
+        "chute-stack",
+        "Nova Chute Stack",
+        vec![
+            placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+            placed("fixtureChute", Some(0), Some(0), [0.0, 0.35, 0.0]),
+            placed("fixtureNoseCone", Some(1), None, [0.0, 0.8, 0.0]),
+        ],
+    );
+    // A fin's span is along its −X: one as it is on the −X side, the
+    // others turned about Y so that the span points out of the engine.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let dart = (
+        "dart",
+        "Nova Dart",
+        vec![
+            placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+            placed("monoTank", Some(0), None, [0.0, 0.6, 0.0]),
+            placed("fixtureNoseCone", Some(1), None, [0.0, 1.2, 0.0]),
+            placed("boosterTank", Some(0), None, [0.0, -1.7, 0.0]),
+            placed("boosterEngine", Some(3), Some(0), [0.0, -3.8, 0.0]),
+            placed("fixtureFin", Some(4), None, [-0.625, -4.0, 0.0]),
+            placed_turned("fixtureFin", Some(4), None, [0.625, -4.0, 0.0], [0.0, 1.0, 0.0, 0.0]),
+            placed_turned("fixtureFin", Some(4), None, [0.0, -4.0, 0.625], [0.0, half, 0.0, half]),
+            placed_turned("fixtureFin", Some(4), None, [0.0, -4.0, -0.625], [0.0, -half, 0.0, half]),
+        ],
+    );
+    for (name, title, mut parts) in fixtures.into_iter().chain([attitude, chute_probe, chute_stack, dart]) {
         if parts.iter().all(|p| catalog.part(&p.part).is_some()) {
             // Each part is new: its seats are titled from their consoles.
             for p in &mut parts {
@@ -325,6 +394,48 @@ pub fn add_known(catalog: &mut Catalog) {
     if let Some(craft) = attitude_stock(catalog) {
         catalog.insert_craft(craft);
     }
+    if let Some(craft) = drop(catalog) {
+        catalog.insert_craft(craft);
+    }
+}
+
+/// The `drop` craft: stacked chute first, then rooted at the probe core,
+/// as the editor roots a craft at its first command part. The chute hangs
+/// on the core's top node by its bottom node.
+///
+/// Rooted at the core for a reason beyond habit. With the chute as root, a
+/// chute that breaks off (AERO-17) keeps the vessel's id in KSP (the root's
+/// children are decoupled) and the probe becomes the new vessel; the server
+/// then goes on flying the lone chute, which cannot be controlled: it
+/// chooses another vessel only when the active one ends (removed or
+/// destroyed, `Core::choose_active_after`), never when a split leaves it
+/// uncontrollable, though VES-1 says wreckage is never flown. That is a
+/// defect of the active-vessel rule, not of the parachute; the harness's
+/// `nova-aero-chute` checks AERO-17, so it flies the craft that leaves the
+/// rule out of it.
+fn drop(catalog: &Catalog) -> Option<CraftDef> {
+    let stacked = stack(catalog, DROP, "Nova Drop", &[("parachuteSingle", Some(0)), ("probeCoreOcto.v2", None)])?;
+    let [chute, core] = <[CraftPart; 2]>::try_from(stacked.parts).ok()?;
+    let at = |p: &CraftPart| p.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+    let (c, k) = (at(&chute), at(&core));
+    let joint = core.placement.attachment?;
+    let core = CraftPart {
+        parent: None,
+        placement: Placement { org_pos: Some(pb::Vec3 { x: 0.0, y: 0.0, z: 0.0 }), attachment: None, ..core.placement },
+        ..core
+    };
+    let chute = CraftPart {
+        parent: Some(0),
+        placement: Placement {
+            org_pos: Some(pb::Vec3 { x: c[0] - k[0], y: c[1] - k[1], z: c[2] - k[2] }),
+            attachment: Some(pb::Attachment { parent_node_index: joint.child_node_index, child_node_index: joint.parent_node_index, ..joint }),
+            ..chute.placement
+        },
+        ..chute
+    };
+    let parts = vec![core, chute];
+    let root_height = root_height_from_nodes(catalog, &parts);
+    Some(CraftDef { parts, root_height, ..stacked })
 }
 
 fn attitude_stock(catalog: &Catalog) -> Option<CraftDef> {

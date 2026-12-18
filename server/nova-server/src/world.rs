@@ -420,6 +420,8 @@ pub struct Part {
     pub deploy: Option<Deploy>,
     /// Antennas that unfold (COMM-3).
     pub antenna_deploy: Option<Deploy>,
+    /// Parachutes: where it is in its deployment (aero.md AERO-16).
+    pub chute: Option<ChuteState>,
     /// Antenna relay mode on/off (COMM-4).
     pub antenna_relay: bool,
     /// Antenna tripped offline due to power shortage (COMM-7).
@@ -433,9 +435,36 @@ pub struct Part {
     pub devices: Devices,
 }
 
+/// Where a parachute is in its deployment (aero.md AERO-16).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum ChuteState {
+    /// Packed; its stage has not fired.
+    Stowed,
+    /// Its stage has fired: it waits for air at its `min_pressure_atm`.
+    Armed,
+    /// Semi-deployed, making `semi_deployed_fraction` of the canopy's drag.
+    Semi,
+    /// Fully deploying from `since` (UT), over `deploy_s`.
+    Full { since: f64 },
+}
+
 impl Part {
     pub fn def(&self) -> Option<&PartDef> {
         self.def.as_deref()
+    }
+
+    /// A parachute's share of its canopy's full drag, as a ramp in UT from
+    /// `ut` (to be clamped to 0..1): 0 stowed or armed, the semi-deployed
+    /// fraction semi-deployed, and from it at `since` to 1 at `since +
+    /// deploy_s` fully deploying (AERO-16). `None` for a part with no
+    /// parachute.
+    pub fn chute_share(&self, ut: f64) -> Option<Level> {
+        let def = self.def()?.parachute.as_ref()?;
+        Some(match self.chute? {
+            ChuteState::Stowed | ChuteState::Armed => Level::constant(ut, 0.0),
+            ChuteState::Semi => Level::constant(ut, def.semi_deployed_fraction),
+            ChuteState::Full { since } => Level { ut: since, value: def.semi_deployed_fraction, rate: (1.0 - def.semi_deployed_fraction) / def.deploy_s },
+        })
     }
 
     pub fn title(&self) -> &str {
@@ -655,7 +684,6 @@ pub struct Vessel {
     pub kind: VesselKind,
     /// UT at which it was launched; a piece keeps its parent's.
     pub launched_ut: f64,
-    pub static_pressure_kpa: f64,
     /// Something the simulation depends on changed (a demand, the orbit);
     /// bring it in line before reporting. Structure changes are detected by
     /// `revision`.
@@ -1503,14 +1531,14 @@ impl World {
                 files: Vec::new(),
                 thermometer: pd.thermometer_watts.map(|_| crate::science::Thermometer::default()),
                 // A fresh flight starts with every panel, folding radiator
-                // and deployable antenna folded (POW-12, THERM-3, COMM-3).
-                deploy: pd
-                    .solar
-                    .as_ref()
-                    .and_then(|s| s.deploy.as_ref())
-                    .or(pd.radiator.as_ref().and_then(|r| r.deploy.as_ref()))
-                    .map(|_| Deploy::folded(ut)),
-                antenna_deploy: pd.antenna.as_ref().and_then(|a| a.deploy.as_ref()).map(|_| Deploy::folded(ut)),
+                // and deployable antenna folded (POW-12, THERM-3, COMM-3):
+                // every part `PartDef::deployable` names, which is the
+                // shape the editor's aerodynamics gives it
+                // (`aero::doc_shape`, AERO-15).
+                deploy: pd.panel_deploy().map(|_| Deploy::folded(ut)),
+                antenna_deploy: pd.antenna_deploy().map(|_| Deploy::folded(ut)),
+                // Packed until its stage fires (AERO-16).
+                chute: pd.parachute.as_ref().map(|_| ChuteState::Stowed),
                 antenna_relay: pd.antenna.is_some() && cp.antenna_relay,
                 antenna_tripped: false,
                 antenna_originating: false,
@@ -1543,7 +1571,6 @@ impl World {
                 surface: None,
                 kind: VesselKind::Debris,
                 launched_ut: ut,
-                static_pressure_kpa: 0.0,
                 dirty: true,
                 sunlit: true,
                 bus_gauge: Gauge::Nominal,
@@ -1643,7 +1670,6 @@ impl World {
                 surface: None,
                 kind: VesselKind::Debris,
                 launched_ut: v.launched_ut,
-                static_pressure_kpa: v.static_pressure_kpa,
                 dirty: true,
                 sunlit: v.sunlit,
                 fault: None,
