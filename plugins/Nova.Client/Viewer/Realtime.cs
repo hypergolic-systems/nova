@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using Nova.Protocol.Realtime;
+
+namespace Nova.Client.Viewer {
+
+  // The client's clock: seconds on the monotonic Stopwatch, any origin. The
+  // receive thread stamps arrivals on it and the frame loop reads it, so
+  // both are on one clock.
+  public static class Clock {
+    static readonly double perTick = 1.0 / Stopwatch.Frequency;
+    public static double Now() => Stopwatch.GetTimestamp() * perTick;
+  }
+
+  // The client's end of the real-time channel (proto/nova_realtime.proto;
+  // design 2026-12-17 server physics §5.4): a UDP socket on the server's
+  // real-time port, a thread that receives snapshots and stamps each as it
+  // arrives (stamped at the next frame instead, every arrival looks up to a
+  // frame late: viewer notes §3), and the player's input, tagged by tick
+  // and sent with the three samples before it. Plain .NET (no UnityEngine,
+  // no KSP), checked by `just viewer-cases`.
+  //
+  // Nothing a datagram carries can throw out of here: one that does not
+  // parse is counted and dropped on the receive thread; one from another
+  // address never reaches it (the socket is connected to the server's).
+  // Snapshots of another timeline are the Playout's to drop. The session
+  // key is the server's check of the client: every packet carries it.
+  public sealed class Realtime : IDisposable {
+    // Older samples repeated in each packet (a lost packet costs nothing).
+    public const int Repeat = 3;
+    // The largest datagram the server sends is well under this; a larger
+    // one is truncated by the socket, fails to parse and is dropped.
+    const int Buffer = 65536;
+
+    readonly Socket socket;
+    readonly Thread receiver;
+    readonly ConcurrentQueue<Arrival> inbox = new ConcurrentQueue<Arrival>();
+    volatile bool closed;
+    long malformed, received;
+
+    // Samples sent, by the tick each is for (for the packets' repeats, and
+    // for prediction's replay of what the server has not yet applied).
+    public readonly SortedList<ulong, ControlSample> Sent = new SortedList<ulong, ControlSample>();
+
+    public ulong SessionKey { get; private set; }
+    uint epoch;
+
+    public long Malformed => Interlocked.Read(ref malformed);
+    public long ReceivedCount => Interlocked.Read(ref received);
+    public IPEndPoint Local => (IPEndPoint)socket.LocalEndPoint;
+
+    // Open the channel to `server` (the control connection's host, at
+    // Welcome.realtime_port) with Welcome.session_key, and tell the server
+    // where its snapshots go with a first, empty packet.
+    public Realtime(IPEndPoint server, ulong sessionKey, uint epoch) {
+      SessionKey = sessionKey;
+      this.epoch = epoch;
+      socket = new Socket(server.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+      socket.Connect(server);
+      socket.ReceiveTimeout = 200;
+      receiver = new Thread(ReceiveLoop) { IsBackground = true, Name = "nova-realtime-rx" };
+      receiver.Start();
+      SendPacket();
+    }
+
+    void ReceiveLoop() {
+      var buf = new byte[Buffer];
+      while (!closed) {
+        int n;
+        try {
+          n = socket.Receive(buf);
+        } catch (SocketException) {
+          // A timeout, or the server's port not there yet (an ICMP reply):
+          // keep listening.
+          if (closed) return;
+          continue;
+        } catch (ObjectDisposedException) {
+          return;
+        }
+        double at = Clock.Now();
+        Snapshot s = Decode(buf, n);
+        if (s == null) { Interlocked.Increment(ref malformed); continue; }
+        Interlocked.Increment(ref received);
+        inbox.Enqueue(new Arrival(s, at));
+      }
+    }
+
+    // A datagram as a snapshot; null if it does not parse.
+    public static Snapshot Decode(byte[] buf, int len) {
+      if (buf == null || len <= 0 || len > buf.Length) return null;
+      try {
+        using (var m = new MemoryStream(buf, 0, len, false)) {
+          return ProtoBuf.Serializer.Deserialize<Snapshot>(m);
+        }
+      } catch (Exception) {
+        // protobuf-net throws several kinds on bad wire data
+        // (ProtoException, EndOfStreamException, OverflowException, ...).
+        return null;
+      }
+    }
+
+    // The snapshots that arrived since the last call, each with its
+    // arrival stamp, appended to `into`. Samples the server has passed are
+    // let go (a few kept).
+    public void Drain(List<Arrival> into) {
+      ulong applied = 0;
+      while (inbox.TryDequeue(out Arrival a)) {
+        into.Add(a);
+        if (a.Snapshot.Epoch == epoch && a.Snapshot.LastInputTick > applied) applied = a.Snapshot.LastInputTick;
+      }
+      Forget(applied > 4 ? applied - 4 : 0);
+    }
+
+    void Forget(ulong before) {
+      while (Sent.Count > 0 && Sent.Keys[0] < before) Sent.RemoveAt(0);
+    }
+
+    // The control channel's timeline (Reconcile.epoch): samples of another
+    // are forgotten.
+    public uint Epoch {
+      get => epoch;
+      set { if (value != epoch) { epoch = value; Sent.Clear(); } }
+    }
+
+    // A new Welcome: a new key, and nothing sent before it stands.
+    public void NewSession(ulong sessionKey, uint epoch) {
+      SessionKey = sessionKey;
+      this.epoch = epoch;
+      Sent.Clear();
+      SendPacket();
+    }
+
+    // The tick a sample read at `wall` is for: ceil((wall + baseline +
+    // lead) / dt) + 1 (architecture §5.11; the playout's baseline and
+    // lead). Null before any snapshot.
+    public static ulong? Tag(Playout playout, double wall) {
+      if (!playout.HasBaseline) return null;
+      double x = Math.Ceiling((wall + playout.Baseline + playout.Lead) / PlayoutSettings.Dt);
+      if (!Num.IsFinite(x) || x < 0) return null;
+      return (ulong)x + 1;
+    }
+
+    // Send `sample` (its tick set by the caller, from Tag), with the
+    // samples sent for the ticks before it.
+    public void Send(ControlSample sample) {
+      Sent[sample.Tick] = sample;
+      SendPacket(sample.Tick);
+    }
+
+    void SendPacket(ulong? newest = null) {
+      byte[] bytes = Packet(SessionKey, epoch, Sent, newest, Clock.Now());
+      try { socket.Send(bytes); } catch (SocketException) { } catch (ObjectDisposedException) { }
+    }
+
+    // A ClientPacket: the sample for `newest` and up to Repeat before it,
+    // newest first (none for null).
+    public static byte[] Packet(ulong key, uint epoch, SortedList<ulong, ControlSample> sent, ulong? newest, double clientTime) {
+      var p = new ClientPacket { SessionKey = key, Epoch = epoch, ClientTime = clientTime };
+      if (newest.HasValue) {
+        IList<ulong> keys = sent.Keys;
+        int i = keys.Count - 1;
+        while (i >= 0 && keys[i] > newest.Value) i--;
+        for (; i >= 0 && p.Samples.Count < Repeat + 1; i--) p.Samples.Add(sent.Values[i]);
+      }
+      using (var m = new MemoryStream()) {
+        ProtoBuf.Serializer.Serialize(m, p);
+        return m.ToArray();
+      }
+    }
+
+    public void Dispose() {
+      closed = true;
+      try { socket.Close(); } catch (Exception) { }
+    }
+  }
+}

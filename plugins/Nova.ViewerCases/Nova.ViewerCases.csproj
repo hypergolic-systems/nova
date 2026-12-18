@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Nova.ViewerCases: checks the client's real-time channel and playout
+    (plugins/Nova.Client/Viewer) against a snapshot stream recorded from a
+    real nova-server through a lossy network (`just viewer-cases`; the
+    stream is written by tools/scripted-client/tests/prediction.rs, format in
+    tools/scripted-client/src/recording.rs), and against made-up streams
+    for cuts and bad datagrams. It compiles the plain-.NET files of
+    plugins/Nova.Client/Viewer and the generated bindings of
+    proto/nova_realtime.proto directly, so the code checked is the code KSP
+    runs; those files use no UnityEngine.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Nova.ViewerCases</RootNamespace>
+    <AssemblyName>Nova.ViewerCases</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Nova.Client/Viewer/Math.cs" Link="Client/Math.cs" />
+    <Compile Include="../Nova.Client/Viewer/Playout.cs" Link="Client/Playout.cs" />
+    <Compile Include="../Nova.Client/Viewer/Realtime.cs" Link="Client/Realtime.cs" />
+    <Compile Include="../Nova.Client/Generated/nova_realtime.cs" Link="Client/nova_realtime.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The version Nova.Client ships (its net20 build there; here the
+         netstandard one). -->
+    <PackageReference Include="protobuf-net" Version="2.4.8" />
+  </ItemGroup>
+
+</Project>

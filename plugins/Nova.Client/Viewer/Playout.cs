@@ -1,0 +1,396 @@
+using System;
+using System.Collections.Generic;
+using Nova.Protocol.Realtime;
+
+namespace Nova.Client.Viewer {
+
+  // The playout of the real-time channel's snapshots (design 2026-12-17
+  // server physics §5.7; architecture §5.11; the viewer notes,
+  // docs/research/2026-12-17-ksp-as-networked-viewer.md §1–§4): a clock in
+  // the server's time, and every materialised vessel's pose at it. Ported
+  // from the viewer spike's Core/Viewer.cs; its Rust twin, which the
+  // scripted client runs, is tools/scripted-client/src/viewer.rs. Plain
+  // .NET (no UnityEngine, no KSP): `just viewer-cases` replays a recorded
+  // stream through it (plugins/Nova.ViewerCases).
+  //
+  // - Baseline: the earliest-arrival offset of server time from the
+  //   client's clock, the largest `server_time − arrival` seen, forgotten
+  //   at 1 ms a second.
+  // - Delay: one snapshot interval, plus the 99th percentile over the last
+  //   3 s of each arrival's lateness against the baseline, plus 1 ms.
+  // - Clock: render τ = wall + offset, the offset pulled toward
+  //   `baseline − delay` at up to ±2 % of real time with a gain of 2/s, and
+  //   snapped to it only when more than 250 ms off.
+  // - Pose: between the two snapshots around τ, position a cubic Hermite
+  //   through their positions and velocities and attitude a Hermite in
+  //   rotation vectors through their attitudes and spins; never across a
+  //   `cut` or a change of structure revision (the motion before it is
+  //   carried on instead); past the newest snapshot, extrapolated with its
+  //   acceleration and spin for at most 0.5 s; before the oldest, the
+  //   oldest.
+  // - Corrections: when new data moves a pose that was drawn from an
+  //   extrapolation, the difference is carried as an offset decaying with a
+  //   60 ms half-life; an interpolated pose meets the next segment smoothly
+  //   and is never corrected; and nothing is carried across a cut, which is
+  //   drawn as the jump it is.
+  // - Lead (for tagging input, Realtime.Tag): how much later than the
+  //   baseline says a sample reaches the server, from the snapshots' echo
+  //   of the newest client packet: the 99th percentile over 3 s, plus 1 ms,
+  //   plus one input interval.
+  //
+  // Times are seconds: `wall` on the client's monotonic clock (Clock.Now,
+  // the receive thread's stamps), τ in server time (tick × 0.02 s). Not
+  // thread-safe: one thread (KSP's main) calls it.
+
+  public struct Pose {
+    public Vec3 Position, Velocity;
+    public Quat Rotation;
+    public Vec3 AngularVelocity;
+  }
+
+  public enum PoseMode {
+    Interpolated,
+    Extrapolated,
+    // Past the newest snapshot by more than the cap: held at the cap.
+    Capped,
+    // Older than anything held: the oldest snapshot as it is.
+    Held,
+  }
+
+  public struct Drawn {
+    public Pose Pose;
+    public PoseMode Mode;
+    // The server time the pose is for, and the UT there.
+    public double Tau, Ut;
+  }
+
+  // A snapshot and when it arrived, on the client's clock.
+  public struct Arrival {
+    public Snapshot Snapshot;
+    public double At;
+    public Arrival(Snapshot s, double at) { Snapshot = s; At = at; }
+  }
+
+  public sealed class PlayoutSettings {
+    // The server's step, seconds.
+    public const double Dt = 0.02;
+    public double Window = 3.0;
+    public double Safety = 0.001;
+    public double LeadExtra = Dt;
+    public double LeadUnknown = 0.1;
+    public double SlewMax = 0.02;
+    public double SlewGain = 2.0;
+    public double Snap = 0.25;
+    public double MaxExtrapolate = 0.5;
+    public double HalfLife = 0.06;
+    // How much of the past is kept to draw from, server seconds.
+    public double Keep = 2.0;
+  }
+
+  public sealed class Playout {
+    public readonly PlayoutSettings Settings;
+
+    struct Stamped { public double At, Value; public Stamped(double at, double v) { At = at; Value = v; } }
+
+    sealed class Correction {
+      public Vec3 Position, Rotation;
+      // The last pose drawn could be contradicted by new data.
+      public bool Open;
+    }
+
+    uint epoch;
+    // Snapshots of the epoch, ascending tick, one per tick.
+    readonly List<Snapshot> buffer = new List<Snapshot>();
+    readonly Queue<Stamped> arrivals = new Queue<Stamped>();
+    readonly Queue<Stamped> echoes = new Queue<Stamped>();
+    readonly List<double> scratch = new List<double>();
+    bool hasBaseline;
+    double baseline, baselineAt;
+    double lastEcho = double.NaN;
+    bool hasOffset;
+    double playOffset;
+    bool hasWall;
+    double lastWall;
+    readonly Dictionary<uint, Correction> corrections = new Dictionary<uint, Correction>();
+
+    // Statistics.
+    public double Interval = PlayoutSettings.Dt, Spread, Lead, Delay;
+    public long Received, Stale, Duplicates, OutOfOrder, Snaps;
+
+    public Playout(PlayoutSettings settings = null) {
+      Settings = settings ?? new PlayoutSettings();
+      Lead = Settings.LeadUnknown;
+    }
+
+    public uint Epoch => epoch;
+    public bool HasBaseline => hasBaseline;
+    public double Baseline => baseline;
+    public Snapshot Newest => buffer.Count > 0 ? buffer[buffer.Count - 1] : null;
+    public int Count => buffer.Count;
+    // The render time the last Frame drew at (NaN before any).
+    public double Tau { get; private set; } = double.NaN;
+
+    // The control channel's timeline (Reconcile.epoch): anything older is
+    // dropped from here on. Only ever moves forward.
+    public void SetEpoch(uint e) {
+      if (e > epoch) NewEpoch(e);
+    }
+
+    void NewEpoch(uint e) {
+      // A new timeline: nothing of the old one is drawn.
+      epoch = e;
+      buffer.Clear();
+      corrections.Clear();
+    }
+
+    // A snapshot that arrived at `wall`, taken in (no frame drawn). False
+    // if it was not: of an older timeline, or not a usable snapshot.
+    public bool Observe(Snapshot s, double wall) {
+      if (!Stats(s, wall)) return false;
+      Insert(s);
+      return true;
+    }
+
+    // Whether a snapshot can be used at all: what is malformed but parsed
+    // (no finite time, a vessel without a finite place) is dropped whole.
+    static bool Usable(Snapshot s) {
+      if (s == null || !Num.IsFinite(s.ServerTime) || !Num.IsFinite(s.Ut) || !Num.IsFinite(s.WarpRate)) return false;
+      foreach (VesselMotion m in s.Vessels) {
+        if (m == null) return false;
+        Pose p = PoseOf(m);
+        if (!p.Position.IsFinite || !p.Velocity.IsFinite || !p.AngularVelocity.IsFinite || !Acceleration(m).IsFinite) return false;
+      }
+      return true;
+    }
+
+    bool Stats(Snapshot s, double wall) {
+      if (!Usable(s) || !Num.IsFinite(wall)) return false;
+      if (s.Epoch < epoch) { Stale++; return false; }
+      if (s.Epoch > epoch) NewEpoch(s.Epoch);
+      Received++;
+      double o = s.ServerTime - wall;
+      if (!hasBaseline) {
+        baseline = o; baselineAt = wall; hasBaseline = true;
+      } else {
+        baseline = Math.Max(o, baseline - 0.001 * Math.Max(0, wall - baselineAt));
+        baselineAt = Math.Max(baselineAt, wall);
+      }
+      arrivals.Enqueue(new Stamped(wall, o));
+      if (s.EchoClientTime != 0 && s.EchoClientTime != lastEcho && Num.IsFinite(s.EchoClientTime)) {
+        lastEcho = s.EchoClientTime;
+        double late = s.EchoArrivedTick * PlayoutSettings.Dt - (s.EchoClientTime + baseline);
+        echoes.Enqueue(new Stamped(wall, late));
+      }
+      while (arrivals.Count > 0 && arrivals.Peek().At < wall - Settings.Window) arrivals.Dequeue();
+      while (echoes.Count > 0 && echoes.Peek().At < wall - Settings.Window) echoes.Dequeue();
+      scratch.Clear();
+      foreach (Stamped a in arrivals) scratch.Add(baseline - a.Value);
+      Spread = P99(scratch);
+      if (echoes.Count == 0) {
+        Lead = Settings.LeadUnknown;
+      } else {
+        scratch.Clear();
+        foreach (Stamped e in echoes) scratch.Add(e.Value);
+        Lead = P99(scratch) + Settings.Safety + Settings.LeadExtra;
+      }
+      return true;
+    }
+
+    static double P99(List<double> xs) {
+      if (xs.Count == 0) return 0;
+      xs.Sort();
+      return xs[Math.Min(xs.Count - 1, (int)(xs.Count * 0.99))];
+    }
+
+    void Insert(Snapshot s) {
+      int i = buffer.Count;
+      while (i > 0 && buffer[i - 1].Tick > s.Tick) i--;
+      if (i > 0 && buffer[i - 1].Tick == s.Tick) { Duplicates++; return; }
+      if (i < buffer.Count) OutOfOrder++;
+      buffer.Insert(i, s);
+      double newest = buffer[buffer.Count - 1].ServerTime;
+      int keep = 0;
+      while (keep < buffer.Count - 2 && buffer[keep].ServerTime < newest - Settings.Keep) keep++;
+      if (keep > 0) buffer.RemoveRange(0, keep);
+      double iv = double.MaxValue;
+      for (int k = 1; k < buffer.Count; k++) {
+        double d = buffer[k].ServerTime - buffer[k - 1].ServerTime;
+        if (d > 1e-6 && d < iv) iv = d;
+      }
+      if (iv != double.MaxValue) Interval = iv;
+    }
+
+    // Move the clock to `wall`: the render time, or NaN before any
+    // snapshot.
+    public double Clock(double wall) {
+      if (!hasBaseline) return double.NaN;
+      double dw = hasWall ? Math.Max(0, wall - lastWall) : 0;
+      hasWall = true;
+      lastWall = wall;
+      Delay = Interval + Spread + Settings.Safety;
+      double target = baseline - Delay;
+      if (!hasOffset || Math.Abs(target - playOffset) > Settings.Snap) {
+        if (hasOffset) Snaps++;
+        playOffset = target;
+        hasOffset = true;
+      } else {
+        playOffset += Num.Clamp(Settings.SlewGain * (target - playOffset), -Settings.SlewMax, Settings.SlewMax) * dw;
+      }
+      return wall + playOffset;
+    }
+
+    // ---- Poses --------------------------------------------------------------
+
+    static Vec3 V(Vec3d v) => v == null ? Vec3.Zero : new Vec3(v.X, v.Y, v.Z);
+    static Vec3 V(Vec3f v) => v == null ? Vec3.Zero : new Vec3(v.X, v.Y, v.Z);
+
+    public static Vec3 Acceleration(VesselMotion m) => V(m.Acceleration);
+
+    // A snapshot's motion as a pose.
+    public static Pose PoseOf(VesselMotion m) {
+      Quatd q = m.Rotation;
+      return new Pose {
+        Position = V(m.Position),
+        Velocity = V(m.Velocity),
+        Rotation = q == null ? Quat.Identity : new Quat(q.X, q.Y, q.Z, q.W).Normalized(),
+        AngularVelocity = V(m.AngularVelocity),
+      };
+    }
+
+    static VesselMotion Find(Snapshot s, uint vessel) {
+      foreach (VesselMotion m in s.Vessels) if (m.Vessel == vessel) return m;
+      return null;
+    }
+
+    // `m`'s motion carried on for `dt` of UT.
+    static Pose Carry(VesselMotion m, double dt) {
+      Pose p = PoseOf(m);
+      Vec3 a = Acceleration(m);
+      return new Pose {
+        Position = p.Position + p.Velocity * dt + a * (0.5 * dt * dt),
+        Velocity = p.Velocity + a * dt,
+        Rotation = (Quat.Exp(p.AngularVelocity * dt) * p.Rotation).Normalized(),
+        AngularVelocity = p.AngularVelocity,
+      };
+    }
+
+    static double Rate(Snapshot s) => Math.Max(0, s.WarpRate);
+
+    // `vessel`'s pose at server time `tau` from the snapshots held; false
+    // if no snapshot held has it.
+    public bool Sample(uint vessel, double tau, out Drawn drawn) {
+      drawn = default(Drawn);
+      // The newest and the two around τ, among the snapshots that have it.
+      int last = buffer.Count - 1;
+      while (last >= 0 && Find(buffer[last], vessel) == null) last--;
+      if (last < 0) return false;
+      Snapshot ls = buffer[last];
+      if (tau >= ls.ServerTime) {
+        double dt = (tau - ls.ServerTime) * Rate(ls);
+        PoseMode mode = PoseMode.Extrapolated;
+        if (dt > Settings.MaxExtrapolate) { dt = Settings.MaxExtrapolate; mode = PoseMode.Capped; }
+        drawn = new Drawn { Pose = Carry(Find(ls, vessel), dt), Mode = mode, Tau = tau, Ut = ls.Ut + dt };
+        return true;
+      }
+      // The latest snapshot at or before τ that has the vessel, and the
+      // next after it.
+      int c = last, a = -1;
+      for (int k = last - 1; k >= 0; k--) {
+        if (Find(buffer[k], vessel) == null) continue;
+        if (buffer[k].ServerTime <= tau) { a = k; break; }
+        c = k;
+      }
+      if (a < 0) {
+        Snapshot fs = buffer[c];
+        drawn = new Drawn { Pose = PoseOf(Find(fs, vessel)), Mode = PoseMode.Held, Tau = tau, Ut = fs.Ut };
+        return true;
+      }
+      Snapshot sa = buffer[a], sc = buffer[c];
+      VesselMotion ma = Find(sa, vessel), mc = Find(sc, vessel);
+      if (mc.Cut || ma.StructureRevision != mc.StructureRevision) {
+        // Not across a discontinuity: the motion before it, carried on.
+        double dt = (tau - sa.ServerTime) * Rate(sa);
+        drawn = new Drawn { Pose = Carry(ma, dt), Mode = PoseMode.Extrapolated, Tau = tau, Ut = sa.Ut + dt };
+        return true;
+      }
+      double s = (tau - sa.ServerTime) / (sc.ServerTime - sa.ServerTime);
+      double h = sc.Ut - sa.Ut;
+      Pose pa = PoseOf(ma), pc = PoseOf(mc);
+      drawn = new Drawn {
+        Pose = new Pose {
+          Position = Interp.Hermite(pa.Position, pa.Velocity, pc.Position, pc.Velocity, h, s),
+          Velocity = pa.Velocity * (1 - s) + pc.Velocity * s,
+          Rotation = Interp.HermiteRotation(pa.Rotation, pa.AngularVelocity, pc.Rotation, pc.AngularVelocity, h, s),
+          AngularVelocity = pa.AngularVelocity * (1 - s) + pc.AngularVelocity * s,
+        },
+        Mode = PoseMode.Interpolated,
+        Tau = tau,
+        Ut = sa.Ut + s * h,
+      };
+      return true;
+    }
+
+    // Whether a snapshot just taken in breaks `vessel`'s motion at or
+    // before τ: a cut, or a change of structure revision from the snapshot
+    // held before it.
+    bool CutAtOrBefore(Snapshot fresh, uint vessel, double tau) {
+      if (fresh.ServerTime > tau) return false;
+      VesselMotion m = Find(fresh, vessel);
+      if (m == null) return false;
+      if (m.Cut) return true;
+      int i = buffer.IndexOf(fresh);
+      for (int k = i - 1; k >= 0; k--) {
+        VesselMotion before = Find(buffer[k], vessel);
+        if (before != null) return before.StructureRevision != m.StructureRevision;
+      }
+      return false;
+    }
+
+    // One frame at `wall`: the snapshots that arrived since the last
+    // (each stamped when it arrived) taken in, the clock moved, and the
+    // pose each of `vessels` is drawn at. A vessel no snapshot held has is
+    // left out.
+    public Dictionary<uint, Drawn> Frame(double wall, IList<Arrival> got, IList<uint> vessels) {
+      var result = new Dictionary<uint, Drawn>();
+      double before = hasWall ? lastWall : double.NaN;
+      var fresh = new List<Snapshot>();
+      if (got != null) {
+        foreach (Arrival a in got) {
+          if (Stats(a.Snapshot, a.At)) fresh.Add(a.Snapshot);
+        }
+      }
+      double tau = Clock(wall);
+      if (double.IsNaN(tau)) return result;
+      Tau = tau;
+      double dw = double.IsNaN(before) ? 0 : Math.Max(0, wall - before);
+      // What the data held before this frame's draws at τ, for the vessels
+      // whose last pose drawn new data could contradict.
+      var old = new Dictionary<uint, Drawn>();
+      foreach (uint id in vessels) {
+        if (corrections.TryGetValue(id, out Correction c) && c.Open && Sample(id, tau, out Drawn d)) old[id] = d;
+      }
+      foreach (Snapshot s in fresh) Insert(s);
+      double k = Math.Exp(-Math.Log(2) * dw / Settings.HalfLife);
+      foreach (uint id in vessels) {
+        if (!Sample(id, tau, out Drawn raw)) continue;
+        if (!corrections.TryGetValue(id, out Correction c)) corrections[id] = c = new Correction();
+        bool cut = false;
+        foreach (Snapshot s in fresh) if (buffer.Contains(s) && CutAtOrBefore(s, id, tau)) { cut = true; break; }
+        if (cut) {
+          c.Position = Vec3.Zero; c.Rotation = Vec3.Zero;
+        } else if (old.TryGetValue(id, out Drawn b)) {
+          c.Position = c.Position + (b.Pose.Position - raw.Pose.Position);
+          c.Rotation = c.Rotation + (b.Pose.Rotation * raw.Pose.Rotation.Conj).Log();
+        }
+        c.Position = c.Position * k;
+        c.Rotation = c.Rotation * k;
+        c.Open = raw.Mode != PoseMode.Interpolated;
+        Drawn shown = raw;
+        shown.Pose.Position = raw.Pose.Position + c.Position;
+        shown.Pose.Rotation = (Quat.Exp(c.Rotation) * raw.Pose.Rotation).Normalized();
+        result[id] = shown;
+      }
+      return result;
+    }
+  }
+}

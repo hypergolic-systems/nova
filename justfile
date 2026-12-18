@@ -352,7 +352,7 @@ client-proto:
     mkdir -p plugins/Nova.Client/Generated
     rm -f plugins/Nova.Client/Generated/*.cs
     dotnet tool restore
-    dotnet protogen --csharp_out=plugins/Nova.Client/Generated --proto_path=proto '+oneof=enum' nova.proto nova_control.proto
+    dotnet protogen --csharp_out=plugins/Nova.Client/Generated --proto_path=proto '+oneof=enum' nova.proto nova_control.proto nova_realtime.proto
 
 client-build config="Release": client-proto
     dotnet build plugins/Nova.Client/Nova.Client.csproj -c {{config}}
@@ -363,6 +363,22 @@ client-build config="Release": client-proto
 # `cargo test -p nova-aero --test cases` keep the files current).
 aero-cases:
     dotnet run --project plugins/Nova.AeroCases -- server/nova-server/tests/atmosphere-cases.txt server/nova-aero/tests/cases.txt
+
+# Check the client's real-time channel and playout (plugins/Nova.Client/Viewer)
+# against a snapshot stream recorded from a real nova-server through a lossy
+# network, and against made-up streams for cuts and bad datagrams
+# (plugins/Nova.ViewerCases, net8.0). The stream is checked in, since writing
+# one needs a running server in wall time; `just viewer-stream` records a new
+# one (after a change to proto/nova_realtime.proto or the server's motion).
+viewer-cases stream="plugins/Nova.ViewerCases/stream.bin": client-proto
+    dotnet run --project plugins/Nova.ViewerCases -- {{stream}}
+
+# Record the stream viewer-cases replays: the 200 ms run of
+# tools/scripted-client/tests/prediction.rs writes tmp/viewer-cases/stream.bin.
+viewer-stream:
+    cargo build -p nova-server
+    cargo test -p nova-scripted-client --test prediction
+    cp tmp/viewer-cases/stream.bin plugins/Nova.ViewerCases/stream.bin
 
 # Build the KSP plugins that run without Dragonglass: Nova.Client and the test driver.
 plugins-build config="Release": (client-build config) (test-driver-build config)

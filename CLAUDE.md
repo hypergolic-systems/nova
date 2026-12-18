@@ -98,6 +98,7 @@ Game mechanics are specified in `specs/design/`, one file per system (start at [
 ```
 just test             # the Rust tests: cargo test --workspace (building HiGHS needs cmake and libclang)
 just aero-cases       # the client's C# air and aerodynamic evaluator against the cases the Rust writes (plugins/Nova.AeroCases, net8.0)
+just viewer-cases     # the client's real-time channel and playout (plugins/Nova.Client/Viewer) against a recorded server stream and made-up ones (plugins/Nova.ViewerCases, net8.0; `just viewer-stream` records a new stream)
 just plugins-build    # Nova.Client and the test driver (client-dragonglass-build for the Dragonglass topic)
 just legacy-build     # proto + Waterfall + the old mod (legacy/Nova, legacy/Nova.Core)
 just proto            # regenerate the old mod's C# bindings from proto/nova.proto (output is gitignored)
@@ -157,7 +158,7 @@ Fast boot (test-only; each switch gives something up):
 The mod as a client of the server (`plugins/Nova.Client`; replaces `legacy/Nova`, never install both):
 
 ```
-just client-build           # C# bindings for nova.proto + nova_control.proto, then Nova.Client.dll
+just client-build           # C# bindings for nova.proto, nova_control.proto and nova_realtime.proto, then Nova.Client.dll
 just client-install <ksp>   # GameData/Nova: the mod, Harmony, protobuf-net, bin/nova-server (release build), Data/ (from data/); where GameData/Dragonglass_Telemetry exists, also Nova.Client.Dragonglass.dll and UI/
 just harness-nova [scenarios]  # clone ./game with only the simulated stock parts + Nova.Client, run the nova-* scenarios in one KSP, among them `nova-attitude` (wheels, RCS and gimbal flown in KSP against the server's allocation) (~5 min)
 just harness-nova-fleet [scenarios]  # ghosts, tracking station, warp on rails, SOI change, physics range, saves with several vessels, the wreck rule (~5 min)
@@ -230,7 +231,7 @@ Requirements:
 - `Nova.sln` at the root holds the plugins (not `Nova.Client.Dragonglass`, which needs `$DRAGONGLASS_PATH`) and the legacy projects; the recipes build projects one by one.
 
 Known state:
-- CI builds the plugins and the legacy mod, and runs the Rust and UI tests and `just aero-cases` (the only C# tests). The .NET SDK is pinned to 8.0 in `global.json`. Waterfall builds against `stubs/` unless `KSP_ROOT` is set.
+- CI builds the plugins and the legacy mod, and runs the Rust and UI tests, `just aero-cases` and `just viewer-cases` (the only C# tests). The .NET SDK is pinned to 8.0 in `global.json`. Waterfall builds against `stubs/` unless `KSP_ROOT` is set.
 - **`just dist` (the old mod) packages macOS native libraries only** (issue #26).
 
 ## Layout
@@ -273,6 +274,9 @@ plugins/                # KSP mods (C#, .NET Framework 4.8)
                         #   evaluator ported from Rust, AeroEval.cs and Air.cs; protobuf conversion; PartMeshes.cs reports
                         #   each part's mesh assembly; Models.cs holds the vessels' models; AeroForces.cs applies them)
   Nova.AeroCases/       # net8.0 console: Aero/AeroEval.cs and Air.cs against the Rust's cases (`just aero-cases`)
+  Nova.ViewerCases/     # net8.0 console: Viewer/ (Realtime.cs: the UDP channel, its receive thread and tagged input;
+                        #   Playout.cs: the playout clock, Hermite poses, cuts, corrections; Math.cs) against stream.bin,
+                        #   recorded by tools/scripted-client/tests/prediction.rs (`just viewer-cases`, `just viewer-stream`)
   Nova.Client.Dragonglass/  # the mod's side of Dragonglass, installed only beside it: the NovaVesselPointer, NovaEditorState, NovaSpaceCentre,
                         #   NovaServer, NovaPartIcons (still pictures of parts, PartIconCapture.cs) and NovaPartPreview
                         #   (op show: the part turning on the browser's card, punch-through stream nova-part-preview)

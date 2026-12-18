@@ -1,0 +1,505 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using Nova.Client.Viewer;
+using Nova.Protocol.Realtime;
+
+namespace Nova.ViewerCases {
+
+  // `dotnet run --project plugins/Nova.ViewerCases -- <stream.bin>`: the
+  // client's playout and real-time channel (plugins/Nova.Client/Viewer)
+  // checked against a stream recorded from a real nova-server through a
+  // network of 200 ms round trip, 6 ms jitter and 1 % loss each way
+  // (tools/scripted-client/tests/prediction.rs), and against made-up
+  // streams. Every case runs; exit 1 if any fails.
+  //
+  // The design's numbers (2026-12-17 server physics, Global Constraints and
+  // §5.4, §5.7; the viewer notes' measurements, docs/research/2026-12-17-
+  // ksp-as-networked-viewer.md §1, §2): interpolation error under 1 mm,
+  // pacing under 0.35 ms a frame at 60 frames a second.
+  static class Program {
+    static int failures;
+
+    static int Main(string[] args) {
+      if (args.Length != 1) {
+        Console.Error.WriteLine("usage: Nova.ViewerCases <stream.bin>");
+        return 2;
+      }
+      Stream stream;
+      try {
+        stream = Stream.Read(args[0]);
+      } catch (Exception e) {
+        Console.Error.WriteLine(args[0] + ": " + e.Message);
+        return 1;
+      }
+      Run("interpolation, each truth tick from its neighbours", () => Cases.LeaveOneOut(stream));
+      Run("the recorded stream played out at 60 frames a second", () => Cases.Replay(stream));
+      Run("samples tagged to arrive before their tick", () => Cases.Tags(stream));
+      Run("no interpolation or correction across a cut", Cases.Cut);
+      Run("a change of structure revision is a cut", Cases.Revision);
+      Run("extrapolation capped at 0.5 s", Cases.ExtrapolationCap);
+      Run("the clock slews at most 2 % and snaps past 250 ms", Cases.ClockSnap);
+      Run("bad datagrams and snapshots are dropped", Cases.Malformed);
+      Run("stale epochs, duplicates and out of order", Cases.Order);
+      Run("the socket: arrivals stamped, strangers and garbage ignored, packets as specified", Cases.Socket);
+      if (failures > 0) {
+        Console.Error.WriteLine(failures + " case(s) failed");
+        return 1;
+      }
+      return 0;
+    }
+
+    static void Run(string name, Func<string> c) {
+      string failure;
+      try {
+        failure = c();
+      } catch (Exception e) {
+        failure = "threw " + e;
+      }
+      if (failure == null) {
+        Console.WriteLine("ok   " + name);
+      } else {
+        Console.Error.WriteLine("FAIL " + name + ": " + failure);
+        failures++;
+      }
+    }
+
+    public static string F(string format, params object[] a) => string.Format(CultureInfo.InvariantCulture, format, a);
+  }
+
+  // The recorded stream (tools/scripted-client/src/recording.rs): records
+  // of a kind byte (1 received, 2 truth, 3 sent), an f64 time and a u32
+  // length, little-endian, then the protobuf.
+  sealed class Stream {
+    public readonly List<Arrival> Received = new List<Arrival>();
+    // Every snapshot the server sent, by tick.
+    public readonly SortedDictionary<ulong, Snapshot> Truth = new SortedDictionary<ulong, Snapshot>();
+    public readonly List<KeyValuePair<double, ClientPacket>> Sent = new List<KeyValuePair<double, ClientPacket>>();
+    public uint Vessel;
+
+    public static Stream Read(string path) {
+      byte[] b = File.ReadAllBytes(path);
+      var s = new Stream();
+      int i = 0;
+      while (i < b.Length) {
+        if (i + 13 > b.Length) throw new InvalidDataException("a record cut short at byte " + i);
+        byte kind = b[i];
+        double at = BitConverter.ToDouble(b, i + 1);
+        int n = (int)BitConverter.ToUInt32(b, i + 9);
+        if (n < 0 || i + 13 + n > b.Length) throw new InvalidDataException("a record cut short at byte " + i);
+        var bytes = new byte[n];
+        Array.Copy(b, i + 13, bytes, 0, n);
+        i += 13 + n;
+        switch (kind) {
+          case 1: {
+            Snapshot snap = Realtime.Decode(bytes, n) ?? throw new InvalidDataException("a received snapshot does not parse");
+            s.Received.Add(new Arrival(snap, at));
+            break;
+          }
+          case 2: {
+            Snapshot snap = Realtime.Decode(bytes, n) ?? throw new InvalidDataException("a true snapshot does not parse");
+            s.Truth[snap.Tick] = snap;
+            break;
+          }
+          case 3: {
+            using (var m = new MemoryStream(bytes)) s.Sent.Add(new KeyValuePair<double, ClientPacket>(at, ProtoBuf.Serializer.Deserialize<ClientPacket>(m)));
+            break;
+          }
+          default: throw new InvalidDataException("a record of kind " + kind);
+        }
+      }
+      s.Received.Sort((x, y) => x.At.CompareTo(y.At));
+      // The recording starts as the client turns to the lossy network; a
+      // few snapshots the server had already sent come the direct way, a
+      // round trip sooner. They are of another network (and would set the
+      // earliest-arrival baseline the network never matches): the stream
+      // is what came through the network, from the first snapshot it
+      // carried (the truth's first).
+      if (s.Truth.Count > 0) {
+        ulong first = 0;
+        foreach (ulong t in s.Truth.Keys) { first = t; break; }
+        s.Received.RemoveAll(a => a.Snapshot.Tick < first);
+      }
+      foreach (Snapshot t in s.Truth.Values) {
+        if (t.Response != null) { s.Vessel = t.Response.Vessel; break; }
+      }
+      if (s.Vessel == 0) throw new InvalidDataException("no flown vessel in the truth");
+      if (s.Received.Count < 100 || s.Truth.Count < 100) throw new InvalidDataException("too short a stream: " + s.Received.Count + " received, " + s.Truth.Count + " true");
+      return s;
+    }
+
+    public static VesselMotion Motion(Snapshot s, uint vessel) {
+      foreach (VesselMotion m in s.Vessels) if (m.Vessel == vessel) return m;
+      return null;
+    }
+
+    // The truth at server time τ, between the two true snapshots around it
+    // (both in the server's stream, none lost): false where τ is outside
+    // the truth or the motion is cut between them. The span is one tick,
+    // so this is the reference the leave-one-out case bounds at a span of
+    // two.
+    public bool TruthAt(double tau, out Pose pose) {
+      pose = default(Pose);
+      ulong k = (ulong)Math.Floor(tau / PlayoutSettings.Dt + 1e-9);
+      if (!Truth.TryGetValue(k, out Snapshot a) || !Truth.TryGetValue(k + 1, out Snapshot c)) return false;
+      VesselMotion ma = Motion(a, Vessel), mc = Motion(c, Vessel);
+      if (ma == null || mc == null || mc.Cut || ma.StructureRevision != mc.StructureRevision) return false;
+      Pose pa = Playout.PoseOf(ma), pc = Playout.PoseOf(mc);
+      double s = (tau - a.ServerTime) / (c.ServerTime - a.ServerTime), h = c.Ut - a.Ut;
+      pose.Position = Interp.Hermite(pa.Position, pa.Velocity, pc.Position, pc.Velocity, h, s);
+      pose.Rotation = Interp.HermiteRotation(pa.Rotation, pa.AngularVelocity, pc.Rotation, pc.AngularVelocity, h, s);
+      return true;
+    }
+  }
+
+  static class Cases {
+    const double Dt = PlayoutSettings.Dt;
+    const double Fps = 60;
+    static string F(string format, params object[] a) => Program.F(format, a);
+
+    // Interpolation error. The truth is the server's every snapshot; there
+    // is nothing truer between ticks. So every true snapshot k whose
+    // neighbours k−1 and k+1 exist, with no cut or change of revision
+    // between them, is left out: a playout holding only the other parity's
+    // snapshots (spaced two ticks) is sampled at k's server time, and the
+    // position it draws is compared with k's, the attitude likewise. The
+    // span is twice the stream's, so the error at the real span (whose
+    // cubic's error goes as the span's fourth power) is smaller still.
+    // Bound: under 1 mm in position (design); attitude reported.
+    public static string LeaveOneOut(Stream st) {
+      double worstM = 0, worstDeg = 0;
+      int n = 0;
+      for (ulong parity = 0; parity < 2; parity++) {
+        var p = new Playout(new PlayoutSettings { Keep = double.MaxValue });
+        foreach (Snapshot s in st.Truth.Values) if (s.Tick % 2 == parity) p.Observe(s, s.ServerTime);
+        foreach (Snapshot s in st.Truth.Values) {
+          if (s.Tick % 2 == parity) continue;
+          if (!st.Truth.TryGetValue(s.Tick - 1, out Snapshot a) || !st.Truth.TryGetValue(s.Tick + 1, out Snapshot c)) continue;
+          VesselMotion ma = Stream.Motion(a, st.Vessel), mk = Stream.Motion(s, st.Vessel), mc = Stream.Motion(c, st.Vessel);
+          if (ma == null || mk == null || mc == null || mk.Cut || mc.Cut) continue;
+          if (ma.StructureRevision != mc.StructureRevision) continue;
+          if (!p.Sample(st.Vessel, s.ServerTime, out Drawn d)) return "nothing drawn at tick " + s.Tick;
+          if (d.Mode != PoseMode.Interpolated) return F("tick {0} drawn {1}, not interpolated", s.Tick, d.Mode);
+          Pose truth = Playout.PoseOf(mk);
+          worstM = Math.Max(worstM, (d.Pose.Position - truth.Position).Length);
+          worstDeg = Math.Max(worstDeg, d.Pose.Rotation.AngleTo(truth.Rotation) * 180 / Math.PI);
+          n++;
+        }
+      }
+      Console.WriteLine(F("     {0} ticks from their neighbours 40 ms apart: worst {1:E2} m, {2:E2}°", n, worstM, worstDeg));
+      if (n < st.Truth.Count / 2) return F("only {0} of {1} ticks compared", n, st.Truth.Count);
+      return worstM < 1e-3 ? null : F("{0} m off", worstM);
+    }
+
+    // The recorded stream as KSP would play it out: the snapshots as they
+    // arrived through the network (stamped then), a frame every 1/60 s of
+    // the client's clock, the flown vessel drawn each frame.
+    //
+    // Pacing: how unevenly the playout clock advances, per frame: |Δτ −
+    // Δwall| between consecutive frames, in ms (the viewer spike's
+    // analyser's "pace"). Bound: under 0.35 ms (the 2 % slew at 60 fps is
+    // 0.33 ms), with no snap after the first frame.
+    //
+    // Drawn error: each frame drawn by interpolation after the first second
+    // (the statistics' warm-up), against the truth at its τ (Stream.TruthAt,
+    // from the server's every snapshot; what the network lost the client
+    // interpolates over two ticks). Bound: under 1 mm. Frames drawn by
+    // extrapolation (late or lost data) are reported, not bounded: their
+    // error is the network's.
+    public static string Replay(Stream st) {
+      var p = new Playout();
+      var vessels = new[] { st.Vessel };
+      double start = st.Received[0].At, end = st.Received[st.Received.Count - 1].At;
+      int next = 0, frames = 0, interpolated = 0, extrapolated = 0;
+      double lastTau = double.NaN, lastWall = double.NaN, worstPace = 0, worstInterp = 0, worstExtrap = 0;
+      var got = new List<Arrival>();
+      for (int f = 0; ; f++) {
+        double wall = start + f / Fps;
+        if (wall > end) break;
+        got.Clear();
+        while (next < st.Received.Count && st.Received[next].At <= wall) got.Add(st.Received[next++]);
+        Dictionary<uint, Drawn> drawn = p.Frame(wall, got, vessels);
+        if (!drawn.TryGetValue(st.Vessel, out Drawn d)) continue;
+        frames++;
+        if (!double.IsNaN(lastTau)) worstPace = Math.Max(worstPace, Math.Abs((d.Tau - lastTau) - (wall - lastWall)) * 1e3);
+        lastTau = d.Tau;
+        lastWall = wall;
+        if (wall - start < 1.0 || !st.TruthAt(d.Tau, out Pose truth)) continue;
+        double e = (d.Pose.Position - truth.Position).Length;
+        if (d.Mode == PoseMode.Interpolated) { interpolated++; worstInterp = Math.Max(worstInterp, e); } else { extrapolated++; worstExtrap = Math.Max(worstExtrap, e); }
+      }
+      Console.WriteLine(F("     {0} frames over {1:F1} s: pacing worst {2:F3} ms; {3} interpolated, worst {4:E2} m; {5} extrapolated, worst {6:E2} m; delay {7:F1} ms, {8} snaps",
+        frames, end - start, worstPace, interpolated, worstInterp, extrapolated, worstExtrap, p.Delay * 1e3, p.Snaps));
+      if (frames < (end - start) * Fps * 0.9) return F("only {0} frames drew the vessel", frames);
+      if (interpolated < frames / 2) return F("only {0} of {1} frames interpolated", interpolated, frames);
+      if (p.Snaps != 0) return F("the clock snapped {0} times", p.Snaps);
+      if (worstPace >= 0.35) return F("pacing {0} ms", worstPace);
+      return worstInterp < 1e-3 ? null : F("drawn {0} m off the truth", worstInterp);
+    }
+
+    // The tag (architecture §5.11): a sample is tagged ceil((wall +
+    // baseline + lead)/dt) + 1 so that it reaches the server before its
+    // tick. The recorded client packets were sent at known times and the
+    // snapshots echo, for the newest packet each took, the ticks the server
+    // had run when it arrived; a sample for tick t is in time when it
+    // arrived before tick t ran (`echo_arrived_tick` < t). Each echoed
+    // packet's send time is tagged here, from the C# playout's statistics
+    // of the snapshots that had arrived by then, and checked against its
+    // arrival. The lead is a 99th percentile plus an input interval, so
+    // nearly all are in time: at least 99 %. The recorded samples' own
+    // tags (the Rust twin's, taken a moment before sending) are within a
+    // tick of the C#'s.
+    public static string Tags(Stream st) {
+      // client_time → echo_arrived_tick, from every true snapshot.
+      var arrived = new Dictionary<double, ulong>();
+      foreach (Snapshot s in st.Truth.Values) if (s.EchoClientTime != 0) arrived[s.EchoClientTime] = s.EchoArrivedTick;
+      var p = new Playout();
+      int next = 0, checkedN = 0, late = 0, rustOff = 0;
+      foreach (KeyValuePair<double, ClientPacket> e in st.Sent) {
+        while (next < st.Received.Count && st.Received[next].At <= e.Key) { p.Observe(st.Received[next].Snapshot, st.Received[next].At); next++; }
+        if (e.Value.Samples.Count == 0) continue;
+        ulong? tag = Realtime.Tag(p, e.Value.ClientTime);
+        if (tag == null) continue;
+        ulong rust = e.Value.Samples[0].Tick;
+        if ((tag.Value > rust ? tag.Value - rust : rust - tag.Value) > 1) rustOff++;
+        if (!arrived.TryGetValue(e.Value.ClientTime, out ulong at)) continue;
+        checkedN++;
+        if (at >= tag.Value) late++;
+      }
+      Console.WriteLine(F("     {0} echoed packets: {1} would have been late; {2} tags more than a tick from the Rust's", checkedN, late, rustOff));
+      if (checkedN < 50) return F("only {0} packets echoed", checkedN);
+      if (late > checkedN / 100) return F("{0} of {1} late", late, checkedN);
+      return rustOff == 0 ? null : F("{0} tags more than a tick from the Rust's", rustOff);
+    }
+
+    // ---- Made-up streams ----------------------------------------------------
+
+    static Snapshot Snap(ulong tick, uint epoch, params VesselMotion[] vessels) {
+      var s = new Snapshot { Tick = tick, ServerTime = tick * Dt, Ut = 1000 + tick * Dt, Epoch = epoch, WarpRate = 1 };
+      foreach (VesselMotion m in vessels) s.Vessels.Add(m);
+      return s;
+    }
+
+    // A vessel at constant velocity and spin: x = x0 + 100 m/s · t.
+    static VesselMotion Moving(uint id, double t, double x0, ulong revision = 1, bool cut = false) => new VesselMotion {
+      Vessel = id,
+      StructureRevision = revision,
+      Body = 1,
+      Position = new Vec3d { X = x0 + 100 * t, Y = 700000, Z = 0 },
+      Velocity = new Vec3d { X = 100 },
+      Acceleration = new Vec3f(),
+      Rotation = new Quatd { W = 1 },
+      AngularVelocity = new Vec3f(),
+      Cut = cut,
+    };
+
+    // Feed snapshots at their server time (no network) and draw at τ.
+    static Playout Fed(params Snapshot[] snaps) {
+      var p = new Playout();
+      foreach (Snapshot s in snaps) p.Observe(s, s.ServerTime);
+      return p;
+    }
+
+    // Design §5.4 (the `cut` flag), Review Focus 4. Vessel 1 moves at
+    // 100 m/s and at tick 3 is cut 10 m back (a split); between ticks 2 and
+    // 3 it is drawn on its motion before the cut (no blend toward the
+    // jump), and from tick 3 on its new one. Vessel 2, the other piece,
+    // first appears at tick 3 and is drawn from its own snapshots, nothing
+    // of vessel 1's in it. Then through frames: vessel 1 extrapolated past
+    // tick 2, the cut snapshot arriving late: the jump is drawn as a jump,
+    // not carried as a decaying correction.
+    public static string Cut() {
+      Snapshot s1 = Snap(1, 1, Moving(1, 1 * Dt, 0)), s2 = Snap(2, 1, Moving(1, 2 * Dt, 0));
+      Snapshot s3 = Snap(3, 1, Moving(1, 3 * Dt, -10, cut: true), Moving(2, 3 * Dt, 500));
+      Snapshot s4 = Snap(4, 1, Moving(1, 4 * Dt, -10), Moving(2, 4 * Dt, 500));
+      Playout p = Fed(s1, s2, s3, s4);
+      double tau = 2.5 * Dt;
+      if (!p.Sample(1, tau, out Drawn d)) return "vessel 1 not drawn";
+      double carried = 100 * tau;
+      if (Math.Abs(d.Pose.Position.X - carried) > 1e-9) return F("between the snapshots around the cut drawn at x = {0}, not the motion before it, {1}", d.Pose.Position.X, carried);
+      if (!p.Sample(1, 3.5 * Dt, out d) || d.Mode != PoseMode.Interpolated || Math.Abs(d.Pose.Position.X - (-10 + 100 * 3.5 * Dt)) > 1e-9) return "after the cut not interpolated on the new motion";
+      if (!p.Sample(2, 3.5 * Dt, out d) || Math.Abs(d.Pose.Position.X - (500 + 100 * 3.5 * Dt)) > 1e-9) return "the other piece not on its own motion";
+
+      // Frames: snapshots 1 and 2 arrive in time, 3 and 4 late.
+      var q = new Playout();
+      var both = new uint[] { 1 };
+      double w0 = 10.0;
+      // Baseline: server time − arrival = −w0 for on-time snapshots.
+      q.Frame(w0 + s1.ServerTime, new[] { new Arrival(s1, w0 + s1.ServerTime) }, both);
+      q.Frame(w0 + s2.ServerTime, new[] { new Arrival(s2, w0 + s2.ServerTime) }, both);
+      // The clock runs behind by the delay; walk the wall until τ is past
+      // tick 3, drawing vessel 1 by extrapolation from tick 2.
+      double wall = w0 + s2.ServerTime;
+      Drawn last = default(Drawn);
+      for (int i = 0; i < 200 && (double.IsNaN(q.Tau) || q.Tau < 3.2 * Dt); i++) {
+        wall += 0.004;
+        last = q.Frame(wall, null, both)[1];
+      }
+      if (last.Mode == PoseMode.Interpolated) return "expected to be extrapolating past tick 2";
+      wall += 0.004;
+      Dictionary<uint, Drawn> after = q.Frame(wall, new[] { new Arrival(s3, wall), new Arrival(s4, wall) }, both);
+      if (!q.Sample(1, q.Tau, out Drawn raw)) return "nothing to compare";
+      double offset = (after[1].Pose.Position - raw.Pose.Position).Length;
+      if (offset > 1e-9) return F("a correction of {0} m carried across the cut", offset);
+      if (Math.Abs(after[1].Pose.Position.X - (-10 + 100 * q.Tau)) > 1e-6) return F("after the cut drawn at x = {0}", after[1].Pose.Position.X);
+      return null;
+    }
+
+    // Design §5.4: a vessel whose structure revision differs between two
+    // snapshots is not interpolated between them, as for a cut.
+    public static string Revision() {
+      Playout p = Fed(Snap(1, 1, Moving(1, Dt, 0, revision: 1)), Snap(2, 1, Moving(1, 2 * Dt, 50, revision: 2)));
+      if (!p.Sample(1, 1.5 * Dt, out Drawn d)) return "not drawn";
+      return Math.Abs(d.Pose.Position.X - 100 * 1.5 * Dt) < 1e-9 ? null : F("blended across a new structure: x = {0}", d.Pose.Position.X);
+    }
+
+    // Global Constraints: extrapolation capped at 0.5 s past the newest
+    // snapshot.
+    public static string ExtrapolationCap() {
+      Playout p = Fed(Snap(1, 1, Moving(1, Dt, 0)), Snap(2, 1, Moving(1, 2 * Dt, 0)));
+      if (!p.Sample(1, 2 * Dt + 0.3, out Drawn d) || d.Mode != PoseMode.Extrapolated || Math.Abs(d.Pose.Position.X - 100 * (2 * Dt + 0.3)) > 1e-9) return "not extrapolated within the cap";
+      if (!p.Sample(1, 2 * Dt + 5, out d) || d.Mode != PoseMode.Capped) return "not capped";
+      return Math.Abs(d.Pose.Position.X - 100 * (2 * Dt + 0.5)) < 1e-9 ? null : F("capped at x = {0}", d.Pose.Position.X);
+    }
+
+    // Global Constraints: the playout clock is pulled toward its target at
+    // no more than 2 % of real time, and snaps only when more than 250 ms
+    // off. Snapshots arrive on time for 3 s, then the path gets 100 ms
+    // slower (the target moves 100 ms: slewed, never faster than 2 %);
+    // at 8 s the client's clock is set back a second, every arrival a
+    // second earlier on it: once the old arrivals have left the 3 s window
+    // the target is a second off, and the clock snaps, once.
+    public static string ClockSnap() {
+      var p = new Playout();
+      var v = new uint[] { 1 };
+      ulong tick = 0;
+      double lastTau = double.NaN, lastWall = 0, worst = 0;
+      long snapsBefore = -1;
+      for (int f = 1; f <= 60 * 13; f++) {
+        double wall = f / Fps;
+        double skew = wall < 3 ? 0 : wall < 8 ? 0.1 : -0.9;
+        if (wall >= 8 && snapsBefore < 0) snapsBefore = p.Snaps;
+        var got = new List<Arrival>();
+        while ((tick + 1) * Dt + Math.Max(skew, 0) <= wall) { tick++; got.Add(new Arrival(Snap(tick, 1, Moving(1, tick * Dt, 0)), tick * Dt + skew)); }
+        p.Frame(wall, got, v);
+        if (wall < 8 && !double.IsNaN(lastTau)) worst = Math.Max(worst, Math.Abs((p.Tau - lastTau) - (wall - lastWall)) / (wall - lastWall));
+        lastTau = p.Tau;
+        lastWall = wall;
+      }
+      Console.WriteLine(F("     slewed at most {0:P3} of real time; {1} snaps before the clock was set back, {2} after", worst, snapsBefore, p.Snaps - snapsBefore));
+      if (snapsBefore != 0) return "snapped on a 100 ms change";
+      if (worst > 0.02 + 1e-9) return F("the clock ran {0:P2} off real time", worst);
+      return p.Snaps == 1 ? null : F("{0} snaps on a 1 s change", p.Snaps);
+    }
+
+    // Review Focus 3: malformed bytes never throw; they are not snapshots.
+    // A snapshot that parses but carries a non-finite figure is not taken.
+    public static string Malformed() {
+      var rng = new Random(7);
+      byte[] good;
+      using (var m = new MemoryStream()) { ProtoBuf.Serializer.Serialize(m, Snap(5, 1, Moving(1, 0.1, 0))); good = m.ToArray(); }
+      int parsed = 0;
+      for (int i = 0; i < 2000; i++) {
+        byte[] b = new byte[rng.Next(0, 300)];
+        rng.NextBytes(b);
+        if (i % 2 == 0 && good.Length > 1) {
+          // A real snapshot cut short or with a byte flipped.
+          b = (byte[])good.Clone();
+          if (i % 4 == 0) Array.Resize(ref b, rng.Next(1, good.Length));
+          else b[rng.Next(b.Length)] ^= (byte)rng.Next(1, 256);
+        }
+        Snapshot s = Realtime.Decode(b, b.Length);
+        if (s != null) { parsed++; new Playout().Observe(s, 1.0); }
+      }
+      if (Realtime.Decode(good, good.Length) == null) return "a good snapshot did not parse";
+      if (Realtime.Decode(good, good.Length + 5) != null || Realtime.Decode(null, 3) != null || Realtime.Decode(good, 0) != null) return "a bad length gave a snapshot";
+      Snapshot nan = Snap(6, 1, Moving(1, 0.12, 0));
+      nan.Vessels[0].Position.X = double.NaN;
+      var p = new Playout();
+      if (p.Observe(nan, 1.0)) return "a NaN position taken";
+      Snapshot inf = Snap(7, 1);
+      inf.ServerTime = double.PositiveInfinity;
+      if (p.Observe(inf, 1.0)) return "an infinite server time taken";
+      if (p.Observe(Snap(8, 1, Moving(1, 0.16, 0)), double.NaN)) return "a NaN arrival taken";
+      Console.WriteLine(F("     2000 random and damaged datagrams: none threw, {0} happened to parse", parsed));
+      return p.Count == 0 && !p.HasBaseline ? null : "something bad reached the buffer or the clock";
+    }
+
+    // Review Focus 3: snapshots of an older timeline are dropped; a newer
+    // one drops everything held; duplicates and late arrivals are held
+    // once, in tick order.
+    public static string Order() {
+      var p = new Playout();
+      p.SetEpoch(2);
+      if (p.Observe(Snap(1, 1, Moving(1, Dt, 0)), 0)) return "a snapshot of an older epoch taken";
+      p.Observe(Snap(3, 2, Moving(1, 3 * Dt, 0)), 0.1);
+      p.Observe(Snap(1, 2, Moving(1, Dt, 0)), 0.2);
+      p.Observe(Snap(2, 2, Moving(1, 2 * Dt, 0)), 0.3);
+      p.Observe(Snap(2, 2, Moving(1, 2 * Dt, 999)), 0.3);
+      if (p.Count != 3 || p.Duplicates != 1 || p.OutOfOrder != 2) return F("{0} held, {1} duplicates, {2} out of order", p.Count, p.Duplicates, p.OutOfOrder);
+      if (!p.Sample(1, 1.5 * Dt, out Drawn d) || d.Mode != PoseMode.Interpolated || Math.Abs(d.Pose.Position.X - 100 * 1.5 * Dt) > 1e-9) return "not interpolated in tick order, or the duplicate replaced the first";
+      if (p.Newest.Tick != 3) return "the newest is not the highest tick";
+      if (!p.Observe(Snap(1, 3, Moving(1, Dt, 0)), 0.4) || p.Count != 1 || p.Epoch != 3) return "a new epoch did not replace the old timeline";
+      if (p.Observe(Snap(9, 2, Moving(1, 9 * Dt, 0)), 0.5)) return "the old epoch came back";
+      return p.Stale == 2 ? null : F("{0} stale", p.Stale);
+    }
+
+    // The socket, on the loopback: a stand-in server's socket sends
+    // snapshots, garbage, and (from another address) a stranger's
+    // snapshot; the receive thread hands on the snapshots alone, stamped
+    // between the sending and the draining, and counts the garbage.
+    // Packets carry the key and epoch, the newest sample first with at
+    // most the three before it; a new epoch forgets the samples.
+    public static string Socket() {
+      using (var server = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+      using (var stranger = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)) {
+        server.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        stranger.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        server.ReceiveTimeout = 2000;
+        const ulong key = 0xDEADBEEF12345678UL;
+        using (var rt = new Realtime((IPEndPoint)server.LocalEndPoint, key, 4)) {
+          var buf = new byte[2048];
+          EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+          int n = server.ReceiveFrom(buf, ref from);
+          ClientPacket hello;
+          using (var m = new MemoryStream(buf, 0, n)) hello = ProtoBuf.Serializer.Deserialize<ClientPacket>(m);
+          if (hello.SessionKey != key || hello.Epoch != 4 || hello.Samples.Count != 0) return "the first packet is not an empty one with the key and epoch";
+
+          double before = Clock.Now();
+          byte[] snap;
+          using (var m = new MemoryStream()) { ProtoBuf.Serializer.Serialize(m, Snap(10, 4, Moving(1, 0.2, 0))); snap = m.ToArray(); }
+          stranger.SendTo(snap, from);
+          server.SendTo(new byte[] { 0xff, 0xff, 0xff }, from);
+          server.SendTo(snap, from);
+          server.SendTo(new byte[0], from);
+          var got = new List<Arrival>();
+          for (int i = 0; i < 200 && (got.Count < 1 || rt.Malformed < 1); i++) { Thread.Sleep(5); rt.Drain(got); }
+          Thread.Sleep(50);
+          rt.Drain(got);
+          double after = Clock.Now();
+          if (got.Count != 1) return F("{0} snapshots handed on, not 1", got.Count);
+          if (got[0].At < before || got[0].At > after) return "the arrival stamp is not between sending and draining";
+          if (rt.Malformed < 1) return "the garbage was not counted";
+
+          for (ulong t = 100; t < 106; t++) rt.Send(new ControlSample { Tick = t, Pitch = t, Vessel = 1 });
+          ClientPacket last = null;
+          // One packet a sample sent, the last carrying the newest.
+          for (int i = 0; i < 6; i++) {
+            n = server.ReceiveFrom(buf, ref from);
+            using (var m = new MemoryStream(buf, 0, n)) last = ProtoBuf.Serializer.Deserialize<ClientPacket>(m);
+          }
+          if (last.SessionKey != key || last.Epoch != 4) return "a packet without the key or epoch";
+          if (last.Samples.Count != Realtime.Repeat + 1) return F("{0} samples in a packet", last.Samples.Count);
+          for (int i = 0; i < last.Samples.Count; i++) if (last.Samples[i].Tick != 105 - (ulong)i) return "samples not newest first, one a tick";
+          rt.Epoch = 5;
+          if (rt.Sent.Count != 0) return "a new epoch kept the old samples";
+        }
+      }
+      return null;
+    }
+  }
+}
