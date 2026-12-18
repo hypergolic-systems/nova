@@ -32,9 +32,20 @@
 //!   included), over the samples sent for the ticks the server has not
 //!   applied, up to `wall + baseline + lead`. The controls' force and
 //!   torque turn with the vessel (they are its actuators'). While the model
-//!   says the vessel touches something, or (with SAS on) a sample crosses
-//!   zero on a rotation axis against the model's controls, it is drawn from
-//!   the playout instead.
+//!   says the vessel touches something or an actuator's supply limits it
+//!   (`supply_limited`), or (with SAS on) a sample crosses zero on a
+//!   rotation axis against the model's controls, it is drawn from the
+//!   playout instead.
+//! - **A clock that held** (a pause; the server sends nothing while its
+//!   clock stands, and its time stands with it): the client that resumes
+//!   restarts the clocks' statistics ([`Viewer::restart`]), and drops the
+//!   samples sent before (the server let them go too). A pause the client
+//!   did not ask for is found by its arrivals: when every snapshot for a
+//!   second has an offset below the baseline by more than the snap, the
+//!   statistics restart from them. Without this the baseline, forgotten at
+//!   1 ms a second, would keep every tag and the prediction a pause's
+//!   length ahead. A snapshot merely late (a burst of them follows) is
+//!   not a pause.
 //! - **Corrections**: when new data moves a pose that was drawn from an
 //!   extrapolation or a prediction, the difference is carried as an offset
 //!   decaying with a 60 ms half-life; nothing else is corrected, and
@@ -49,6 +60,9 @@ use nova_proto::realtime as rp;
 pub const DT: f64 = 0.02;
 /// Substeps of the server's physics in a tick (its solver iterations).
 pub const SUBSTEPS: usize = 8;
+/// How long every arrival must be a pause's worth late before the clocks'
+/// statistics restart from them, seconds.
+pub const LOW_FOR: f64 = 1.0;
 /// Above this warp every vessel is on rails and a tick is `DT × rate` of UT.
 pub const MAX_PHYSICS_WARP: f64 = 4.0;
 
@@ -142,6 +156,16 @@ pub fn exp(v: V3) -> Q {
 pub fn hermite(p0: V3, v0: V3, p1: V3, v1: V3, h: f64, s: f64) -> V3 {
     let (s2, s3) = (s * s, s * s * s);
     p0 * (2.0 * s3 - 3.0 * s2 + 1.0) + v0 * (h * (s3 - 2.0 * s2 + s)) + p1 * (-2.0 * s3 + 3.0 * s2) + v1 * (h * (s3 - s2))
+}
+
+/// The Hermite's rate of change with time (the span `h` a time): the
+/// velocity that goes with [`hermite`]'s position.
+pub fn hermite_velocity(p0: V3, v0: V3, p1: V3, v1: V3, h: f64, s: f64) -> V3 {
+    if h == 0.0 {
+        return v0 * (1.0 - s) + v1 * s;
+    }
+    let s2 = s * s;
+    (p0 * (6.0 * s2 - 6.0 * s) + v0 * (h * (3.0 * s2 - 4.0 * s + 1.0)) + p1 * (-6.0 * s2 + 6.0 * s) + v1 * (h * (3.0 * s2 - 2.0 * s))) / h
 }
 
 /// Hermite in the rotation vector relative to `q0`, the inertial spins as
@@ -276,6 +300,12 @@ pub struct Viewer {
     corrections: BTreeMap<u32, (V3, V3, bool)>,
     /// Per-vessel SAS, for the prediction's fallback.
     pub sas: BTreeMap<u32, bool>,
+    /// Since when every arrival's offset has been below the baseline by
+    /// more than the snap, and the highest of them.
+    low: Option<(f64, f64)>,
+    /// How often the clocks' statistics were restarted after the server's
+    /// clock held.
+    pub restarts: u64,
     // Statistics.
     pub interval: f64,
     pub spread: f64,
@@ -315,12 +345,26 @@ impl Viewer {
             sent: BTreeMap::new(),
             corrections: BTreeMap::new(),
             sas: BTreeMap::new(),
+            low: None,
+            restarts: 0,
             interval: DT,
             spread: 0.0,
             lead: Settings::default().lead_unknown,
             delay: 0.0,
             received: 0,
         }
+    }
+
+    /// The server's clock starts again after holding (the client resumed
+    /// it): what was measured of it before is of another clock, and the
+    /// samples sent for it are for no tick the player meant.
+    pub fn restart(&mut self) {
+        self.baseline = None;
+        self.arrivals.clear();
+        self.echoes.clear();
+        self.sent.clear();
+        self.low = None;
+        self.restarts += 1;
     }
 
     /// The newest snapshot held.
@@ -355,6 +399,19 @@ impl Viewer {
         }
         self.received += 1;
         let o = s.server_time - wall;
+        // The server's clock held (a pause): server time stood while the
+        // wall ran on, so every offset since is lower by the pause.
+        if self.baseline.is_some_and(|(b, _)| o < b - self.settings.snap) {
+            let (since, high) = self.low.get_or_insert((wall, o));
+            *high = high.max(o);
+            if wall - *since >= LOW_FOR {
+                let high = *high;
+                self.restart();
+                self.baseline = Some((high, wall));
+            }
+        } else {
+            self.low = None;
+        }
         self.baseline = Some(match self.baseline {
             None => (o, wall),
             Some((b, at)) => (o.max(b - 0.001 * (wall - at).max(0.0)), wall.max(at)),
@@ -510,7 +567,7 @@ impl Viewer {
         let h = sc.ut - sa.ut;
         let pose = Pose {
             position: hermite(a.position, a.velocity, c.position, c.velocity, h, s),
-            velocity: a.velocity * (1.0 - s) + c.velocity * s,
+            velocity: hermite_velocity(a.position, a.velocity, c.position, c.velocity, h, s),
             rotation: hermite_rotation(a.rotation, a.angular_velocity, c.rotation, c.angular_velocity, h, s),
             angular_velocity: a.angular_velocity * (1.0 - s) + c.angular_velocity * s,
         };
@@ -540,14 +597,15 @@ impl Viewer {
 
     /// The flown vessel predicted to the end of tick `tick` (after the
     /// newest snapshot), with `mu` its body's gravity; `None` when it is to
-    /// be drawn from the playout: no model, in contact, or (SAS on) a
-    /// sample crossing zero on a rotation axis against the model's.
+    /// be drawn from the playout: no model, in contact, an actuator's
+    /// supply limiting it, or (SAS on) a sample crossing zero on a rotation
+    /// axis against the model's.
     pub fn predict_tick(&self, vessel: u32, tick: u64, mu: f64) -> Option<Pose> {
         let s = self.newest()?;
         if tick <= s.tick {
             return None;
         }
-        let model = s.response.as_ref().filter(|m| m.vessel == vessel && !m.contact)?;
+        let model = s.response.as_ref().filter(|m| m.vessel == vessel && !m.contact && !m.supply_limited)?;
         let motion = s.vessels.iter().find(|m| m.vessel == vessel)?;
         let inputs = self.inputs_to(tick)?;
         if self.sas.get(&vessel).copied().unwrap_or(false) {
@@ -784,5 +842,65 @@ mod tests {
         v.sas.insert(5, true);
         assert!(v.predict_tick(5, 12, mu).is_none(), "SAS on, the stick crossing zero");
         assert!(v.playout(5, 0.21).is_some());
+        // Issue #222: an actuator's supply limiting it.
+        let mut v = Viewer::default();
+        let mut s = flown(false, 1.0);
+        s.response.as_mut().unwrap().supply_limited = true;
+        v.observe(s, 0.0);
+        assert!(v.predict_tick(5, 12, mu).is_none(), "supply-limited");
+    }
+
+    /// The interpolated velocity is the interpolated position's rate: for a
+    /// constant acceleration, the true velocity at every fraction.
+    #[test]
+    fn an_interpolated_velocity_is_the_positions_rate() {
+        let (p0, v0, a, h) = (V3::new(1.0, 2.0, 3.0), V3::new(10.0, -5.0, 2.0), V3::new(0.0, -9.8, 1.0), 0.02);
+        let at = |t: f64| p0 + v0 * t + a * (0.5 * t * t);
+        for s in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let v = hermite_velocity(p0, v0, at(h), v0 + a * h, h, s);
+            assert!((v - (v0 + a * (s * h))).length() < 1e-9, "{s}: {v:?}");
+        }
+    }
+
+    /// Architecture §6: across a pause the server sends nothing and its time
+    /// stands. After it the tags and the prediction's clock are again a
+    /// lead ahead of the server, not a pause's length further, and the
+    /// samples sent during it are gone.
+    #[test]
+    fn a_pause_restarts_the_clocks() {
+        let snap = |tick: u64| rp::Snapshot { tick, server_time: tick as f64 * DT, epoch: 1, warp_rate: 1.0, ..Default::default() };
+        let mut v = Viewer::default();
+        // Arrivals 30 ms after they were made, for 2 s.
+        for tick in 1..=100u64 {
+            v.observe(snap(tick), tick as f64 * DT + 0.03);
+        }
+        let ahead = |v: &Viewer, wall: f64, tick: u64| v.tag(wall).unwrap() as f64 - tick as f64;
+        let before = ahead(&v, 100.0 * DT + 0.03, 100);
+        v.send(rp::ControlSample { tick: 150, pitch: 1.0, ..Default::default() });
+        // Paused 5 s by someone else, then the clock runs on from tick
+        // 101: a second of arrivals later, the clocks have restarted.
+        for tick in 101..=160u64 {
+            v.observe(snap(tick), tick as f64 * DT + 5.03);
+        }
+        let after = ahead(&v, 160.0 * DT + 5.03, 160);
+        assert_eq!(v.restarts, 1);
+        assert!((after - before).abs() <= 1.0, "tags {before} ticks ahead before the pause, {after} after");
+        assert!(v.sent.is_empty(), "a sample from the pause kept");
+        // Snapshots held up half a second on the way, the rest coming in a
+        // burst behind them, restart nothing.
+        for tick in 161..=185u64 {
+            v.observe(snap(tick), 185.0 * DT + 5.53);
+        }
+        for tick in 186..=300u64 {
+            v.observe(snap(tick), tick as f64 * DT + 5.03);
+        }
+        assert_eq!(v.restarts, 1);
+        // The client that resumes the clock restarts it itself.
+        v.send(rp::ControlSample { tick: 400, pitch: 1.0, ..Default::default() });
+        v.restart();
+        assert!(v.baseline().is_none() && v.sent.is_empty());
+        v.observe(snap(301), 301.0 * DT + 9.03);
+        let resumed = ahead(&v, 301.0 * DT + 9.03, 301);
+        assert!((resumed - before).abs() <= 1.0, "tags {before} ticks ahead before, {resumed} after a resume");
     }
 }

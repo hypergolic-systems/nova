@@ -957,7 +957,8 @@ impl ScriptedClient {
         let begin = Instant::now();
         self.poll()?;
         let wall = self.wall();
-        match self.viewer.tag(wall) {
+        // While paused nothing is tagged: there is no tick to tag for.
+        match self.viewer.tag(wall).filter(|_| !self.paused) {
             Some(tick) => {
                 let samples = self.viewer.send(self.sample(tick));
                 self.send_packet(samples);
@@ -1057,8 +1058,14 @@ impl ScriptedClient {
 
     /// Stop or restart the clock (SetPaused).
     pub fn set_paused(&mut self, paused: bool) -> Result<cp::CommandResult> {
+        let resumed = self.paused && !paused;
         self.paused = paused;
-        self.command(command::Op::SetPaused(cp::SetPaused { paused }))
+        let r = self.command(command::Op::SetPaused(cp::SetPaused { paused }))?;
+        if resumed {
+            // The server's time stood while the wall ran on.
+            self.viewer.restart();
+        }
+        Ok(r)
     }
 
     /// Send a command whose result is checked when it comes, not waited for.

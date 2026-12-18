@@ -228,6 +228,21 @@ fn input_applies_on_its_tick() {
     assert_eq!(rig.snapshots.last().unwrap().last_input_tick, t + 1);
 }
 
+/// Architecture §6: samples tagged for ticks after a pause began are for no
+/// tick the player meant; the server lets them go on SetPaused, and after
+/// the pause only samples sent afresh turn the vessel.
+#[test]
+fn a_pause_lets_go_of_the_samples_ahead() {
+    let (mut rig, v) = Rig::in_orbit("pause-samples", "wheel");
+    let t = rig.core.tick();
+    rig.send((1..=10).map(|i| stick(t + i, 1.0)).collect());
+    rig.command(cp::command::Op::SetPaused(cp::SetPaused { paused: true }));
+    rig.command(cp::command::Op::SetPaused(cp::SetPaused { paused: false }));
+    assert!(rate_changes(&mut rig, v, 5).iter().all(|c| *c == 0.0), "a sample from before the pause was applied");
+    rig.send(vec![stick(rig.core.tick() + 1, 1.0)]);
+    assert!(rate_changes(&mut rig, v, 1)[0] > 1e-4, "a fresh sample after it is");
+}
+
 /// Architecture §5.1: a sample sent again (each packet repeats the three
 /// before it) changes nothing: the same inputs once or many times give the
 /// same world and the same snapshots, bit for bit.
@@ -619,6 +634,53 @@ fn response_model_predicts_next_tick() {
         assert!(norm(rig.angular_velocity(v)) > 1e-3, "the vessel was turned");
     }
     eprintln!("response model: worst angular velocity error over a tick {worst:e} rad/s");
+}
+
+/// Issue #222 (proto `ResponseModel.supply_limited`): an actuator whose
+/// supply gives out answers its controls in a way no derivative follows,
+/// so the model says so. The `wheel` craft with every axis at full, the
+/// stick reversed every 10 ticks, until its wheel's store (POW-22) has run
+/// dry and well after: wherever the model is not flagged, integrating it
+/// one tick for the next sample gives the next snapshot's rate within
+/// 1e-6 rad/s; it is flagged while the store is empty, and from at least
+/// the client's prediction horizon (0.5 s) before it empties.
+#[test]
+fn the_response_model_says_when_supply_limits_it() {
+    let (mut rig, v) = Rig::in_orbit("supply-limited", "wheel");
+    let empty = |rig: &Rig| rig.core.world().vessels[&v].parts.iter().any(|p| p.wheel.as_ref().is_some_and(|w| w.empty));
+    let mut snap = rig.tick();
+    let (mut first_flag, mut first_empty) = (None::<u64>, None::<u64>);
+    let (mut held, mut flagged_off) = (0usize, 0usize);
+    let mut worst_flagged: f64 = 0.0;
+    for i in 0..450u64 {
+        let sign = if (i / 10) % 2 == 0 { 1.0 } else { -1.0 };
+        let u = [sign, -sign, sign, 0.0, 0.0, 0.0, 0.0];
+        let r = snap.response.clone().expect("a response model");
+        let predicted = predict_rate(&snap, u);
+        if r.supply_limited {
+            first_flag.get_or_insert(snap.tick);
+        }
+        rig.send(vec![rp::ControlSample { tick: rig.core.tick() + 1, pitch: u[0] as f32, yaw: u[1] as f32, roll: u[2] as f32, vessel: v, ..Default::default() }]);
+        snap = rig.tick();
+        if empty(&rig) {
+            first_empty.get_or_insert(snap.tick);
+            assert!(snap.response.as_ref().unwrap().supply_limited, "tick {}: the store is empty and the model is not flagged", snap.tick);
+        }
+        let m = snap.vessels.iter().find(|m| m.vessel == v).unwrap();
+        let w = m.angular_velocity.as_ref().unwrap();
+        let err = norm(sub(predicted, [w.x as f64, w.y as f64, w.z as f64]));
+        if r.supply_limited {
+            worst_flagged = worst_flagged.max(err);
+            flagged_off += 1;
+        } else {
+            held += 1;
+            assert!(err < 1e-6, "tick {}: unflagged, predicted {predicted:?}, the server gave {w:?} ({err:e} rad/s)", snap.tick);
+        }
+    }
+    let (flag, dry) = (first_flag.expect("the model was flagged"), first_empty.expect("the store ran dry"));
+    eprintln!("supply: flagged from tick {flag}, the store empty from tick {dry}; {held} ticks predicted, {flagged_off} flagged (worst one-tick error there {worst_flagged:e} rad/s)");
+    assert!(dry >= flag + (0.5 / DT) as u64, "flagged at tick {flag}, less than the horizon before the store ran dry at {dry}");
+    assert!(held > 100, "the model held for a while first");
 }
 
 /// Design §5.4: the model's mass, centre of mass and inertia are the body's

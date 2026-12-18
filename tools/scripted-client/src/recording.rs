@@ -8,10 +8,10 @@
 //!
 //! | bytes | what |
 //! |---|---|
-//! | 1 | kind: 1 a snapshot as the client received it, 2 a snapshot as the server sent it (the truth, every one, before any delay or loss), 3 a `ClientPacket` as the client sent it |
+//! | 1 | kind: 1 a snapshot as the client received it, 2 a snapshot as the server sent it (the truth, every one, before any delay or loss), 3 a `ClientPacket` as the client sent it, 4 a body the client knows (for prediction's gravity) |
 //! | 8 | f64, little-endian: the client's clock when it arrived (1), when the proxy took it from the server (2), or when it was sent (3); seconds, one origin for the whole file |
 //! | 4 | u32, little-endian: the length of what follows |
-//! | n | the message, protobuf (`proto/nova_realtime.proto`): `Snapshot` for 1 and 2, `ClientPacket` for 3 |
+//! | n | the message, protobuf (`proto/nova_realtime.proto`): `Snapshot` for 1 and 2, `ClientPacket` for 3; for 4, the body's index (u32) and its μ in m³/s² (f64), little-endian ([`body`]) |
 //!
 //! Records are in the order they happened. The truth (2) and what the
 //! client received (1) are of the same server's stream: a snapshot that the
@@ -25,6 +25,14 @@ pub enum Kind {
     Received = 1,
     Truth = 2,
     Sent = 3,
+    Body = 4,
+}
+
+/// A body record's message: its index and μ.
+pub fn body(index: u32, mu: f64) -> Vec<u8> {
+    let mut out = index.to_le_bytes().to_vec();
+    out.extend_from_slice(&mu.to_le_bytes());
+    out
 }
 
 #[derive(Clone, Debug, Default)]
@@ -66,6 +74,7 @@ impl Recording {
                 1 => Kind::Received,
                 2 => Kind::Truth,
                 3 => Kind::Sent,
+                4 => Kind::Body,
                 _ => return None,
             };
             let at = f64::from_le_bytes(bytes.get(1..9)?.try_into().ok()?);

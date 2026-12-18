@@ -1227,12 +1227,25 @@ pub fn tank_feeds_stage(tank_stage: i32, feeds: &[i32], consumer_stage: i32) -> 
 /// the stage a tank on that part would have).
 pub fn rcs_has_propellant(vessel: &Vessel, part: &Part, ut: f64) -> bool {
     let Some(rcs) = part.def().and_then(|d| d.rcs.as_ref()) else { return false };
+    propellants_reach(vessel, part, rcs.propellants.iter().map(|p| p.resource.as_str()), ut)
+}
+
+/// Whether propellant reaches an engine at `ut`, by the same rule as
+/// [`rcs_has_propellant`]: what it would burn if its throttle opened.
+pub fn engine_has_propellant(vessel: &Vessel, part: &Part, ut: f64) -> bool {
+    let Some(engine) = part.def().and_then(|d| d.engine.as_ref()) else { return false };
+    propellants_reach(vessel, part, engine.propellants.iter().map(|p| p.resource.as_str()), ut)
+}
+
+/// Whether each of `resources` is held above zero by some tank that feeds
+/// the stage `part` is discarded with ([`tank_feeds_stage`]).
+fn propellants_reach<'a>(vessel: &Vessel, part: &Part, mut resources: impl Iterator<Item = &'a str>, ut: f64) -> bool {
     let stages = vessel.discard_stages();
     let Some(&stage) = stages.get(&part.id) else { return false };
-    rcs.propellants.iter().all(|propellant| {
+    resources.all(|resource| {
         vessel.parts.iter().any(|tank_part| {
             stages.get(&tank_part.id).is_some_and(|&tank_stage| tank_feeds_stage(tank_stage, &tank_part.feeds, stage))
-                && tank_part.tanks.iter().any(|t| t.resource == propellant.resource && t.level.at(ut, t.capacity) > 0.0)
+                && tank_part.tanks.iter().any(|t| t.resource == resource && t.level.at(ut, t.capacity) > 0.0)
         })
     })
 }

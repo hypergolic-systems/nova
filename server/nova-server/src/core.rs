@@ -107,6 +107,48 @@ const GAUGE_DEADBAND: f32 = 0.02;
 /// the control's units (design §5.4).
 const CONTROL_STEP: f64 = 0.01;
 
+/// How far past a snapshot the client predicts the flown vessel at most
+/// (its extrapolation cap, design §5.7), seconds: an actuator whose supply
+/// may give out within it is supply-limited (`ResponseModel.supply_limited`).
+const PREDICTION_HORIZON_S: f64 = 0.5;
+/// A share of what an actuator asked that it is not given, past the
+/// solver's tolerance.
+const SUPPLY_SHORT: f64 = 1e-6;
+
+/// Whether an actuator of `v`'s supply limits, or may limit within
+/// [`PREDICTION_HORIZON_S`], what it gives (proto nova_realtime.proto
+/// `ResponseModel.supply_limited`; issue #222): a reaction wheel whose store
+/// is empty or holds less than that long at full torque on each of its
+/// axes (POW-22); RCS given less of its nozzles' throttle than asked, or an
+/// engine less than its demand (ENG-19: a tank running dry). Beyond these
+/// the response model is linear in the controls.
+fn supply_limited(v: &Vessel, roster: &[world::Kerbal], ut: f64) -> bool {
+    v.parts.iter().any(|p| {
+        let Some(def) = p.def() else { return false };
+        if let (Some(w), Some(store)) = (&def.wheel, &p.wheel) {
+            let axes = w.torque_nm.iter().filter(|t| **t > 0.0 && t.is_finite()).count() as f64;
+            let most = axes * w.power_w.max(0.0) * PREDICTION_HORIZON_S;
+            if store.empty || store.level.at(ut, store.capacity) < most {
+                return true;
+            }
+        }
+        if def.rcs.is_some() {
+            let n = def.geometry.rcs_nozzles.len().max(1) as f64;
+            let asked = v.attitude.applied.parts.get(&p.id).map_or(0.0, |a| a.rcs.iter().map(|t| if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 }).sum::<f64>() / n);
+            if p.devices.rcs < asked - SUPPLY_SHORT {
+                return true;
+            }
+        }
+        if def.engine.is_some() {
+            let demand = world::engine_demand(v, p, roster, ut);
+            if demand > 0.0 && p.thrust_fraction < demand - SUPPLY_SHORT {
+                return true;
+            }
+        }
+        false
+    })
+}
+
 /// The real-time channel's session key for the `n`th Welcome of this
 /// server: from its instance (random at each start) and token, so that
 /// nobody who cannot read the Welcome can guess it, and the same inputs
@@ -3362,6 +3404,11 @@ impl Core {
                 if self.clock.paused != p.paused {
                     self.clock.paused = p.paused;
                     self.hold_clock();
+                    // Samples were tagged by the client's wall clock for
+                    // ticks a running clock would have reached: across a
+                    // pause they are for no tick the player meant, and
+                    // the client tags afresh when it resumes.
+                    self.samples.clear();
                 }
                 Outcome::ok()
             }
@@ -5387,8 +5434,10 @@ impl Core {
                 0.0
             } else if throttle > 1e-9 {
                 (p.thrust_fraction / throttle).clamp(0.0, 1.0)
-            } else {
+            } else if world::engine_has_propellant(v, p, ut) {
                 1.0
+            } else {
+                0.0
             };
         }
         engines.attitude.applied = Allocation {
@@ -5416,6 +5465,7 @@ impl Core {
             d_force_d_velocity: air.d_force_d_velocity.iter().map(|r| rp_vec3f(*r)).collect(),
             d_torque_d_attitude: air.d_torque_d_attitude.iter().map(|r| rp_vec3f(*r)).collect(),
             contact: rigid.contact,
+            supply_limited: supply_limited(v, roster, ut),
             controls: Some(rp::ControlSample {
                 tick: self.sample.tick,
                 pitch: f(u0[0]),

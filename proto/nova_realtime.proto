@@ -151,8 +151,9 @@ message VesselMotion {
 // when it has none, and a vessel's authority may differ each way along an
 // axis, so a sample that crosses zero on an axis is predicted only
 // approximately. The throttle's row is the thrust of the engines that
-// follow it at the share of their asked thrust they get now (all of it for
-// an engine at zero throttle).
+// follow it at the share of their asked thrust they get now (at zero
+// throttle, all of it for an engine its propellant reaches and none for
+// one it does not).
 //
 // Integrated as the server's physics integrates (it then matches the next
 // snapshot to rounding): over the tick (0.02 s) the torque changes the
@@ -194,6 +195,14 @@ message ResponseModel {
   // The vessel touched something in the last step: forces the model does
   // not have act on it, and the client draws it from the snapshots.
   bool contact = 12;
+  // An actuator's supply limits, or may limit before the client's
+  // prediction reaches past this tick (0.5 s, its extrapolation cap), what
+  // it gives: a reaction wheel whose store is empty or holds less than half
+  // a second at full torque on every axis (POW-22), RCS or an engine given
+  // less than it asks (a tank running dry). What it then gives is not
+  // linear in the controls, so the client draws the vessel from the
+  // snapshots instead while this is set.
+  bool supply_limited = 14;
   // The controls the figures are for (`tick` the last applied sample's).
   ControlSample controls = 13;
 }
