@@ -55,10 +55,12 @@ namespace Nova.Client {
     readonly List<uint> drawnIds = new List<uint>();
     long restartsSeen;
     bool viewerPaused;
-    // The warp rate stock's display was last set to from the snapshots.
-    double warpShown = 1;
-    // Set while stock's warp is moved to follow the server's.
-    public bool FollowingWarp { get; private set; }
+    // What becomes of stock's warp changes (Viewer/Warp.cs).
+    readonly WarpRule warpRule = new WarpRule();
+    // Who is calling stock's TimeWarp.setRate now (Patches.cs 39): the
+    // viewer itself while it shows the server's rate, the player while a
+    // warp key or button is handled, stock otherwise.
+    internal WarpSource WarpCaller = WarpSource.Stock;
 
     // TEST HOOKS ONLY (op=input): the player's input to send instead of
     // stock's (pitch, yaw, roll, x, y, z in the wire's axes), until cleared.
@@ -299,38 +301,45 @@ namespace Nova.Client {
     // A new scene: stock's warp starts at 1x, and a pause asked for in the
     // scene left (its menu's way out) is over.
     void ViewerSceneReady() {
-      warpShown = 1;
       if (askedPaused && !FlightDriver.Pause) AskPaused(false);
     }
 
-    // The player asked stock for a warp rate (TimeWarp.setRate, Patches.cs
-    // 39): the server is asked; stock's display follows the snapshots.
-    internal void AskWarp(double rate) =>
-      Send("set_warp", new P.Command { SetWarp = new P.SetWarp { Rate = rate } },
-        r => { if (r.Status != P.Status.StatusOk) Tell("Cannot warp: " + r.Message); });
+    // Stock's setRate was called for `rate` (Patches.cs 39): whether it may
+    // go ahead. The player's own change is asked of the server (once per
+    // rate until the server's changes); nothing of stock's own is.
+    internal bool StockWarp(double rate) {
+      WarpSource source = WarpCaller;
+      double? ask = warpRule.Request(source, rate);
+      if (ask.HasValue)
+        Send("set_warp", new P.Command { SetWarp = new P.SetWarp { Rate = ask.Value } },
+          r => { if (r.Status != P.Status.StatusOk) Tell("Cannot warp: " + r.Message); });
+      return WarpRule.StockMayChange(source);
+    }
 
     static readonly System.Reflection.MethodInfo StockSetRate =
       HarmonyLib.AccessTools.Method(typeof(TimeWarp), "setRate", new[] { typeof(int), typeof(bool), typeof(bool), typeof(bool), typeof(bool) });
 
-    // Stock's warp display set to the server's rate: physics warp up to
-    // 4x, rails warp above, the nearest of stock's rates at or below it.
+    // Stock's warp display set to the server's rate, until stock has
+    // taken it (retried at most once a second while it refuses).
     void FollowWarp(double rate) {
-      if (rate == warpShown || TimeWarp.fetch == null || !(rate > 0)) return;
-      warpShown = rate;
       TimeWarp tw = TimeWarp.fetch;
-      bool physics = rate > 1 && rate <= 4.0 + 1e-9;
-      float[] rates = physics ? tw.physicsWarpRates : tw.warpRates;
-      int index = 0;
-      for (int i = 0; i < rates.Length; i++) if (rates[i] <= rate + 1e-6) index = i;
-      FollowingWarp = true;
+      if (tw == null || !(rate > 0)) return;
+      warpRule.ServerRate(rate);
+      WarpRule.Display(rate, tw.physicsWarpRates, tw.warpRates, out bool physics, out int index);
+      TimeWarp.Modes mode = physics ? TimeWarp.Modes.LOW : TimeWarp.Modes.HIGH;
+      bool Shows() => tw.current_rate_index == index && (index == 0 || tw.Mode == mode);
+      double now = Clock.Now();
+      if (!warpRule.ShouldShow(Shows(), now)) return;
+      WarpCaller = WarpSource.Follow;
       try {
-        tw.Mode = physics ? TimeWarp.Modes.LOW : TimeWarp.Modes.HIGH;
+        tw.Mode = mode;
         StockSetRate.Invoke(tw, new object[] { index, true, false, true, false });
       } catch (Exception e) {
         Log.Warn("could not show the server's warp of " + rate + "x: " + e.Message);
       } finally {
-        FollowingWarp = false;
+        WarpCaller = WarpSource.Stock;
       }
+      warpRule.Shown(Shows(), now);
     }
 
     // ---- Read back (op=placement) ----------------------------------------------
@@ -378,7 +387,7 @@ namespace Nova.Client {
         ["restarts"] = playout.Restarts,
         ["received"] = playout.Received,
         ["malformed"] = realtime != null ? realtime.Malformed : 0,
-        ["flown_fallback"] = prediction != null && serverActive != 0 ? prediction.Fallback(serverActive) : null,
+        ["flown_fallback"] = prediction != null && serverActive != 0 ? prediction.LastFallback : null,
       };
     }
   }

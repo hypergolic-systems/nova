@@ -876,7 +876,7 @@ namespace Nova.Client {
         ["directives_applied"] = directivesApplied,
         ["directives_waiting"] = pendingDirectives.Count,
         ["placements"] = stats.Placements,
-        ["warp_shown"] = warpShown,
+        ["warp_shown"] = warpRule.ShownRate,
         ["bytes_sent"] = connection != null ? connection.BytesSent : 0,
         ["bytes_received"] = connection != null ? connection.BytesReceived : 0,
         ["scene_to_ready_s"] = adoptedAt - sceneRequestedAt,

@@ -43,6 +43,7 @@ namespace Nova.ViewerCases {
       Run("prediction gives way to the playout where its model does not hold", Cases.PredictionFallback);
       Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
       Run("a pause restarts the clocks", Cases.Pause);
+      Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
       Run("no interpolation or correction across a cut", Cases.Cut);
       Run("a change of structure revision is a cut", Cases.Revision);
       Run("a new timeline within one frame holds nothing of the old", Cases.EpochInFrame);
@@ -361,18 +362,19 @@ namespace Nova.ViewerCases {
         var sent = new SortedList<ulong, ControlSample> { { 11, new ControlSample { Tick = 11, Pitch = sample, Vessel = 5 } } };
         var pr = new Prediction(p, sent, b => KerbinMu);
         pr.Sas[5] = sas;
-        return pr.PredictTick(5, 12, out pose) ? null : pr.Fallback(5) ?? "sas";
+        return pr.PredictTick(5, 12, out pose) ? null : pr.LastFallback ?? "no reason given";
       }
       if (Try(true, false, false, 1, out _) == null) return "predicted in contact";
       if (Try(false, true, false, 1, out _) == null) return "predicted while supply-limited";
-      if (Try(false, false, true, -1, out _) == null) return "predicted with SAS on and the stick crossing zero";
+      string sasReason = Try(false, false, true, -1, out _);
+      if (sasReason == null) return "predicted with SAS on and the stick crossing zero";
+      if (!sasReason.Contains("SAS")) return "the SAS fallback reported as: " + sasReason;
       if (Try(false, false, true, 0, out _) == null) return "predicted with SAS on and the stick let go";
       if (Try(false, false, true, 0.5f, out Pose same) != null) return "not predicted with SAS on and the stick on the same side";
       if (Try(false, false, false, -1, out Pose free) != null) return "not predicted with SAS off";
       if (!(free.AngularVelocity.X < 0)) return F("the sample sent did not turn it: {0}", free.AngularVelocity);
-      // Two ticks of 50 N m · (−1 − 1) on 100 kg m², from rest: −0.02 rad/s.
+      // Two ticks of 50 N m · (−1 − 1) on 100 kg m², from rest: −0.04 rad/s.
       if (Math.Abs(free.AngularVelocity.X + 2 * Dt * 100 / 100) > 1e-9) return F("spun to {0}, not −0.04 rad/s", free.AngularVelocity.X);
-      // The model's own stick for the tick before the sample: +1 then −1.
       return null;
     }
 
@@ -422,6 +424,46 @@ namespace Nova.ViewerCases {
       p.Observe(Snap(301, 1), 301 * Dt + 9.03);
       double resumed = Ahead(301 * Dt + 9.03, 301);
       return Math.Abs(resumed - before) <= 1 ? null : F("tags {0} ticks ahead before, {1} after a resume", before, resumed);
+    }
+
+    // Architecture §6, D30 (warp is the server's; Patches.cs 39): stock
+    // re-asserting its rate every physics frame, its own drops and the
+    // viewer's display asks nothing of the server; the player's change is
+    // asked once, and again only after the server's rate has changed; a
+    // rate the server holds below the player's (a WarpLimit) is never
+    // echoed back as a request. Stock's display is set until stock takes
+    // it, at most once a second while it refuses.
+    public static string Warp() {
+      var w = new WarpRule();
+      w.ServerRate(1);
+      if (w.Request(WarpSource.Player, 50) != 50) return "the player's 50x not asked";
+      if (w.Request(WarpSource.Player, 50) != null) return "the same rate asked twice";
+      // The server holds 5x (an event ahead): stock shows it and re-asserts
+      // it every physics frame, and drops it for air.
+      w.ServerRate(5);
+      for (int i = 0; i < 500; i++) {
+        if (w.Request(WarpSource.Stock, 5) != null) return "stock's re-assertion asked the server";
+        if (w.Request(WarpSource.Follow, 5) != null) return "the display asked the server";
+      }
+      if (w.Request(WarpSource.Stock, 1) != null) return "stock's own drop asked the server";
+      if (WarpRule.StockMayChange(WarpSource.Stock) || WarpRule.StockMayChange(WarpSource.Player)) return "stock's rate moved by something other than the display";
+      if (!WarpRule.StockMayChange(WarpSource.Follow)) return "the display refused";
+      if (w.Request(WarpSource.Player, 50) != 50) return "the player cannot ask again after the server's rate changed";
+      if (w.Request(WarpSource.Player, double.NaN) != null || w.Request(WarpSource.Player, 0) != null) return "a rate that is none asked";
+      // The display: refused, retried a second later; taken, not again.
+      if (!w.ShouldShow(false, 10.0)) return "a rate not shown is not set";
+      w.Shown(false, 10.0);
+      if (w.ShouldShow(false, 10.5)) return "a refused display retried within the second";
+      if (!w.ShouldShow(false, 11.0)) return "a refused display not retried";
+      w.Shown(true, 11.0);
+      if (w.ShouldShow(true, 11.1) || w.ShownRate != 5) return "a shown rate set again";
+      // Which of stock's rates shows a rate.
+      float[] physics = { 1, 2, 3, 4 }, rails = { 1, 5, 10, 50, 100, 1000 };
+      WarpRule.Display(37, physics, rails, out bool p, out int i37);
+      WarpRule.Display(2, physics, rails, out bool p2, out int i2);
+      WarpRule.Display(1, physics, rails, out bool p1, out int i1);
+      if (p || i37 != 2 || !p2 || i2 != 1 || p1 || i1 != 0) return F("display: 37x {0}/{1}, 2x {2}/{3}, 1x {4}/{5}", p, i37, p2, i2, p1, i1);
+      return null;
     }
 
     // ---- Made-up streams ----------------------------------------------------

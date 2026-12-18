@@ -629,7 +629,7 @@ impl Layout {
 /// What an RCS part's nozzles ask of its tanks (ENG-19, CTL-22): the mean
 /// of the throttles KSP applied, each 0 to 1, over the nozzles KSP
 /// measured.
-fn rcs_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+pub(crate) fn rcs_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
     let nozzles = part.def().map_or(0, |d| d.geometry.rcs_nozzles.len());
     let Some(setting) = vessel.attitude.applied.parts.get(&part.id) else { return 0.0 };
     if nozzles == 0 {

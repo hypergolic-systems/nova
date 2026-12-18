@@ -224,12 +224,22 @@ namespace Nova.Client {
   //         clock (SetPaused); stock pauses as before, so its menu shows.
   //         While paused the viewer sends and draws nothing, and restarts
   //         its clocks when the game resumes (Viewer/Puppet.cs).
-  //    39.  TimeWarp.setRate (private): the one funnel under stock's warp
-  //         keys, its warp buttons and its automatic changes of rate, in
-  //         every scene. The rate asked for becomes SetWarp and stock's
-  //         rate stays as it is; stock's display is moved to the rate the
-  //         snapshots carry by the viewer (FollowWarp), the only caller let
-  //         through.
+  //    39.  TimeWarp.setRate (private): every change of stock's warp rate
+  //         goes through it. Only the player's own (stock's warp keys,
+  //         handled in TimeWarp.Update, and its warp buttons,
+  //         UITimeWarpController.ClickTimewarp0-7 and TimeWarp's
+  //         btnSetHighRate/btnSetLowRate; patches 40-41 mark them) becomes
+  //         SetWarp, once per rate (Viewer/Warp.cs). Stock's own changes are
+  //         refused: its re-assertion every physics frame, its drops for air,
+  //         acceleration or a coming impact (its rules read KSP's air and
+  //         state: the server keeps its own limits), warp-to, a pause. The
+  //         one change let through is the viewer showing the rate the
+  //         snapshots carry (FollowWarp).
+  //    40.  TimeWarp.Update, prefix and postfix: while it runs with a warp
+  //         key pressed this frame (and no warp-to stepping), its setRate
+  //         calls are the player's.
+  //    41.  UITimeWarpController.ClickTimewarp0-7 and TimeWarp
+  //         btnSetHighRate/btnSetLowRate, prefix and postfix: the player's.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -422,15 +432,46 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(TimeWarp), "setRate", new[] { typeof(int), typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
     static class WarpRate {
       static bool Prefix(TimeWarp __instance, int rateIdx, ref bool __result) {
-        if (!InCharge || NovaClient.Instance.FollowingWarp) return true;
+        if (!InCharge) return true;
         float[] rates = __instance.Mode == TimeWarp.Modes.LOW ? __instance.physicsWarpRates : __instance.warpRates;
-        if (rates != null && rates.Length > 0) {
-          int i = Math.Max(0, Math.Min(rates.Length - 1, rateIdx));
-          NovaClient.Instance.AskWarp(rates[i]);
-        }
+        double rate = rates != null && rates.Length > 0 ? rates[Math.Max(0, Math.Min(rates.Length - 1, rateIdx))] : 1.0;
+        if (NovaClient.Instance.StockWarp(rate)) return true;
         __result = false;
         return false;
       }
+    }
+
+    // While the player's own warp input is handled, setRate is theirs.
+    static void PlayerWarp(bool on) {
+      NovaClient nova = NovaClient.Instance;
+      if (nova == null || nova.WarpCaller == Viewer.WarpSource.Follow) return;
+      nova.WarpCaller = on ? Viewer.WarpSource.Player : Viewer.WarpSource.Stock;
+    }
+
+    static readonly AccessTools.FieldRef<TimeWarp, bool> SetAutoWarp = AccessTools.FieldRefAccess<TimeWarp, bool>("setAutoWarp");
+
+    [HarmonyPatch(typeof(TimeWarp), "Update")]
+    static class WarpKeys {
+      static void Prefix(TimeWarp __instance) {
+        if (!InCharge || SetAutoWarp(__instance)) return;
+        if (GameSettings.TIME_WARP_INCREASE.GetKeyDown() || GameSettings.TIME_WARP_DECREASE.GetKeyDown() || GameSettings.TIME_WARP_STOP.GetKeyDown())
+          PlayerWarp(true);
+      }
+      static void Postfix() => PlayerWarp(false);
+    }
+
+    [HarmonyPatch]
+    static class WarpButtons {
+      static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods() {
+        for (int i = 0; i <= 7; i++) {
+          var m = AccessTools.Method(typeof(KSP.UI.UITimeWarpController), "ClickTimewarp" + i);
+          if (m != null) yield return m;
+        }
+        yield return AccessTools.Method(typeof(TimeWarp), "btnSetHighRate");
+        yield return AccessTools.Method(typeof(TimeWarp), "btnSetLowRate");
+      }
+      static void Prefix() { if (InCharge) PlayerWarp(true); }
+      static void Postfix() => PlayerWarp(false);
     }
 
     [HarmonyPatch(typeof(SpaceTracking), "OnVesselDeleteConfirm")]

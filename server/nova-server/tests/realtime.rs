@@ -68,6 +68,13 @@ fn placed_craft(name: &str, parts: &[(&str, Option<usize>, Option<usize>, [f32; 
 fn catalog() -> Catalog {
     let mut catalog = Catalog::builtin().clone();
     catalog.insert_craft_for_test(placed_craft("wheel", &[("wheelCore", None, None, [0.0, 0.0]), ("boosterTank", Some(0), None, [0.0, -1.7])]));
+    // `burner`: a probe core on a tank and an engine (the first stage);
+    // `burner-dry` the same with its tank emptied by the player.
+    let burner = [("wheelCore", None, None, [0.0, 0.0]), ("boosterTank", Some(0), None, [0.0, -1.7]), ("boosterEngine", Some(1), Some(0), [0.0, -3.8])];
+    catalog.insert_craft_for_test(placed_craft("burner", &burner));
+    let mut dry = placed_craft("burner-dry", &burner);
+    dry.parts[1].tanks = Some(Vec::new());
+    catalog.insert_craft_for_test(dry);
     catalog.insert_craft_for_test(placed_craft(
         "stack",
         &[
@@ -681,6 +688,26 @@ fn the_response_model_says_when_supply_limits_it() {
     eprintln!("supply: flagged from tick {flag}, the store empty from tick {dry}; {held} ticks predicted, {flagged_off} flagged (worst one-tick error there {worst_flagged:e} rad/s)");
     assert!(dry >= flag + (0.5 / DT) as u64, "flagged at tick {flag}, less than the horizon before the store ran dry at {dry}");
     assert!(held > 100, "the model held for a while first");
+}
+
+/// Proto `ResponseModel` (the throttle's row): at zero throttle an ignited
+/// engine counts for all its thrust when propellant reaches it and for none
+/// when it does not (a starved engine would give nothing however far the
+/// throttle opened).
+#[test]
+fn a_starved_engine_is_not_in_the_throttle_row() {
+    let row = |craft: &str| {
+        let (mut rig, _) = Rig::in_orbit(&format!("throttle-row-{craft}"), craft);
+        rig.command(cp::command::Op::Stage(cp::Stage {}));
+        let s = rig.tick();
+        let r = s.response.expect("a response model");
+        assert_eq!(r.controls.unwrap().throttle, 0.0, "the throttle is shut");
+        let d = &r.d_force_d_control[6];
+        (d.x as f64).hypot(d.y as f64).hypot(d.z as f64)
+    };
+    let (wet, dry) = (row("burner"), row("burner-dry"));
+    assert!(wet > 1.0, "an engine its propellant reaches counts: {wet} N per unit of throttle");
+    assert_eq!(dry, 0.0, "a starved engine counts for nothing");
 }
 
 /// Design §5.4: the model's mass, centre of mass and inertia are the body's

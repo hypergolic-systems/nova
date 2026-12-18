@@ -133,8 +133,7 @@ fn supply_limited(v: &Vessel, roster: &[world::Kerbal], ut: f64) -> bool {
             }
         }
         if def.rcs.is_some() {
-            let n = def.geometry.rcs_nozzles.len().max(1) as f64;
-            let asked = v.attitude.applied.parts.get(&p.id).map_or(0.0, |a| a.rcs.iter().map(|t| if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 }).sum::<f64>() / n);
+            let asked = resources::rcs_demand(v, p);
             if p.devices.rcs < asked - SUPPLY_SHORT {
                 return true;
             }
@@ -5378,10 +5377,7 @@ impl Core {
             let wheel_asked = def.wheel.as_ref().map(|w| {
                 applied.map_or(0.0, |a| (0..3).map(|i| if w.torque_nm[i] > 0.0 { (a.wheel[i].abs() / w.torque_nm[i]).min(1.0) } else { 0.0 }).sum::<f64>())
             });
-            let rcs_asked = def.rcs.as_ref().map(|_| {
-                let n = def.geometry.rcs_nozzles.len().max(1) as f64;
-                applied.map_or(0.0, |a| a.rcs.iter().map(|t| t.clamp(0.0, 1.0)).sum::<f64>() / n)
-            });
+            let rcs_asked = def.rcs.as_ref().map(|_| resources::rcs_demand(v, p));
             if wheel_asked.is_some_and(|asked| !(p.devices.wheel < asked)) {
                 p.devices.wheel = 3.0;
             }

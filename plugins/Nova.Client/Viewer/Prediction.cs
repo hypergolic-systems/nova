@@ -167,8 +167,12 @@ namespace Nova.Client.Viewer {
       return list;
     }
 
-    // Why the vessel is not predicted from the newest snapshot, or null if
-    // it is.
+    // Why the vessel was not predicted the last time it was asked for
+    // (PredictTick), or null if it was.
+    public string LastFallback { get; private set; }
+
+    // Why the vessel is not predicted from the newest snapshot whatever the
+    // samples, or null.
     public string Fallback(uint vessel) {
       Snapshot s = playout.Newest;
       if (s == null) return "no snapshot";
@@ -185,7 +189,8 @@ namespace Nova.Client.Viewer {
     public bool PredictTick(uint vessel, ulong tick, out Pose pose) {
       pose = default(Pose);
       Snapshot s = playout.Newest;
-      if (s == null || tick <= s.Tick || Fallback(vessel) != null) return false;
+      LastFallback = s == null ? "no snapshot" : tick <= s.Tick ? "not ahead of the snapshot" : Fallback(vessel);
+      if (LastFallback != null) return false;
       ResponseModel model = s.Response;
       VesselMotion motion = Find(s, vessel);
       if (tick - s.Tick > 1000) return false;
@@ -194,16 +199,23 @@ namespace Nova.Client.Viewer {
         double[] u0 = Controls(model.Controls);
         foreach (double[] u in inputs) {
           for (int i = 0; i < 3; i++) {
-            if (u[i] * u0[i] < 0 || (u[i] == 0) != (u0[i] == 0)) return false;
+            if (u[i] * u0[i] < 0 || (u[i] == 0) != (u0[i] == 0)) {
+              LastFallback = "SAS and a sample crossing zero";
+              return false;
+            }
           }
         }
       }
       double m = mu(motion.Body);
-      if (!(m >= 0) || model.Mass <= 0) return false;
+      if (!(m >= 0) || model.Mass <= 0) {
+        LastFallback = "no body or mass";
+        return false;
+      }
       List<Pose> poses = Step(motion, model, m, inputs);
-      if (poses.Count == 0) return false;
-      pose = poses[poses.Count - 1];
-      return pose.Position.IsFinite && pose.Velocity.IsFinite && pose.AngularVelocity.IsFinite;
+      pose = poses.Count > 0 ? poses[poses.Count - 1] : default(Pose);
+      bool ok = poses.Count > 0 && pose.Position.IsFinite && pose.Velocity.IsFinite && pose.AngularVelocity.IsFinite;
+      LastFallback = ok ? null : "not finite";
+      return ok;
     }
 
     // The flown vessel predicted to server time `tau`: the whole ticks,
