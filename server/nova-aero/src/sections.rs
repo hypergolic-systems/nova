@@ -318,10 +318,8 @@ pub(crate) struct Axial {
     /// (not the whole of each end slice), for the smoothing's σ and the
     /// fineness.
     length: f64,
-    /// The smoothed area, its A′ and A″, at every sample.
+    /// The smoothed area at every sample.
     pub(crate) area: Vec<f64>,
-    d1: Vec<f64>,
-    d2: Vec<f64>,
 }
 
 impl Axial {
@@ -333,6 +331,34 @@ impl Axial {
 }
 
 pub(crate) fn axial_area(s: &Sections, forward: bool) -> Axial {
+    let body = body_samples(s, forward);
+    let k = kernel_for(body.length, body.dx);
+    let pad = 3 * k.len() + 1;
+    let mut padded = vec![0.0; pad];
+    padded.extend_from_slice(&body.area);
+    padded.extend(vec![0.0; pad]);
+    let (area, _, _) = far_smooth(&padded, &k, body.dx);
+    Axial {
+        per_slice: body.per_slice,
+        dx: body.dx,
+        pad,
+        length: body.length,
+        area,
+    }
+}
+
+/// The faired area along the flow, cut into samples as [`Axial`] describes
+/// (an end slice less full than its neighbour taken as the neighbour's
+/// section over its filled share), neither padded nor smoothed.
+struct BodySamples {
+    per_slice: usize,
+    dx: f64,
+    /// The body's length with its end faces placed inside their slices.
+    length: f64,
+    area: Vec<f64>,
+}
+
+fn body_samples(s: &Sections, forward: bool) -> BodySamples {
     let along: Vec<f64> = if forward {
         s.faired.iter().map(|a| a.max(0.0)).collect()
     } else {
@@ -362,12 +388,10 @@ pub(crate) fn axial_area(s: &Sections, forward: bool) -> Axial {
         4
     };
     let dx = s.dx / per_slice as f64;
-    let k = kernel_for(length, dx);
-    let pad = 3 * k.len() + 1;
-    let mut padded = vec![0.0; pad];
+    let mut area = Vec::with_capacity(n * per_slice);
     for (j, &a) in along.iter().enumerate() {
-        let start = padded.len();
-        padded.extend(std::iter::repeat_n(a, per_slice));
+        let start = area.len();
+        area.extend(std::iter::repeat_n(a, per_slice));
         let (empty, full, at_front) = if j == 0 && front > 0.0 {
             (front, along[1], true)
         } else if j + 1 == n && back > 0.0 {
@@ -376,7 +400,7 @@ pub(crate) fn axial_area(s: &Sections, forward: bool) -> Axial {
             continue;
         };
         let empty = empty * per_slice as f64;
-        let samples = &mut padded[start..];
+        let samples = &mut area[start..];
         for (q, x) in samples.iter_mut().enumerate() {
             // How much of this sample is empty.
             let e = (empty - q as f64).clamp(0.0, 1.0);
@@ -386,16 +410,11 @@ pub(crate) fn axial_area(s: &Sections, forward: bool) -> Axial {
             samples.reverse();
         }
     }
-    padded.extend(vec![0.0; pad]);
-    let (area, d1, d2) = far_smooth(&padded, &k, dx);
-    Axial {
+    BodySamples {
         per_slice,
         dx,
-        pad,
         length,
         area,
-        d1,
-        d2,
     }
 }
 
@@ -871,10 +890,25 @@ fn von_karman(d2: &[f64], dx: f64) -> Vec<f64> {
     out
 }
 
-/// The Mach number at which the drag rise begins (study §3.6): a base value
-/// from the fineness ratio, times a roughness factor from the largest slopes
-/// and curvatures of the smoothed faired area, padded with no area outside
-/// the body (AERO-1, [`axial_area`]). 1 for a body with no area.
+/// The Mach number at which the drag rise begins (study §3.6, AERO-1,
+/// AERO-8): FAR's base value by fineness ratio, times FAR's roughness
+/// factor `min(1, c + 3.5(1 − c)/(4 + FR))` with
+/// `c = 0.5 + (1 − 0.5ρ)/(2 + 5ρ)`, `ρ` FAR's `R/A_max`. 1 for a body with
+/// no area.
+///
+/// FAR's `R = 0.5·max|A′| + 0.3·max|A″|` is not kept (the owner's rulings
+/// on AERO-1 win where it disagrees): it is dimensional (m², m and 1 in one
+/// sum, so a shape's critical Mach changes with its size), it is taken at
+/// the voxels' scale, it counts the ends of the body (a flat base, the step
+/// from the padding to a pointed tip), and it counts any slope, so that a
+/// Sears–Haack body begins its rise well before a flat-ended cylinder.
+/// Nova's `ρ` comes from the body's shoulders alone, [`largest_step_up`]:
+/// the largest rise in faired area over half a diameter, nose to tail, the
+/// front face included, as a share of the largest area. A rise of up to
+/// [`STEP_FORGIVEN`] (a nose cone, an ogive, an adapter) costs nothing; a
+/// full step (a flat front face) gives `ρ =` [`RHO_OF_FULL_STEP`], linearly
+/// between. Steps down, a boat-tail and the base are not shoulders: the
+/// flow separates behind them, which is the base drag's cost.
 pub fn critical_mach(s: &Sections) -> f64 {
     let a_max = s.max_area_m2;
     if a_max.is_nan() || a_max <= 0.0 {
@@ -894,12 +928,66 @@ pub fn critical_mach(s: &Sections) -> f64 {
     } else {
         0.925
     };
-    let max_abs = |v: &[f64]| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    let axial = axial_area(s, true);
-    let rough = 0.5 * max_abs(&axial.d1) + 0.3 * max_abs(&axial.d2);
-    let c = 0.5 + (a_max - 0.5 * rough) / (2.0 * a_max + 5.0 * rough);
+    let step = largest_step_up(s);
+    let excess = ((step - STEP_FORGIVEN) / (1.0 - STEP_FORGIVEN)).clamp(0.0, 1.0);
+    let rho = if excess.is_finite() {
+        RHO_OF_FULL_STEP * excess
+    } else {
+        0.0
+    };
+    let c = 0.5 + (1.0 - 0.5 * rho) / (2.0 + 5.0 * rho);
     let factor = (c + 3.5 * (1.0 - c) / (4.0 + fr)).min(1.0);
     base * factor
+}
+
+/// The length a shoulder is measured over, in equivalent diameters of the
+/// largest section: how abrupt a rise in area is is the turn the surface
+/// makes, a change of radius over a length set by the radius, so a cone's
+/// reading does not change with the fineness of the body behind it. At a
+/// stock rocket's fineness (8 to 15) it is 3 to 6 % of the length: a craft's
+/// scale, not a joint's (AERO-8), and many slices at any voxel budget.
+const SHOULDER_WINDOW_DIAMETERS: f64 = 0.5;
+/// The rise in area over the window, as a share of the largest area, that
+/// is no shoulder: a cone two diameters long reads 0.44 at its base, a
+/// tangent ogive less; a flat face reads 1. AERO-1's forgiveness.
+const STEP_FORGIVEN: f64 = 0.5;
+/// FAR's `R/A_max` for a full step (a flat front face): 2, where FAR's `c`
+/// is 0.5, the bottom of the range the study gives its factor (§3.6); a
+/// flat-faced cylinder of fineness 13 then begins its rise at 0.558, where
+/// FAR's arithmetic put it before.
+const RHO_OF_FULL_STEP: f64 = 2.0;
+
+/// The largest rise in faired area over [`SHOULDER_WINDOW_DIAMETERS`],
+/// read nose to tail, as a share of the largest area (0 to 1). Ahead of the
+/// nose there is no area, so a blunt front face is a rise from nothing;
+/// behind the tail the last section is held, so the base is not one (nor is
+/// any fall in area). The faired area is FAR's forgiveness (AERO-1): a dip
+/// between wider parts is filled and is no shoulder.
+fn largest_step_up(s: &Sections) -> f64 {
+    let body = body_samples(s, true);
+    let a = &body.area;
+    let a_max = a.iter().cloned().fold(0.0f64, f64::max);
+    if a.is_empty() || a_max <= 0.0 || body.dx.is_nan() || body.dx <= 0.0 {
+        return 0.0;
+    }
+    let diameter = 2.0 * (a_max / PI).sqrt();
+    let w = ((SHOULDER_WINDOW_DIAMETERS * diameter / body.dx).round() as usize).max(1);
+    let n = a.len() as isize;
+    let at = |i: isize| {
+        if i < 0 {
+            0.0
+        } else if i >= n {
+            a[a.len() - 1]
+        } else {
+            a[i as usize]
+        }
+    };
+    let w = w as isize;
+    let mut step = 0.0f64;
+    for i in -w..n {
+        step = step.max(at(i + w) - at(i));
+    }
+    step / a_max
 }
 
 /// Wave drag against Mach, total and per slice: none below the critical
@@ -1655,7 +1743,9 @@ mod tests {
 
     /// AERO-8: a body whose area changes abruptly begins its drag rise at a
     /// lower Mach number, and peaks higher, than a smooth one of the same
-    /// length and volume.
+    /// length and volume. The cylinder's abrupt change that counts for the
+    /// start of the rise is its flat front face, a shoulder (AERO-1); its
+    /// flat base is not one, and the Sears–Haack body's slopes are none.
     #[test]
     fn the_drag_rise_begins_earlier_and_peaks_higher_for_an_abrupt_body() {
         let (l, r_max) = (10.0, 0.5);
@@ -1693,6 +1783,246 @@ mod tests {
                     "Mach {m}"
                 );
             }
+        }
+    }
+
+    /// FAR's base critical Mach by fineness (study §3.6), restated from the
+    /// study so that the tests do not take it from the code they check.
+    fn far_table(fr: f64) -> f64 {
+        if fr <= 1.5 {
+            0.285
+        } else if fr <= 3.0 {
+            0.33 * fr - 0.21
+        } else if fr <= 4.0 {
+            0.07 * fr + 0.57
+        } else if fr <= 6.0 {
+            0.025 * fr + 0.75
+        } else if fr <= 10.0 {
+            0.00625 * fr + 0.8625
+        } else {
+            0.925
+        }
+    }
+
+    /// A body's critical Mach over FAR's table value for its fineness.
+    fn of_table(s: &Sections) -> f64 {
+        critical_mach(s) / far_table(fineness(s))
+    }
+
+    /// How the front of [`body`] ends.
+    #[derive(Clone, Copy, Debug)]
+    enum Nose {
+        Flat,
+        /// A cone two diameters long.
+        Cone,
+        /// A tangent ogive two diameters long.
+        Ogive,
+    }
+
+    /// How the tail of [`body`] ends.
+    #[derive(Clone, Copy, Debug)]
+    enum Tail {
+        Flat,
+        /// A boat-tail: a frustum 1.5 radii long to 0.6 of the radius.
+        Boat,
+    }
+
+    /// A 1.25 m stack 8 m long along +Y (×`k`), its nose and tail as
+    /// given.
+    fn body(k: f64, nose: Nose, tail: Tail) -> Vec<(PartShape, Pose)> {
+        let r = 0.625 * k;
+        let len = 8.0 * k;
+        let mut parts = vec![(cylinder(r, len, 64), at(len / 2.0))];
+        match nose {
+            Nose::Flat => {}
+            Nose::Cone => parts.push((frustum(r, 0.0, len, len + 4.0 * r, 64), Pose::IDENTITY)),
+            Nose::Ogive => parts.extend(ogive(r, 4.0 * r, len, 40)),
+        }
+        match tail {
+            Tail::Flat => {}
+            Tail::Boat => parts.push((frustum(0.6 * r, r, -1.5 * r, 0.0, 64), Pose::IDENTITY)),
+        }
+        parts
+    }
+
+    /// A cone-nosed stack along +Y (×`k`): a 0.8 m part 2 m long and a
+    /// 1.25 m part 6 m long, the narrow one ahead (`narrow_ahead`, a step
+    /// up read nose to tail) or behind (a step down), joined by a plain
+    /// step or, `adapter`, by a frustum 1 m long in place of 1 m of the
+    /// narrow part.
+    fn two_widths(k: f64, narrow_ahead: bool, adapter: bool) -> Vec<(PartShape, Pose)> {
+        let (wide, narrow) = (0.625 * k, 0.4 * k);
+        let (w_len, n_len) = (6.0 * k, 2.0 * k);
+        let a_len = if adapter { 1.0 * k } else { 0.0 };
+        let mut parts = Vec::new();
+        // Bottom to top.
+        let (lower, lower_len, upper, upper_len) = if narrow_ahead {
+            (wide, w_len, narrow, n_len - a_len)
+        } else {
+            (narrow, n_len - a_len, wide, w_len)
+        };
+        parts.push((cylinder(lower, lower_len, 64), at(lower_len / 2.0)));
+        let mut y = lower_len;
+        if adapter {
+            parts.push((frustum(lower, upper, y, y + a_len, 64), Pose::IDENTITY));
+            y += a_len;
+        }
+        parts.push((cylinder(upper, upper_len, 64), at(y + upper_len / 2.0)));
+        y += upper_len;
+        parts.push((frustum(upper, 0.0, y, y + 4.0 * upper, 64), Pose::IDENTITY));
+        parts
+    }
+
+    /// AERO-8, study §3.6: a slender smooth body (Sears–Haack, or a
+    /// tangent-ogive nose with a boat-tail, at fineness 10 or more) begins
+    /// its drag rise at FAR's table value for its fineness: its gentle
+    /// slopes are no shoulder.
+    #[test]
+    fn a_slender_smooth_body_begins_its_rise_at_far_s_table_value() {
+        for (name, parts) in [
+            (
+                "Sears–Haack FR 10",
+                vec![(sears_haack(10.0, 0.5, 200), Pose::IDENTITY)],
+            ),
+            (
+                "Sears–Haack FR 15",
+                vec![(sears_haack(15.0, 0.5, 200), Pose::IDENTITY)],
+            ),
+            ("ogive, boat-tail", body(1.0, Nose::Ogive, Tail::Boat)),
+        ] {
+            let (_, s) = build(&parts);
+            let fr = fineness(&s);
+            eprintln!(
+                "{name}: FR {fr}, M_crit {}, table {}",
+                critical_mach(&s),
+                far_table(fr)
+            );
+            assert!(fr >= 7.0, "{name}: FR {fr}");
+            assert!(close(of_table(&s), 1.0, 0.01), "{name}: {}", of_table(&s));
+        }
+    }
+
+    /// AERO-1, AERO-8: a blunt front face is a shoulder and a nose cone
+    /// fixes it. A flat-faced cylinder begins its rise clearly below FAR's
+    /// table value; the same stack under a cone or an ogive at it.
+    #[test]
+    fn a_blunt_front_lowers_the_critical_mach_and_a_nose_cone_fixes_it() {
+        let (_, flat) = build(&body(1.0, Nose::Flat, Tail::Flat));
+        let (_, cone) = build(&body(1.0, Nose::Cone, Tail::Flat));
+        let (_, ogive) = build(&body(1.0, Nose::Ogive, Tail::Flat));
+        let (m_flat, m_cone, m_ogive) = (
+            critical_mach(&flat),
+            critical_mach(&cone),
+            critical_mach(&ogive),
+        );
+        eprintln!(
+            "flat {m_flat} ({}), cone {m_cone} ({}), ogive {m_ogive} ({})",
+            of_table(&flat),
+            of_table(&cone),
+            of_table(&ogive)
+        );
+        assert!(m_flat < m_cone && m_flat < m_ogive);
+        assert!(of_table(&flat) < 0.8, "flat {}", of_table(&flat));
+        assert!(of_table(&cone) > 0.97, "cone {}", of_table(&cone));
+        assert!(
+            close(of_table(&ogive), 1.0, 0.01),
+            "ogive {}",
+            of_table(&ogive)
+        );
+    }
+
+    /// AERO-1: the base is not a shoulder (the flow separates there, and
+    /// that is the base drag's cost): a flat base and a boat-tail on
+    /// otherwise equal nosed bodies begin their rise at the same Mach, as
+    /// far as their fineness differs not.
+    #[test]
+    fn a_flat_base_and_a_boat_tail_have_the_same_critical_mach() {
+        for nose in [Nose::Cone, Nose::Ogive] {
+            let (_, flat) = build(&body(1.0, nose, Tail::Flat));
+            let (_, boat) = build(&body(1.0, nose, Tail::Boat));
+            eprintln!(
+                "{nose:?}: flat base {} ({}), boat-tail {} ({})",
+                critical_mach(&flat),
+                of_table(&flat),
+                critical_mach(&boat),
+                of_table(&boat)
+            );
+            assert!(
+                close(of_table(&flat), of_table(&boat), 0.01),
+                "{nose:?}: flat {}, boat {}",
+                of_table(&flat),
+                of_table(&boat)
+            );
+        }
+    }
+
+    /// AERO-1, AERO-8: an internal step up in section (a narrow part ahead
+    /// of a wider one, read nose to tail) is a shoulder: the stack begins
+    /// its rise earlier than the same stack with an adapter in its place. A
+    /// step down (a wider part ahead of a narrower one) is not.
+    #[test]
+    fn a_step_up_is_a_shoulder_and_a_step_down_is_not() {
+        let m = |narrow_ahead, adapter| {
+            critical_mach(&build(&two_widths(1.0, narrow_ahead, adapter)).1)
+        };
+        let (up, up_faired) = (m(true, false), m(true, true));
+        let (down, down_faired) = (m(false, false), m(false, true));
+        eprintln!("step up {up}, faired {up_faired}; step down {down}, faired {down_faired}");
+        assert!(up < 0.95 * up_faired, "step up {up}, faired {up_faired}");
+        assert!(
+            close(down, down_faired, 0.01),
+            "step down {down}, faired {down_faired}"
+        );
+    }
+
+    /// A test shape at scale `k`.
+    type Scaled = fn(f64) -> Vec<(PartShape, Pose)>;
+
+    /// AERO-1: the critical Mach is a property of the shape, not of its
+    /// size: every test shape at ×0.5, ×1 and ×2 gives the same.
+    #[test]
+    fn the_critical_mach_does_not_depend_on_the_scale() {
+        let shapes: [(&str, Scaled); 4] = [
+            ("flat cylinder", |k| body(k, Nose::Flat, Tail::Flat)),
+            ("cone, boat-tail", |k| body(k, Nose::Cone, Tail::Boat)),
+            ("step up", |k| two_widths(k, true, false)),
+            ("step down", |k| two_widths(k, false, false)),
+        ];
+        for (name, shape) in shapes {
+            let m: Vec<f64> = [0.5, 1.0, 2.0]
+                .iter()
+                .map(|&k| critical_mach(&build(&shape(k)).1))
+                .collect();
+            eprintln!("{name} at ×0.5, ×1, ×2: {m:?}");
+            for x in &m {
+                assert!(close(*x, m[1], 1e-6), "{name}: {m:?}");
+            }
+        }
+    }
+
+    /// Decision 0: the critical Mach does not depend on the voxels' size:
+    /// every test shape within 2 % on budgets of 30k and 250k cells.
+    #[test]
+    fn the_critical_mach_does_not_depend_on_the_budget() {
+        let shapes = [
+            ("flat cylinder", body(1.0, Nose::Flat, Tail::Flat)),
+            ("cone, boat-tail", body(1.0, Nose::Cone, Tail::Boat)),
+            ("ogive", body(1.0, Nose::Ogive, Tail::Flat)),
+            ("step up", two_widths(1.0, true, false)),
+            ("step down", two_widths(1.0, false, false)),
+            (
+                "Sears–Haack",
+                vec![(sears_haack(10.0, 0.5, 200), Pose::IDENTITY)],
+            ),
+        ];
+        for (name, parts) in &shapes {
+            let coarse = critical_mach(&build_on(parts, 30_000).1);
+            let fine = critical_mach(&build_on(parts, 250_000).1);
+            eprintln!("{name}: 30k {coarse}, 250k {fine}");
+            assert!(
+                close(coarse, fine, 0.02),
+                "{name}: 30k {coarse}, 250k {fine}"
+            );
         }
     }
 
