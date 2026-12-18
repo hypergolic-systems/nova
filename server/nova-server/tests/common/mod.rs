@@ -330,3 +330,62 @@ pub fn composing_catalog(decoupler_size: i32) -> nova_server::catalog::Catalog {
     c.accept_report(&loaded, &sites, &[site.body].into()).expect("the report is accepted");
     c
 }
+
+/// Flat ground `height_m` above the body's radius over the disc `w` asks
+/// for: a square grid tangent at its centre, east along +X, up along +Y,
+/// sampled at the spacing asked.
+pub fn flat_patch(w: &nova_proto::control::TerrainWanted, height_m: f64) -> nova_proto::control::TerrainPatch {
+    use nova_physics::{Q, V3};
+    let c = w.centre_body_fixed.as_ref().map_or(V3::ZERO, |c| V3::new(c.x, c.y, c.z));
+    let up = c.normalize();
+    let east = V3::Z.cross(up).try_normalize().unwrap_or(V3::Y);
+    let back = east.cross(up);
+    // Grid +Y up, then +X turned about up onto east (+Z is then east × up).
+    let lift = Q::from_rotation_arc(V3::Y, up);
+    let x = lift * V3::X;
+    let angle = x.cross(east).dot(up).atan2(x.dot(east));
+    let rotation = (Q::from_axis_angle(up, angle) * lift).normalize();
+    let n = ((2.0 * w.radius_m / w.spacing_m).ceil() as u32 + 1).min(1025);
+    let half = (n - 1) as f64 * w.spacing_m / 2.0;
+    let origin = c - east * half - back * half;
+    nova_proto::control::TerrainPatch {
+        request_id: w.request_id,
+        body: w.body,
+        origin: Some(nova_proto::control::Vec3d { x: origin.x, y: origin.y, z: origin.z }),
+        rotation: Some(nova_proto::control::Quatd { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w }),
+        nx: n,
+        nz: n,
+        spacing_m: w.spacing_m,
+        heights: vec![height_m; (n * n) as usize],
+    }
+}
+
+/// KSP's answer to every `TerrainWanted` in `out`: flat ground at the
+/// body's radius over the disc asked for (architecture §5.10), each taken
+/// by the server.
+pub fn answer_terrain(core: &mut nova_server::core::Core, now: f64, out: &nova_server::core::Output) {
+    use nova_proto::control as cp;
+    for (_, m) in &out.control {
+        let Some(cp::server_to_client::Kind::TerrainWanted(w)) = &m.kind else { continue };
+        let id = u32::MAX - w.request_id;
+        let answer = core.handle(now, nova_server::core::Input::Control(session::KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::TerrainPatch(flat_patch(w, 0.0))) })) }));
+        let ok = answer.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.id == id && r.status == cp::Status::Ok as i32));
+        assert!(ok, "the server took the ground it asked for");
+    }
+}
+
+/// Flat ground at the body's radius, `radius_m` about the point under
+/// `position` (world, body-centred) now, sent as KSP sends terrain nobody
+/// asked for: for a test that puts a vessel low over open ground
+/// (architecture §5.10).
+pub fn ground_under(core: &mut nova_server::core::Core, now: f64, body: u32, position: [f64; 3], radius_m: f64) {
+    use nova_proto::control as cp;
+    let b = core.bodies().bodies().iter().find(|b| b.id.0 == body).expect("the body").clone();
+    let turn = nova_physics::Q::from_rotation_z(nova_server::world::meridian(&b, core.ut()));
+    let under = (turn.inverse() * nova_physics::V3::from_array(position)).normalize() * b.radius;
+    let w = cp::TerrainWanted { request_id: 0, body, centre_body_fixed: Some(cp::Vec3d { x: under.x, y: under.y, z: under.z }), radius_m, spacing_m: (2.0 * radius_m / 256.0).max(1.0) };
+    let id = u32::MAX;
+    let answer = core.handle(now, nova_server::core::Input::Control(session::KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::TerrainPatch(flat_patch(&w, 0.0))) })) }));
+    let ok = answer.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.id == id && r.status == cp::Status::Ok as i32));
+    assert!(ok, "the server took the ground");
+}

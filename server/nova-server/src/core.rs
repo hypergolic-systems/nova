@@ -2430,6 +2430,8 @@ impl Core {
         self.control = Some(conn);
         self.control_client = hello.client.chars().take(200).collect();
         self.directive_sent = None;
+        // What the last client was asked for of the ground, this one never was.
+        self.physics.forget_requests();
         if self.run.take().is_some() {
             log::info!(target: "debug", "KSP attached: the debug channel's clock stops; the clock runs for KSP");
         }
@@ -2697,17 +2699,29 @@ impl Core {
         self.build_aero();
         let held = self.in_physics();
         // The ground the server knows: every launch site's pad, whatever
-        // brought a vessel there (a launch, a load, a switch).
+        // brought a vessel there (a launch, a load, a switch), until KSP
+        // sends the site's scenery.
         if !held.is_empty() {
             for site in self.catalog.sites() {
                 self.physics.add_site_pad(&self.bodies, site);
             }
         }
-        // What physics cannot hold (nothing to collide with, or ground it
-        // does not know under it) stays on rails (D30, D33).
+        // What physics cannot hold (nothing to collide with) stays on rails
+        // (D30); what would reach ground the server does not have yet waits
+        // for it where it is, and the ground ahead is asked for (D33).
         let synced = self.physics.sync(&mut self.world, &self.bodies, &held);
-        let refused = synced.refused;
-        for id in &refused {
+        for w in &synced.wanted {
+            let c = w.centre_body_fixed;
+            self.send_control(cp::server_to_client::Kind::TerrainWanted(cp::TerrainWanted {
+                request_id: w.request_id,
+                body: w.disc.body,
+                centre_body_fixed: Some(cp::Vec3d { x: c.x, y: c.y, z: c.z }),
+                radius_m: w.disc.radius_m,
+                spacing_m: w.spacing_m,
+            }));
+        }
+        let refused: BTreeSet<VesselId> = synced.refused.iter().chain(&synced.waiting).copied().collect();
+        for id in &synced.refused {
             self.put_on_rails(*id);
         }
         for id in synced.entered {
@@ -3106,6 +3120,9 @@ impl Core {
             }
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::DevOverloadJoint(o) => self.op_dev_overload_joint(&o),
+            Op::TerrainPatch(p) => self.op_terrain_patch(&p),
+            Op::Scenery(s) => self.op_scenery(&s),
+            Op::BelowTerrain(b) => self.op_below_terrain(b.vessel),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
             Op::SetWarp(w) => {
@@ -4360,6 +4377,7 @@ impl Core {
                 shapes += 1;
             }
             self.catalog = next;
+            self.physics.forget_shapes();
             self.asked_meshes = asked;
             // A shape changes nothing the resources simulate.
             self.redefine(&changed, false);
@@ -4655,6 +4673,57 @@ impl Core {
         }
         log::info!(target: "physics", "development: vessel {}'s joint above part {} scaled to {} of its strength", o.vessel, o.part, o.factor);
         Outcome { vessel: o.vessel, ..Outcome::ok() }
+    }
+
+    // ---- The ground (architecture §5.10, D33) -------------------------------
+
+    fn ground_refused(r: crate::ground::Refusal) -> Outcome {
+        match r {
+            crate::ground::Refusal::Unknown(why) => Outcome::new(cp::Status::UnknownTarget, why),
+            crate::ground::Refusal::Invalid(why) => Outcome::new(cp::Status::InvalidArgument, why),
+        }
+    }
+
+    fn op_terrain_patch(&mut self, p: &cp::TerrainPatch) -> Outcome {
+        let v = |v: &Option<cp::Vec3d>| v.as_ref().map_or([f64::NAN; 3], |v| [v.x, v.y, v.z]);
+        let q = p.rotation.as_ref().map_or([f64::NAN; 4], |q| [q.x, q.y, q.z, q.w]);
+        let patch = crate::ground::PatchIn {
+            request_id: p.request_id,
+            body: p.body,
+            origin: v(&p.origin),
+            rotation: q,
+            nx: p.nx,
+            nz: p.nz,
+            spacing_m: p.spacing_m,
+            heights: p.heights.clone(),
+        };
+        match self.physics.terrain_patch(&self.bodies, &patch) {
+            Ok(()) => Outcome::ok(),
+            Err(r) => Core::ground_refused(r),
+        }
+    }
+
+    fn op_scenery(&mut self, s: &cp::Scenery) -> Outcome {
+        let Some(site) = self.catalog.site(&s.site).filter(|site| site.name == s.site).cloned() else {
+            return Outcome::new(cp::Status::UnknownTarget, format!("there is no launch site {:?}", s.site));
+        };
+        let vertices: Vec<[f64; 3]> = s.vertices.iter().map(|v| [v.x, v.y, v.z]).collect();
+        match self.physics.scenery(&site, &vertices, &s.triangles) {
+            Ok(()) => Outcome::ok(),
+            Err(r) => Core::ground_refused(r),
+        }
+    }
+
+    /// KSP found `vessel` deep below its ground (architecture §5.10): it is
+    /// destroyed whole, as a high-speed penetration, its crew with it.
+    fn op_below_terrain(&mut self, vessel: VesselId) -> Outcome {
+        let Some(v) = self.world.vessels.get(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
+        };
+        let parts = v.part_ids();
+        log::warn!(target: "physics", "vessel {vessel} ({}) is below its ground: destroyed", v.name);
+        self.destroy_parts(vessel, &parts);
+        Outcome::ok()
     }
 
     // ---- Debug channel (proto/nova_debug.proto; development only) ----------

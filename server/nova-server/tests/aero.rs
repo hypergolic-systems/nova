@@ -643,6 +643,8 @@ fn fly(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
         situation: Situation::Flying,
     };
     s.core.set_motion_for_test(v, kinematics);
+    // KSP has sent the ground under it.
+    common::ground_under(&mut s.core, s.now, body, kinematics.position, 200.0);
     s.tick_to(ut);
     let seq = s.next as u64;
     s.next += 1;

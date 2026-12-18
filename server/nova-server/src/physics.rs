@@ -31,10 +31,13 @@ use crate::world::{self, quat_unit, Kinematics, Part, PartId, Situation, Vessel,
 /// steps, never a longer one.
 pub const STEP_S: f64 = 0.02;
 /// A launch site's pad: a square this many metres from its centre to each
-/// edge, and this thick, its top at the site's altitude (stand-in ground
-/// until KSP streams the site's scenery, D33).
+/// edge, and this thick, its top at the site's altitude (the ground the
+/// server stands in for a site until KSP sends the site's scenery, D33).
 const PAD_HALF_M: f64 = 50.0;
 const PAD_THICK_M: f64 = 4.0;
+/// A craft is stood on the ground found within this far above or below its
+/// root, m.
+const LIFT_REACH_M: f64 = 100.0;
 /// A vessel launched onto a pad stands this far above it, metres: its
 /// lowest collider point, not its root's height from attach nodes.
 const PAD_CLEARANCE_M: f64 = 0.001;
@@ -52,23 +55,32 @@ struct Held {
     wings: BTreeMap<u32, WingState>,
 }
 
-/// A launch site's pad, body-fixed.
+/// What the ground needs of a vessel's shape, worked out once per structure
+/// (and again when the catalogue's meshes change).
 #[derive(Clone, Copy, Debug)]
-struct Pad {
-    body: u32,
-    /// Up at the pad, a unit vector in body-fixed axes.
-    up: [f64; 3],
-    /// The pad top's distance from the body's centre, metres.
-    top_m: f64,
+struct Shape {
+    revision: u64,
+    /// The radius about its root that holds every collider, m; `None` for
+    /// a vessel with nothing to collide with.
+    bound_m: Option<f64>,
+    /// Its engines' thrust together, N.
+    thrust_n: f64,
 }
 
 /// What [`Physics::sync`] did for the core to act on.
 #[derive(Debug, Default)]
 pub struct Synced {
-    /// Vessels that cannot be held: the core keeps them on rails.
+    /// Vessels that cannot be held, having nothing to collide with: the
+    /// core keeps them on rails.
     pub refused: Vec<VesselId>,
     /// Vessels taken off rails into the physics.
     pub entered: Vec<VesselId>,
+    /// Vessels that would reach ground the server does not have yet (D33):
+    /// one on rails stays there; any other is held where it is, turning
+    /// with its body, its motion kept, until the ground arrives.
+    pub waiting: Vec<VesselId>,
+    /// The ground to ask KSP for (`TerrainWanted`).
+    pub wanted: Vec<crate::ground::Wanted>,
 }
 
 /// What a step changed for the core to tell, and to carry out (design
@@ -90,8 +102,13 @@ pub struct Stepped {
 pub struct Physics {
     worlds: BTreeMap<u32, nova_physics::World>,
     held: BTreeMap<VesselId, Held>,
-    pads: BTreeMap<(u32, String), (u64, Pad)>,
-    next_ground: u64,
+    /// The ground known and asked for (architecture §5.10).
+    ground: crate::ground::Ground,
+    /// Vessels held where they are until their ground arrives.
+    waiting: BTreeSet<VesselId>,
+    shapes: BTreeMap<VesselId, Shape>,
+    /// How many times a vessel's parts were built for the physics.
+    builds: u64,
     /// The vessels whose motion the last step cut (design §5.4): a new
     /// body (a launch, a split, off rails) or an impact. A viewer does not
     /// interpolate across it.
@@ -386,6 +403,8 @@ impl Physics {
     /// Let go of every vessel (a replaced world): each is built again from
     /// the world's kinematics when it is next held. Ground stays.
     pub fn clear(&mut self) {
+        self.waiting.clear();
+        self.shapes.clear();
         for (_, h) in std::mem::take(&mut self.held) {
             if let Some(w) = self.worlds.get_mut(&h.body) {
                 w.remove_vessel(h.handle);
@@ -407,13 +426,13 @@ impl Physics {
         self.worlds.entry(body).or_insert_with(|| nova_physics::World::new(Params { dt: STEP_S, ..Params::default() }))
     }
 
-    /// The pad of a launch site, once (architecture D33: the ground's shape
-    /// is KSP's to send; until it is, a launch site stands on a flat pad
-    /// at its altitude). A site on a body the server does not know, or
-    /// that is not numbers, has none.
+    /// The pad of a launch site, once, until KSP sends the site's scenery
+    /// (architecture D33): a flat slab at the site's altitude, which stands
+    /// in for the ground over its square. A site on a body the server does
+    /// not know, or that is not numbers, has none. It goes into the store
+    /// KSP's scenery does ([`Physics::scenery`]).
     pub fn add_site_pad(&mut self, bodies: &nova_sim::Ephemeris, site: &LaunchSite) {
-        let key = (site.body, site.name.clone());
-        if self.pads.contains_key(&key) {
+        if self.ground.scenery.contains_key(&(site.body, site.name.clone())) {
             return;
         }
         let Some(b) = bodies.bodies().iter().find(|b| b.id.0 == site.body) else { return };
@@ -421,20 +440,15 @@ impl Physics {
         if ![lat, lon, site.altitude, b.radius].iter().all(|x| x.is_finite()) {
             return;
         }
-        let up = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
-        let east = [-lon.sin(), lon.cos(), 0.0];
-        let north = [-lat.sin() * lon.cos(), -lat.sin() * lon.sin(), lat.cos()];
+        let up = V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+        let east = V3::new(-lon.sin(), lon.cos(), 0.0);
+        let north = V3::new(-lat.sin() * lon.cos(), -lat.sin() * lon.sin(), lat.cos());
         let top = b.radius + site.altitude;
         let mut vertices = Vec::new();
         for depth in [PAD_THICK_M, 0.0] {
             for e in [-PAD_HALF_M, PAD_HALF_M] {
                 for n in [-PAD_HALF_M, PAD_HALF_M] {
-                    let r = top - depth;
-                    vertices.push(V3::new(
-                        r * up[0] + e * east[0] + n * north[0],
-                        r * up[1] + e * east[1] + n * north[1],
-                        r * up[2] + e * east[2] + n * north[2],
-                    ));
+                    vertices.push(up * (top - depth) + east * e + north * n);
                 }
             }
         }
@@ -445,10 +459,123 @@ impl Physics {
             triangles.push([a, b, c]);
             triangles.push([a, c, d]);
         }
-        self.next_ground += 1;
-        let id = self.next_ground;
+        let disc = crate::ground::Disc { body: site.body, centre: up, radius_m: PAD_HALF_M };
+        self.put_scenery(site, vertices, triangles, Some(disc));
+    }
+
+    /// A launch site's scenery from KSP (`Scenery`, D33): it replaces what
+    /// the server had for the site, the stand-in pad included. It is not
+    /// the ground: that comes as terrain patches.
+    pub fn scenery(&mut self, site: &LaunchSite, vertices: &[[f64; 3]], triangles: &[u32]) -> Result<(), crate::ground::Refusal> {
+        let (vertices, triangles) = crate::ground::check_scenery(vertices, triangles)?;
+        self.put_scenery(site, vertices, triangles, None);
+        Ok(())
+    }
+
+    fn put_scenery(&mut self, site: &LaunchSite, vertices: Vec<V3>, triangles: Vec<[u32; 3]>, stands_for: Option<crate::ground::Disc>) {
+        let key = (site.body, site.name.clone());
+        if let Some((old, _)) = self.ground.scenery.remove(&key) {
+            self.world(site.body).remove_ground(old);
+        }
+        let id = self.ground.next_ground_id();
         self.world(site.body).add_scenery(id, vertices, triangles);
-        self.pads.insert(key, (id, Pad { body: site.body, up, top_m: top }));
+        self.ground.scenery.insert(key, (id, stands_for));
+        self.ground.generation += 1;
+    }
+
+    /// A terrain patch from KSP (`TerrainPatch`, D33), kept as a heightfield
+    /// on its body's ground; it knows the ground over the disc it was asked
+    /// for (as far as its grid reaches), or, asked for by nobody, over the
+    /// largest disc about its centre the grid holds. A later patch for the
+    /// same request replaces it.
+    pub fn terrain_patch(&mut self, bodies: &nova_sim::Ephemeris, p: &crate::ground::PatchIn) -> Result<(), crate::ground::Refusal> {
+        let Some(b) = crate::trajectory::body(bodies, p.body).filter(|b| b.radius.is_finite() && b.radius > 0.0) else {
+            return Err(crate::ground::Refusal::Unknown(format!("there is no body {}", p.body)));
+        };
+        let grid = crate::ground::check_patch(p)?;
+        let asked = self.ground.asked.get(&p.request_id).filter(|w| w.disc.body == p.body).map(|w| w.disc);
+        let disc = match asked {
+            Some(d) => grid.disc_around(p.body, d.centre, b.radius).map(|g| crate::ground::Disc { radius_m: g.radius_m.min(d.radius_m), ..g }),
+            None => grid.inscribed(p.body),
+        };
+        let Some(disc) = disc else {
+            return Err(crate::ground::Refusal::Invalid("the terrain patch is not under the ground it was asked for".into()));
+        };
+        self.ground.asked.remove(&p.request_id);
+        if p.request_id != 0 {
+            if let Some(old) = self.ground.by_request.remove(&p.request_id) {
+                self.ground.patches.remove(&old);
+                self.world(p.body).remove_ground(old);
+            }
+        }
+        let id = self.ground.next_ground_id();
+        let crate::ground::Grid { origin, rotation, nx, nz, spacing_m, heights } = grid;
+        self.world(p.body).add_heightfield(id, (origin, rotation), heights, nx, nz, spacing_m);
+        self.ground.patches.insert(id, disc);
+        if p.request_id != 0 {
+            self.ground.by_request.insert(p.request_id, id);
+        }
+        self.ground.generation += 1;
+        Ok(())
+    }
+
+    /// A new client: what was asked of the last is asked again when needed.
+    pub fn forget_requests(&mut self) {
+        self.ground.forget_requests();
+    }
+
+    /// The catalogue's meshes changed: every vessel's colliders are worked
+    /// out again when next needed.
+    pub fn forget_shapes(&mut self) {
+        self.shapes.clear();
+    }
+
+    /// Requests for terrain sent and not answered.
+    pub fn terrain_asked(&self) -> Vec<crate::ground::Wanted> {
+        self.ground.asked.values().cloned().collect()
+    }
+
+    /// How many terrain patches are kept.
+    pub fn terrain_patches(&self) -> usize {
+        self.ground.patches.len()
+    }
+
+    /// Whether `vessel` is held where it is until its ground arrives.
+    pub fn waiting(&self, vessel: VesselId) -> bool {
+        self.waiting.contains(&vessel)
+    }
+
+    /// How many times a vessel's parts have been built for the physics
+    /// (each body made, and each shape worked out).
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+
+    /// The vessel's shape for the ground, worked out once per structure.
+    fn shape(&mut self, v: &Vessel, ut: f64, kerbal_kg: f64) -> Shape {
+        if let Some(s) = self.shapes.get(&v.id).filter(|s| s.revision == v.revision) {
+            return *s;
+        }
+        self.builds += 1;
+        let parts = part_specs(v, ut, kerbal_kg).unwrap_or_default();
+        let bound = parts
+            .iter()
+            .flat_map(|p| p.hulls.iter().flatten().map(move |x| (p.pose.0 + p.pose.1 * *x).length()))
+            .filter(|d| d.is_finite())
+            .max_by(f64::total_cmp);
+        let thrust_n = v.parts.iter().filter_map(|p| p.def()?.engine.as_ref().map(|e| e.max_thrust)).filter(|t| t.is_finite() && *t > 0.0).sum();
+        let shape = Shape { revision: v.revision, bound_m: bound, thrust_n };
+        self.shapes.insert(v.id, shape);
+        shape
+    }
+
+    /// The ground `v` needs over `horizon_s` from its state `k`.
+    fn need(b: &nova_sim::Body, k: &Kinematics, shape: &Shape, mass: f64, ut: f64, horizon_s: f64) -> Option<crate::ground::Disc> {
+        let bound = shape.bound_m?;
+        let (turn, spin) = planet(b, ut);
+        let position = v3(k.position);
+        let accel = if mass > 0.0 { shape.thrust_n / mass } else { 0.0 } + gravity(b.mu, position).length();
+        crate::ground::need(b.id.0, b.radius, turn, spin, position, v3(k.velocity), bound, accel, horizon_s)
     }
 
     /// Hold exactly the vessels of `keep` (each in the world and
@@ -459,12 +586,18 @@ impl Physics {
     /// where the orbit has it (the orbit is the centre of mass's, D16), on
     /// the ground its root where it stands on the turning body.
     ///
-    /// What cannot be held is left for the core to keep on rails (it stays
-    /// on them if it is): a vessel with no collidable part, and one on the
-    /// ground with no ground known under it (it would fall through). A
-    /// vessel with no mass, or parts whose poses are not numbers, is not
-    /// held either.
+    /// The ground (architecture §5.10): every vessel of `keep` whose sweep
+    /// over [`crate::ground::ASK_AHEAD`] horizons reaches ground neither
+    /// known nor asked for has it asked for; one whose sweep over one
+    /// horizon reaches ground not known is not held (it waits, see
+    /// [`Synced::waiting`]), whether it was or not. Patches far from every
+    /// vessel of `keep` are let go.
+    ///
+    /// What cannot be held for want of a collidable part is left for the
+    /// core to keep on rails (it stays on them if it is). A vessel with no
+    /// mass, or parts whose poses are not numbers, is not held either.
     pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>) -> Synced {
+        use crate::ground::{ASK_AHEAD, HORIZON_S};
         let mut out = Synced::default();
         let stale: Vec<VesselId> = self
             .held
@@ -477,27 +610,66 @@ impl Physics {
         for id in stale {
             self.forget(id);
         }
+        self.shapes.retain(|id, _| world.vessels.contains_key(id));
+        let was_waiting = std::mem::take(&mut self.waiting);
         let ut = world.ut;
         let kerbal_kg = world.kerbal_mass_kg;
+        let mut near: Vec<(u32, V3)> = Vec::new();
         for id in keep {
-            if self.held.contains_key(id) {
-                continue;
-            }
-            let Some(v) = world.vessels.get_mut(id) else { continue };
+            let Some(v) = world.vessels.get(id) else { continue };
             // Off rails: from where the trajectory has it now.
             let (k, at_com) = match v.rails_kinematics(bodies, ut) {
                 Some(k) => (k, v.orbit.is_some()),
                 None => (v.kinematics, false),
             };
             let Some(b) = crate::trajectory::body(bodies, k.body) else { continue };
+            if !(finite3(k.position) && finite3(k.velocity) && finite3(k.angular_velocity) && k.rotation.iter().all(|x| x.is_finite())) {
+                continue;
+            }
+            let (turn, _) = planet(b, ut);
+            near.push((b.id.0, (turn.inverse() * v3(k.position)).normalize_or_zero()));
+            let shape = self.shape(v, ut, kerbal_kg);
+            if shape.bound_m.is_none() {
+                if !v.on_rails() {
+                    log::warn!(target: "physics", "vessel {id} ({}) has no part with a collider: it stays on rails", v.name);
+                }
+                self.forget(*id);
+                out.refused.push(*id);
+                continue;
+            }
+            let mass = v.mass(ut, kerbal_kg);
+            // Ask ahead of need (design §5.8).
+            if let Some(ahead) = Physics::need(b, &k, &shape, mass, ut, HORIZON_S * ASK_AHEAD) {
+                if !self.ground.known(&ahead, b.radius) && !self.ground.asked_for(&ahead, b.radius) {
+                    out.wanted.push(self.ground.ask(&ahead, b.radius));
+                }
+            }
+            // Hold where it is what would reach ground the server lacks: on
+            // the ground on rails it stays there; anything else is held
+            // where it is with its motion, one on an orbit taken off it
+            // first (its body made and let go of at once, so that its
+            // root is where the orbit has its centre of mass).
+            let wait = Physics::need(b, &k, &shape, mass, ut, HORIZON_S).is_some_and(|now| !self.ground.known(&now, b.radius));
+            if wait {
+                if self.held.contains_key(id) || (!v.on_rails() && !was_waiting.contains(id)) {
+                    log::info!(target: "physics", "vessel {id} ({}) is held until the ground ahead of it arrives", v.name);
+                }
+                self.forget(*id);
+                self.waiting.insert(*id);
+                out.waiting.push(*id);
+                if v.orbit.is_none() {
+                    continue;
+                }
+            }
+            if self.held.contains_key(id) {
+                continue;
+            }
+            self.builds += 1;
             let Some(parts) = part_specs(v, ut, kerbal_kg) else { continue };
             if !(parts.iter().map(|p| p.mass_kg).sum::<f64>() > 0.0) {
                 continue;
             }
             let poses: Vec<(V3, Q)> = parts.iter().map(|p| p.pose).collect();
-            if !(finite3(k.position) && finite3(k.velocity) && finite3(k.angular_velocity) && k.rotation.iter().all(|x| x.is_finite())) {
-                continue;
-            }
             let mut state = RigidState {
                 position: v3(k.position),
                 velocity: v3(k.velocity),
@@ -505,28 +677,15 @@ impl Physics {
                 angular_velocity: v3(k.angular_velocity),
             };
             let landed = matches!(k.situation, Situation::Prelaunch | Situation::Landed | Situation::Splashed);
-            if parts.iter().all(|p| p.hulls.is_empty()) {
-                if !v.on_rails() {
-                    log::warn!(target: "physics", "vessel {id} ({}) has no part with a collider: it stays on rails", v.name);
-                }
-                out.refused.push(*id);
-                continue;
-            }
-            if landed && self.pad_under(b, state.position, ut).is_none() {
-                if !v.on_rails() {
-                    log::warn!(target: "physics", "vessel {id} ({}) stands where the server knows no ground: it stays on rails", v.name);
-                }
-                out.refused.push(*id);
-                continue;
-            }
             // A craft on its launch pad stands on it by its colliders.
             let mut moved = v.on_rails();
             if k.situation == Situation::Prelaunch {
-                if let Some(lift) = self.pad_lift(b, &state, &parts, ut) {
+                if let Some(lift) = self.ground_lift(b, &state, &parts, ut) {
                     state.position += lift;
                     moved = true;
                 }
             }
+            let Some(v) = world.vessels.get_mut(id) else { continue };
             // A body the world's mirror says it had, carried on exactly
             // (a load: architecture §8); else a new one.
             let carried = v.carried.as_ref().filter(|c| !v.on_rails() && !moved && c.fits(v));
@@ -567,42 +726,60 @@ impl Physics {
                     situation: k.situation,
                 };
             }
+            if wait {
+                // Off its orbit, held where it is.
+                v.kinematics = kinematics_of(b.id.0, &s, k.situation);
+                w.remove_vessel(handle);
+                continue;
+            }
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
             self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings });
+        }
+        if !near.is_empty() {
+            self.evict(bodies, &near);
         }
         out
     }
 
-    /// The pad under a point (world, body-centred) at `ut`: within its
-    /// square and 100 m of its top. `None`: no ground known there.
-    fn pad_under(&self, b: &nova_sim::Body, position: V3, ut: f64) -> Option<Pad> {
-        let (turn, _) = planet(b, ut);
-        let fixed = turn.inverse() * position;
-        self.pads
-            .values()
-            .map(|(_, p)| *p)
-            .filter(|p| p.body == b.id.0)
-            .filter(|p| {
-                let along = fixed.dot(v3(p.up));
-                let across = (fixed - v3(p.up) * along).length();
-                across <= PAD_HALF_M && (along - p.top_m).abs() < 100.0
+    /// Let go of every patch farther than [`crate::ground::EVICT_M`] from
+    /// each of `near` (body, unit body-fixed position).
+    fn evict(&mut self, bodies: &nova_sim::Ephemeris, near: &[(u32, V3)]) {
+        let far: Vec<(u64, u32)> = self
+            .ground
+            .patches
+            .iter()
+            .filter(|(_, d)| {
+                let radius = crate::trajectory::body(bodies, d.body).map_or(0.0, |b| b.radius);
+                !near.iter().any(|(body, at)| *body == d.body && d.beyond(*at, radius) <= crate::ground::EVICT_M)
             })
-            .min_by(|a, c| (fixed.dot(v3(a.up)) - a.top_m).abs().total_cmp(&(fixed.dot(v3(c.up)) - c.top_m).abs()))
+            .map(|(id, d)| (*id, d.body))
+            .collect();
+        for (id, body) in far {
+            self.ground.patches.remove(&id);
+            self.ground.by_request.retain(|_, g| *g != id);
+            self.world(body).remove_ground(id);
+            self.ground.generation += 1;
+        }
     }
 
     /// How far to move a craft standing at `state` so that its lowest
-    /// collider point is [`PAD_CLEARANCE_M`] above the top of the pad it
-    /// stands on: `None` with no pad under it or no collider.
-    fn pad_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<V3> {
+    /// collider point is [`PAD_CLEARANCE_M`] above the ground under its
+    /// root (the first ground a ray down from [`LIFT_REACH_M`] above it
+    /// meets): `None` with no ground there or no collider.
+    fn ground_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<V3> {
         let (turn, _) = planet(b, ut);
-        let pad = self.pad_under(b, state.position, ut)?;
-        let up = turn * v3(pad.up);
+        let w = self.worlds.get(&b.id.0)?;
+        let fixed = turn.inverse() * state.position;
+        let up_fixed = fixed.normalize_or_zero();
+        let from = fixed + up_fixed * LIFT_REACH_M;
+        let d = w.cast_ground(from, -up_fixed, 2.0 * LIFT_REACH_M)?;
+        let up = turn * up_fixed;
+        let top = (from - up_fixed * d).dot(up_fixed);
         let lowest = parts
             .iter()
             .flat_map(|p| p.hulls.iter().flatten().map(move |x| state.position + state.rotation * (p.pose.0 + p.pose.1 * *x)))
             .map(|x| x.dot(up))
             .min_by(f64::total_cmp)?;
-        let top = (turn * (v3(pad.up) * pad.top_m)).dot(up);
         Some(up * (top + PAD_CLEARANCE_M - lowest))
     }
 
@@ -613,6 +790,20 @@ impl Physics {
     pub fn step(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, models: &AeroModels, ut: f64) -> Stepped {
         let mut stepped = Stepped::default();
         self.cut.clear();
+        // What waits for its ground turns with its body, its motion over
+        // the ground kept (architecture §5.10).
+        for id in &self.waiting {
+            let Some(v) = world.vessels.get_mut(id).filter(|v| !v.on_rails()) else { continue };
+            let Some(b) = crate::trajectory::body(bodies, v.kinematics.body) else { continue };
+            let turn = Q::from_rotation_z(world::spin(b) * STEP_S);
+            let k = &mut v.kinematics;
+            k.position = arr(turn * v3(k.position));
+            k.velocity = arr(turn * v3(k.velocity));
+            k.angular_velocity = arr(turn * v3(k.angular_velocity));
+            let q = (turn * quat(k.rotation)).normalize();
+            k.rotation = [q.x, q.y, q.z, q.w];
+            v.carried = None;
+        }
         let kerbal_kg = world.kerbal_mass_kg;
         let roster = world.roster.clone();
         for (&body, w) in self.worlds.iter_mut() {

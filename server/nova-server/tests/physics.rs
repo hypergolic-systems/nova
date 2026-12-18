@@ -14,6 +14,9 @@ use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_server::core::{Config, Core, Input, Output, MAX_PHYSICS_WARP};
 
+mod common;
+use common::flat_patch;
+
 const KSP: u64 = 1;
 const UI: u64 = 2;
 const KERBIN: u32 = 1;
@@ -26,6 +29,12 @@ struct Rig {
     now: f64,
     seq: u64,
     next_command: u32,
+    /// Answer the server's `TerrainWanted` as KSP would, with flat ground
+    /// `ground_m` above the body's radius (architecture §5.10).
+    answer_terrain: bool,
+    ground_m: f64,
+    /// Every `TerrainWanted` the server sent.
+    wanted: Vec<cp::TerrainWanted>,
 }
 
 fn data_dir(name: &str) -> PathBuf {
@@ -74,7 +83,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, seq: 0, next_command: 1 };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, seq: 0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -86,7 +95,36 @@ impl Rig {
 
     fn feed(&mut self, input: Input) -> Output {
         self.now += 0.001;
-        self.core.handle(self.now, input)
+        let out = self.core.handle(self.now, input);
+        for (_, m) in &out.control {
+            if let Some(cp::server_to_client::Kind::TerrainWanted(w)) = &m.kind {
+                self.wanted.push(w.clone());
+                if self.answer_terrain {
+                    let r = self.send_patch(flat_patch(w, self.ground_m));
+                    assert_eq!(r.status, cp::Status::Ok as i32, "the server took the ground it asked for: {}", r.message);
+                }
+            }
+        }
+        out
+    }
+
+    /// A terrain patch from KSP; its answer.
+    fn send_patch(&mut self, patch: cp::TerrainPatch) -> cp::CommandResult {
+        self.command_result(cp::command::Op::TerrainPatch(patch))
+    }
+
+    fn command_result(&mut self, op: cp::command::Op) -> cp::CommandResult {
+        let id = self.next_command;
+        self.next_command += 1;
+        self.now += 0.001;
+        let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })) }));
+        out.control
+            .iter()
+            .find_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::Result(r)) if r.id == id => Some(r.clone()),
+                _ => None,
+            })
+            .expect("a result")
     }
 
     fn control(&mut self, kind: cp::client_to_server::Kind) -> Output {
@@ -170,7 +208,12 @@ impl Rig {
         let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: craft.into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
         rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
         assert!(rig.core.world().vessels[&v].on_rails());
+        // The first tick asks for the ground under it if it is low (KSP
+        // answers at once); the next takes it into the physics.
         rig.tick();
+        if !rig.core.physics().holds(v) {
+            rig.tick();
+        }
         assert!(!rig.core.world().vessels[&v].on_rails());
         assert!(rig.core.physics().holds(v), "held by the server's physics");
         (rig, v)
@@ -1028,7 +1071,7 @@ fn dev_overload_joint_is_refused_where_it_cannot_act() {
         topics_url: String::new(),
         log_path: String::new(),
     };
-    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, seq: 0, next_command: 1 };
+    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, seq: 0, next_command: 1, answer_terrain: true, ground_m: 0.0, wanted: Vec::new() };
     off.feed(Input::ControlOpened(KSP));
     off.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
     let (r, _) = off.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: 1, part: 2, factor: 0.5 }));
@@ -1315,4 +1358,409 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
     assert!(new.iter().all(|id| listed.contains(id)), "listed {listed:?}");
     assert!(removed.contains(&v), "removed {removed:?}");
     assert_eq!(absent, Some((tp::AbsentReason::Destroyed as i32, 0)));
+}
+
+// ---- The ground (architecture §5.10, D33; design §5.8) ----------------------
+
+/// Where a world point is over the body, body-fixed, at `ut`.
+fn body_fixed(body: &nova_sim::Body, at: [f64; 3], ut: f64) -> nova_physics::V3 {
+    let turn = nova_physics::Q::from_rotation_z(nova_server::world::meridian(body, ut));
+    turn.inverse() * nova_physics::V3::from_array(at)
+}
+
+/// Distance along the surface between the points under two body-fixed
+/// points, m.
+fn along_surface(body: &nova_sim::Body, a: nova_physics::V3, b: nova_physics::V3) -> f64 {
+    let (a, b) = (a.normalize(), b.normalize());
+    body.radius * a.cross(b).length().atan2(a.dot(b))
+}
+
+/// `craft` at `altitude_m` over the equator at longitude `lon`, moving
+/// over the ground at `over_ground` (east, north, up; m/s), off its pad and
+/// out of the physics: it is taken into the physics at the next tick, if
+/// it may be.
+fn set_over_ground(rig: &mut Rig, v: u32, lon: f64, altitude_m: f64, over_ground: [f64; 3]) {
+    let body = kerbin(&rig.core);
+    let ut = rig.core.ut();
+    let turn = nova_physics::Q::from_rotation_z(nova_server::world::meridian(&body, ut));
+    let up = turn * nova_physics::V3::new(lon.cos(), lon.sin(), 0.0);
+    let east = turn * nova_physics::V3::new(-lon.sin(), lon.cos(), 0.0);
+    let north = nova_physics::V3::Z;
+    let at = up * (body.radius + altitude_m);
+    let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&body));
+    let velocity = spin.cross(at) + east * over_ground[0] + north * over_ground[1] + up * over_ground[2];
+    // Standing up: the root's +Y (protocol +Z after the swap) along up.
+    let rotation = nova_physics::Q::from_rotation_arc(nova_physics::V3::Z, up);
+    let k = rig.kinematics(v);
+    rig.core.set_motion_for_test(
+        v,
+        nova_server::world::Kinematics {
+            position: [at.x, at.y, at.z],
+            velocity: [velocity.x, velocity.y, velocity.z],
+            rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+            angular_velocity: [spin.x, spin.y, spin.z],
+            situation: nova_server::world::Situation::Flying,
+            ..k
+        },
+    );
+}
+
+fn wanted_in(out: &Output) -> Vec<cp::TerrainWanted> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::TerrainWanted(w)) => Some(w.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Architecture §5.10: a vessel coming down onto ground the server does
+/// not have asks for it ahead of need: the disc asked for holds every
+/// point under the vessel over twice the horizon, with the vessel's
+/// bounds around each. Until it arrives the vessel is held where it is
+/// (not falling, turning with the body, its motion kept); once it
+/// arrives, the vessel is released and comes down.
+#[test]
+fn asks_for_ground_ahead_of_descent() {
+    use nova_server::ground::{ASK_AHEAD, HORIZON_S};
+    let mut rig = Rig::new("descent");
+    rig.answer_terrain = false;
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    rig.tick();
+    // 300 m up over open ground a quarter of the way round from the pad,
+    // coming down at 40 m/s and moving east at 30 m/s.
+    let lon = 1.0;
+    set_over_ground(&mut rig, v, lon, 300.0, [30.0, 0.0, -40.0]);
+    let body = kerbin(&rig.core);
+    let (k0, ut0) = (rig.kinematics(v), rig.core.ut());
+    let out = rig.tick_out();
+    let wanted = wanted_in(&out);
+    assert_eq!(wanted.len(), 1, "one request: {wanted:?}");
+    let w = &wanted[0];
+    assert_eq!(w.body, KERBIN);
+    assert!(w.request_id != 0 && w.spacing_m >= 1.0 && w.spacing_m < w.radius_m, "{w:?}");
+    let c = w.centre_body_fixed.as_ref().unwrap();
+    let centre = nova_physics::V3::new(c.x, c.y, c.z);
+    assert!((centre.length() - body.radius).abs() < 1e-6, "on the body's radius");
+    // Every point under the root over the horizons asked, its bounds
+    // (the dart's hulls lie within 10 m of its root) around it.
+    let p0 = body_fixed(&body, k0.position, ut0);
+    let over_ground = nova_physics::V3::new(0.0, 30.0, -40.0).length();
+    for i in 0..=10 {
+        let t = HORIZON_S * ASK_AHEAD * i as f64 / 10.0;
+        // East over the ground and down: the point under it moves east.
+        let east = nova_physics::V3::new(-lon.sin(), lon.cos(), 0.0);
+        let p = p0 + east * 30.0 * t;
+        assert!(along_surface(&body, centre, p) + 10.0 <= w.radius_m, "at {t} s the vessel is {} m from the disc's centre, of {} m", along_surface(&body, centre, p), w.radius_m);
+    }
+    assert!(over_ground > 0.0);
+    // Held where it is: not in the physics, not falling.
+    let height = |rig: &Rig| norm(rig.kinematics(v).position) - body.radius;
+    assert!(!rig.core.physics().holds(v) && rig.core.physics().waiting(v));
+    let (h0, p_fixed) = (height(&rig), body_fixed(&body, rig.kinematics(v).position, rig.core.ut()));
+    for _ in 0..25 {
+        let out = rig.tick_out();
+        assert!(wanted_in(&out).is_empty(), "asked once");
+        assert!(rig.core.physics().waiting(v) && !rig.core.physics().holds(v));
+        assert!((height(&rig) - h0).abs() < 1e-6, "held at its height: {} m from {h0}", height(&rig));
+        let p = body_fixed(&body, rig.kinematics(v).position, rig.core.ut());
+        assert!((p - p_fixed).length() < 1e-6, "turning with the body");
+    }
+    // Its motion is kept: the same velocity over the ground.
+    let k = rig.kinematics(v);
+    let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&body));
+    let rel = nova_physics::V3::from_array(k.velocity) - spin.cross(nova_physics::V3::from_array(k.position));
+    assert!((rel.length() - over_ground).abs() < 1e-6, "{} m/s over the ground", rel.length());
+    // The ground arrives, 0 m above the radius: released, and down it comes.
+    let r = rig.send_patch(flat_patch(w, 0.0));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    rig.tick();
+    assert!(rig.core.physics().holds(v) && !rig.core.physics().waiting(v));
+    for _ in 0..10 {
+        rig.tick();
+    }
+    assert!(height(&rig) < h0 - 4.0, "coming down: {} m from {h0}", height(&rig));
+}
+
+/// Architecture §5.10: a vessel standing where the server knows no ground
+/// is held on the ground with the body, not dropped through it, and asks
+/// for it; when its patch arrives it is released into the physics and
+/// stands on it.
+#[test]
+fn vessel_waits_for_ground() {
+    let mut rig = Rig::new("waits");
+    rig.answer_terrain = false;
+    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: 0.2, longitude: 1.0, altitude: 120.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    let fix = rig.core.world().vessels[&v].surface.expect("on the ground");
+    let out = rig.tick_out();
+    let wanted = wanted_in(&out);
+    assert_eq!(wanted.len(), 1);
+    for _ in 0..100 {
+        rig.tick();
+        assert!(!rig.core.physics().holds(v), "not in the physics without ground");
+        assert_eq!(rig.core.world().vessels[&v].surface, Some(fix), "held where it stands");
+    }
+    // Its ground: 120 m above the radius, as the place says.
+    let r = rig.send_patch(flat_patch(&wanted[0], 120.0));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    rig.tick();
+    assert!(rig.core.physics().holds(v), "released onto its ground");
+    let body = kerbin(&rig.core);
+    let mut heights = Vec::new();
+    for i in 0..250 {
+        rig.tick();
+        if i >= 100 {
+            heights.push(norm(rig.kinematics(v).position) - body.radius);
+        }
+        assert!(rig.core.world().vessels[&v].landed());
+    }
+    let (lo, hi) = heights.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    println!("standing on its patch: the root at {lo:.4} to {hi:.4} m");
+    assert!(hi - lo < 0.01 && lo > 120.0, "it stands on its ground: {lo} to {hi} m");
+}
+
+/// A launch site's scenery from KSP is not the ground: it replaces the
+/// server's stand-in pad, and a launch waits for its pad's patch.
+#[test]
+fn a_launch_waits_for_its_pads_patch() {
+    let mut rig = Rig::new("launch-waits");
+    rig.answer_terrain = false;
+    let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+    let body = kerbin(&rig.core);
+    // A 10 m square slab at the site, as KSP might send its pad.
+    let (lat, lon) = (site.latitude, site.longitude);
+    let up = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let east = nova_physics::V3::new(-lon.sin(), lon.cos(), 0.0);
+    let north = up.cross(east);
+    let mut vertices = Vec::new();
+    for depth in [2.0, 0.0] {
+        for e in [-5.0, 5.0] {
+            for n in [-5.0, 5.0] {
+                let p = up * (body.radius + site.altitude - depth) + east * e + north * n;
+                vertices.push(cp::Vec3d { x: p.x, y: p.y, z: p.z });
+            }
+        }
+    }
+    let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
+    let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles }));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    let out = rig.tick_out();
+    let wanted = wanted_in(&out);
+    assert_eq!(wanted.len(), 1, "the pad's patch is asked for");
+    let h0 = norm(rig.kinematics(v).position);
+    for _ in 0..50 {
+        rig.tick();
+        assert!(!rig.core.physics().holds(v), "the launch waits");
+        assert!((norm(rig.kinematics(v).position) - h0).abs() < 1e-6, "held on the pad");
+    }
+    let r = rig.send_patch(flat_patch(&wanted[0], site.altitude - 2.0));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    rig.tick();
+    assert!(rig.core.physics().holds(v));
+    let mut heights = Vec::new();
+    for _ in 0..200 {
+        rig.tick();
+        heights.push(norm(rig.kinematics(v).position));
+    }
+    let (lo, hi) = heights[100..].iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    assert!(hi - lo < 0.01 && lo > body.radius + site.altitude, "it stands on KSP's pad: {lo} to {hi}");
+}
+
+/// Architecture §5.10: a vessel in the physics driven off its pad toward
+/// ground the server does not have is held before it leaves what is
+/// known, never falling through; the ground beyond is asked for, and once
+/// it arrives the vessel goes on over it.
+#[test]
+fn driven_off_the_pad_onto_unknown_ground_it_waits() {
+    let mut rig = Rig::new("off-pad");
+    rig.answer_terrain = false;
+    let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+    let body = kerbin(&rig.core);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    for _ in 0..60 {
+        rig.tick();
+    }
+    assert!(rig.core.physics().holds(v));
+    let (lat, lon) = (site.latitude, site.longitude);
+    let up = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let east = nova_physics::V3::new(-lon.sin(), lon.cos(), 0.0);
+    let top = body.radius + site.altitude;
+    // 40 m east of the pad's centre, sliding east at 25 m/s: on the pad
+    // (50 m to its edge) it would leave it within a second.
+    let k = rig.kinematics(v);
+    let fixed = body_fixed(&body, k.position, rig.core.ut());
+    let height = fixed.dot(up) - top;
+    let turn = nova_physics::Q::from_rotation_z(nova_server::world::meridian(&body, rig.core.ut()));
+    let at = turn * (up * (top + height) + east * 40.0);
+    let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&body));
+    let velocity = spin.cross(at) + turn * east * 25.0;
+    rig.core.set_motion_for_test(v, nova_server::world::Kinematics { position: [at.x, at.y, at.z], velocity: [velocity.x, velocity.y, velocity.z], ..k });
+    let mut waited = false;
+    for _ in 0..100 {
+        rig.tick();
+        let p = body_fixed(&body, rig.kinematics(v).position, rig.core.ut());
+        let out_east = (p - up * p.dot(up)).dot(east);
+        assert!(p.dot(up) - top > height - 0.5, "not through the ground: {} m above the pad", p.dot(up) - top);
+        if rig.core.physics().holds(v) {
+            assert!(out_east < 50.0, "in the physics only over known ground: {out_east} m east of the pad's centre");
+        } else {
+            waited = true;
+            assert!(rig.core.physics().waiting(v));
+        }
+    }
+    assert!(waited, "it waited at the edge");
+    assert!(!rig.wanted.is_empty(), "the ground beyond the pad was asked for");
+    // The ground beyond arrives, level with the pad: it goes on.
+    let last = rig.wanted.last().unwrap().clone();
+    let r = rig.send_patch(flat_patch(&last, site.altitude));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    rig.answer_terrain = true;
+    rig.ground_m = site.altitude;
+    rig.tick();
+    assert!(rig.core.physics().holds(v), "released onto the ground beyond");
+    for _ in 0..100 {
+        rig.tick();
+        let p = body_fixed(&body, rig.kinematics(v).position, rig.core.ut());
+        assert!(p.dot(up) - top > -1.0, "on the ground beyond: {} m", p.dot(up) - top);
+    }
+    let p = body_fixed(&body, rig.kinematics(v).position, rig.core.ut());
+    assert!((p - up * p.dot(up)).dot(east) > 50.0, "off the pad");
+}
+
+/// What is refused for want of ground or colliders is not built again
+/// each tick: a vessel waiting on the ground, and one with nothing to
+/// collide with, cost one build of their parts between them, however long
+/// they wait.
+#[test]
+fn a_refused_vessel_is_not_rebuilt_every_tick() {
+    let mut rig = Rig::new("cheap-refusal");
+    rig.answer_terrain = false;
+    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: 0.2, longitude: 1.0, altitude: 120.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    rig.tick();
+    assert!(!rig.core.physics().holds(v));
+    let builds = rig.core.physics().builds();
+    for _ in 0..200 {
+        rig.tick();
+    }
+    assert_eq!(rig.core.physics().builds(), builds, "no build while it waits");
+}
+
+/// The backstop (architecture §5.10): KSP finds a vessel deep below its
+/// ground; the server destroys it whole, as a high-speed penetration, and
+/// tells KSP with `DestroyParts`; its crew die (VES-1). A vessel that does
+/// not exist is an unknown target.
+#[test]
+fn below_terrain_destroys() {
+    use nova_server::catalog::{CraftDef, CraftPart};
+    let mut catalog = nova_server::catalog::Catalog::builtin().clone();
+    let pod = catalog.part("crewPod").unwrap().clone();
+    let probe = catalog.craft("dart").unwrap().clone();
+    let mut craft = CraftDef::clone(&probe);
+    craft.name = "crewed-dart".into();
+    craft.parts.push(CraftPart {
+        part: "crewPod".into(),
+        parent: Some(0),
+        stage: None,
+        feeds: vec![],
+        placement: Default::default(),
+        tanks: None,
+        antenna_relay: false,
+        shape: Default::default(),
+        seat_titles: nova_server::craft::default_seat_titles(&pod),
+        source: (0, 0),
+    });
+    catalog.insert_craft_for_test(craft);
+    let mut rig = Rig::open(data_dir("below"), catalog);
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "crewed-dart".into(), ..Default::default() }));
+    for _ in 0..10 {
+        rig.tick();
+    }
+    let parts = rig.core.world().vessels[&v].part_ids();
+    let crew: Vec<String> = rig.core.world().vessels[&v].parts.iter().flat_map(|p| p.crew.iter().flatten().cloned()).collect();
+    assert!(!crew.is_empty(), "a kerbal aboard");
+    let (r, out) = rig.command_out(cp::command::Op::BelowTerrain(cp::BelowTerrain { vessel: v }));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let d = destroys(&out);
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].vessel, v);
+    let mut destroyed = d[0].parts.clone();
+    destroyed.sort();
+    let mut all = parts.clone();
+    all.sort();
+    assert_eq!(destroyed, all, "every part");
+    assert!(d[0].result.is_empty(), "nothing is left of it");
+    let w = rig.core.world();
+    assert!(!w.vessels.contains_key(&v) && parts.iter().all(|p| w.find_part(*p).is_none()));
+    for name in &crew {
+        assert_eq!(w.roster.iter().find(|k| &k.name == name).unwrap().fate, nova_server::world::Fate::Dead, "{name} died with it");
+    }
+    assert!(!rig.core.physics().holds(v));
+    let r = rig.command_result(cp::command::Op::BelowTerrain(cp::BelowTerrain { vessel: v }));
+    assert_eq!(r.status, cp::Status::UnknownTarget as i32);
+}
+
+/// Nothing a peer sends of the ground may make the server panic: a patch
+/// that is not a grid, or scenery that is not a mesh, is refused with a
+/// status and nothing of it kept (nova_control.proto, TerrainPatch and
+/// Scenery).
+#[test]
+fn malformed_patch_refused() {
+    let mut rig = Rig::new("malformed");
+    rig.answer_terrain = false;
+    let good = cp::TerrainPatch {
+        request_id: 0,
+        body: KERBIN,
+        origin: Some(cp::Vec3d { x: 600_000.0, y: 0.0, z: 0.0 }),
+        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
+        nx: 4,
+        nz: 3,
+        spacing_m: 2.0,
+        heights: vec![1.0; 12],
+    };
+    let invalid = cp::Status::InvalidArgument as i32;
+    let cases: Vec<(&str, cp::TerrainPatch, i32)> = vec![
+        ("heights not nx·nz", cp::TerrainPatch { heights: vec![1.0; 11], ..good.clone() }, invalid),
+        ("a NaN height", cp::TerrainPatch { heights: [vec![1.0; 11], vec![f64::NAN]].concat(), ..good.clone() }, invalid),
+        ("an infinite height", cp::TerrainPatch { heights: [vec![f64::INFINITY], vec![1.0; 11]].concat(), ..good.clone() }, invalid),
+        ("zero spacing", cp::TerrainPatch { spacing_m: 0.0, ..good.clone() }, invalid),
+        ("negative spacing", cp::TerrainPatch { spacing_m: -1.0, ..good.clone() }, invalid),
+        ("NaN spacing", cp::TerrainPatch { spacing_m: f64::NAN, ..good.clone() }, invalid),
+        ("one sample a side", cp::TerrainPatch { nx: 1, heights: vec![1.0; 3], ..good.clone() }, invalid),
+        ("a huge grid", cp::TerrainPatch { nx: u32::MAX, nz: u32::MAX, heights: vec![], ..good.clone() }, invalid),
+        ("a grid too large", cp::TerrainPatch { nx: 2000, nz: 2, heights: vec![0.0; 4000], ..good.clone() }, invalid),
+        ("no origin", cp::TerrainPatch { origin: None, ..good.clone() }, invalid),
+        ("a NaN origin", cp::TerrainPatch { origin: Some(cp::Vec3d { x: f64::NAN, y: 0.0, z: 0.0 }), ..good.clone() }, invalid),
+        ("no rotation", cp::TerrainPatch { rotation: Some(cp::Quatd::default()), ..good.clone() }, invalid),
+        ("an unknown body", cp::TerrainPatch { body: 999, ..good.clone() }, cp::Status::UnknownTarget as i32),
+    ];
+    for (what, patch, status) in cases {
+        let r = rig.send_patch(patch);
+        assert_eq!(r.status, status, "{what}: {}", r.message);
+        assert_eq!(rig.core.physics().terrain_patches(), 0, "{what}: nothing kept");
+    }
+    let v = |x: f64| cp::Vec3d { x, y: 0.0, z: 0.0 };
+    let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles };
+    let bad_scenery = [
+        ("an index past the vertices", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1, 3])),
+        ("a part of a triangle", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1])),
+        ("no triangles", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![])),
+        ("a NaN vertex", scenery(vec![v(0.0), v(f64::NAN), v(2.0)], vec![0, 1, 2])),
+    ];
+    for (what, s) in bad_scenery {
+        let r = rig.command_result(cp::command::Op::Scenery(s));
+        assert_eq!(r.status, invalid, "{what}: {}", r.message);
+    }
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2] }));
+    assert_eq!(r.status, cp::Status::UnknownTarget as i32);
+    // The server still runs, and takes a good patch.
+    let r = rig.send_patch(good);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    assert_eq!(rig.core.physics().terrain_patches(), 1);
 }

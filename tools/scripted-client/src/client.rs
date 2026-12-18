@@ -244,6 +244,8 @@ pub struct ScriptedClient {
     /// server could not read from their files. The scripted client has
     /// none of its own to send.
     pub send_meshes: Vec<cp::SendMeshes>,
+    /// The ground the server asked for (`TerrainWanted`), not answered yet.
+    pub terrain_wanted: Vec<cp::TerrainWanted>,
     /// Each body's air, by body index, from the latest SetAtmospheres: a
     /// table the server's reader would refuse is left out
     /// (`aero::atmosphere_from_proto`). The air every aerodynamic force is
@@ -371,6 +373,7 @@ impl ScriptedClient {
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
             send_meshes: Vec::new(),
+            terrain_wanted: Vec::new(),
             atmospheres: BTreeMap::new(),
             atmosphere_directives: 0,
             aero: true,
@@ -528,6 +531,7 @@ impl ScriptedClient {
             Some(Kind::EditorAction(a)) => self.editor_actions.push(a),
             Some(Kind::EditorShapes(s)) => self.editor_shapes.push(s),
             Some(Kind::SendMeshes(s)) => self.send_meshes.push(s),
+            Some(Kind::TerrainWanted(w)) => self.terrain_wanted.push(w),
             Some(Kind::SetAtmospheres(a)) => {
                 // The latest replaces the last whole.
                 self.atmospheres = a

@@ -46,7 +46,9 @@ pub fn tick_to(core: &mut Core, now: &mut f64, ut: f64) -> Output {
     while core.ut() < ut - 1e-9 {
         let tick = core.tick();
         *now += STEP;
-        merge(&mut all, core.handle(*now, Input::Tick));
+        let out = core.handle(*now, Input::Tick);
+        super::answer_terrain(core, *now, &out);
+        merge(&mut all, out);
         if core.tick() == tick {
             break;
         }
