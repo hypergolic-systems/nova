@@ -255,7 +255,9 @@ save-cli-install:
 
 # The KSP install the harness boots (and the base for fast-profile clones).
 # One KSP runs per install; other installs' processes are never touched.
-harness_ksp_dir := env_var_or_default('KSP_HARNESS_KSP_DIR', justfile_directory() / 'game')
+# The `game` link exists in the main checkout only: from a worktree
+# (.worktrees/<name>) the main checkout's is used.
+harness_ksp_dir := env_var_or_default('KSP_HARNESS_KSP_DIR', if path_exists(justfile_directory() / 'game' / 'KSP.x86_64') == "true" { justfile_directory() / 'game' } else { parent_directory(`git rev-parse --path-format=absolute --git-common-dir`) / 'game' })
 # The fast-boot test install: a symlink clone of harness_ksp_dir (~40 MB).
 harness_fast_dir := env_var_or_default('KSP_HARNESS_FAST_DIR', justfile_directory() / 'target/ksp-fast')
 
@@ -568,7 +570,7 @@ harness-nova-install: test-driver-install harness-build
 # KSP-in-the-loop scenarios for Nova.Client (tools/ksp-harness/src/nova.rs):
 #   just harness-nova                     the whole slice, one KSP
 #   just harness-nova nova-connect        one scenario
-harness-nova scenarios="nova-connect nova-scenes nova-launch nova-burn nova-stage nova-breakage nova-crash nova-saves nova-debug nova-attitude": harness-nova-install
+harness-nova scenarios="nova-connect nova-scenes nova-launch nova-pad nova-burn nova-stage nova-break nova-crash nova-saves nova-placement nova-debug nova-attitude": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 

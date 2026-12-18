@@ -45,6 +45,39 @@ namespace Nova.Client {
         // altitude of its root part, read in LateUpdate) against where the
         // pose it was placed from is at its UT, and the viewer's clocks.
         case "placement": return HookPlacement();
+        // The server's newest snapshot as the viewer received it: the truth
+        // KSP draws from (every materialised vessel's root motion at the
+        // snapshot's UT; the flown vessel's response model, present only
+        // while the server's physics holds it).
+        case "snapshot": return HookSnapshot();
+        // Every pose each puppet is placed at, frame by frame, from
+        // `on=true` (the record cleared) until `on=false`; `tracked` gives
+        // what was recorded and clears it.
+        case "track": return HookTrack(args);
+        case "tracked": return HookTracked();
+        // The player's warp, as stock's warp keys set it (Patches.cs 40):
+        // stock's setRate called with the change marked the player's. With
+        // `button`, through stock's own warp button instead
+        // (UITimeWarpController.ClickTimewarpN, Patches.cs 41).
+        case "player_warp": return HookPlayerWarp(args);
+        // DEVELOPMENT AND TESTS ONLY (DevOverloadJoint, DevSetMotion): a
+        // joint of the server's physics overloaded, a vessel put somewhere.
+        case "dev_overload_joint":
+          Send("dev_overload_joint", new P.Command { DevOverloadJoint = new P.DevOverloadJoint {
+            Vessel = (uint)Number(args, "vessel", 0), Part = (uint)Number(args, "part", 0), Factor = Number(args, "factor", 1e6) } });
+          return true;
+        case "dev_set_motion": {
+          var m = new P.DevSetMotion {
+            Vessel = (uint)Number(args, "vessel", 0),
+            Position = new P.Vec3d { X = Number(args, "px", 0), Y = Number(args, "py", 0), Z = Number(args, "pz", 0) },
+            Velocity = new P.Vec3d { X = Number(args, "vx", 0), Y = Number(args, "vy", 0), Z = Number(args, "vz", 0) },
+            Rotation = new P.Quatd { X = Number(args, "qx", 0), Y = Number(args, "qy", 0), Z = Number(args, "qz", 0), W = Number(args, "qw", 1) },
+            AngularVelocity = new P.Vec3d { X = Number(args, "wx", 0), Y = Number(args, "wy", 0), Z = Number(args, "wz", 0) },
+            TranslationOnly = Text(args, "translation_only", "false").ToLowerInvariant() == "true",
+          };
+          Send("dev_set_motion", new P.Command { DevSetMotion = m });
+          return true;
+        }
         case "new_game": NewGame(Text(args, "title", "Harness")); return true;
         case "launch":
           launchRequestedAt = Time.realtimeSinceStartup;
@@ -186,10 +219,12 @@ namespace Nova.Client {
             titles.Add(dialog.dialogToDisplay != null ? dialog.dialogToDisplay.title : dialog.name);
             dialog.Dismiss();
           }
-          // The new game's welcome to the editor (ScenarioNewGameIntro)
-          // takes its lock off when its page is left, which dismissing
-          // the window does not do.
-          InputLockManager.RemoveControlLock("intro_Editor");
+          // A new game's welcome to a building (ScenarioNewGameIntro:
+          // intro_Editor, intro_TS, ...) and stock's What's New dialog take
+          // their locks (time warp among what they lock) off when their page
+          // is left, which dismissing the window does not do.
+          foreach (string id in new List<string>(InputLockManager.lockStack.Keys))
+            if (id.StartsWith("intro_") || id == "whatsNewDialog") InputLockManager.RemoveControlLock(id);
           return titles;
         }
         // Where each control of stock's editor toolbar is in the UI's tree.
@@ -610,6 +645,9 @@ namespace Nova.Client {
           ["rotation_period"] = body.rotationPeriod,
           ["initial_rotation"] = body.initialRotation * Math.PI / 180.0,
           ["tidally_locked"] = body.tidallyLocked,
+          // As the install reports them (Install.cs).
+          ["ocean"] = body.ocean,
+          ["highest_terrain_m"] = HighestTerrain(body),
           // Stock's own air, for the harness to hold Nova's data against
           // (nova-ephemeris); nothing of Nova's reads it.
           ["air"] = StockAir(body),
@@ -783,11 +821,25 @@ namespace Nova.Client {
     // Each vessel as read back from KSP straight after the last reconcile.
     readonly List<object> placed = new List<object>();
 
-    static Dictionary<string, object> Sample(uint id, Vessel v) {
+    Dictionary<string, object> Sample(uint id, Vessel v) {
       P.Kinematics k = Frames.Drawn(v);
-      double mass = 0;
-      if (v.loaded) foreach (Part part in v.parts) mass += (part.mass + part.resourceMass) * 1000.0;
+      double mass = 0, serverMass = 0;
+      double ut = Planetarium.GetUniversalTime();
+      if (v.loaded) foreach (Part part in v.parts) {
+        mass += (part.mass + part.resourceMass) * 1000.0;
+        P.PartOutput output = Output(part.persistentId);
+        serverMass += output != null && output.Mass != null ? output.Mass.Value + output.Mass.Rate * (ut - output.Mass.Ut) : double.NaN;
+      }
+      // The pose the puppet was placed at this frame, in the server's frame
+      // at its own UT (a predicted pose runs ahead of KSP's UT): where KSP
+      // draws the vessel, the placement check (op=placement) says, to a
+      // centimetre.
+      bool placedNow = lastPlaced.TryGetValue(id, out Placed p);
       return new Dictionary<string, object> {
+        ["drawn_ut"] = placedNow ? p.Ut : ut,
+        ["drawn_position"] = placedNow ? new List<object> { p.Inertial.x, p.Inertial.y, p.Inertial.z } : null,
+        ["drawn_velocity"] = placedNow ? new List<object> { p.Velocity.x, p.Velocity.y, p.Velocity.z } : null,
+        ["server_mass"] = serverMass,
         ["id"] = id,
         ["ut"] = Planetarium.GetUniversalTime(),
         ["fixed_time"] = Time.fixedTime,
@@ -887,6 +939,8 @@ namespace Nova.Client {
         ["directives_waiting"] = pendingDirectives.Count,
         ["placements"] = stats.Placements,
         ["warp_shown"] = warpRule.ShownRate,
+        ["set_warps_sent"] = setWarpsSent,
+        ["flight_ready"] = ViewerFlightReady(),
         ["bytes_sent"] = connection != null ? connection.BytesSent : 0,
         ["bytes_received"] = connection != null ? connection.BytesReceived : 0,
         ["scene_to_ready_s"] = adoptedAt - sceneRequestedAt,
@@ -940,6 +994,17 @@ namespace Nova.Client {
           entry["active"] = v == FlightGlobals.ActiveVessel;
           entry["loaded"] = v.loaded;
           entry["packed"] = v.packed;
+          // Placed from the server's stream at the structure KSP holds; and,
+          // for the flown vessel, held by the server's physics.
+          entry["placed"] = PlacedNow(lv);
+          entry["in_physics"] = lv.Id == serverActive && ServerPhysicsHolds(lv.Id);
+          // The pose it was last placed at, in the server's frame at its
+          // own UT (the flown vessel's runs ahead of KSP's clock).
+          if (lastPlaced.TryGetValue(lv.Id, out Placed placedAt)) {
+            entry["drawn_ut"] = placedAt.Ut;
+            entry["drawn_position"] = new List<object> { placedAt.Inertial.x, placedAt.Inertial.y, placedAt.Inertial.z };
+            entry["drawn_velocity"] = new List<object> { placedAt.Velocity.x, placedAt.Velocity.y, placedAt.Velocity.z };
+          }
           entry["situation"] = v.situation.ToString();
           entry["controllable"] = v.IsControllable;
           entry["position"] = new List<object> { k.Position.X, k.Position.Y, k.Position.Z };
@@ -1010,6 +1075,9 @@ namespace Nova.Client {
           entry["mass"] = kspMass;
           entry["server_mass"] = serverComplete ? serverMass : double.NaN;
           entry["thrust"] = thrust;
+          double drawn = 0;
+          if (v.loaded) foreach (Part part in v.parts) { NovaPartModule m = part.FindModuleImplementing<NovaPartModule>(); if (m != null) drawn += m.DrawnThrust; }
+          entry["drawn_thrust"] = drawn;
           entry["parts"] = parts;
         }
         list.Add(entry);

@@ -22,7 +22,11 @@ namespace Nova.Client {
   // TemperatureGaugeSystem.temperatureGaugePrefab is cloned for its look,
   // its TemperatureGauge component (wired to the part's temperatures) taken
   // off, the clone put under stock's gauge system's transform so it is on
-  // the same canvas, and its Slider driven directly. Where it differs:
+  // the same canvas, and its Slider driven directly. The bars do not go
+  // with stock's own thermal gauges: the player's setting for those
+  // (GameSettings.TEMPERATURE_GAUGES_MODE) only stops stock making its
+  // gauges, and leaves the system's object, and so these, as they are;
+  // hiding the UI (F2) hides both. Where it differs:
   // Longeron skips packed vessels and draws its own shares, while here every
   // vessel is a packed puppet (the server's physics) and the shares come
   // from the server; and bars are made only for joints that have a gauge,

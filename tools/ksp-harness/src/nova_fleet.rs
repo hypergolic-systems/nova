@@ -177,14 +177,60 @@ fn disagreement(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32) -> Result<(f64, f64
     Ok((dist(vec3(&v["position"]), p), ut))
 }
 
-/// Wait until KSP's physics has `count` of the materialised vessels (they
-/// are built on rails), each with the server's mass, and the server has
-/// been told. Returns the mod's status then.
+/// Wait until `count` of the materialised vessels are placed from the
+/// server's stream, each with the server's mass, the flown one in the
+/// server's physics (D31). Returns the mod's status then.
 fn unpacked(ctx: &mut Ctx, count: usize) -> Result<Value> {
-    crate::nova::wait_vessels(ctx, &format!("physics to take {count} vessel(s)"), 60, |v| {
-        v["vessels"].as_array().is_some_and(|a| a.iter().filter(|x| x["packed"] == false && x["server_mass"].is_number()).count() >= count)
+    crate::nova::wait_vessels(ctx, &format!("{count} vessel(s) placed from the server's stream"), 60, |v| {
+        v["vessels"].as_array().is_some_and(|a| a.iter().filter(|x| crate::nova::in_physics(x) && x["server_mass"].is_number()).count() >= count)
     })?;
-    wait_status(ctx, "the server to have been told", 30, |s| f(&s["events_awaiting"]) == 0.0)
+    status(ctx)
+}
+
+/// The flown vessel's specific orbital energy about Kerbin, J/kg, at its
+/// centre of mass, from the server's newest snapshot (its root's motion,
+/// and the centre of mass its response model gives): the server's truth.
+fn orbital_energy(ctx: &mut Ctx, id: u32) -> Result<f64> {
+    let s = nova(ctx, "snapshot", json!({}))?;
+    let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
+    if f(&s["response"]["vessel"]) as u32 != id {
+        bail!("vessel {id} is not flown in the server's physics: {s}");
+    }
+    let q = [f(&m["rotation"][0]), f(&m["rotation"][1]), f(&m["rotation"][2]), f(&m["rotation"][3])];
+    let c = crate::nova::quat_rotate(q, vec3(&s["response"]["centre_of_mass"]));
+    let (r, v, w) = (vec3(&m["position"]), vec3(&m["velocity"]), vec3(&m["angular_velocity"]));
+    let at = [0, 1, 2].map(|i| r[i] + c[i]);
+    let spin = [w[1] * c[2] - w[2] * c[1], w[2] * c[0] - w[0] * c[2], w[0] * c[1] - w[1] * c[0]];
+    let speed2 = (0..3).map(|i| (v[i] + spin[i]).powi(2)).sum::<f64>();
+    Ok(speed2 / 2.0 - KERBIN_MU / dist(at, [0.0; 3]))
+}
+
+/// Destroy what a vessel stands on top of: set it upside down a few metres
+/// over its ground, falling at 60 m/s (DevSetMotion): faster than any of
+/// its parts survives, its root among them.
+fn crash_root_first(ctx: &mut Ctx, id: u32) -> Result<()> {
+    let s = nova(ctx, "snapshot", json!({}))?;
+    let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
+    let (r, v) = (vec3(&m["position"]), vec3(&m["velocity"]));
+    let q = [f(&m["rotation"][0]), f(&m["rotation"][1]), f(&m["rotation"][2]), f(&m["rotation"][3])];
+    let n = dist(r, [0.0; 3]);
+    let up = r.map(|x| x / n);
+    // A horizontal axis: up × north (the body's axis is +Z).
+    let east = [-up[1], up[0], 0.0];
+    let e = dist(east, [0.0; 3]);
+    let axis = east.map(|x| x / e);
+    // Half a turn about it, then the vessel's own attitude.
+    let flip = [axis[0], axis[1], axis[2], 0.0];
+    let q = crate::nova::quat_mul(flip, q);
+    let p = [0, 1, 2].map(|i| r[i] + up[i] * 4.0);
+    let vel = [0, 1, 2].map(|i| v[i] - up[i] * 60.0);
+    command_ok(
+        ctx,
+        "dev_set_motion",
+        "dev_set_motion",
+        json!({"vessel": id, "px": p[0], "py": p[1], "pz": p[2], "vx": vel[0], "vy": vel[1], "vz": vel[2], "qx": q[0], "qy": q[1], "qz": q[2], "qw": q[3]}),
+    )?;
+    Ok(())
 }
 
 fn subscribe_all(ctx: &mut Ctx, ids: &[u32]) -> Result<TopicProbe> {
@@ -259,7 +305,6 @@ pub(crate) fn ephemeris_of(bodies: &Value) -> Result<Ephemeris> {
                 initial_rotation: f(&b["initial_rotation"]),
                 tidally_locked: b["tidally_locked"] == true,
                 ocean: b["ocean"].as_bool(),
-                // Until the mod reports it (Phase D): no terrain above the radius.
                 highest_terrain_m: b["highest_terrain_m"].as_f64(),
                 // The ephemeris check needs no terrain.
                 lattice: None,
@@ -494,6 +539,41 @@ fn tracking(ctx: &mut Ctx) -> Result<()> {
     let k = ksp_vessel(&all, pad)?;
     ctx.check(k["situation"] == "LANDED" && (f(&k["latitude"]) + 0.0972).abs() < 0.01 && (f(&k["longitude"]) + 74.5577).abs() < 0.01, format!("the landed ghost is at the launch pad ({}, {})", k["latitude"], k["longitude"]))?;
 
+    ctx.step("warp in the tracking station: stock's warp buttons ask the server (SetWarp), and its clock is the game's (D30)");
+    // Stock's welcome to the building holds time warp until it is closed.
+    nova(ctx, "dismiss_dialogs", json!({}))?;
+    let asked_before = f(&status(ctx)?["set_warps_sent"]);
+    let ut0 = f(&status(ctx)?["ut"]);
+    let asked = nova(ctx, "player_warp", json!({"index": 5, "button": true}))?;
+    ctx.check(asked["asked"] == 1, format!("the button asked once ({asked})"))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f(&nova(ctx, "snapshot", json!({}))?["warp_rate"]) != 1_000.0 {
+        if Instant::now() > deadline {
+            bail!("the server's clock did not go to 1000x");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let shown = f(&status(ctx)?["warp_shown"]);
+    let ut1 = f(&status(ctx)?["ut"]);
+    nova(ctx, "player_warp", json!({"index": 0, "button": true}))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f(&nova(ctx, "snapshot", json!({}))?["warp_rate"]) != 1.0 {
+        if Instant::now() > deadline {
+            bail!("the server's clock did not come back to real time");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let sent = f(&status(ctx)?["set_warps_sent"]) - asked_before;
+    ctx.check(sent == 2.0 && shown == 1_000.0, format!("two clicks, two SetWarp ({sent}); stock's display followed the server's rate ({shown}x)"))?;
+    ctx.check(ut1 - ut0 > 1_000.0, format!("and KSP's UT ran with the server's clock ({:.0} s in a few seconds)", ut1 - ut0))?;
+    let mut worst = 0.0f64;
+    for id in [alpha, beta, gamma] {
+        let (d, _) = disagreement(ctx, &mut ui, id)?;
+        worst = worst.max(d);
+    }
+    ctx.check(worst < 1.0, format!("after the warp every orbiting ghost is where the server's orbit has it (within {worst:.4} m)"))?;
+
     ctx.step("selection and hover report the server's ids");
     nova(ctx, "ts_select", json!({"vessel": beta}))?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -563,8 +643,7 @@ fn tracking(ctx: &mut Ctx) -> Result<()> {
     let count = f(&status(ctx)?["reconcile"]["count"]);
     ctx.check(count > reconciles, "from the server's desired world")?;
     // It was built on rails from the server's orbit; then physics took it.
-    let s = unpacked(ctx, 1)?;
-    ctx.check(s["event_failures"] == 0, "the server accepted the hand-over")?;
+    unpacked(ctx, 1)?;
     let before = ui.orbits[&alpha].clone();
     ui.sync()?;
     std::thread::sleep(Duration::from_millis(1500));
@@ -581,7 +660,7 @@ fn tracking(ctx: &mut Ctx) -> Result<()> {
     ctx.check(ui.vessels[&alpha].on_rails && !ui.vessels[&alpha].materialised && ui.vessels[&alpha].orbit.is_some_and(|o| (o.periapsis - 100_000.0).abs() < 500.0), format!("leaving the flight put Alpha back on rails, on the orbit physics had it on: {:?}", ui.vessels[&alpha].orbit))?;
     check_same_world(ctx, &mut ui, "back at the tracking station")?;
     fly_from_station(ctx, pad)?;
-    crate::nova::wait_vessels(ctx, "the vessel on the pad under physics", 60, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["packed"] == false && a[0]["server_mass"].is_number()))?;
+    crate::nova::wait_vessels(ctx, "the vessel on the pad under physics", 60, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 1 && crate::nova::in_physics(&a[0]) && a[0]["server_mass"].is_number()))?;
     let all = check_same_world(ctx, &mut ui, "flying the vessel on the pad")?;
     let k = ksp_vessel(&all, pad)?;
     ctx.check(k["materialised"] == true && (k["situation"] == "LANDED" || k["situation"] == "PRELAUNCH"), format!("it stands on the pad ({})", k["situation"]))?;
@@ -610,21 +689,29 @@ fn tracking(ctx: &mut Ctx) -> Result<()> {
 
 // ---- nova-warp -------------------------------------------------------------------
 
-/// Ask stock for time warp at `index`. Stock grants what the vessel's
-/// altitude allows, and nothing at all in the first moments after a vessel
-/// comes off rails (it is "under acceleration" while stock eases it in):
-/// asked again until some warp is on.
+/// Time warp at stock's rails `index` (0: real time), asked as the
+/// player's warp keys ask (`SetWarp`, Patches.cs 40): the server's clock is
+/// the game's (D30), and the rate it takes may be below the one asked
+/// (its warp limits). Waits until the server's snapshots carry a rate of
+/// warp (above 1) for an index above 0, or real time for 0.
 pub(crate) fn set_warp(ctx: &mut Ctx, index: u32) -> Result<()> {
+    let rates = [1.0, 5.0, 10.0, 50.0, 100.0, 1_000.0, 10_000.0, 100_000.0];
+    let want = rates.get(index as usize).copied().unwrap_or(1.0);
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut asked_at: Option<Instant> = None;
     loop {
-        let got = ctx.call("warp", json!({"index": index}))?;
-        if index == 0 || f(&got["index"]) >= 1.0 {
+        if asked_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            nova(ctx, "player_warp", json!({"mode": "HIGH", "index": index}))?;
+            asked_at = Some(Instant::now());
+        }
+        let rate = f(&nova(ctx, "snapshot", json!({}))?["warp_rate"]);
+        if (index == 0 && rate == 1.0) || (index > 0 && rate > 1.0 && rate <= want) {
             return Ok(());
         }
         if Instant::now() > deadline {
-            bail!("stock would not warp: {got}");
+            bail!("the server's clock did not go to {want}x: at {rate}x");
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -671,18 +758,25 @@ fn warp(ctx: &mut Ctx) -> Result<()> {
     let (d, _) = disagreement(ctx, &mut ui, ghost)?;
     ctx.check(d < 1.0, format!("it is where the server's orbit has it ({d:.4} m)"))?;
 
-    ctx.step("time warp: the orbit goes to the server and comes back");
+    ctx.step("time warp, asked as the player asks (SetWarp): the server puts the vessel on rails and takes it off again (D30)");
     std::thread::sleep(Duration::from_millis(1200));
     ui.sync()?;
     let (osculating, _) = server_patch(&ui, flown)?;
     let frames_before = ui.orbit_frames[&flown];
     let before = status(ctx)?;
     let start = f(&before["ut"]);
+    let energy_before = orbital_energy(ctx, flown)?;
     set_warp(ctx, 4)?;
-    let s = wait_status(ctx, "the rails handoff", 30, |s| f(&s["on_rails_events"]) > f(&before["on_rails_events"]) && f(&s["set_orbits"]) > f(&before["set_orbits"]))?;
-    ctx.check(s["event_failures"] == 0, "OnRails was accepted and answered with SetOrbit")?;
-    ui.sync()?;
-    ctx.check(ui.vessels[&flown].on_rails && ui.vessels[&flown].materialised, "the server has the vessel on rails, still materialised")?;
+    let sent = f(&status(ctx)?["set_warps_sent"]) - f(&before["set_warps_sent"]);
+    ctx.check(sent == 1.0, format!("the warp key asked the server once ({sent} SetWarp)"))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !{ ui.sync()?; ui.vessels[&flown].on_rails } {
+        if Instant::now() > deadline {
+            bail!("the server did not put the vessel on rails");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ctx.check(ui.vessels[&flown].materialised, "the server has the vessel on rails, still materialised")?;
     let (handed, mu) = server_patch(&ui, flown)?;
     ctx.check((handed.elements.semi_major_axis - osculating.elements.semi_major_axis).abs() < 50.0, format!("on the orbit physics had it on ({:.2} m against {:.2} m)", handed.elements.semi_major_axis, osculating.elements.semi_major_axis))?;
     let period = orbit::period(mu, &handed.elements);
@@ -691,27 +785,40 @@ fn warp(ctx: &mut Ctx) -> Result<()> {
     let until = start + 100.0 * period;
     warp_until(ctx, 6, until, 180)?;
     // Still on rails for a moment: KSP's vessel against the server's orbit.
+    // KSP draws it from the snapshots, a cubic through each two: at the
+    // rate it warped at, snapshots of its orbit an arc θ apart, which a
+    // cubic follows within a·θ⁴/384.
+    let rate = f(&nova(ctx, "snapshot", json!({}))?["warp_rate"]).max(10_000.0);
+    let theta = 2.0 * std::f64::consts::PI * rate * crate::nova::DT / period;
+    let cubic = handed.elements.semi_major_axis * theta.powi(4) / 384.0;
     let (on_rails_error, _) = disagreement(ctx, &mut ui, flown)?;
-    let s = wait_status(ctx, "physics to take the vessel again", 60, |s| f(&s["off_rails_events"]) > f(&before["off_rails_events"]))?;
+    unpacked(ctx, 1)?;
+    let s = status(ctx)?;
     let warped = f(&s["ut"]) - start;
+    let energy_after = orbital_energy(ctx, flown)?;
+    let jump = (energy_after - energy_before).abs() / energy_before.abs();
+    ctx.metric("warp_round_trip_energy_change", format!("{jump:.2e}"));
+    ctx.check(jump < 1e-6, format!("back in the server's physics with the energy it left it with (relative change {jump:.2e}; Review Focus 5)"))?;
     ctx.metric("warp_span_s", format!("{warped:.0}"));
     ctx.metric("warp_orbits", format!("{:.1}", warped / period));
     ctx.metric("warp_on_rails_position_error_m", format!("{on_rails_error:.4}"));
     ctx.check(warped > 99.0 * period, format!("{:.1} orbits passed ({warped:.0} s)", warped / period))?;
-    ctx.check(on_rails_error < 1.0, format!("on rails KSP has the vessel where the server's orbit says: {on_rails_error:.4} m"))?;
+    ctx.check(on_rails_error < cubic + 1.0, format!("on rails KSP has the vessel where the server's orbit says: {on_rails_error:.4} m (a cubic through snapshots {:.0} s of orbit apart follows it within {cubic:.1} m)", rate * crate::nova::DT))?;
     ui.sync()?;
     ctx.check(ui.orbit_frames[&flown] - frames_before <= 4, format!("the orbit topic sent {} frames for all of it: on rails, and off again", ui.orbit_frames[&flown] - frames_before))?;
 
     ctx.step("off rails: where physics has it against where the server's orbit said it would be");
     let v = nova(ctx, "vessels", json!({}))?;
-    let now = f(&v["ut"]);
     let k = crate::nova::vessel(&v, flown)?;
-    ctx.check(k["packed"] == false, "the vessel is under physics")?;
+    // Where KSP draws it, at the UT of the pose it was placed at (the flown
+    // vessel is drawn ahead of KSP's clock).
+    let now = f(&k["drawn_ut"]);
+    ctx.check(crate::nova::in_physics(k), "the vessel is in the server's physics, and KSP draws it from the stream")?;
     let (p, vel) = orbit::state_at(mu, &handed.elements, now).ok_or_else(|| anyhow!("no state"))?;
     // The root part against the centre of mass's orbit: a few metres apart
     // by construction, plus the frames since it was let go.
-    let off_error = dist(vec3(&k["position"]), p);
-    let speed_error = dist(vec3(&k["velocity"]), vel);
+    let off_error = dist(vec3(&k["drawn_position"]), p);
+    let speed_error = dist(vec3(&k["drawn_velocity"]), vel);
     ctx.metric("off_rails_position_error_m", format!("{off_error:.3}"));
     ctx.metric("off_rails_velocity_error_m_s", format!("{speed_error:.4}"));
     ctx.check(off_error < 25.0 && speed_error < 0.5, format!("within {off_error:.2} m and {speed_error:.3} m/s after {:.0} orbits", warped / period))?;
@@ -756,11 +863,9 @@ fn soi(ctx: &mut Ctx) -> Result<()> {
     enter(ctx, "FLIGHT")?;
     let s = unpacked(ctx, 1)?;
     ctx.step("warp towards the Mun at 10,000x");
-    let orbits_before = f(&s["set_orbits"]);
-    let lowered_before = f(&s["warp_lowered"]);
+    let _ = s;
+    let asked_before = f(&status(ctx)?["set_warps_sent"]);
     set_warp(ctx, 6)?;
-    let s = wait_status(ctx, "the rails handoff", 30, |s| f(&s["set_orbits"]) > orbits_before)?;
-    let handoff_orbits = f(&s["set_orbits"]);
     ui.sync()?;
     let plan = ui.orbits[&flown].clone();
     let enter_ut = plan.patches.first().and_then(|p| p.end_ut).unwrap_or(enter_ut);
@@ -768,10 +873,13 @@ fn soi(ctx: &mut Ctx) -> Result<()> {
     let s = status(ctx)?;
     ctx.check((f(&s["warp_limit_ut"]) - enter_ut).abs() < 1.0 && s["warp_limit_reason"].as_str().is_some_and(|r| r.contains("Mun")), format!("and has told KSP not to warp through it: {} at {}", s["warp_limit_reason"], s["warp_limit_ut"]))?;
 
-    // Full warp was asked for once: the limit is what brings it down.
+    // Full warp was asked for once: the server's limit is what brings it
+    // down, and the client does not ask again (only the player's warp is a
+    // request, Patches.cs 39).
     let deadline = Instant::now() + Duration::from_secs(240);
     let rate_at_crossing;
     let mut last_rate = 1.0;
+    let mut lowest = f64::INFINITY;
     loop {
         let all = ksp_vessels(ctx)?;
         let v = ksp_vessel(&all, flown)?;
@@ -779,18 +887,29 @@ fn soi(ctx: &mut Ctx) -> Result<()> {
             rate_at_crossing = last_rate;
             break;
         }
-        last_rate = f(&all["warp_rate"]);
+        last_rate = f(&nova(ctx, "snapshot", json!({}))?["warp_rate"]);
+        lowest = lowest.min(last_rate);
         if Instant::now() > deadline {
             bail!("the vessel did not reach the Mun's sphere of influence: {all}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    let asked = f(&status(ctx)?["set_warps_sent"]) - asked_before;
+    ctx.metric("warp_rate_at_soi_crossing", rate_at_crossing);
+    ctx.check(lowest <= 50.0, format!("the server held its clock to {lowest}x around the crossing (WarpLimit; {rate_at_crossing}x when KSP, behind it, drew the crossing)"))?;
+    ctx.check(asked == 1.0, format!("and KSP asked for warp once, the player's key: the limit was not echoed back as a request ({asked} SetWarp)"))?;
+    // The rate the player asked for comes back once the limit lifts.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let back = loop {
+        let rate = f(&nova(ctx, "snapshot", json!({}))?["warp_rate"]);
+        if rate > 1_000.0 || Instant::now() > deadline {
+            break rate;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    ctx.check(back > 1_000.0, format!("past the crossing the server's clock goes back to the rate the player asked for ({back}x)"))?;
     // Down to 5x: still on rails, so that what is compared is the orbit.
     set_warp(ctx, 1)?;
-    let s = status(ctx)?;
-    ctx.metric("warp_rate_at_soi_crossing", rate_at_crossing);
-    ctx.check(f(&s["warp_lowered"]) > lowered_before && rate_at_crossing <= 50.0, format!("warp was held to {rate_at_crossing}x through the crossing ({} steps down)", f(&s["warp_lowered"]) - lowered_before))?;
-    ctx.check(f(&s["set_orbits"]) > handoff_orbits, "the server sent the orbit on the other side (SetOrbit)")?;
     // (A topic connection that has been silent for the length of the warp
     // has been dropped by the server: a new one.)
     let mut ui = subscribe_all(ctx, &[flown, ghost])?;
@@ -880,7 +999,15 @@ fn rendezvous(ctx: &mut Ctx) -> Result<()> {
         let all = ksp_vessels(ctx)?;
         Ok(dist(vec3(&ksp_vessel(&all, chaser)?["position"]), vec3(&ksp_vessel(&all, target)?["position"])))
     };
-    let d0 = separation(ctx)?;
+    // From the server's orbits at one UT: the flown vessel is drawn ahead
+    // of KSP's clock (predicted), so KSP's two are not of one instant.
+    ui.sync()?;
+    let ut = f(&status(ctx)?["ut"]);
+    let at = |ui: &TopicProbe, id: u32| -> Result<[f64; 3]> {
+        let (o, mu) = server_patch(ui, id)?;
+        Ok(orbit::state_at(mu, &o.elements, ut).ok_or_else(|| anyhow!("no state"))?.0)
+    };
+    let d0 = dist(at(&ui, chaser)?, at(&ui, target)?);
     ctx.check((d0 - 4_000.0).abs() < 300.0, format!("{d0:.0} m apart"))?;
 
     ctx.step("close in under warp until the server materialises the target");
@@ -892,7 +1019,13 @@ fn rendezvous(ctx: &mut Ctx) -> Result<()> {
         let all = ksp_vessels(ctx)?;
         let t = ksp_vessel(&all, target)?;
         if t["materialised"] == true {
-            seen_at = dist(vec3(&ksp_vessel(&all, chaser)?["position"]), vec3(&t["position"]));
+            ui.sync()?;
+            let ut = f(&all["ut"]);
+            let at = |id: u32| -> Result<[f64; 3]> {
+                let (o, mu) = server_patch(&ui, id)?;
+                Ok(orbit::state_at(mu, &o.elements, ut).ok_or_else(|| anyhow!("no state"))?.0)
+            };
+            seen_at = dist(at(chaser)?, at(target)?);
             break;
         }
         if Instant::now() > deadline {
@@ -911,14 +1044,14 @@ fn rendezvous(ctx: &mut Ctx) -> Result<()> {
     let object = crate::nova::vessel(&nova(ctx, "vessels", json!({}))?, chaser)?["ksp_object"].clone();
     ctx.check(object == chaser_object, "the chaser is the same KSP object as before")?;
     // Where the server's orbit had it.
-    wait_status(ctx, "physics to take the chaser again", 60, |s| f(&s["off_rails_events"]) >= f(&before["off_rails_events"]) + 1.0)?;
+    unpacked(ctx, 2)?;
     std::thread::sleep(Duration::from_millis(1500));
     ui.sync()?;
     let (osc, _) = server_patch(&ui, target)?;
     // Stock holds a vessel more than a few hundred metres from the active
     // one on rails, parts and all: it is materialised, and its orbit is
     // still the server's.
-    ctx.check(ui.vessels[&target].on_rails && ui.vessels[&target].materialised && (osc.elements.semi_major_axis - (r + 400.0)).abs() < 1e-3, format!("materialised and still on rails (it is beyond stock's unpacking range), on the orbit it had as a ghost ({:.3} m)", osc.elements.semi_major_axis))?;
+    ctx.check(!ui.vessels[&target].on_rails && ui.vessels[&target].materialised && (osc.elements.semi_major_axis - (r + 400.0)).abs() < 1.0, format!("materialised and in the server's physics, on the orbit it had as a ghost ({:.3} m)", osc.elements.semi_major_axis))?;
     let (d, _) = disagreement(ctx, &mut ui, target)?;
     ctx.metric("materialised_position_error_m", format!("{d:.4}"));
     ctx.check(d < 1.0, format!("where the server's orbit has it ({d:.4} m)"))?;
@@ -927,14 +1060,19 @@ fn rendezvous(ctx: &mut Ctx) -> Result<()> {
     ctx.check((f(&tv["mass"]) - f(&tv["server_mass"])).abs() < 1.0 && f(&tv["mass"]) > 3_000.0, format!("with the server's mass ({:.1} kg)", f(&tv["mass"])))?;
 
     ctx.step("and on past it, until the server takes it out of the scene again");
-    drop(ui);
     set_warp(ctx, 3)?;
     let deadline = Instant::now() + Duration::from_secs(300);
     let gone_at;
     loop {
         let all = ksp_vessels(ctx)?;
         let t = ksp_vessel(&all, target)?;
-        let d = dist(vec3(&ksp_vessel(&all, chaser)?["position"]), vec3(&t["position"]));
+        ui.sync()?;
+        let ut = f(&all["ut"]);
+        let at = |id: u32| -> Result<[f64; 3]> {
+            let (o, mu) = server_patch(&ui, id)?;
+            Ok(orbit::state_at(mu, &o.elements, ut).ok_or_else(|| anyhow!("no state"))?.0)
+        };
+        let d = dist(at(chaser)?, at(target)?);
         if t["ghost"] == true {
             gone_at = d;
             break;
@@ -957,7 +1095,7 @@ fn rendezvous(ctx: &mut Ctx) -> Result<()> {
     ctx.check(d < 1.0, format!("the ghost is where that orbit has it ({d:.4} m)"))?;
     let object = crate::nova::vessel(&nova(ctx, "vessels", json!({}))?, chaser)?["ksp_object"].clone();
     ctx.check(object == chaser_object, "the chaser's part tree was never rebuilt")?;
-    wait_status(ctx, "physics to take the chaser again", 60, |s| s["event_failures"] == 0 && f(&s["events_awaiting"]) == 0.0)?;
+    unpacked(ctx, 1)?;
 
     enter(ctx, "SPACECENTER")?;
     finish(ctx, log_from, warnings)
@@ -1009,10 +1147,12 @@ fn fleet_saves(ctx: &mut Ctx) -> Result<()> {
         let (d, _) = disagreement(ctx, &mut ui, id)?;
         ctx.check(d < 1.0, format!("vessel {id} is where its orbit has it ({d:.4} m)"))?;
     }
-    wait_status(ctx, "physics to have the two again", 60, |s| s["event_failures"] == 0 && f(&s["events_awaiting"]) == 0.0)?;
-    let v = nova(ctx, "vessels", json!({}))?;
-    let (a, b) = (crate::nova::vessel(&v, lead)?, crate::nova::vessel(&v, wing)?);
-    let apart = dist(vec3(&a["position"]), vec3(&b["position"]));
+    unpacked(ctx, 2)?;
+    // From the server's snapshot, which has both at one instant (KSP draws
+    // the flown one ahead of its clock).
+    let snap = nova(ctx, "snapshot", json!({}))?;
+    let root = |id: u32| snap["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).map(|m| vec3(&m["position"])).ok_or_else(|| anyhow!("no snapshot of vessel {id}"));
+    let apart = dist(root(lead)?, root(wing)?);
     ctx.check((apart - 150.0).abs() < 30.0, format!("still {apart:.1} m apart"))?;
 
     ctx.step("a launch among them, and a revert to it");
@@ -1020,7 +1160,7 @@ fn fleet_saves(ctx: &mut Ctx) -> Result<()> {
     let result = command_ok(ctx, "launch", "launch", json!({"craft": "slice"}))?;
     let rocket = f(&result["vessel"]) as u32;
     arrive(ctx, "FLIGHT")?;
-    crate::nova::wait_vessels(ctx, "the rocket on the pad under physics", 60, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["packed"] == false && a[0]["server_mass"].is_number()))?;
+    crate::nova::wait_vessels(ctx, "the rocket on the pad under physics", 60, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 1 && crate::nova::in_physics(&a[0]) && a[0]["server_mass"].is_number()))?;
     let mut ui = subscribe_all(ctx, &ids)?;
     let all = check_same_world(ctx, &mut ui, "on the pad with a fleet in orbit")?;
     ctx.check(all["vessels"].as_array().is_some_and(|a| a.len() == 5) && all["ghosts"] == 4, "the rocket is materialised and the four in orbit are ghosts")?;
@@ -1046,7 +1186,7 @@ fn fleet_saves(ctx: &mut Ctx) -> Result<()> {
         let (d, _) = disagreement(ctx, &mut ui, id)?;
         ctx.check(d < 1.0, format!("ghost {id} is where its orbit has it ({d:.4} m)"))?;
     }
-    wait_status(ctx, "the scene to settle", 60, |s| s["event_failures"] == 0 && f(&s["events_awaiting"]) == 0.0)?;
+    unpacked(ctx, 1)?;
 
     enter(ctx, "SPACECENTER")?;
     finish(ctx, log_from, warnings)
@@ -1075,27 +1215,26 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     let apart = dist(vec3(&ksp_vessel(&all, rocket)?["position"]), vec3(&ksp_vessel(&all, bystander)?["position"]));
     ctx.check(apart > 1_000.0 && apart < nova_server::core::BUBBLE_ENTER, format!("{apart:.0} m apart: in range, so both are materialised"))?;
 
-    ctx.step("the rocket's root part is destroyed");
+    ctx.step("the rocket's root part is destroyed: it is set upside down and dropped on it (DevSetMotion)");
     let root = root_of(ctx, rocket)?;
     let notices_before = f(&status(ctx)?["notices"]);
-    nova(ctx, "explode", json!({"part": root}))?;
+    crash_root_first(ctx, rocket)?;
     let s = wait_status(ctx, "the server to choose", 30, |s| s["server_active"] == bystander)?;
     ctx.check(s["scene"] == "FLIGHT", "the flight goes on")?;
     crate::nova::wait_vessels(ctx, "KSP to fly the bystander", 30, |v| v["ksp_active"] == bystander)?;
     ui.sync()?;
     ctx.check(ui.session.is_some_and(|s| s.active_vessel == bystander) && !ui.vessels.contains_key(&rocket), "no piece of the wreck can be controlled: the server flies the controllable vessel standing nearby, and KSP follows")?;
     let wreckage: Vec<u32> = ui.vessels.keys().copied().filter(|id| *id != bystander).collect();
-    ctx.check(!wreckage.is_empty() && wreckage.iter().all(|id| ui.vessels[id].kind == tp::VesselKind::Debris as i32), format!("the wreckage ({} piece(s)) is debris, and is not flown", wreckage.len()))?;
+    ctx.check(wreckage.iter().all(|id| ui.vessels[id].kind == tp::VesselKind::Debris as i32 && !ui.structures.get(id).is_some_and(|s| s.parts.iter().any(|p| p.id == root))), format!("what is left of the rocket ({} piece(s)) is debris, its root gone, and is not flown", wreckage.len()))?;
     let notes = nova(ctx, "notices", json!({}))?;
     let told = f(&status(ctx)?["notices"]);
     ctx.check(told == notices_before + 1.0 && notes.as_array().and_then(|a| a.last()).is_some_and(|n| n["text"].as_str().is_some_and(|t| t.contains("Bystander"))), format!("and the player is told: {}", notes.as_array().and_then(|a| a.last()).map(|n| n["text"].clone()).unwrap_or_default()))?;
-    wait_status(ctx, "the break-up to be reported in full", 30, |s| f(&s["events_awaiting"]) == 0.0)?;
+    wait_status(ctx, "the break-up to be carried out", 30, |s| s["directives_waiting"] == 0)?;
     check_same_world(ctx, &mut ui, "after the break-up")?;
 
     ctx.step("then the bystander's root is destroyed too: nothing controllable is left");
     std::thread::sleep(Duration::from_secs(3));
-    let root = root_of(ctx, bystander)?;
-    nova(ctx, "explode", json!({"part": root}))?;
+    crash_root_first(ctx, bystander)?;
     arrive(ctx, "TRACKSTATION")?;
     let s = status(ctx)?;
     ctx.check(s["server_scene"] == "SceneTrackingStation", "the server ended the flight: KSP is at the tracking station")?;
@@ -1105,7 +1244,7 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     let last = notes.as_array().and_then(|a| a.last()).and_then(|n| n["text"].as_str()).unwrap_or("").to_string();
     ctx.check(last.contains("was destroyed") && last.contains("flight has ended"), format!("and the player is told why: {last}"))?;
     let all = check_same_world(ctx, &mut ui, "the tracking station after the wreck")?;
-    ctx.check(!ui.vessels.is_empty() && ui.vessels.values().all(|v| v.kind == tp::VesselKind::Debris as i32 && v.on_rails && !v.materialised), format!("the wreckage is listed: {} piece(s) of debris, on rails", ui.vessels.len()))?;
+    ctx.check(ui.vessels.values().all(|v| v.kind == tp::VesselKind::Debris as i32 && v.on_rails && !v.materialised), format!("what is left is listed: {} piece(s) of debris, on rails", ui.vessels.len()))?;
     ctx.check(all["vessels"].as_array().is_some_and(|a| a.iter().all(|v| v["type"] == "Debris" && v["map_object"] == true)), "each a ghost of stock's debris type, with its map icon")?;
     // Stock's list shows the kinds of vessel its filter buttons allow, and
     // debris is off until the player turns it on: the filters work on
@@ -1120,11 +1259,13 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
             std::thread::sleep(Duration::from_millis(200));
         }
     };
-    let hidden = rows(ctx, 0)?;
-    let filter = nova(ctx, "ts_filter", json!({}))?;
-    let shown = rows(ctx, ui.vessels.len())?;
-    ctx.check(hidden == 0 && shown == ui.vessels.len(), format!("stock's list leaves debris out until its filter is turned on ({hidden} rows), then lists every piece ({shown} rows)"))?;
-    nova(ctx, "ts_filter", json!({"state": filter}))?;
+    if !ui.vessels.is_empty() {
+        let hidden = rows(ctx, 0)?;
+        let filter = nova(ctx, "ts_filter", json!({}))?;
+        let shown = rows(ctx, ui.vessels.len())?;
+        ctx.check(hidden == 0 && shown == ui.vessels.len(), format!("stock's list leaves debris out until its filter is turned on ({hidden} rows), then lists every piece ({shown} rows)"))?;
+        nova(ctx, "ts_filter", json!({"state": filter}))?;
+    }
 
     enter(ctx, "SPACECENTER")?;
     finish(ctx, log_from, warnings)

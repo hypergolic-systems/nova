@@ -247,7 +247,7 @@ fn launch_from(ctx: &mut Ctx, toolbar: bool) -> Result<u32> {
     let id = f(&result["vessel"]) as u32;
     ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
     wait_status(ctx, "the flight scene's desired world", 30, |s| s["desired_applied"] == true)?;
-    wait_vessels(ctx, "the craft under physics with the server's masses", 60, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
+    wait_vessels(ctx, "the craft under physics with the server's masses", 60, |v| vessel(v, id).is_ok_and(|x| crate::nova::in_physics(x) && x["server_mass"].is_number()))?;
     Ok(id)
 }
 
@@ -418,20 +418,20 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     ctx.step("it flies as the document was staged");
     let index = |part: u32| staged.parts.iter().position(|p| p.id == part).unwrap_or(usize::MAX);
     let flown_id = |part: u32| flown_ids.get(index(part)).copied().unwrap_or(0);
-    let thrust_of = |v: &Value, part: u32| v["parts"].as_array().and_then(|a| a.iter().find(|p| f(&p["id"]) as u32 == part)).map_or(0.0, |p| f(&p["applied_thrust"]));
+    let thrust_of = |v: &Value, part: u32| v["parts"].as_array().and_then(|a| a.iter().find(|p| f(&p["id"]) as u32 == part)).map_or(0.0, |p| f(&p["drawn_thrust"]));
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING" && f(&x["applied_thrust"]) > 0.0))?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| f(&x["altitude"]) > 90.0 && f(&x["drawn_thrust"]) > 0.0))?;
     let v = vessel(&up, id)?;
     ctx.check(
         thrust_of(v, flown_id(engine)) > 0.0 && thrust_of(v, flown_id(boosters[0])) > 0.0 && thrust_of(v, flown_id(boosters[1])) > 0.0,
-        format!("the first stage is what the document says: both boosters and the engine burn ({:.0} N in all)", f(&v["applied_thrust"])),
+        format!("the first stage is what the document says: both boosters and the engine burn ({:.0} N in all)", f(&v["drawn_thrust"])),
     )?;
     // A solid motor does not hear the throttle: shut, the liquid engine
     // stops and both boosters burn on.
     set_throttle(ctx, 0.0)?;
     let anywhere = |v: &Value, part: u32| -> f64 {
-        v["vessels"].as_array().into_iter().flatten().flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default()).find(|p| f(&p["id"]) as u32 == part).map_or(0.0, |p| f(&p["applied_thrust"]))
+        v["vessels"].as_array().into_iter().flatten().flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default()).find(|p| f(&p["id"]) as u32 == part).map_or(0.0, |p| f(&p["drawn_thrust"]))
     };
     let (engine_flown, boosters_flown) = (flown_id(engine), [flown_id(boosters[0]), flown_id(boosters[1])]);
     let shut = wait_vessels(ctx, "the liquid engine to stop with the throttle shut", 30, |v| anywhere(v, engine_flown) == 0.0)?;
@@ -835,15 +835,15 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
             .into_iter()
             .flatten()
             .flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default())
-            .filter(|p| f(&p["thrust"]) > 0.0 || f(&p["applied_thrust"]) > 0.0)
-            .map(|p| format!("{} {:.0} N", p["name"].as_str().unwrap_or(""), f(&p["applied_thrust"])))
+            .filter(|p| f(&p["thrust"]) > 0.0 || f(&p["drawn_thrust"]) > 0.0)
+            .map(|p| format!("{} {:.0} N", p["name"].as_str().unwrap_or(""), f(&p["drawn_thrust"])))
             .collect();
         let applied: BTreeSet<String> = burning["vessels"]
             .as_array()
             .into_iter()
             .flatten()
             .flat_map(|x| x["parts"].as_array().cloned().unwrap_or_default())
-            .filter(|p| f(&p["applied_thrust"]) > 0.0)
+            .filter(|p| f(&p["drawn_thrust"]) > 0.0)
             .filter_map(|p| p["name"].as_str().map(str::to_string))
             .collect();
         let missing: Vec<&str> = sample.burns.iter().copied().filter(|name| !applied.contains(*name)).collect();
@@ -1175,8 +1175,8 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     ctx.check((mass - server_mass).abs() < 0.5, format!("KSP's mass is the server's ({mass:.1} kg)"))?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING" && f(&x["applied_thrust"]) > 0.0))?;
-    let burning = vessel(&up, id)?["parts"].as_array().map(|a| a.iter().filter(|p| f(&p["applied_thrust"]) > 0.0).count()).unwrap_or(0);
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| f(&x["altitude"]) > 90.0 && f(&x["drawn_thrust"]) > 0.0))?;
+    let burning = vessel(&up, id)?["parts"].as_array().map(|a| a.iter().filter(|p| f(&p["drawn_thrust"]) > 0.0).count()).unwrap_or(0);
     ctx.check(burning == 3, format!("the first stage is as it was saved: the engine and both boosters burn ({burning})"))?;
     // The tank holds what the player loaded, not what its engine would.
     let mut tanks = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
@@ -1529,10 +1529,9 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("burn it out: the engine stops when the starting amounts are gone");
     let mut tanks = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
-    nova(ctx, "reset_measurements", json!({}))?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "thrust on the engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    wait_vessels(ctx, "thrust on the engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) > 0.0))?;
     tanks.sync()?;
     let ramps: Vec<tp::Ramp> = (0..2).filter_map(|i| tanks.tank(id, tank_part, i).and_then(|t| t.amount.clone())).collect();
     ctx.check(ramps.len() == 2 && ramps.iter().all(|r| r.rate < 0.0), format!("both propellants are being drawn: {:?}", ramps.iter().map(|r| r.rate).collect::<Vec<_>>()))?;
@@ -1757,7 +1756,7 @@ fn power(ctx: &mut Ctx) -> Result<()> {
 fn thrust_and_mass(ctx: &mut Ctx, id: u32) -> Result<(f64, f64, f64)> {
     let all = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&all, id)?;
-    Ok((f(&all["ut"]), f(&v["applied_thrust"]), f(&v["mass"])))
+    Ok((f(&all["ut"]), f(&v["drawn_thrust"]), f(&v["mass"])))
 }
 
 /// Burn at full throttle until the vessel has given no thrust for a
@@ -1847,7 +1846,7 @@ fn preview(ctx: &mut Ctx) -> Result<()> {
     )?;
     let id = f(&r["vessel"]) as u32;
     crate::nova_fleet::enter(ctx, "FLIGHT")?;
-    wait_vessels(ctx, "the placed craft under physics with the server's masses", 60, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
+    wait_vessels(ctx, "the placed craft under physics with the server's masses", 60, |v| vessel(v, id).is_ok_and(|x| crate::nova::in_physics(x) && x["server_mass"].is_number()))?;
 
     ctx.step("fly it: full throttle, staging as each stage's tanks run dry");
     set_throttle(ctx, 1.0)?;
@@ -1975,7 +1974,7 @@ fn payload(ctx: &mut Ctx) -> Result<()> {
     ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
     wait_status(ctx, "the flight scene's desired world", 30, |s| s["desired_applied"] == true)?;
     let vessels = wait_vessels(ctx, "the composed vessel under physics", 60, |v| {
-        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["packed"] == false && a[0]["server_mass"].is_number())
+        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && crate::nova::in_physics(&a[0]) && a[0]["server_mass"].is_number())
     })?;
     let flown = vessels["vessels"][0].clone();
     let id = f(&flown["id"]) as u32;
@@ -1994,10 +1993,10 @@ fn payload(ctx: &mut Ctx) -> Result<()> {
     ctx.step("fly: the LV-T45 lifts it, then the decoupler drops the launcher");
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING" && f(&x["applied_thrust"]) > 0.0 && f(&x["altitude"]) > 120.0))?;
+    wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| f(&x["altitude"]) > 90.0 && f(&x["drawn_thrust"]) > 0.0 && f(&x["altitude"]) > 120.0))?;
     // Coasting, so that the dropped stage does not run into the lander.
     set_throttle(ctx, 0.0)?;
-    wait_vessels(ctx, "the LV-T45 to stop", 10, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) == 0.0))?;
+    wait_vessels(ctx, "the LV-T45 to stop", 10, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) == 0.0))?;
     command_ok(ctx, "stage", "stage", json!({}))?;
     let two = wait_vessels(ctx, "two vessels after the decoupler", 30, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true)))?;
     let pieces: Vec<(u32, Vec<String>, bool)> = two["vessels"].as_array().unwrap().iter().map(|x| (f(&x["id"]) as u32, part_names(x), x["active"] == true)).collect();
@@ -2026,13 +2025,13 @@ fn payload(ctx: &mut Ctx) -> Result<()> {
     if active != Some(lander_id) {
         command_ok(ctx, "switch_to", "switch_to", json!({"vessel": lander_id}))?;
     }
-    let flying = wait_vessels(ctx, "the lander to be the active vessel", 20, |v| vessel(v, lander_id).is_ok_and(|x| x["active"] == true && x["packed"] == false))?;
+    let flying = wait_vessels(ctx, "the lander to be the active vessel", 20, |v| vessel(v, lander_id).is_ok_and(|x| x["active"] == true && crate::nova::in_physics(x)))?;
     let others_active = flying["vessels"].as_array().map_or(0, |a| a.iter().filter(|x| x["active"] == true && f(&x["id"]) as u32 != lander_id).count());
     ctx.check(others_active == 0, "the lander is flown, and nothing else")?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    let burning = wait_vessels(ctx, "the lander's engine to burn", 30, |v| vessel(v, lander_id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
-    let lv909 = vessel(&burning, lander_id)?["parts"].as_array().and_then(|a| a.iter().find(|p| p["name"] == "liquidEngine3.v2")).map_or(0.0, |p| f(&p["applied_thrust"]));
+    let burning = wait_vessels(ctx, "the lander's engine to burn", 30, |v| vessel(v, lander_id).is_ok_and(|x| f(&x["drawn_thrust"]) > 0.0))?;
+    let lv909 = vessel(&burning, lander_id)?["parts"].as_array().and_then(|a| a.iter().find(|p| p["name"] == "liquidEngine3.v2")).map_or(0.0, |p| f(&p["drawn_thrust"]));
     ctx.check(lv909 > 0.0, format!("its stage fires and the LV-909 burns ({lv909:.0} N)"))?;
     set_throttle(ctx, 0.0)?;
 
@@ -2199,7 +2198,7 @@ fn crew(ctx: &mut Ctx) -> Result<()> {
     ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
     wait_status(ctx, "the flight scene's desired world", 30, |s| s["desired_applied"] == true)?;
     let vessels = wait_vessels(ctx, "the crewed vessel under physics", 60, |v| {
-        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["packed"] == false && a[0]["server_mass"].is_number())
+        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && crate::nova::in_physics(&a[0]) && a[0]["server_mass"].is_number())
     })?;
     let flown = vessels["vessels"][0].clone();
     let id = f(&flown["id"]) as u32;
@@ -2243,9 +2242,9 @@ fn crew(ctx: &mut Ctx) -> Result<()> {
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
     let burning = wait_vessels(ctx, "the LV-T45 to burn", 30, |v| {
-        vessel(v, id).is_ok_and(|x| x["parts"].as_array().is_some_and(|a| a.iter().any(|p| p["name"] == "liquidEngine2.v2" && f(&p["applied_thrust"]) > 0.0)))
+        vessel(v, id).is_ok_and(|x| x["parts"].as_array().is_some_and(|a| a.iter().any(|p| p["name"] == "liquidEngine2.v2" && f(&p["drawn_thrust"]) > 0.0)))
     })?;
-    let thrust = f(&vessel(&burning, id)?["applied_thrust"]);
+    let thrust = f(&vessel(&burning, id)?["drawn_thrust"]);
     ctx.check(thrust > 0.0, format!("full throttle and staged: the LV-T45 burns ({thrust:.0} N)"))?;
     // Watch the store for a while, every update it gets.
     let t0 = f(&ctx.driver.status()?["ut"]);
@@ -2279,8 +2278,11 @@ fn crew(ctx: &mut Ctx) -> Result<()> {
     let epoch = f(&status(ctx)?["epoch"]);
     command_ok(ctx, "stock_revert", "revert_to_launch", json!({}))?;
     wait_status(ctx, "the launch state to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > epoch)?;
-    ctx.wait(&["flight_ready==true", "vessel.situation==PRELAUNCH"], 60)?;
-    wait_vessels(ctx, "the vessel back on the pad under physics", 60, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
+    // KSP does not judge a puppet's situation: the server's.
+    ctx.wait(&["flight_ready==true"], 60)?;
+    let situation = crate::nova::server_situation(ctx, id)?;
+    ctx.check(situation == tp::Situation::Prelaunch, format!("before its launch again, by the server's say ({situation:?})"))?;
+    wait_vessels(ctx, "the vessel back on the pad under physics", 60, |v| vessel(v, id).is_ok_and(|x| crate::nova::in_physics(x) && x["server_mass"].is_number()))?;
     let aboard = ksp_crew(ctx)?;
     ctx.check(aboard == seated, format!("KSP holds the same three in the same seats ({aboard:?})"))?;
     let served = wait_served_seats(ctx, id, &want_seats)?;

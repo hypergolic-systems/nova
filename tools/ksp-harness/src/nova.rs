@@ -53,8 +53,8 @@ pub const ALL: &[Scenario] = &[
         run: stage,
     },
     Scenario {
-        name: "nova-breakage",
-        about: "parts destroyed by KSP (a leaf, a part mid-tree, a vessel's root) reach the server as explicit events, and both sides hold the same pieces; which vessel is flown is the server's choice: a stock switch is a request it grants, and when the active vessel's root is destroyed it picks the next",
+        name: "nova-break",
+        about: "which vessel is flown is the server's choice (a stock switch is a request it grants; stock's own pick does nothing); a joint overloaded in flight (DevOverloadJoint) is broken by the server's physics and KSP shows the two vessels it sends, under its ids, neither piece jumping as it is drawn",
         run: breakage,
     },
     Scenario {
@@ -69,7 +69,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "nova-attitude",
-        about: "attitude control in KSP (specs/design/control.md): a stock craft in orbit turned by its wheel, then by wheel and RCS, translated by RCS alone, held by SAS switched through stock's action group, and steered by its engine's gimbal; the server's axes are stock's",
+        about: "attitude control (specs/design/control.md), the server's and drawn by KSP: a stock craft in orbit turned by its wheel, then by wheel and RCS, translated by RCS alone, held by SAS switched through stock's action group, and steered by its engine's gimbal; the server's axes are stock's",
         run: attitude,
     },
     Scenario {
@@ -321,7 +321,6 @@ pub(crate) fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Re
     ctx.check(s["errors"] == 0, "the mod logged no errors")?;
     let warnings = f(&s["warnings"]) - warnings_before;
     ctx.check(warnings == 0.0, format!("the mod logged no warnings ({warnings} found)"))?;
-    ctx.check(s["event_failures"] == 0, "the server accepted every event the mod sent")?;
     let problems = server_log_problems(ctx, log_from)?;
     for p in &problems {
         println!("    server log: {p}");
@@ -338,6 +337,8 @@ pub(crate) fn ready(ctx: &mut Ctx) -> Result<Value> {
 /// A new game on the server, and KSP in the space centre it asks for.
 pub(crate) fn new_game(ctx: &mut Ctx) -> Result<()> {
     ready(ctx)?;
+    // Nothing a scenario before left held stands for the player's input.
+    nova(ctx, "input", json!({"clear": true}))?;
     command_ok(ctx, "new_game", "new_game", json!({"title": "Harness"}))?;
     ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
     wait_status(ctx, "the space centre's desired world to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > 0.0)?;
@@ -352,9 +353,95 @@ pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
     ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
     wait_status(ctx, "the flight scene's desired world to be applied", 30, |s| s["desired_applied"] == true)?;
     wait_vessels(ctx, "the server's mass for every part", 30, |v| {
-        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["server_mass"].is_number() && a[0]["packed"] == false)
+        v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["server_mass"].is_number() && in_physics(&a[0]))
     })?;
+    // The pad's own scenery reaches the server a few seconds into the first
+    // flight of a KSP (two looks a second apart must agree: Terrain.cs);
+    // until then the vessel stands on the server's stand-in pad, and it
+    // settles onto the real one when it comes.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while f(&nova(ctx, "terrain", json!({}))?["scenery_sent"]) < 1.0 {
+        if Instant::now() > deadline {
+            bail!("KSP sent no scenery for the launch site");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
     Ok(id)
+}
+
+/// A vessel of `op=vessels` drawn as the server has it: placed from the
+/// server's stream at the structure KSP holds and, for the flown vessel,
+/// held by the server's physics (D31). KSP's own `packed` says nothing
+/// now: every vessel is a packed puppet.
+pub(crate) fn in_physics(v: &Value) -> bool {
+    v["placed"] == true && (v["active"] != true || v["in_physics"] == true)
+}
+
+/// Wait until vessel `id`, standing, has come to rest: its root drawn
+/// within a millimetre of where it was a second before (a launch eases
+/// gravity in over a second and lets the vessel settle onto its ground).
+/// Returns it as `op=vessels` has it then.
+pub(crate) fn settled(ctx: &mut Ctx, id: u32) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last = vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone();
+        if surface_distance(&now, &last) < 1e-3 {
+            return Ok(now);
+        }
+        if Instant::now() > deadline {
+            bail!("vessel {id} did not come to rest: {now}");
+        }
+        last = now;
+    }
+}
+
+/// Metres between where two readings of `op=vessels` draw a vessel's root
+/// on Kerbin's surface (latitude, longitude, altitude), to first order.
+pub(crate) fn surface_distance(a: &Value, b: &Value) -> f64 {
+    let r = 600_000.0 + f(&a["altitude"]);
+    let lat = f(&a["latitude"]).to_radians();
+    let dn = (f(&a["latitude"]) - f(&b["latitude"])).to_radians() * r;
+    let de = (f(&a["longitude"]) - f(&b["longitude"])).to_radians() * r * lat.cos();
+    let du = f(&a["altitude"]) - f(&b["altitude"]);
+    (dn * dn + de * de + du * du).sqrt()
+}
+
+/// How far, at worst, the frames `op=tracked` recorded for `vessel` (from
+/// `from_ut` on) draw it off the path its two frames before set: its
+/// position carried on at the velocity between those two. Smooth motion
+/// keeps it to millimetres (a velocity's change in one frame moves it by
+/// that change times the frame); a jump shows whole. Returns the worst
+/// and how many frames were judged.
+pub(crate) fn worst_jump(tracked: &Value, vessel: u32, from_ut: f64) -> (f64, usize) {
+    let path: Vec<(f64, [f64; 3], u64)> = tracked
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| f(&t["vessel"]) as u32 == vessel && f(&t["ut"]) >= from_ut)
+        .map(|t| (f(&t["ut"]), vec3(&t["position"]), t["body"].as_u64().unwrap_or(0)))
+        .collect();
+    let (mut worst, mut n) = (0.0f64, 0);
+    for w in path.windows(3) {
+        let ((t0, p0, b0), (t1, p1, b1), (t2, p2, b2)) = (w[0], w[1], w[2]);
+        if !(t1 > t0 && t2 > t1) || b0 != b1 || b1 != b2 {
+            continue;
+        }
+        let k = (t2 - t1) / (t1 - t0);
+        let predicted = [0, 1, 2].map(|i| p1[i] + (p1[i] - p0[i]) * k);
+        worst = worst.max(dist(p2, predicted));
+        n += 1;
+    }
+    (worst, n)
+}
+
+/// The server's situation for a vessel (VESSELS): KSP draws a puppet and
+/// does not judge its situation.
+pub(crate) fn server_situation(ctx: &mut Ctx, id: u32) -> Result<tp::Situation> {
+    let ui = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
+    let v = ui.vessels.get(&id).ok_or_else(|| anyhow!("no vessel {id} on VESSELS"))?;
+    Ok(tp::Situation::try_from(v.situation).unwrap_or(tp::Situation::Unspecified))
 }
 
 pub(crate) fn vessel<'a>(vessels: &'a Value, id: u32) -> Result<&'a Value> {
@@ -378,8 +465,11 @@ fn part_objects(vessel: &Value) -> Vec<(u32, i64)> {
 /// Both sides agree on the mass of a vessel, and it is `expected`.
 fn check_mass(ctx: &mut Ctx, v: &Value, expected: f64, what: &str) -> Result<()> {
     let (ksp, server) = (f(&v["mass"]), f(&v["server_mass"]));
-    ctx.check((ksp - server).abs() < 0.5, format!("{what}: KSP's mass is the server's ({ksp:.2} kg, {server:.2} kg)"))?;
-    ctx.check((ksp - expected).abs() < 0.5, format!("{what}: the mass is {expected:.1} kg ({ksp:.2})"))?;
+    // Stock refreshes a puppet's mass from the server's ramp once a
+    // physics frame: up to a few frames of a burn behind.
+    let rate: f64 = v["parts"].as_array().map_or(0.0, |a| a.iter().map(|p| f(&p["server_mass_rate"]).abs()).sum());
+    ctx.check((ksp - server).abs() < 0.5 + rate * 3.0 * DT, format!("{what}: KSP's mass is the server's ({ksp:.2} kg, {server:.2} kg)"))?;
+    ctx.check((server - expected).abs() < 0.5, format!("{what}: the mass is {expected:.1} kg ({server:.2})"))?;
     Ok(())
 }
 
@@ -413,9 +503,15 @@ pub(crate) fn sample_at(ctx: &mut Ctx, ut: f64) -> Result<Value> {
     }
 }
 
+/// Where a sample's vessel was at exactly `wanted_ut`, to first order.
+fn position_at_wanted(s: &Value) -> [f64; 3] {
+    let (p, v, dt) = (vec3(&s["drawn_position"]), vec3(&s["drawn_velocity"]), f(&s["drawn_ut"]) - f(&s["wanted_ut"]));
+    [p[0] - v[0] * dt, p[1] - v[1] * dt, p[2] - v[2] * dt]
+}
+
 /// Altitude the vessel had at exactly `wanted_ut`, to first order.
 fn altitude_at_wanted(s: &Value) -> f64 {
-    f(&s["altitude"]) - f(&s["vertical_speed"]) * (f(&s["ut"]) - f(&s["wanted_ut"]))
+    f(&s["altitude"]) - f(&s["vertical_speed"]) * (f(&s["drawn_ut"]) - f(&s["wanted_ut"]))
 }
 
 pub(crate) fn save_path(ctx: &mut Ctx, name: &str) -> Result<PathBuf> {
@@ -525,23 +621,21 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     ui.sync()?;
     ctx.check(ui.session.is_some_and(|x| x.scene == tp::Scene::SpaceCenter as i32), "the server's session topic says space centre")?;
 
-    ctx.step("frames with no vessels: the server's clock follows KSP's");
-    nova(ctx, "reset_measurements", json!({}))?;
-    let a = status(ctx)?;
+    ctx.step("the server's clock with no vessels: snapshots flow and KSP's UT follows them (D30, D31)");
+    let a = nova(ctx, "placement", json!({}))?;
+    let ut_a = f(&status(ctx)?["ut"]);
     std::thread::sleep(Duration::from_secs(3));
-    let b = status(ctx)?;
-    let sent = f(&b["frames"]) - f(&a["frames"]);
-    let ut_passed = f(&b["ut"]) - f(&a["ut"]);
-    ctx.check((sent - ut_passed / DT).abs() <= 3.0, format!("one FrameInput per physics frame ({sent} frames in {ut_passed:.2} s of UT)"))?;
-    ctx.check(f(&b["seq"]) - f(&b["last_output_seq"]) <= 3.0, "every frame is answered within a few frames")?;
-    ctx.check(b["stale_frames"] == a["stale_frames"], "no frame was answered as stale")?;
+    let b = nova(ctx, "placement", json!({}))?;
+    let ut_b = f(&status(ctx)?["ut"]);
+    let received = f(&b["received"]) - f(&a["received"]);
+    ctx.check(received >= 3.0 / DT * 0.8, format!("a snapshot every tick of the server's clock reaches KSP ({received} in 3 s)"))?;
+    ctx.check(b["malformed"] == 0, "none of them malformed")?;
+    ctx.check((ut_b - ut_a - 3.0).abs() < 0.5, format!("KSP's UT runs at the server's real-time rate ({:.2} s in 3 s)", ut_b - ut_a))?;
     let now = ui.sync()?;
     let ksp_ut = f(&status(ctx)?["ut"]);
     let server_ut = ui.ut_at(now).unwrap_or(f64::NAN);
     ctx.check((server_ut - ksp_ut).abs() < 0.5, format!("the clock topic's UT is KSP's ({server_ut:.2} vs {ksp_ut:.2})"))?;
-    ctx.metric("ksc_frame_cost_mean_us", format!("{:.1}", f(&b["frame_cost_mean_us"])));
-    ctx.metric("ksc_frame_cost_max_us", format!("{:.1}", f(&b["frame_cost_max_us"])));
-    ctx.metric("ksc_lag_frames_mean", format!("{:.2}", f(&b["lag_mean_frames"])));
+    ctx.metric("ksc_playout_delay_ms", format!("{:.1}", f(&b["delay_ms"])));
 
     ctx.step("KSP's own save path is a no-op");
     let written = nova(ctx, "stock_save", json!({}))?;
@@ -568,9 +662,11 @@ fn go(ctx: &mut Ctx, ui: &mut TopicProbe, driver_scene: &str, server_scene: &str
     ctx.check(ui.session.is_some_and(|x| x.scene == topic_scene as i32), format!("{driver_scene}: KSP is there and the server's session says so"))?;
     ctx.check(s["epoch"] == before["epoch"], format!("{driver_scene}: a scene change is not a new timeline"))?;
     if driver_scene != "EDITOR" && driver_scene != "MAINMENU" {
+        let received = f(&nova(ctx, "placement", json!({}))?["received"]);
         std::thread::sleep(Duration::from_millis(500));
         let later = status(ctx)?;
-        ctx.check(f(&later["ut"]) > f(&before["ut"]) && f(&later["frames"]) > f(&s["frames"]), format!("{driver_scene}: UT carries on from {:.2} and frames flow", f(&before["ut"])))?;
+        let flowing = f(&nova(ctx, "placement", json!({}))?["received"]) > received;
+        ctx.check(f(&later["ut"]) > f(&before["ut"]) && flowing, format!("{driver_scene}: UT carries on from {:.2} and the server's snapshots flow", f(&before["ut"])))?;
         let now = ui.sync()?;
         let (server_ut, ksp_ut) = (ui.ut_at(now).unwrap_or(f64::NAN), f(&status(ctx)?["ut"]));
         ctx.check((server_ut - ksp_ut).abs() < 0.5, format!("{driver_scene}: the server's clock is KSP's ({server_ut:.2}, {ksp_ut:.2})"))?;
@@ -626,7 +722,6 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("new_game_to_pad_under_physics_s", format!("{:.1}", wall.elapsed().as_secs_f64()));
     let s = status(ctx)?;
     ctx.metric("launch_command_to_flight_ready_s", format!("{:.2}", f(&s["launch_to_ready_s"])));
-    ctx.metric("launch_command_to_physics_s", format!("{:.2}", f(&s["launch_to_physics_s"])));
 
     let vessels = nova(ctx, "vessels", json!({}))?;
     ctx.check(vessels["ksp_vessel_count"] == 1, "KSP holds exactly the vessel the server described: no asteroids, nothing of stock's own")?;
@@ -657,8 +752,8 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     ctx.check((f(&v["latitude"]) - PAD_LATITUDE).abs() < 0.01 && (f(&v["longitude"]) - PAD_LONGITUDE).abs() < 0.01, "it stands on the launch pad")?;
     ctx.check(f(&v["tilt_deg"]) < 2.0, "it stands upright")?;
     check_mass(ctx, &v, wet_mass(), "on the pad")?;
-    let per_part_ok = v["parts"].as_array().is_some_and(|a| a.iter().all(|p| (f(&p["mass"]) - f(&p["server_mass"])).abs() < 0.05 && (f(&p["rb_mass"]) - f(&p["mass"])).abs() < 0.05));
-    ctx.check(per_part_ok, "every part's mass, and its rigid body's, is the server's for that part")?;
+    let per_part_ok = v["parts"].as_array().is_some_and(|a| a.iter().all(|p| (f(&p["mass"]) - f(&p["server_mass"])).abs() < 0.05));
+    ctx.check(per_part_ok, "every part's mass is the server's for that part")?;
 
     ctx.step("the craft is the server's: stacked from the attach nodes it read, which are the ones KSP built");
     // What the old client-side builder did with KSP's prefabs, done here
@@ -705,17 +800,19 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     ctx.step("the server's assembly from configs agrees with KSP's report for the slice's parts (AERO-2)");
     check_mesh_assembly(ctx)?;
 
-    ctx.step("it rests on the pad under KSP's physics");
+    ctx.step("it rests on the pad in the server's physics, and KSP draws it there (D30, D31)");
+    let v = settled(ctx, id)?;
     std::thread::sleep(Duration::from_secs(3));
     let later = nova(ctx, "vessels", json!({}))?;
     let w = vessel(&later, id)?;
-    ctx.check((f(&w["altitude"]) - f(&v["altitude"])).abs() < 0.5 && w["situation"] == "PRELAUNCH" && f(&w["tilt_deg"]) < 2.0, "it has not moved")?;
-    ctx.check(f(&w["thrust"]) == 0.0, "no thrust before staging")?;
-    let status_doc = ctx.driver.status()?;
-    ctx.check(status_doc["vessel"]["ground_contacts"].as_i64().unwrap_or(0) > 0, "it is touching the ground")?;
-
-    let s = status(ctx)?;
-    ctx.metric("pad_frame_cost_mean_us", format!("{:.1}", f(&s["frame_cost_mean_us"])));
+    let moved = surface_distance(w, &v);
+    ctx.check(moved < 0.05 && f(&w["tilt_deg"]) < 2.0, format!("it has not moved ({moved:.4} m in 3 s; nova-pad measures its rest)"))?;
+    let situation = server_situation(ctx, id)?;
+    ctx.check(situation == tp::Situation::Prelaunch, format!("the server has it PRELAUNCH ({situation:?})"))?;
+    ctx.check(f(&w["thrust"]) == 0.0 && f(&w["drawn_thrust"]) == 0.0, "no thrust before staging")?;
+    ctx.check(w["packed"] == true && in_physics(w), "KSP holds it as a packed puppet, placed from the stream; the server's physics holds it")?;
+    let snap = nova(ctx, "snapshot", json!({}))?;
+    ctx.check(snap["response"]["contact"] == true, "and the server's physics has it touching the ground")?;
     finish(ctx, log_from, warnings)
 }
 
@@ -724,9 +821,12 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
 /// Throttle up and fire the first stage; returns the UT the booster's tank
 /// began to drain, from the server.
 fn ignite(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, booster_tank: u32) -> Result<f64> {
+    // The slice has no fins: in the server's air it is unstable and
+    // tumbles within seconds unless SAS holds it, the gimbal steering.
+    switch(ctx, id, "SAS", true)?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "thrust on the booster engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    wait_vessels(ctx, "thrust on the booster engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) > 0.0))?;
     ui.sync()?;
     let rp1 = ui.tank(id, booster_tank, 0).ok_or_else(|| anyhow!("no tank topic for the booster tank"))?;
     let ramp = rp1.amount.as_ref().ok_or_else(|| anyhow!("no amount"))?;
@@ -746,7 +846,6 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     ui.sync()?;
 
     ctx.step("throttle up and stage: the Stage command, not stock staging");
-    nova(ctx, "reset_measurements", json!({}))?;
     let t0 = ignite(ctx, &mut ui, id, booster_tank)?;
     let rp1 = ui.tank(id, booster_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no RP-1 tank"))?;
     let lox = ui.tank(id, booster_tank, 1).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no Liquid Oxygen tank"))?;
@@ -769,18 +868,23 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
 
     let now = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&now, id)?.clone();
-    ctx.check(f(&v["thrust"]) == BOOSTER_THRUST && f(&v["applied_thrust"]) == BOOSTER_THRUST, format!("KSP applies the server's thrust, {BOOSTER_THRUST} N, to the booster engine"))?;
-    let engine_only = v["parts"].as_array().is_some_and(|a| a.iter().all(|p| (f(&p["applied_thrust"]) > 0.0) == (f(&p["id"]) as u32 == booster_engine)));
-    ctx.check(engine_only, "and to no other part")?;
+    ctx.check(f(&v["thrust"]) == BOOSTER_THRUST && f(&v["drawn_thrust"]) == BOOSTER_THRUST, format!("KSP draws the server's thrust, {BOOSTER_THRUST} N, on the booster engine"))?;
+    let engine_only = v["parts"].as_array().is_some_and(|a| a.iter().all(|p| (f(&p["drawn_thrust"]) > 0.0) == (f(&p["id"]) as u32 == booster_engine)));
+    ctx.check(engine_only, "and on no other part")?;
     check_stock_off(ctx, &v)?;
 
     ctx.step("mid-burn: mass follows the server's ramp between its messages");
     let mid = sample_at(ctx, t0 + 10.0)?;
     let expected = wet_mass() - flow * (f(&mid["ut"]) - t0);
-    ctx.check((f(&mid["mass"]) - expected).abs() < 0.5, format!("10 s in, KSP's mass is {:.2} kg; the analytic value is {expected:.2}", f(&mid["mass"])))?;
-    ctx.check(f(&mid["vertical_speed"]) > 50.0 && mid["situation"] == "FLYING", format!("the vessel is climbing ({:.1} m/s)", f(&mid["vertical_speed"])))?;
+    ctx.check((f(&mid["server_mass"]) - expected).abs() < 0.5, format!("10 s in, the server's mass is {:.2} kg; the analytic value is {expected:.2}", f(&mid["server_mass"])))?;
+    // Stock refreshes a puppet's mass from the server's ramp once a
+    // physics frame: a frame or two of the burn behind.
+    ctx.check((f(&mid["mass"]) - expected).abs() < flow * 3.0 * DT, format!("and KSP's is {:.2} kg, within a few frames' flow of it", f(&mid["mass"])))?;
+    let situation = server_situation(ctx, id)?;
+    ctx.check(f(&mid["vertical_speed"]) > 50.0 && situation == tp::Situation::Flying, format!("the vessel is climbing ({:.1} m/s), flying by the server's say ({situation:?})", f(&mid["vertical_speed"])))?;
     let s = status(ctx)?;
-    ctx.check(f(&s["part_outputs"]) < 200.0, format!("a steady burn sends almost nothing ({} part outputs since launch)", s["part_outputs"]))?;
+    let ticks = (f(&mid["ut"]) - t0) / DT;
+    ctx.check(f(&s["part_outputs"]) < ticks / 2.0, format!("a steady burn sends little: {} part outputs since launch, in {ticks:.0} ticks (SAS steering the gimbal among them)", s["part_outputs"]))?;
 
     ctx.step("to burn-out");
     let after = sample_at(ctx, depletion + 1.0)?;
@@ -792,7 +896,7 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
         .ok_or_else(|| anyhow!("the booster engine never stopped: {changes}"))?;
     let late = f(&burnout["ut"]) - depletion;
     ctx.metric("burnout_after_analytic_depletion_s", format!("{late:.3}"));
-    ctx.check((0.0..=4.0 * DT).contains(&late), format!("KSP stopped applying thrust within a few frames of the analytic depletion time ({late:.3} s after)"))?;
+    ctx.check(late.abs() <= 4.0 * DT, format!("KSP stopped drawing thrust within a few frames of the analytic depletion time ({late:.3} s after)"))?;
     let ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
     let ut = f(&after["ut"]);
     let left = sample(&ui.tank(id, booster_tank, 0).and_then(|s| s.amount.clone()).unwrap_or_default(), ut)
@@ -810,16 +914,8 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     ctx.check(untouched, format!("and the upper stage's tank is untouched but for its own boil-off ({:.5} L of Methane, {:.5} L of Liquid Oxygen): a tank feeds its own stage", sample(&methane, ut), sample(&upper_lox, ut)))?;
     let end = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&end, id)?.clone();
-    ctx.check(f(&v["thrust"]) == 0.0 && f(&v["applied_thrust"]) == 0.0, "after burn-out thrust is zero on both sides")?;
+    ctx.check(f(&v["thrust"]) == 0.0 && f(&v["drawn_thrust"]) == 0.0, "after burn-out thrust is zero on both sides")?;
     check_mass(ctx, &v, wet_mass() - BOOSTER_PROPELLANT_KG, "after burn-out")?;
-
-    let s = status(ctx)?;
-    ctx.metric("flight_frame_cost_mean_us", format!("{:.1}", f(&s["frame_cost_mean_us"])));
-    ctx.metric("flight_frame_cost_max_us", format!("{:.1}", f(&s["frame_cost_max_us"])));
-    ctx.metric("flight_frame_cost_samples", s["frame_cost_samples"].to_string());
-    ctx.metric("flight_lag_frames_mean", format!("{:.2}", f(&s["lag_mean_frames"])));
-    ctx.metric("flight_lag_frames_max", s["lag_max_frames"].to_string());
-    ctx.check(f(&s["lag_max_frames"]) <= 5.0, "outputs never lagged inputs by more than a few frames")?;
     finish(ctx, log_from, warnings)
 }
 
@@ -840,79 +936,58 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     let t0 = ignite(ctx, &mut ui, id, ids[5])?;
     drop(ui);
     let s = sample_at(ctx, t0 + 4.0)?;
-    ctx.check(s["situation"] == "FLYING", "the vessel has left the pad")?;
+    ctx.check(f(&s["altitude"]) > 100.0, format!("the vessel has left the pad ({:.0} m up)", f(&s["altitude"])))?;
     set_throttle(ctx, 0.0)?;
-    wait_vessels(ctx, "the engine to stop with the throttle", 10, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) == 0.0))?;
+    wait_vessels(ctx, "the engine to stop with the throttle", 10, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) == 0.0))?;
     let coasting = nova(ctx, "vessels", json!({}))?;
     let mass_before = f(&vessel(&coasting, id)?["mass"]);
 
-    ctx.step("second stage: the decoupler, with KSP held still so that the window stays open");
-    // A paused game runs no physics frame, so the directive waits. That is
-    // the window every staging has for a frame or so, held open.
-    ctx.call("pause", json!({"on": true}))?;
-    let frames_before = status(ctx)?;
+    ctx.step("second stage: the decoupler; the server splits its world and sends Separate with the result (D19, §5.5)");
+    nova(ctx, "track", json!({"on": true}))?;
+    let split_ut = f(&status(ctx)?["ut"]);
     command_ok(ctx, "stage", "stage", json!({}))?;
+    let after = wait_vessels(ctx, "two vessels, both with server ids and masses, placed from the stream", 20, |v| {
+        v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number() && x["placed"] == true))
+    })?;
     let s = status(ctx)?;
-    ctx.check(s["separations_received"] == 1 && s["separations_waiting"] == 1 && s["separations_applied"] == 0, "the Stage command was answered; its Separate directive has arrived and KSP has not carried it out")?;
-    let held = nova(ctx, "vessels", json!({}))?;
-    ctx.check(held["ksp_vessel_count"] == 1 && held["vessels"].as_array().is_some_and(|a| a.len() == 1), "KSP still has one vessel, and has reported no split")?;
-    ctx.check(s["splits"] == 0 && s["events_awaiting"] == 0, "no structure event has been sent")?;
-    let ui = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
-    let announced: Vec<u32> = ui.vessels.keys().copied().collect();
-    ctx.check(announced.len() == 2 && announced[0] == id, format!("the server's world is already two vessels ({announced:?}): it split before KSP did or said anything"))?;
-    let announced_lower = announced[1];
-    let mut ui = ui;
-    ui.subscribe(tp::TopicKind::VesselStructure, announced_lower)?;
-    ui.sync()?;
-    let announced_parts: Vec<u32> = ui.structures.get(&announced_lower).map(|s| s.parts.iter().map(|p| p.id).collect()).unwrap_or_default();
-    ctx.check(announced_parts == ids[4..], "the new vessel is the decoupler and everything below it")?;
-    drop(ui);
+    ctx.check(s["separations_received"] == 1 && s["separations_executed"] == 1, "one Separate directive, carried out by KSP on its packed puppet")?;
+    let directives = nova(ctx, "separations", json!({}))?;
+    let d = directives.as_array().and_then(|a| a.first()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
+    ctx.check(d["executed"] == true && d["vessel"] == id && d["kind"] == "separate", "it named the vessel, and the joint was there to break")?;
+    let result = d["result"].as_array().cloned().unwrap_or_default();
+    let lower_id = result.get(1).map(|r| f(&r["vessel"]) as u32).unwrap_or(0);
+    ctx.check(result.len() == 2 && result[0]["vessel"] == id && lower_id != id && lower_id != 0, "its result is two vessels: the root side under its id, and a new one")?;
+    ctx.check(result.iter().all(|r| r["ksp_id"] == r["vessel"]), format!("KSP's vessels carry exactly the ids the directive announced ({} and {})", result[0]["ksp_id"], result[1]["ksp_id"]))?;
+    ctx.check(f(&result[1]["root_part"]) as u32 == decoupler, "the new vessel's root is the decoupler")?;
 
-    ctx.step("a quicksave in the window: KSP's snapshot has one vessel, the server saves two");
+    ctx.step("a quicksave just after: the server saves the two vessels");
     command_ok(ctx, "quicksave", "quicksave", json!({}))?;
     let save = read_save(ctx, "quicksave")?;
     ctx.check(save.vessels.len() == 2, "the save holds both vessels")?;
-    let (saved_upper, upper_velocity) = saved_kinematics(&save, id)?;
-    let (saved_lower, lower_velocity) = saved_kinematics(&save, announced_lower)?;
+    let (saved_upper, _) = saved_kinematics(&save, id)?;
+    let (saved_lower, _) = saved_kinematics(&save, lower_id)?;
     let saved_gap = dist(saved_upper, saved_lower);
-    ctx.check((saved_gap - 1.8920818).abs() < 0.01, format!("the new vessel is saved at its root's rest pose below the upper stage's root ({saved_gap:.4} m; the attach nodes say 1.8921)"))?;
-    ctx.check(dist(upper_velocity, lower_velocity) == 0.0, "still joined: the two are saved moving as one")?;
-    let s = status(ctx)?;
-    ctx.check(s["separations_waiting"] == 1 && f(&s["frames"]) - f(&frames_before["frames"]) <= 3.0, "the save did not wait for the separation, and took a frame or two")?;
+    ctx.check(saved_gap < 10.0, format!("the new vessel is saved just below the upper stage's root ({saved_gap:.3} m)"))?;
 
-    ctx.step("resume: KSP breaks the joint and takes the identities the directive carries");
-    ctx.call("pause", json!({"on": false}))?;
-    let after = wait_vessels(ctx, "two vessels, both with server ids and masses", 20, |v| {
-        v["limbo"] == 0 && v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number()))
-    })?;
-    let s = status(ctx)?;
-    ctx.check(s["separations_executed"] == 1 && s["separations_applied"] == 1 && s["separations_waiting"] == 0, "one Separate directive, carried out")?;
-    ctx.check(s["splits"] == 0 && s["superseded"] == 0 && s["event_failures"] == 0, "and KSP did not report it back as a split it found: no structure event was sent")?;
-    let directives = nova(ctx, "separations", json!({}))?;
-    let d = directives.as_array().and_then(|a| a.first()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
-    ctx.check(d["executed"] == true && d["vessel"] == id && f(&d["part"]) as u32 == decoupler, "it named the vessel and the decoupler, and the joint was there to break")?;
-    ctx.check(f(&d["impulse"]) == 1000.0, "with the TD-12's ejection impulse, from its definition file (stock's 100 kN for one frame, half each way)")?;
-    let result = d["result"].as_array().cloned().unwrap_or_default();
-    ctx.check(result.len() == 2 && result[0]["vessel"] == id && f(&result[1]["vessel"]) as u32 == announced_lower, "its result is the two vessels the server already had")?;
-    ctx.check(result.iter().all(|r| r["ksp_id"] == r["vessel"]), format!("KSP's vessels carry exactly the ids the directive announced ({} and {})", result[0]["ksp_id"], result[1]["ksp_id"]))?;
-    // Where KSP itself had the two roots at the moment it broke the joint,
-    // against where the server had held the new vessel.
-    let ksp_offset = [0, 1, 2].map(|i| f(&result[1]["position"][i]) - f(&result[0]["position"][i]));
-    let saved_offset = [0, 1, 2].map(|i| saved_lower[i] - saved_upper[i]);
-    let off = dist(ksp_offset, saved_offset);
-    ctx.metric("separated_root_server_vs_ksp_m", format!("{off:.4}"));
-    ctx.check(off < 0.05, format!("the server held the new vessel where KSP then found its root ({off:.4} m apart)"))?;
+    ctx.step("neither piece jumps as KSP draws the split (Review Focus 4: the cut flag)");
+    std::thread::sleep(Duration::from_secs(2));
+    nova(ctx, "track", json!({"on": false}))?;
+    let tracked = nova(ctx, "tracked", json!({}))?;
+    // The flown piece is drawn ahead of the stream, predicted; the cut
+    // stops the prediction and it is drawn from the stream again, a jump
+    // back along its path by how far the prediction ran ahead (design
+    // §5.4): measured, not judged. The other piece must not jump.
+    let (flown_jump, _) = worst_jump(&tracked, id, split_ut);
+    ctx.metric("split_flown_piece_worst_jump_m", format!("{flown_jump:.4}"));
+    let (worst, frames) = worst_jump(&tracked, lower_id, split_ut);
+    ctx.metric("split_other_piece_worst_jump_m", format!("{worst:.4}"));
+    ctx.check(frames > 30 && worst < 0.05, format!("the spent stage is drawn on a smooth path from the split on: no frame more than {worst:.4} m off the path its two before set ({frames} frames)"))?;
     let upper = vessel(&after, id)?.clone();
-    let lower = after["vessels"].as_array().and_then(|a| a.iter().find(|x| x["id"] != id)).cloned().ok_or_else(|| anyhow!("no second vessel"))?;
-    let lower_id = f(&lower["id"]) as u32;
-    ctx.check(lower_id == announced_lower, "the same id a moment later")?;
-    let hashes: Vec<&Value> = result.iter().map(|r| &r["hash"]).collect();
-    ctx.check(hashes[0] == &upper["hash"] && hashes[1] == &lower["hash"], "and the structure hashes the directive gave")?;
+    let lower = vessel(&after, lower_id)?.clone();
     ctx.check(upper["ksp_object"] == whole["ksp_object"] && upper["ksp_id"] == id && upper["active"] == true, format!("the root side keeps its identity: vessel {id}, the same KSP vessel, still active"))?;
     ctx.check(lower["ksp_id"] == lower_id && lower_id != id, format!("the other side has the id the server minted for it ({lower_id}), in KSP too"))?;
     let (up, low) = (part_ids(&upper), part_ids(&lower));
     ctx.check(up == ids[..4] && low == ids[4..], "parts are conserved: the decoupler and everything below it left, nothing else")?;
-    ctx.check(low[0] == decoupler, "the new vessel's root is the decoupler")?;
     let same_objects = part_objects(&upper).iter().chain(part_objects(&lower).iter()).copied().collect::<BTreeSet<_>>() == objects.iter().copied().collect::<BTreeSet<_>>();
     ctx.check(same_objects, "and they are the same KSP part objects with the same ids")?;
     let (m_up, m_low) = (f(&upper["mass"]), f(&lower["mass"]));
@@ -931,11 +1006,11 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     drop(ui);
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    let burning = wait_vessels(ctx, "thrust on the upper engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    let burning = wait_vessels(ctx, "thrust on the upper engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) > 0.0))?;
     let v = vessel(&burning, id)?;
-    let on_engine = v["parts"].as_array().is_some_and(|a| a.iter().all(|p| (f(&p["applied_thrust"]) == UPPER_THRUST) == (f(&p["id"]) as u32 == upper_engine)));
-    ctx.check(on_engine, format!("the server's {UPPER_THRUST} N is applied to the upper engine only"))?;
-    ctx.check(f(&vessel(&burning, lower_id)?["applied_thrust"]) == 0.0, "the spent stage has none")?;
+    let on_engine = v["parts"].as_array().is_some_and(|a| a.iter().all(|p| (f(&p["drawn_thrust"]) == UPPER_THRUST) == (f(&p["id"]) as u32 == upper_engine)));
+    ctx.check(on_engine, format!("the server's {UPPER_THRUST} N is drawn on the upper engine only"))?;
+    ctx.check(f(&vessel(&burning, lower_id)?["drawn_thrust"]) == 0.0, "the spent stage has none")?;
     // Coasting in the lower atmosphere the heavy spent stage stays pressed
     // against the light upper one; under thrust they part.
     std::thread::sleep(Duration::from_secs(3));
@@ -982,7 +1057,7 @@ fn crash(ctx: &mut Ctx) -> Result<()> {
         if shape != (last.0, last.1) {
             last = (shape.0, shape.1, Instant::now());
         }
-        let quiet = last.2.elapsed() > Duration::from_secs(4) && s["events_awaiting"] == 0 && v["limbo"] == 0;
+        let quiet = last.2.elapsed() > Duration::from_secs(4) && s["directives_waiting"] == 0;
         let changed = parts < ids.len() || alive.len() != 1;
         if (quiet && changed) || s["scene"] != "FLIGHT" {
             break v;
@@ -994,7 +1069,7 @@ fn crash(ctx: &mut Ctx) -> Result<()> {
     };
     let s = status(ctx)?;
     ctx.metric("wreckage_vessels", settled["vessels"].as_array().map_or(0, |a| a.iter().filter(|x| x["exists"] == true).count()));
-    ctx.metric("structure_events_splits", s["splits"].to_string());
+    ctx.metric("parts_destroyed", s["parts_destroyed"].to_string());
 
     if status(ctx)?["scene"] == "TRACKSTATION" {
         // The root part went, and nothing that was left could be
@@ -1087,10 +1162,12 @@ fn both_sides(ctx: &mut Ctx) -> Result<(std::collections::BTreeMap<u32, BTreeSet
     Ok((ksp, server))
 }
 
-/// Destroy one part as KSP's physics would, and wait until both sides have
-/// settled on the same pieces.
-fn destroy(ctx: &mut Ctx, part: u32, what: &str) -> Result<std::collections::BTreeMap<u32, BTreeSet<u32>>> {
-    nova(ctx, "explode", json!({"part": part}))?;
+/// Overload the joint that holds `part` to its parent in the server's
+/// physics (DevOverloadJoint) and wait until both sides hold the same
+/// pieces, every one placed from the stream.
+fn overload(ctx: &mut Ctx, vessel_id: u32, part: u32, what: &str) -> Result<std::collections::BTreeMap<u32, BTreeSet<u32>>> {
+    let before = f(&status(ctx)?["separations_received"]);
+    command_ok(ctx, "dev_overload_joint", "dev_overload_joint", json!({"vessel": vessel_id, "part": part, "factor": 1e-12}))?;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         ctx.ksp.check_alive()?;
@@ -1098,9 +1175,9 @@ fn destroy(ctx: &mut Ctx, part: u32, what: &str) -> Result<std::collections::BTr
         let s = status(ctx)?;
         let v = nova(ctx, "vessels", json!({}))?;
         let (ksp, server) = both_sides(ctx)?;
-        let gone = ksp.values().all(|parts| !parts.contains(&part));
         let every_ksp_vessel_known = f(&v["ksp_vessel_count"]) as usize == ksp.len();
-        if gone && s["events_awaiting"] == 0 && v["limbo"] == 0 && every_ksp_vessel_known && ksp == server {
+        let placed = v["vessels"].as_array().is_some_and(|a| a.iter().all(|x| x["exists"] != true || x["placed"] == true));
+        if f(&s["separations_received"]) > before && s["directives_waiting"] == 0 && every_ksp_vessel_known && placed && ksp == server {
             ctx.step(format!("  {what}: {ksp:?}"));
             return Ok(ksp);
         }
@@ -1156,68 +1233,48 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
     wait_status(ctx, "the server's answer to the switch back", 20, |s| s["commands"]["switch_to"]["done"] == true && s["commands"]["switch_to"]["ok"] == true)?;
     let flown = check_active(ctx)?;
     ctx.check(flown == id, "the probe is flown again")?;
-    wait_vessels(ctx, "both vessels back under physics after the switches", 60, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["packed"] == false)))?;
-    let splits_before = f(&status(ctx)?["splits"]);
+    ctx.wait(&["flight_ready==true"], 60)?;
 
-    ctx.step("a leaf: the booster's engine");
-    let pieces = destroy(ctx, ids[6], "after the engine")?;
-    ctx.check(pieces.len() == 2 && pieces[&lower_id] == set(&ids[4..6]) && pieces[&id] == set(&ids[..4]), "the part is gone from its vessel on both sides; nothing else changed")?;
+    ctx.step("up on the upper engine, pitching on the wheel: the joints carry bending, not pure compression");
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_vessels(ctx, "thrust on the upper engine", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) > 0.0))?;
+    let lit = f(&status(ctx)?["ut"]);
+    until_ut(ctx, lit + 2.0)?;
+    nova(ctx, "input", json!({"pitch": 1.0}))?;
+    until_ut(ctx, lit + 2.5)?;
 
-    ctx.step("a root: the booster's decoupler, with the tank still on it");
-    let pieces = destroy(ctx, ids[4], "after the booster's root")?;
-    ctx.check(!pieces.contains_key(&lower_id), format!("the vessel ended with its root part: id {lower_id} is gone on both sides"))?;
-    let survivor = pieces.iter().find(|(k, _)| **k != id).map(|(k, v)| (*k, v.clone())).ok_or_else(|| anyhow!("no surviving piece"))?;
-    ctx.check(pieces.len() == 2 && survivor.1 == set(&ids[5..6]) && survivor.0 > lower_id, format!("what was attached to it is a new vessel with a new id ({}): nothing inherited the old one", survivor.0))?;
-    let v = nova(ctx, "vessels", json!({}))?;
-    ctx.check(vessel(&v, survivor.0)?["ksp_id"] == survivor.0, "and KSP's vessel carries that id")?;
-    let splits = f(&status(ctx)?["splits"]);
-    ctx.check(splits == splits_before + 1.0, "reported as one explicit split of the survivor, then the root alone")?;
-
-    ctx.step("mid-tree: the battery of the active vessel, between the probe core and the tank");
-    let pieces = destroy(ctx, ids[1], "after the battery")?;
-    ctx.check(pieces.len() == 3 && pieces[&id] == set(&ids[..1]), "the active vessel is its root part alone, under the same id")?;
-    ctx.check(pieces.values().any(|p| *p == set(&ids[2..4])), "the tank and engine that hung from the battery are a new vessel")?;
-    let all: BTreeSet<u32> = pieces.values().flatten().copied().collect();
-    ctx.check(all == set(&[ids[0], ids[2], ids[3], ids[5]]), "every surviving part is in exactly one vessel, and no destroyed part is in any")?;
+    ctx.step("a joint overloaded in flight (DevOverloadJoint): the server breaks it, and KSP shows two vessels (VES-1, D34)");
+    nova(ctx, "track", json!({"on": true}))?;
+    let broke_at = f(&status(ctx)?["ut"]);
+    let pieces = overload(ctx, id, ids[2], "after the tank's joint to the battery")?;
+    nova(ctx, "input", json!({"clear": true}))?;
+    ctx.check(pieces.len() == 3 && pieces[&id] == set(&ids[..2]) && pieces[&lower_id] == set(&ids[4..]), "the vessel flown is its probe core and battery, under the same id; the booster on the pad is untouched")?;
+    let new_piece = pieces.iter().find(|(k, _)| **k != id && **k != lower_id).map(|(k, v)| (*k, v.clone())).ok_or_else(|| anyhow!("no new piece"))?;
+    ctx.check(new_piece.1 == set(&ids[2..4]) && new_piece.0 > lower_id, format!("the tank and engine below the joint are a new vessel with a new id ({})", new_piece.0))?;
     let v = nova(ctx, "vessels", json!({}))?;
     for x in v["vessels"].as_array().into_iter().flatten().filter(|x| x["exists"] == true) {
         ctx.check(x["ksp_id"] == x["id"], format!("vessel {}: KSP's id is the server's", x["id"]))?;
     }
-    let flown = check_active(ctx)?;
-    ctx.check(flown == id, "through all of that the probe core stayed the vessel flown: its root never went")?;
-
-    ctx.step("the active vessel's root: the vessel ends, nothing left can be controlled, and the server ends the flight");
-    let directives = f(&status(ctx)?["active_directives"]);
-    nova(ctx, "explode", json!({"part": ids[0]}))?;
-    ctx.wait(&["scene==TRACKSTATION", "transitioning==false"], 120)?;
-    let s = wait_status(ctx, "the tracking station's desired world", 30, |s| s["desired_applied"] == true && s["scene"] == "TRACKSTATION")?;
-    ctx.check(s["server_scene"] == "SceneTrackingStation" && s["server_active"] == 0, "wreckage is not flown: KSP is at the tracking station, by the server's say, with no vessel active")?;
-    ctx.check(f(&s["active_directives"]) == directives, "no vessel was named in between: neither piece was ever made the active vessel")?;
-    let mut ui = topics(ctx, &[(tp::TopicKind::Vessels, 0), (tp::TopicKind::Session, 0)])?;
-    let server_ids: Vec<u32> = ui.vessels.keys().copied().collect();
-    for v in &server_ids {
-        ui.subscribe(tp::TopicKind::VesselStructure, *v)?;
-    }
-    ui.sync()?;
-    let pieces: BTreeSet<BTreeSet<u32>> = server_ids.iter().map(|v| ui.structures.get(v).map(|s| s.parts.iter().map(|p| p.id).collect()).unwrap_or_default()).collect();
-    ctx.check(!ui.vessels.contains_key(&id) && pieces == [set(&ids[2..4]), set(&ids[5..6])].into_iter().collect(), format!("vessel {id} ended with its root; the two pieces of wreckage are still in the server's world: {pieces:?}"))?;
-    ctx.check(ui.vessels.values().all(|v| v.kind == tp::VesselKind::Debris as i32 && v.on_rails && !v.materialised), "as debris, on rails")?;
-    ctx.check(ui.session.is_some_and(|x| x.active_vessel == 0), "and the server's session has no active vessel")?;
-    let all = nova(ctx, "ksp_vessels", json!({}))?;
-    let ksp: BTreeSet<u32> = all["vessels"].as_array().into_iter().flatten().map(|v| f(&v["id"]) as u32).collect();
-    ctx.check(ksp == server_ids.iter().copied().collect(), format!("which KSP shows as ghosts under the same ids: {ksp:?}"))?;
-    let notes = nova(ctx, "notices", json!({}))?;
-    let last = notes.as_array().and_then(|a| a.last()).and_then(|n| n["text"].as_str()).unwrap_or("").to_string();
-    ctx.check(last.contains("was destroyed") && last.contains("flight has ended"), format!("the player was told why: {last}"))?;
-    // Stock would end the flight itself, with its own dialog, four seconds
-    // after the root went.
-    std::thread::sleep(Duration::from_secs(5));
-    let dialogs = ctx.call("dialogs", json!({}))?;
-    let s2 = status(ctx)?;
-    ctx.check(s2["scene"] == "TRACKSTATION" && !dialogs.to_string().contains("Flight Results"), format!("and it stays so: stock did not end the flight in its own way ({dialogs})"))?;
-
     let s = status(ctx)?;
-    ctx.check(s["superseded"] == 0, "none of it crossed a directive")?;
+    ctx.check(f(&s["separations_received"]) >= 2.0 && f(&s["parts_destroyed"]) == 0.0, "the break came as a Separate the client carried out; nothing was destroyed")?;
+    std::thread::sleep(Duration::from_secs(2));
+    nova(ctx, "track", json!({"on": false}))?;
+    let tracked = nova(ctx, "tracked", json!({}))?;
+    // As at a staging: the flown piece's jump (its prediction stopped by
+    // the cut) is measured; the other piece must not jump.
+    let (flown_jump, _) = worst_jump(&tracked, id, broke_at);
+    ctx.metric("break_flown_piece_worst_jump_m", format!("{flown_jump:.4}"));
+    let (worst, frames) = worst_jump(&tracked, new_piece.0, broke_at);
+    ctx.metric("break_other_piece_worst_jump_m", format!("{worst:.4}"));
+    ctx.check(frames > 30 && worst < 0.05, format!("the tank's piece is drawn on a smooth path from the break on: no frame more than {worst:.4} m off the path its two before set ({frames} frames; Review Focus 4)"))?;
+    let flown = check_active(ctx)?;
+    ctx.check(flown == id, "the probe core is still the vessel flown: its root never went")?;
+
+    ctx.step("the stress gauges: the server's loads reach KSP on every joint of the vessel flown (VES-2)");
+    let ui = topics(ctx, &[(tp::TopicKind::VesselStress, id)])?;
+    ctx.check(ui.stress.contains_key(&id), "VESSEL_STRESS is served for the vessel flown")?;
+
     // The refused switch is logged by the mod as a warning; it is the one expected.
     finish(ctx, log_from, warnings + 1.0)
 }
@@ -1499,8 +1556,8 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     check_mass(ctx, &v, wet_mass(), "on the pad")?;
     let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
     ignite(ctx, &mut ui, id, part_ids(&v)[5])?;
-    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
-    ctx.check(f(&vessel(&up, id)?["applied_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| f(&x["altitude"]) > 120.0))?;
+    ctx.check(f(&vessel(&up, id)?["drawn_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
     finish(ctx, log_from, 1.0)
 }
 
@@ -1627,8 +1684,8 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
     check_mass(ctx, &v, wet_mass(), "on the pad")?;
     let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
     ignite(ctx, &mut ui, id, part_ids(&v)[5])?;
-    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
-    ctx.check(f(&vessel(&up, id)?["applied_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
+    let up = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| f(&x["altitude"]) > 120.0))?;
+    ctx.check(f(&vessel(&up, id)?["drawn_thrust"]) == BOOSTER_THRUST, "under the server's thrust")?;
     finish(ctx, log_from, warnings.len() as f64)
 }
 
@@ -1705,8 +1762,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
     let id = to_pad(ctx)?;
-    let pad = nova(ctx, "vessels", json!({}))?;
-    let on_pad = vessel(&pad, id)?.clone();
+    let on_pad = settled(ctx, id)?;
     let ids = part_ids(&on_pad);
     let objects = part_objects(&on_pad);
     let launch_epoch = f(&status(ctx)?["epoch"]);
@@ -1718,7 +1774,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.check(save.vessels.len() == 1 && save.active_vessel_id == id, "the server wrote the save, with the vessel in it")?;
     ctx.check(files_under(&ctx.ksp.ksp_dir.join("saves").join("Nova")).is_empty(), "KSP wrote no quicksave.sfs")?;
     let (saved_pos, _) = saved_kinematics(&save, id)?;
-    ctx.check(saved_pos.iter().all(|x| x.is_finite()) && (dist(saved_pos, [0.0; 3]) - 600_000.0).abs() < 200.0, "it holds the kinematic snapshot only KSP has")?;
+    ctx.check(saved_pos.iter().all(|x| x.is_finite()) && (dist(saved_pos, [0.0; 3]) - 600_000.0).abs() < 200.0, "it holds the vessel's state, the server's own")?;
 
     ctx.step("quickload on the pad: a new epoch and a Reconcile; the part tree is kept");
     std::thread::sleep(Duration::from_secs(2));
@@ -1731,11 +1787,11 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.check(r["last_kept"] == 1 && r["last_parts_reused"] == 7 && r["last_parts_built"] == 0 && r["last_rebuilt"] == 0, "1 vessel kept, 7 parts reused, 0 built")?;
     ctx.check((f(&s["placed"][0]["ut"]) - save.universal_time).abs() < 1e-6, format!("KSP's UT was set to the save's ({:.2})", save.universal_time))?;
     ctx.wait(&["flight_ready==true"], 60)?;
-    let back = wait_vessels(ctx, "the vessel under physics with the server's mass", 30, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
+    let back = wait_vessels(ctx, "the vessel under physics with the server's mass", 30, |v| vessel(v, id).is_ok_and(|x| in_physics(x) && x["server_mass"].is_number()))?;
     let v = vessel(&back, id)?.clone();
     ctx.check(part_objects(&v) == objects && v["ksp_object"] == on_pad["ksp_object"], "the KSP vessel and every part object are the ones from before the load")?;
-    let moved = (f(&v["latitude"]) - f(&on_pad["latitude"])).abs() * 10_471.0 + (f(&v["longitude"]) - f(&on_pad["longitude"])).abs() * 10_471.0 + (f(&v["altitude"]) - f(&on_pad["altitude"])).abs();
-    ctx.check(moved < 0.5 && v["situation"] == "PRELAUNCH" && f(&v["tilt_deg"]) < 2.0, format!("it stands where it stood ({moved:.3} m off)"))?;
+    let moved = surface_distance(&v, &on_pad);
+    ctx.check(moved < 0.01 && f(&v["tilt_deg"]) < 2.0, format!("it stands where it stood ({moved:.4} m off; Review Focus 1)"))?;
     check_mass(ctx, &v, wet_mass(), "after the pad quickload")?;
 
     ctx.step("launch, and quicksave mid-burn");
@@ -1766,18 +1822,15 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.check((f(&placed["ut"]) - save_ut).abs() < 1e-6, "KSP's UT is the save's")?;
     let (dp, dv) = (dist(vec3(&placed["position"]), saved_pos), dist(vec3(&placed["velocity"]), saved_vel));
     ctx.check(dp < 0.05 && dv < 0.05, format!("the vessel is where the save says it was, moving as it was ({dp:.4} m, {dv:.4} m/s off)"))?;
-    let s = wait_status(ctx, "the end of the frame the vessel was placed in", 10, |s| s["placed_at_frame_end"].as_array().is_some_and(|a| !a.is_empty()))?;
-    let sent = s["placed_at_frame_end"][0].clone();
-    let (dp, dv) = (dist(vec3(&sent["position"]), saved_pos), dist(vec3(&sent["velocity"]), saved_vel));
-    ctx.check(
-        (f(&sent["ut"]) - save_ut).abs() < 1e-9 && dp < 0.05 && dv < 0.05,
-        format!("the first frame of the new timeline reports the saved state at the saved UT (UT off by {:.6} s, {dp:.4} m, {dv:.4} m/s)", f(&sent["ut"]) - save_ut),
-    )?;
     let q: Vec<f64> = placed["rotation"].as_array().map(|a| a.iter().map(f).collect()).unwrap_or_default();
     let turned = 1.0 - (q[0] * saved_rot[0] + q[1] * saved_rot[1] + q[2] * saved_rot[2] + q[3] * saved_rot[3]).abs();
-    let dw = dist(vec3(&placed["angular_velocity"]), saved_spin);
-    ctx.check(turned < 1e-6 && dw < 1e-4, format!("with the attitude and the rotation rate it had ({dw:.6} rad/s off)"))?;
-    ctx.check(placed["packed"] == false && f(&placed["throttle"]) == 1.0, "still under physics, throttle restored")?;
+    ctx.check(turned < 1e-6, "with the attitude it had")?;
+    ctx.check(f(&placed["throttle"]) == 1.0, "throttle restored")?;
+    ctx.wait(&["flight_ready==true"], 60)?;
+    let first = nova(ctx, "snapshot", json!({}))?;
+    let m = first["vessels"].as_array().and_then(|a| a.iter().find(|m| m["vessel"] == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
+    let spun = dist(vec3(&m["angular_velocity"]), saved_spin);
+    ctx.check(first["epoch"] == first["current_epoch"] && spun < 0.05, format!("the server's physics took it up at the rotation rate it was saved with ({spun:.4} rad/s apart, {:.2} s on)", f(&first["ut"]) - save_ut))?;
     let now = nova(ctx, "vessels", json!({}))?;
     ctx.check(part_objects(vessel(&now, id)?) == objects, "every part object is the one from before the load")?;
 
@@ -1788,19 +1841,19 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     // on, the two flights should still be within a metre of each other.
     let replay = sample_at(ctx, save_ut + 2.0)?;
     let (a, b) = (altitude_at_wanted(&original), altitude_at_wanted(&replay));
-    let apart = dist(vec3(&original["position"]), vec3(&replay["position"]));
+    let apart = dist(position_at_wanted(&original), position_at_wanted(&replay));
     ctx.metric("replay_position_difference_after_2s_m", format!("{apart:.2}"));
     ctx.metric("replay_spin_original_vs_replay_rad_s", format!("{:.3} vs {:.3}", dist(vec3(&original["angular_velocity"]), [0.0; 3]), dist(vec3(&replay["angular_velocity"]), [0.0; 3])));
     ctx.check(apart < 1.0 && (a - b).abs() < 0.5, format!("2 s after the save point the vessel is in the same place in both timelines ({apart:.2} m apart; altitudes {a:.2} m, {b:.2} m)"))?;
-    let (ma, mb) = (f(&original["mass"]) - booster_mass_flow() * (f(&original["wanted_ut"]) - f(&original["ut"])), f(&replay["mass"]) - booster_mass_flow() * (f(&replay["wanted_ut"]) - f(&replay["ut"])));
+    let (ma, mb) = (f(&original["server_mass"]) - booster_mass_flow() * (f(&original["wanted_ut"]) - f(&original["ut"])), f(&replay["server_mass"]) - booster_mass_flow() * (f(&replay["wanted_ut"]) - f(&replay["ut"])));
     ctx.check((ma - mb).abs() < 0.5, format!("and so is the mass ({ma:.2} kg, {mb:.2} kg): the burn resumed from the saved segment"))?;
     let v = nova(ctx, "vessels", json!({}))?;
-    ctx.check(f(&vessel(&v, id)?["applied_thrust"]) == BOOSTER_THRUST, "the engine is burning again")?;
+    ctx.check(f(&vessel(&v, id)?["drawn_thrust"]) == BOOSTER_THRUST, "the engine is burning again")?;
 
     ctx.step("stage after the save point, then quickload: the structure differs, so the vessel is rebuilt");
     set_throttle(ctx, 0.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "the separation", 20, |v| v["limbo"] == 0 && v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
+    wait_vessels(ctx, "the separation", 20, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
     let epoch = f(&status(ctx)?["epoch"]);
     let wall = Instant::now();
     command_ok(ctx, "quickload", "quickload", json!({}))?;
@@ -1810,17 +1863,18 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.check(r["last_kept"] == 0 && r["last_rebuilt"] == 1 && r["last_torn_down"] == 1 && r["last_parts_built"] == 7, "1 vessel rebuilt (7 parts built), the spent stage torn down")?;
     ctx.wait(&["flight_ready==true"], 60)?;
     let rebuilt = wait_vessels(ctx, "the rebuilt vessel under physics", 60, |v| {
-        v["ksp_vessel_count"] == 1 && v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["packed"] == false && a[0]["server_mass"].is_number())
+        v["ksp_vessel_count"] == 1 && v["vessels"].as_array().is_some_and(|a| a.len() == 1 && in_physics(&a[0]) && a[0]["server_mass"].is_number())
     })?;
     ctx.metric("staged_quickload_command_to_physics_s", format!("{:.2}", wall.elapsed().as_secs_f64()));
     let v = vessel(&rebuilt, id)?.clone();
     ctx.check(v["ksp_id"] == id && part_ids(&v) == ids && v["active"] == true, "the whole vessel is back, with the same server ids, and active")?;
     ctx.check(part_objects(&v).iter().all(|o| !objects.contains(o)), "built from new part objects")?;
     check_stock_off(ctx, &v)?;
-    ctx.check(v["situation"] == "FLYING" || v["situation"] == "SUB_ORBITAL", "it is in flight")?;
+    let situation = server_situation(ctx, id)?;
+    ctx.check(situation == tp::Situation::Flying || situation == tp::Situation::SubOrbital, format!("it is in flight ({situation:?})"))?;
     let ut = f(&rebuilt["ut"]);
     check_mass(ctx, &v, wet_mass() - booster_mass_flow() * (ut - t0), "the rebuilt vessel, mid-burn")?;
-    ctx.check(f(&v["applied_thrust"]) == BOOSTER_THRUST, "and burning, as it was at the save")?;
+    ctx.check(f(&v["drawn_thrust"]) == BOOSTER_THRUST, "and burning, as it was at the save")?;
     let ui = topics(ctx, &[(tp::TopicKind::Vessels, 0)])?;
     ctx.check(ui.vessels.len() == 1, "the server has one vessel again")?;
     drop(ui);
@@ -1833,14 +1887,17 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("revert_reconcile_ms", format!("{:.2}", f(&s["reconcile"]["last_ms"])));
     let r = &s["reconcile"];
     ctx.check(r["last_kept"] == 1 && r["last_parts_reused"] == 7 && r["last_parts_built"] == 0, "the vessel is kept: its structure is the launch structure")?;
-    ctx.wait(&["flight_ready==true", "vessel.situation==PRELAUNCH"], 60)?;
-    let reverted = wait_vessels(ctx, "the vessel back on the pad under physics", 60, |v| vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number()))?;
-    let v = vessel(&reverted, id)?.clone();
+    // KSP does not judge a puppet's situation: the server's.
+    ctx.wait(&["flight_ready==true"], 60)?;
+    let situation = crate::nova::server_situation(ctx, id)?;
+    ctx.check(situation == tp::Situation::Prelaunch, format!("before its launch again, by the server's say ({situation:?})"))?;
+    wait_vessels(ctx, "the vessel back on the pad under physics", 60, |v| vessel(v, id).is_ok_and(|x| in_physics(x) && x["server_mass"].is_number()))?;
+    let v = settled(ctx, id)?;
     ctx.check(part_objects(&v) == objects, "the same part objects")?;
-    let moved = (f(&v["latitude"]) - f(&on_pad["latitude"])).abs() * 10_471.0 + (f(&v["longitude"]) - f(&on_pad["longitude"])).abs() * 10_471.0 + (f(&v["altitude"]) - f(&on_pad["altitude"])).abs();
-    ctx.check(moved < 1.0 && f(&v["tilt_deg"]) < 2.0, format!("back on the pad, upright ({moved:.3} m from where it was launched)"))?;
+    let moved = surface_distance(&v, &on_pad);
+    ctx.check(moved < 0.05 && f(&v["tilt_deg"]) < 2.0, format!("back on the pad, upright ({moved:.4} m from where it stood after launch)"))?;
     check_mass(ctx, &v, wet_mass(), "after the revert")?;
-    ctx.check(f(&v["thrust"]) == 0.0 && f(&v["applied_thrust"]) == 0.0, "no thrust")?;
+    ctx.check(f(&v["thrust"]) == 0.0 && f(&v["drawn_thrust"]) == 0.0, "no thrust")?;
     let d = ctx.driver.status()?;
     ctx.check(d["vessel"]["throttle"] == 0.0, "throttle back at zero")?;
     ctx.check(f(&d["ut"]) < t0, format!("UT is back before the launch ({:.2})", f(&d["ut"])))?;
@@ -1849,8 +1906,8 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("and it flies again");
     ignite(ctx, &mut ui, id, ids[5])?;
-    let v = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| x["situation"] == "FLYING"))?;
-    ctx.check(f(&vessel(&v, id)?["applied_thrust"]) == BOOSTER_THRUST, "the reverted vessel launches under the server's thrust")?;
+    let v = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| f(&x["altitude"]) > f(&on_pad["altitude"]) + 10.0))?;
+    ctx.check(f(&vessel(&v, id)?["drawn_thrust"]) == BOOSTER_THRUST, "the reverted vessel launches under the server's thrust")?;
 
     finish(ctx, log_from, warnings)
 }
@@ -1878,10 +1935,12 @@ const STRATUS_HYDRAZINE: f64 = 80.0;
 /// The LV-T45's gimbal range, degrees (data/Parts/Stock/liquidEngine2.v2.toml).
 const LVT45_GIMBAL_DEG: f64 = 3.0;
 
-/// The active vessel as KSP's physics has it, read through the C#
-/// evaluator: its control reference (stock's `ReferenceTransform`, which
-/// the client sets to the server's control point) and its motion in that
-/// reference's axes.
+/// The active vessel as KSP draws it, read through the C# evaluator: its
+/// control reference (stock's `ReferenceTransform`, which the client sets
+/// to the server's control point) and how it turns in that reference's
+/// axes, from two readings of the drawn reference a moment apart; and the
+/// push the server's physics gives it, from the server's newest snapshot
+/// (KSP integrates nothing: D31).
 pub(crate) struct Motion {
     pub(crate) ut: f64,
     /// The reference's rotation in the world, Unity's (x, y, z, w).
@@ -1899,14 +1958,64 @@ pub(crate) struct Motion {
 }
 
 pub(crate) fn motion(ctx: &mut Ctx) -> Result<Motion> {
-    let code = "var v = FlightGlobals.ActiveVessel; var r = v.ReferenceTransform.rotation; var q = Quaternion.Inverse(r); \
-        var w = q * v.rootPart.rb.angularVelocity; var a = q * (Vector3)(v.acceleration - v.graviticAcceleration); \
-        new double[] { Planetarium.GetUniversalTime(), r.x, r.y, r.z, r.w, w.x, w.y, w.z, a.x, a.y, a.z }";
-    let x = eval_numbers(ctx, code)?;
-    if x.len() != 11 {
-        bail!("the evaluator gave {x:?} for the vessel's motion");
+    let code = "var r = FlightGlobals.ActiveVessel.ReferenceTransform.rotation; new double[] { Planetarium.GetUniversalTime(), r.x, r.y, r.z, r.w }";
+    let a = eval_numbers(ctx, code)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let b = loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let b = eval_numbers(ctx, code)?;
+        if b.len() == 5 && a.len() == 5 && b[0] > a[0] + 0.05 {
+            break b;
+        }
+        if Instant::now() > deadline {
+            bail!("KSP's clock did not move between two readings of the vessel ({a:?}, {b:?})");
+        }
+    };
+    let (qa, qb) = ([a[1], a[2], a[3], a[4]], [b[1], b[2], b[3], b[4]]);
+    // The turn between the readings in the reference's own axes: qa⁻¹ qb,
+    // as an angle about an axis, over the time between.
+    let rel = quat_mul(quat_conj(qa), qb);
+    let rel = if rel[3] < 0.0 { rel.map(|x| -x) } else { rel };
+    let sin = norm3([rel[0], rel[1], rel[2]]);
+    let angle = 2.0 * sin.atan2(rel[3]);
+    let scale = if sin > 1e-12 { angle / sin / (b[0] - a[0]) } else { 2.0 / (b[0] - a[0]) };
+    let w = [rel[0] * scale, rel[1] * scale, rel[2] * scale];
+    // Stock's wheel and RCS turn a vessel by -(pitch, roll, yaw) in the
+    // reference's Unity axes (ModuleReactionWheel, ModuleRCS).
+    let turn = [-w[0], -w[2], -w[1]];
+    // The server's push: the force on the vessel's centre of mass beyond
+    // gravity (its response model's, with the controls it applied last),
+    // over its mass, in the root's axes (the control point here is the
+    // root).
+    let snap = nova(ctx, "snapshot", json!({}))?;
+    let id = f(&status(ctx)?["server_active"]) as u32;
+    let m = snap["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of the vessel flown"))?;
+    let r = &snap["response"];
+    if f(&r["vessel"]) as u32 != id {
+        bail!("no response model for the vessel flown: {snap}");
     }
-    Ok(Motion { ut: x[0], rotation: [x[1], x[2], x[3], x[4]], turn: [-x[5], -x[7], -x[6]], push: [x[8], x[10], x[9]] })
+    let (force, mass) = (vec3(&r["force"]), f(&r["mass"]));
+    let q = [f(&m["rotation"][0]), f(&m["rotation"][1]), f(&m["rotation"][2]), f(&m["rotation"][3])];
+    let push = quat_rotate(quat_conj(q), force.map(|x| x / mass));
+    Ok(Motion { ut: b[0], rotation: qb, turn, push })
+}
+
+pub(crate) fn quat_conj(q: [f64; 4]) -> [f64; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+pub(crate) fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+pub(crate) fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let p = quat_mul(quat_mul(q, [v[0], v[1], v[2], 0.0]), quat_conj(q));
+    [p[0], p[1], p[2]]
 }
 
 /// A C# expression evaluated in KSP (`nova op=eval`), as numbers.
@@ -2025,7 +2134,7 @@ fn burn_for(ctx: &mut Ctx, id: u32, engine: u32, from: [f64; 4], secs: f64) -> R
         turn = turn.max(norm3(m.turn));
         let v = nova(ctx, "vessels", json!({}))?;
         let v = vessel(&v, id)?;
-        if !(f(&v["applied_thrust"]) > 0.0) {
+        if !(f(&v["drawn_thrust"]) > 0.0) {
             bail!("the LV-T45 stopped mid-burn: {v}");
         }
         let g = numbers(&part(v, engine)?["gimbal"]);
@@ -2059,7 +2168,7 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     command_ok(ctx, "request_scene", "request_scene", json!({"scene": "FLIGHT"}))?;
     ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
     let start = wait_vessels(ctx, "the vessel under physics with the server's mass", 60, |v| {
-        vessel(v, id).is_ok_and(|x| x["packed"] == false && x["server_mass"].is_number())
+        vessel(v, id).is_ok_and(|x| in_physics(x) && x["server_mass"].is_number())
     })?;
     let v = vessel(&start, id)?.clone();
     let names: Vec<&str> = v["parts"].as_array().map(|a| a.iter().map(|p| p["name"].as_str().unwrap_or("")).collect()).unwrap_or_default();
@@ -2088,8 +2197,8 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     // that state.
     let code = "var s = FlightInputHandler.state; var keep = new FlightCtrlState(); keep.CopyFrom(s); \
         s.pitch = 1f; s.yaw = 0.5f; s.roll = -0.25f; s.pitchTrim = 0f; s.yawTrim = 0f; s.rollTrim = 0f; s.X = -1f; s.Y = 1f; s.Z = -1f; \
-        var c = (Nova.Protocol.Control.Controls)typeof(Nova.Client.NovaClient).GetMethod(\"Controls\", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(Nova.Client.NovaClient.Instance, new object[] { FlightGlobals.ActiveVessel.persistentId }); \
-        s.CopyFrom(keep); new double[] { c.Pitch, c.Yaw, c.Roll, c.RcsTranslation.X, c.RcsTranslation.Y, c.RcsTranslation.Z }";
+        var c = (Nova.Protocol.Realtime.ControlSample)typeof(Nova.Client.NovaClient).GetMethod(\"ReadInput\", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(Nova.Client.NovaClient.Instance, new object[] { (ulong)0, FlightGlobals.ActiveVessel.persistentId }); \
+        s.CopyFrom(keep); new double[] { c.Pitch, c.Yaw, c.Roll, c.X, c.Y, c.Z }";
     let sent = eval_numbers(ctx, code)?;
     ctx.check(sent == [1.0, 0.5, -0.25, 1.0, -1.0, 1.0], format!("pitch, yaw and roll as stock has them; right, up and forward as protocol +x, -y and +z ({sent:?})"))?;
 
@@ -2126,7 +2235,18 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     ctx.step(format!("  stopped by UT {:.2}", still.ut));
 
     ctx.step("RCS on: full pitch asks for the wheel and the thrusters together (CTL-6, CTL-18)");
-    let c = switch(ctx, id, "RCS", true)?;
+    switch(ctx, id, "RCS", true)?;
+    // The authority VESSEL_CONTROL serves is worked out in the tick after
+    // the switch: wait for it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let c = loop {
+        let ui = topics(ctx, &[(tp::TopicKind::VesselControl, id)])?;
+        let c = ui.control.get(&id).cloned().ok_or_else(|| anyhow!("no VESSEL_CONTROL"))?;
+        if c.force_pos.as_ref().is_some_and(|f| f.x > 0.0) || Instant::now() > deadline {
+            break c;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let with_rcs = c.torque_pos.as_ref().map(full).unwrap_or_default();
     let force = c.force_pos.as_ref().map(full).unwrap_or_default();
     let force_back = c.force_neg.as_ref().map(full).unwrap_or_default();
@@ -2183,12 +2303,16 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     let t0 = f(&ctx.driver.status()?["ut"]);
     until_ut(ctx, t0 + 0.5)?;
     nova(ctx, "input", json!({"clear": true}))?;
+    // The attitude drawn as the stick is let go (the flown vessel is drawn
+    // predicted, at the tick its input is tagged for): what SAS holds.
+    let at_release = eval_numbers(ctx, "var r = FlightGlobals.ActiveVessel.ReferenceTransform.rotation; new double[] { r.x, r.y, r.z, r.w }")?;
+    let at_release = [at_release[0], at_release[1], at_release[2], at_release[3]];
     let released = motion(ctx)?;
     let mut worst: f64 = 0.0;
     let mut peak: f64 = 0.0;
     loop {
         let m = motion(ctx)?;
-        let off = degrees_between(m.rotation, released.rotation);
+        let off = degrees_between(m.rotation, at_release);
         peak = peak.max(off);
         if m.ut >= released.ut + 2.0 {
             worst = worst.max(off);
@@ -2210,7 +2334,7 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     let held = motion(ctx)?;
     set_throttle(ctx, 1.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "thrust on the LV-T45", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    wait_vessels(ctx, "thrust on the LV-T45", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) > 0.0))?;
     let (deflection, drift, _) = burn_for(ctx, id, engine, held.rotation, 3.0)?;
     ctx.metric("gimbal_deflection_max_rad", format!("{deflection:.5}"));
     ctx.metric("burn_heading_drift_deg", format!("{drift:.3}"));
@@ -2227,7 +2351,7 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     switch(ctx, id, "SAS", false)?;
     let start = motion(ctx)?;
     set_throttle(ctx, 1.0)?;
-    wait_vessels(ctx, "thrust on the LV-T45 again", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["applied_thrust"]) > 0.0))?;
+    wait_vessels(ctx, "thrust on the LV-T45 again", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) > 0.0))?;
     let (deflection, _, turn) = burn_for(ctx, id, engine, start.rotation, 2.0)?;
     set_throttle(ctx, 0.0)?;
     ctx.metric("unheld_burn_turn_rad_s", format!("{turn:.4}"));

@@ -44,9 +44,9 @@ namespace Nova.TestDriver {
           ["mode"] = TimeWarp.WarpMode,
         };
       }
-      // flight_ready means "safe to actuate": see Settled.
+      // flight_ready means "safe to actuate": see Settled, and Ready.
       bool flightReady = HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null;
-      result["flight_ready"] = flightReady && Settled(FlightGlobals.ActiveVessel);
+      result["flight_ready"] = flightReady && Ready(FlightGlobals.ActiveVessel);
       result["vessel"] = flightReady ? VesselSummary(FlightGlobals.ActiveVessel) : null;
       return result;
     }
@@ -99,6 +99,19 @@ namespace Nova.TestDriver {
     // its parts touching the ground again never gets one, and its situation
     // stays LANDED for the whole flight. A human cannot hit that window; a
     // script hits it every time, so scripts must wait for flight_ready.
+    // A mod that draws vessels KSP does not simulate (Nova.Client: every
+    // vessel a packed puppet placed from a server's stream) says itself
+    // when its flight is ready, by putting a Func<bool?> into the app
+    // domain under this name (null: it is not in charge, stock's rule
+    // holds); the driver stays free of any reference to it. Stock's own
+    // rule (Settled) is for vessels KSP's physics holds.
+    public const string ReadySlot = "ksp-harness.flight_ready";
+
+    static bool Ready(Vessel v) {
+      bool? viewer = AppDomain.CurrentDomain.GetData(ReadySlot) is Func<bool?> f ? f() : null;
+      return viewer ?? Settled(v);
+    }
+
     static bool Settled(Vessel v) {
       return v.loaded && !v.packed && !Easing(v) && (!v.Landed || GroundContacts(v) > 0);
     }

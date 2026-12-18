@@ -82,6 +82,10 @@ namespace Nova.Client {
       Patches.Install();
       gameObject.AddComponent<ViewerDriver>();
       gameObject.AddComponent<StressGauges>();
+      // TEST HOOKS ONLY: the harness driver's flight_ready, for a viewer
+      // (Puppet.cs, ViewerFlightReady); only where the driver is.
+      if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NOVA_TESTDRIVER_PORT")))
+        AppDomain.CurrentDomain.SetData("ksp-harness.flight_ready", (Func<bool?>)(() => Active ? ViewerFlightReady() : (bool?)null));
       GameEvents.onLevelWasLoadedGUIReady.Add(OnSceneReady);
       SubscribeEditor();
 

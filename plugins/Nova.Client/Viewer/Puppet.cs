@@ -68,10 +68,12 @@ namespace Nova.Client {
 
     // What each puppet was last placed at, for op=placement.
     sealed class Placed {
+      public ulong Revision;
       public uint Body;
       public double Ut;
-      public Vector3d Inertial;
+      public Vector3d Inertial, Velocity;
       public PoseMode Mode;
+      public int Frame;
     }
     readonly Dictionary<uint, Placed> lastPlaced = new Dictionary<uint, Placed>();
     // Read back from stock in LateUpdate (op=placement).
@@ -212,7 +214,7 @@ namespace Nova.Client {
       Vector3d velocity = new Vector3d(d.Pose.Velocity.X, d.Pose.Velocity.Y, d.Pose.Velocity.Z);
       Quat q = d.Pose.Rotation;
       PlaceAt(v, body, inertial, velocity, new Frames.Quat(q.X, q.Y, q.Z, q.W), d.Ut);
-      lastPlaced[lv.Id] = new Placed { Body = d.Body, Ut = d.Ut, Inertial = inertial, Mode = d.Mode };
+      lastPlaced[lv.Id] = new Placed { Revision = d.Revision, Body = d.Body, Ut = d.Ut, Inertial = inertial, Velocity = velocity, Mode = d.Mode, Frame = Time.frameCount };
       stats.Placements++;
     }
 
@@ -312,6 +314,7 @@ namespace Nova.Client {
     internal bool StockWarp(double rate) {
       WarpSource source = WarpCaller;
       double? ask = warpRule.Request(source, rate);
+      if (ask.HasValue) setWarpsSent++;
       if (ask.HasValue)
         Send("set_warp", new P.Command { SetWarp = new P.SetWarp { Rate = ask.Value } },
           r => { if (r.Status != P.Status.StatusOk) Tell("Cannot warp: " + r.Message); });
@@ -357,6 +360,11 @@ namespace Nova.Client {
       foreach (LiveVessel lv in live.Values) {
         Vessel v = lv.Vessel;
         if (v == null || v.state == Vessel.State.DEAD || v.rootPart == null || !lastPlaced.TryGetValue(lv.Id, out Placed p)) continue;
+        if (tracking && p.Frame == Time.frameCount && tracked.Count < 20000)
+          tracked.Add(new Dictionary<string, object> {
+            ["vessel"] = lv.Id, ["ut"] = p.Ut, ["body"] = p.Body, ["mode"] = p.Mode.ToString(),
+            ["position"] = Triple(p.Inertial.x, p.Inertial.y, p.Inertial.z),
+          });
         if (FlightGlobals.Bodies == null || p.Body >= FlightGlobals.Bodies.Count) continue;
         CelestialBody body = FlightGlobals.Bodies[(int)p.Body];
         Vector3d at = v.rootPart.transform.position;
@@ -376,6 +384,118 @@ namespace Nova.Client {
           ["frame"] = Time.frameCount,
         };
       }
+    }
+
+    // TEST HOOKS ONLY (op=track, op=tracked): every pose a puppet was
+    // placed at, frame by frame, in the server's inertial frame at its UT.
+    bool tracking;
+    readonly List<object> tracked = new List<object>();
+
+    object HookTrack(Dictionary<string, object> args) {
+      tracking = Text(args, "on", "true").ToLowerInvariant() == "true";
+      if (tracking) tracked.Clear();
+      return tracking;
+    }
+
+    object HookTracked() {
+      var list = new List<object>(tracked);
+      tracked.Clear();
+      return list;
+    }
+
+    // TEST HOOKS ONLY: SetWarp commands sent (op=status `set_warps_sent`).
+    long setWarpsSent;
+
+    // TEST HOOKS ONLY: whether `lv` was last placed from the stream of this
+    // timeline at the structure KSP holds for it.
+    bool PlacedNow(LiveVessel lv) =>
+      lastPlaced.TryGetValue(lv.Id, out Placed p) && p.Revision == lv.Revision;
+
+    // TEST HOOKS ONLY: whether the server's newest snapshot of this
+    // timeline says its physics holds the flown vessel `id`: the response
+    // model, which it carries only for a vessel in its physics and not held
+    // for its ground.
+    bool ServerPhysicsHolds(uint id) {
+      R.Snapshot s = playout.Newest;
+      return id != 0 && s != null && s.Epoch == epoch && s.Response != null && s.Response.Vessel == id;
+    }
+
+    // TEST HOOKS ONLY: the driver's flight_ready for a viewer
+    // (plugins/Nova.TestDriver, Commands.Ready). The flight is ready to act
+    // in when the vessel KSP flies is the server's active vessel, has been
+    // placed from the server's stream at the structure KSP holds, and the
+    // server's physics holds it.
+    internal bool ViewerFlightReady() {
+      if (!Active || !HighLogic.LoadedSceneIsFlight || sceneLoading || !desiredApplied || serverActive == 0) return false;
+      if (!live.TryGetValue(serverActive, out LiveVessel lv) || lv.Vessel == null || lv.Vessel != FlightGlobals.ActiveVessel) return false;
+      return PlacedNow(lv) && ServerPhysicsHolds(serverActive);
+    }
+
+    static List<object> Triple(double x, double y, double z) => new List<object> { x, y, z };
+
+    object HookSnapshot() {
+      R.Snapshot s = playout.Newest;
+      if (s == null) return null;
+      var vessels = new List<object>();
+      foreach (R.VesselMotion m in s.Vessels) {
+        vessels.Add(new Dictionary<string, object> {
+          ["vessel"] = m.Vessel,
+          ["revision"] = m.StructureRevision,
+          ["body"] = m.Body,
+          ["position"] = m.Position != null ? Triple(m.Position.X, m.Position.Y, m.Position.Z) : null,
+          ["velocity"] = m.Velocity != null ? Triple(m.Velocity.X, m.Velocity.Y, m.Velocity.Z) : null,
+          ["rotation"] = m.Rotation != null ? new List<object> { m.Rotation.X, m.Rotation.Y, m.Rotation.Z, m.Rotation.W } : null,
+          ["angular_velocity"] = m.AngularVelocity != null ? Triple(m.AngularVelocity.X, m.AngularVelocity.Y, m.AngularVelocity.Z) : null,
+          ["acceleration"] = m.Acceleration != null ? Triple(m.Acceleration.X, m.Acceleration.Y, m.Acceleration.Z) : Triple(0, 0, 0),
+          ["cut"] = m.Cut,
+        });
+      }
+      R.ResponseModel r = s.Response;
+      return new Dictionary<string, object> {
+        ["tick"] = s.Tick,
+        ["ut"] = s.Ut,
+        ["epoch"] = s.Epoch,
+        ["current_epoch"] = epoch,
+        ["warp_rate"] = s.WarpRate,
+        ["vessels"] = vessels,
+        ["response"] = r == null ? null : new Dictionary<string, object> {
+          ["vessel"] = r.Vessel,
+          ["mass"] = r.Mass,
+          // The force on it, inertial frame, N, gravity aside, for the
+          // tick after the snapshot with the controls it last applied.
+          ["force"] = r.Force != null ? Triple(r.Force.X, r.Force.Y, r.Force.Z) : Triple(0, 0, 0),
+          // Its centre of mass in its root's frame, m.
+          ["centre_of_mass"] = r.CentreOfMass != null ? Triple(r.CentreOfMass.X, r.CentreOfMass.Y, r.CentreOfMass.Z) : Triple(0, 0, 0),
+          ["contact"] = r.Contact,
+          ["supply_limited"] = r.SupplyLimited,
+        },
+      };
+    }
+
+    // The player's warp: with `button`, stock's warp button for `index`
+    // (rails rates, as the player clicks it); otherwise stock's setRate for
+    // `index` in `mode` (LOW: physics warp, HIGH: rails) marked the
+    // player's, as stock's warp keys call it from TimeWarp.Update.
+    object HookPlayerWarp(Dictionary<string, object> args) {
+      TimeWarp tw = TimeWarp.fetch;
+      if (tw == null) throw new InvalidOperationException("no TimeWarp in " + HighLogic.LoadedScene);
+      int index = (int)Number(args, "index", 0);
+      long before = setWarpsSent;
+      if (Text(args, "button", "false").ToLowerInvariant() == "true") {
+        var buttons = UnityEngine.Object.FindObjectOfType<KSP.UI.UITimeWarpController>();
+        if (buttons == null) throw new InvalidOperationException("no warp buttons in " + HighLogic.LoadedScene);
+        HarmonyLib.AccessTools.Method(typeof(KSP.UI.UITimeWarpController), "ClickTimewarp" + index).Invoke(buttons, null);
+      } else {
+        string mode = Text(args, "mode", "HIGH").ToUpperInvariant();
+        WarpCaller = Viewer.WarpSource.Player;
+        try {
+          tw.Mode = mode == "LOW" ? TimeWarp.Modes.LOW : TimeWarp.Modes.HIGH;
+          StockSetRate.Invoke(tw, new object[] { index, true, false, true, false });
+        } finally {
+          WarpCaller = Viewer.WarpSource.Stock;
+        }
+      }
+      return new Dictionary<string, object> { ["asked"] = setWarpsSent - before, ["set_warps_sent"] = setWarpsSent };
     }
 
     object HookPlacement() {
