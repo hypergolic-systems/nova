@@ -278,3 +278,34 @@ fn slides_across_a_seam() {
         assert!(fastest - slowest < 0.01 * fastest, "seam {seam}: caught (east between {slowest} and {fastest} m/s)");
     }
 }
+
+/// Design §8 (at rest, no bounce) on sloping ground, found while checking
+/// Task 14b in KSP: a slender body (a uniform 16-sided prism 9.7 m tall,
+/// 0.6 m in radius, its centre of mass 4.85 m up: it tips past 7°) set down
+/// upright on a 1.8° slope should come to lie flush on it and rest there.
+/// It rocks without the rocking dying out and topples within 6 s (the same
+/// on one flat triangle mesh of two triangles, so not the quads'; a 2 m
+/// prism settles at once, and the tall one set down already flush rests).
+/// Ignored until fixed (#228).
+#[test]
+#[ignore = "a slender body set upright on a gentle slope rocks and topples: contact solve, #228"]
+fn a_slender_body_set_upright_on_a_gentle_slope_settles() {
+    let mut world = World::new(params());
+    let (a, b) = (0.028, 0.015);
+    let ground = |e: f64, n: f64| (V3::X * R + V3::Y * e + V3::Z * n).normalize() * (R + a * e + b * n);
+    world.add_terrain(1, vec![ground(-30.0, -30.0), ground(30.0, -30.0), ground(30.0, 30.0), ground(-30.0, 30.0)], vec![[0, 1, 2], [0, 2, 3]]);
+    let part = PartSpec { id: 1, parent: None, pose: (V3::ZERO, Q::IDENTITY), hulls: vec![prism(16, 0.0, 9.7, 0.6)], mass_kg: 1000.0, joint: None, crash_tolerance_m_s: f64::INFINITY };
+    // Upright (its +Y along the radius), its base just clear of the
+    // slope's highest point under it.
+    let up = V3::X;
+    let clear = (0.6 * (a * a + b * b).sqrt()) + 0.001;
+    let state = RigidState { position: up * (R + clear), velocity: V3::ZERO, rotation: Q::from_rotation_arc(V3::Y, up), angular_velocity: V3::ZERO };
+    let v = world.add_vessel(vec![part], state, true);
+    let mut tilt = 0.0f64;
+    for _ in 0..500 {
+        let com = world.centre_of_mass(v);
+        world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: gravity(com) }]);
+        tilt = (world.state(v).rotation * V3::Y).dot(up).clamp(-1.0, 1.0).acos().to_degrees();
+    }
+    assert!(tilt < 2.5, "lying on the slope (1.8°), not toppled: {tilt}°");
+}

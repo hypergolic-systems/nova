@@ -841,9 +841,13 @@ impl Physics {
                 angular_velocity: v3(k.angular_velocity),
             };
             let landed = matches!(k.situation, Situation::Prelaunch | Situation::Landed | Situation::Splashed);
-            // A craft on its launch pad stands on it by its colliders.
+            // A craft on its launch pad stands on it by its colliders; so
+            // does a landed one coming off rails with no body of its own to
+            // carry on (placed by its attach nodes, which a collider such as
+            // an engine's bell can reach below).
             let mut moved = v.on_rails();
-            if k.situation == Situation::Prelaunch {
+            let stand = k.situation == Situation::Prelaunch || (k.situation == Situation::Landed && v.on_rails() && v.carried.is_none());
+            if stand {
                 if let Some(lift) = self.ground_lift(b, &state, &parts, ut) {
                     state.position += lift;
                     moved = true;

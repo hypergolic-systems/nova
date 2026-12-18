@@ -14,7 +14,8 @@ namespace Nova.Client {
   // - the body's lattice: its PQS's deepest subdivision, by stock's own rule
   //   from the terrain detail preset (PQS.StartSphere), and its six root
   //   quads' rotations (PQS.CreateQuads, PQ.SetupQuad: FromToRotation(up,
-  //   axis), single precision; the live roots' when the sphere has them);
+  //   axis), single precision; the live roots' when the sphere has them,
+  //   found by their axis);
   // - a quad's place on the cube, added up from its root as PQ.Subdivide
   //   adds it (QuaternionD · Vector3d, the same sums in the same order),
   //   and its matrix, Matrix4x4.TRS of that place, the root's rotation and
@@ -32,7 +33,7 @@ namespace Nova.Client {
   // quads stock has built).
   //
   // Body-fixed axes are the protocol's: the PQS's own with Y and Z swapped.
-  static class StockQuads {
+  public static class StockQuads {
     // What a PQS's lattice is, worked out once per sphere.
     sealed class Lattice {
       public int MaxLevel;
@@ -67,8 +68,11 @@ namespace Nova.Client {
       if (lattices.TryGetValue(pqs, out Lattice l)) return l;
       l = new Lattice { MaxLevel = MaxLevel(pqs) };
       for (int f = 0; f < 6; f++) {
-        PQ root = pqs.quads != null && pqs.quads.Length == 6 ? pqs.quads[f] : null;
         Vector3d axis = new Vector3d(QuadLattice.RootAxes[f].X, QuadLattice.RootAxes[f].Y, QuadLattice.RootAxes[f].Z);
+        // The sphere's own root on this axis (its quads array is not in
+        // stock's order of axes once the sphere has run).
+        PQ root = null;
+        if (pqs.quads != null) foreach (PQ r in pqs.quads) if (r != null && FaceOf(r) == f) root = r;
         l.Rotations[f] = root != null ? root.planeRotation : (QuaternionD)Quaternion.FromToRotation(Vector3.up, axis.normalized);
         l.AxisX[f] = V(l.Rotations[f] * Vector3d.right);
         l.AxisZ[f] = V(l.Rotations[f] * Vector3d.forward);
@@ -77,6 +81,12 @@ namespace Nova.Client {
       if (PreBuildMethod != null) l.PreBuild = (Action<PQ>)Delegate.CreateDelegate(typeof(Action<PQ>), pqs, PreBuildMethod, false);
       lattices[pqs] = l;
       return l;
+    }
+
+    // Which of stock's six axes a root quad is on; −1 for none.
+    public static int FaceOf(PQ root) {
+      for (int f = 0; f < 6; f++) if ((root.positionPlanePosition - D(QuadLattice.RootAxes[f])).magnitude < 1e-9) return f;
+      return -1;
     }
 
     static Vec3 V(Vector3d v) => new Vec3(v.x, v.y, v.z);

@@ -414,7 +414,7 @@ namespace Nova.Client {
       foreach (PQ q in UnityEngine.Object.FindObjectsOfType<PQ>()) {
         PQS pqs = q.sphereRoot;
         if (pqs == null || q.quadRoot == null || !q.isBuilt || q.isSubdivided || q.verts == null || q.subdivision != StockQuads.MaxLevel(pqs)) continue;
-        int face = Array.IndexOf(pqs.quads, q.quadRoot);
+        int face = StockQuads.FaceOf(q.quadRoot);
         if (face < 0) continue;
         Vector3d ax = q.quadRoot.planeRotation * Vector3d.right, az = q.quadRoot.planeRotation * Vector3d.forward;
         double cells = 1 << q.subdivision;

@@ -2065,3 +2065,31 @@ fn quads_are_asked_once_and_kept_while_needed() {
     rig.tick();
     assert!(rig.core.world().terrain.is_empty() && rig.core.physics().terrain_quads_held() == 0, "let go when no vessel needs them");
 }
+
+/// A landed vessel coming off rails with no body of its own to carry on (a
+/// `DevPlace`, placed by its attach nodes) is stood on the ground by its
+/// colliders, as a launch is on its pad: the dart placed half a metre into
+/// ground KSP says is higher than the place says comes out of it at once,
+/// standing (not thrown: it stays upright and whole, its height steady).
+#[test]
+fn a_landed_vessel_off_rails_stands_on_its_colliders() {
+    let mut rig = Rig::new("landed-lift");
+    rig.ground_m = 120.5;
+    let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: 0.2, longitude: 1.0, altitude: 120.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    let parts = rig.core.world().vessels[&v].parts.len();
+    let mut heights = Vec::new();
+    for _ in 0..250 {
+        rig.tick();
+        let k = rig.kinematics(v);
+        let q = nova_physics::Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]);
+        let up = nova_physics::V3::from_array(k.position).normalize();
+        let tilt = (q * nova_physics::V3::Z).dot(up).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(tilt < 0.1, "upright: {tilt}°");
+        heights.push(norm(k.position) - 600_000.0);
+    }
+    assert_eq!(rig.core.world().vessels[&v].parts.len(), parts, "whole");
+    let (lo, hi) = heights[50..].iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    assert!(hi - lo < 0.001 && lo > 120.5, "standing on the higher ground: {lo} to {hi} m");
+}

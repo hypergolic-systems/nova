@@ -261,6 +261,8 @@ pub(crate) fn ephemeris_of(bodies: &Value) -> Result<Ephemeris> {
                 ocean: b["ocean"].as_bool(),
                 // Until the mod reports it (Phase D): no terrain above the radius.
                 highest_terrain_m: b["highest_terrain_m"].as_f64(),
+                // The ephemeris check needs no terrain.
+                lattice: None,
                 orbit: (parent >= 0).then(|| {
                     let e = elements_of(&b["orbit"]);
                     cp::Orbit {
