@@ -199,6 +199,9 @@ pub enum Refusal {
     Unknown(String),
     /// Not a quad of the lattice, or not a mesh.
     Invalid(String),
+    /// An answer to a request the server no longer has (it expired, or a
+    /// new client or timeline let it go): nothing is kept. Not a fault.
+    Superseded(String),
 }
 
 /// A quad as KSP sends it (`TerrainQuad`), before the checks.

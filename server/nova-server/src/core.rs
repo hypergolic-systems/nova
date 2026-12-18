@@ -1016,20 +1016,16 @@ impl Core {
         &self.bubble
     }
 
-    /// The materialised vessels' aerodynamic models.
+    /// The server's rigid-body physics: the vessels it holds and the ground.
     pub fn physics(&self) -> &crate::physics::Physics {
         &self.physics
     }
 
-    /// Put a vessel at `kinematics`, as if something had moved it there:
-    /// the server's physics builds its body again from them at the next
-    /// step. For tests that need a vessel at a given state (a spin, a
-    /// place in the air); nothing a peer sends reaches it.
-    #[doc(hidden)]
     /// Ask KSP, as the server would, for every quad of `body` within
     /// `radius_m` of the point under `position` (world, body-centred) now:
     /// for a test that puts a vessel low over open ground and answers at
     /// once. The request is returned, not sent.
+    #[doc(hidden)]
     pub fn ask_ground_for_test(&mut self, body: u32, position: [f64; 3], radius_m: f64) -> Option<cp::TerrainWanted> {
         let b = crate::trajectory::body(&self.bodies, body)?.clone();
         let turn = nova_physics::Q::from_rotation_z(world::meridian(&b, self.world.ut));
@@ -1038,6 +1034,10 @@ impl Core {
         Some(cp::TerrainWanted { request_id: w.request_id, body, quads: w.quads.iter().map(|k| cp::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y }).collect() })
     }
 
+    /// Put a vessel at `kinematics`, as if something had moved it there:
+    /// the server's physics builds its body again from them at the next
+    /// step. For tests that need a vessel at a given state (a spin, a
+    /// place in the air); nothing a peer sends reaches it.
     #[doc(hidden)]
     pub fn set_motion_for_test(&mut self, vessel: VesselId, kinematics: Kinematics) {
         if let Some(v) = self.world.vessels.get_mut(&vessel) {
@@ -1046,6 +1046,7 @@ impl Core {
         }
     }
 
+    /// The materialised vessels' aerodynamic models.
     pub fn aero_models(&self) -> &crate::aero::AeroModels {
         &self.aero
     }
@@ -5039,6 +5040,7 @@ impl Core {
         match r {
             crate::ground::Refusal::Unknown(why) => Outcome::new(cp::Status::UnknownTarget, why),
             crate::ground::Refusal::Invalid(why) => Outcome::new(cp::Status::InvalidArgument, why),
+            crate::ground::Refusal::Superseded(why) => Outcome::new(cp::Status::Superseded, why),
         }
     }
 
@@ -5052,7 +5054,7 @@ impl Core {
                 triangles: q.triangles.clone(),
             })
             .collect();
-        match self.physics.terrain_quads(&mut self.world, &self.bodies, t.body, &quads) {
+        match self.physics.terrain_quads(&mut self.world, &self.bodies, t.request_id, t.body, &quads) {
             Ok(()) => Outcome::ok(),
             Err(r) => Core::ground_refused(r),
         }

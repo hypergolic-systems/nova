@@ -735,7 +735,10 @@ message TerrainWanted {
 // or more than 8192 triangles, `triangles` not a multiple of 3 long or
 // indexing past its vertices, no triangles, or a vertex that is not a number
 // or is more than 100 km from the body's radius; STATUS_UNKNOWN_TARGET for
-// a body the server does not know or that has no lattice.
+// a body the server does not know or that has no lattice. A late answer
+// (its request expired, or was let go by a new client or timeline) whose
+// quads no request now asks for is STATUS_SUPERSEDED, nothing kept: not a
+// fault.
 message TerrainQuads {
   uint32 request_id = 1;
   uint32 body = 2;

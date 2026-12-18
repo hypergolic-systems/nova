@@ -1749,7 +1749,9 @@ fn below_terrain_destroys() {
 }
 
 /// Nothing a peer sends of the ground may make the server panic: quads
-/// that are not of the body's lattice, or not meshes, or not asked for, or
+/// that are not of the body's lattice, or not meshes, or not asked for by
+/// the request they answer (an answer to a request the server no longer
+/// has, which expired or was let go, is superseded instead), or
 /// scenery that is not a mesh, are refused with a status and nothing of them kept
 /// (nova_control.proto, TerrainQuads and Scenery; the checks of each quad
 /// are `ground::tests::a_bad_quad_is_refused`).
@@ -1774,7 +1776,7 @@ fn malformed_ground_refused() {
         ("a good quad with a bad one", cp::TerrainQuads { quads: vec![quad.clone(), cp::TerrainQuad { triangles: vec![], ..quad.clone() }], ..good.clone() }, invalid),
         ("an unknown body", cp::TerrainQuads { body: 999, ..good.clone() }, cp::Status::UnknownTarget as i32),
         ("a body with no terrain", cp::TerrainQuads { body: 0, ..good.clone() }, cp::Status::UnknownTarget as i32),
-        ("a quad nobody asked for", good.clone(), invalid),
+        ("an answer to a request the server does not have", good.clone(), cp::Status::Superseded as i32),
     ];
     for (what, quads, status) in cases {
         let r = rig.send_quads(quads);
@@ -1782,6 +1784,15 @@ fn malformed_ground_refused() {
         assert_eq!(rig.core.physics().terrain_quads_held(), 0, "{what}: nothing kept");
         assert!(rig.core.world().terrain.is_empty(), "{what}: nothing kept");
     }
+    // A request the server has, answered with a quad it did not ask for:
+    // refused, nothing of the answer kept.
+    let at = |d: nova_physics::V3| (d * body.radius).to_array();
+    let wanted = rig.core.ask_ground_for_test(KERBIN, at(nova_physics::V3::new(-0.3, -0.9, 0.1).normalize()), 50.0).expect("a request");
+    let mut answer = flat_quads(&wanted, rig.core.bodies(), 10.0);
+    answer.quads.push(quad.clone());
+    let r = rig.send_quads(answer);
+    assert_eq!(r.status, invalid, "a quad its request did not ask for: {}", r.message);
+    assert!(rig.core.world().terrain.is_empty(), "nothing of that answer kept");
     let v = |x: f64| cp::Vec3d { x, y: 0.0, z: 0.0 };
     let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles };
     let bad_scenery = [

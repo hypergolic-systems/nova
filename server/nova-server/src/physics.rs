@@ -633,8 +633,11 @@ impl Physics {
     /// Quads of a body's ground from KSP (`TerrainQuads`, D33): each is
     /// kept in the world, and as a triangle mesh on the body's ground, in
     /// place of one held under the same key. Nothing is kept if any of
-    /// them is refused. Requests are answered by the quads they asked for.
-    pub fn terrain_quads(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, body: u32, quads: &[crate::ground::QuadIn]) -> Result<(), crate::ground::Refusal> {
+    /// them is refused. Requests are answered by the quads they asked for;
+    /// a late answer to request `request_id`, which the server no longer
+    /// has, is superseded: KSP answers a request when it can, and the
+    /// server may have let it go by then.
+    pub fn terrain_quads(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, request_id: u32, body: u32, quads: &[crate::ground::QuadIn]) -> Result<(), crate::ground::Refusal> {
         let Some(b) = crate::trajectory::body(bodies, body).filter(|b| b.radius.is_finite() && b.radius > 0.0) else {
             return Err(crate::ground::Refusal::Unknown(format!("there is no body {body}")));
         };
@@ -645,6 +648,9 @@ impl Physics {
         // Only what was asked for and not yet answered: what no vessel
         // needs would never be let go outside the physics, and be saved.
         if let Some((key, _)) = checked.iter().find(|(k, _)| !self.ground.asked.values().any(|w| w.body == body && w.quads.contains(k))) {
+            if !self.ground.asked.contains_key(&request_id) {
+                return Err(crate::ground::Refusal::Superseded(format!("terrain request {request_id} is no longer asked for")));
+            }
             return Err(crate::ground::Refusal::Invalid(format!("the terrain quad {key:?} was not asked for")));
         }
         for (key, quad) in checked {
