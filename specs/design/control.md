@@ -30,7 +30,7 @@ This spec names no part. Each actuator's figures (a gimbal's range, a wheel's to
 
 **CTL-9.** In hold, SAS holds the attitude the vessel had when SAS was switched on. While the player turns the vessel on any axis, SAS lets go of that axis and steadies the others; when the player lets go of every axis, SAS holds the attitude the vessel has then.
 
-**CTL-10.** SAS asks for torque as the player does (§4), in addition to the player's input. From a disturbance the vessel has the attitude authority to take out, it settles back on its attitude without lasting oscillation when its answers reach the vessel one physics step late, and stays stable when they reach it as much as four steps late. It suits a light probe and a heavy lander alike: how hard it acts follows the vessel's mass, its distribution and its attitude authority now. A torque it can foresee (the air's, from the vessel's shape and its flight) it takes out as part of what it asks for, within the vessel's attitude authority; a torque it does not foresee (the ground, a collision) it takes out as any other disturbance. With SAS off nothing counters the air's torque: the player flies against it.
+**CTL-10.** SAS asks for torque as the player does (§4), in addition to the player's input. From a disturbance the vessel has the attitude authority to take out, it settles back on its attitude without lasting oscillation. It acts on the vessel's rotation as a whole, as it is in the step it acts in. It suits a light probe and a heavy lander alike: how hard it acts follows the vessel's mass, its distribution and its attitude authority now. A torque it can foresee (the air's, from the vessel's shape and its flight) it takes out as part of what it asks for, within the vessel's attitude authority; a torque it does not foresee (the ground, a collision) it takes out as any other disturbance. With SAS off nothing counters the air's torque: the player flies against it.
 
 **CTL-11.** RCS is switched on and off by the player, vessel by vessel, and is saved with the vessel. While it is off no RCS thruster fires, and RCS counts for nothing in the vessel's attitude authority (CTL-5).
 
@@ -62,7 +62,7 @@ This spec names no part. Each actuator's figures (a gimbal's range, a wheel's to
 
 No actuator is set outside its limits, and none that is off, starved, switched off or out of power gives anything.
 
-**CTL-21.** Lever arms and thrust lines are where the parts are now, as the vessel flexes, not as it was built: an engine at the bottom of a bending stack steers by where its nozzle actually points. The centre of mass is the parts' masses now at where they are now.
+**CTL-21.** Lever arms and thrust lines are where the parts are on the vessel, which is rigid: an engine steers by where its nozzle points on it. The centre of mass is the parts' masses now at where they are.
 
 **CTL-22.** What attitude control spends is what the vessel actually received, over the time it received it: RCS propellant for the impulse its thrusters gave (ENG-19), a wheel's energy for the torque it gave (POW-22). Nothing is spent for what was asked and not given.
 
