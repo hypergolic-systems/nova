@@ -956,23 +956,40 @@ impl PolygonalFeatureMap for ConvexPolyhedron {
         }
 
         let face = &self.faces[best_fid];
-        let i1 = face.first_vertex_or_edge;
-        // TODO: if there are more than 4 vertices, we need to select four vertices that maximize the area.
-        let num_vertices = face.num_vertices_or_edges.min(4);
-        let i2 = i1 + num_vertices;
+        let i1 = face.first_vertex_or_edge as usize;
+        let n = face.num_vertices_or_edges as usize;
+        let vids = &self.vertices_adj_to_face[i1..i1 + n];
+        let eids = &self.edges_adj_to_face[i1..i1 + n];
+        // A feature holds at most four vertices. For a face with more, keep
+        // the four that span the largest area (rapier-spike fork: upstream
+        // kept the first four, so a 16-gon base stood on a 67.5° sliver of
+        // its rim and a tall body resting on it fell over).
+        let picked = if n <= 4 {
+            [0, 1, 2, 3]
+        } else {
+            let p = |k: usize| self.points[vids[k] as usize];
+            let normal = face.normal;
+            let a = 0;
+            let b = (0..n)
+                .max_by(|&i, &j| (p(i) - p(a)).length_squared().total_cmp(&(p(j) - p(a)).length_squared()))
+                .unwrap();
+            let side = |k: usize| (p(b) - p(a)).cross(p(k) - p(a)).dot(normal);
+            let c = (0..n).max_by(|&i, &j| side(i).total_cmp(&side(j))).unwrap();
+            let d = (0..n).min_by(|&i, &j| side(i).total_cmp(&side(j))).unwrap();
+            let mut q = [a, b, c, d];
+            q.sort_unstable();
+            q
+        };
+        let num_vertices = n.min(4);
 
-        for (i, (vid, eid)) in self.vertices_adj_to_face[i1 as usize..i2 as usize]
-            .iter()
-            .zip(self.edges_adj_to_face[i1 as usize..i2 as usize].iter())
-            .enumerate()
-        {
-            out_feature.vertices[i] = self.points[*vid as usize];
-            out_feature.vids[i] = PackedFeatureId::vertex(*vid);
-            out_feature.eids[i] = PackedFeatureId::edge(*eid);
+        for (i, &k) in picked[..num_vertices].iter().enumerate() {
+            out_feature.vertices[i] = self.points[vids[k] as usize];
+            out_feature.vids[i] = PackedFeatureId::vertex(vids[k]);
+            out_feature.eids[i] = PackedFeatureId::edge(eids[k]);
         }
 
         out_feature.fid = PackedFeatureId::face(best_fid as u32);
-        out_feature.num_vertices = num_vertices as usize;
+        out_feature.num_vertices = num_vertices;
     }
 
     fn is_convex_polyhedron(&self) -> bool {
