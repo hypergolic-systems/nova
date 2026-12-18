@@ -60,6 +60,36 @@ fn data_dir(name: &str) -> PathBuf {
 }
 
 impl Rig {
+    /// The server's clock moves only on its ticks (architecture §6): tick
+    /// it to `ut`, or the first tick past it. Everything they sent.
+    fn tick_to(&mut self, ut: f64) -> Output {
+        let mut all = Output::default();
+        // A long way at real time is crossed at rails warp, as KSP warping
+        // there would have.
+        let gap = ut - self.core.ut();
+        let warped = gap > 60.0 && self.core.warp_rate() <= 4.0;
+        if warped {
+            let rate = (gap / 0.02).min(nova_server::core::MAX_WARP);
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            let out = self.feed(Input::Tick);
+            all.control.extend(out.control);
+            all.close_control.extend(out.close_control);
+            all.topics.extend(out.topics);
+            all.close_topics.extend(out.close_topics);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        if warped {
+            let rate = 1.0;
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        all
+    }
+
     fn new(name: &str) -> Rig {
         Rig::with(name, None)
     }
@@ -199,11 +229,10 @@ impl Rig {
     fn frame_with(&mut self, ut: f64, events: Vec<cp::event::Kind>, snapshots: Vec<cp::Snapshot>) -> Output {
         self.seq += 1;
         self.ut = ut;
+        self.tick_to(ut);
         let out = self.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut,
-            warp_rate: 1.0,
             events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
             snapshots,
             ..Default::default()
@@ -447,39 +476,46 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
     rig.run(d.sunset + d.period, 50.0);
     let start = rig.ut;
     let hydrogen_before = rig.hydrogen(start);
-    let from = rig.messages.len();
 
     // One Kerbin year on rails, in a single frame.
     let year = 9_203_545.0;
     let orbits = year / d.period;
+    // One tick of rails warp at the rate that makes it a year.
+    rig.command(cp::command::Op::SetWarp(cp::SetWarp { rate: year / 0.02 }));
+    let from = rig.messages.len();
     let wall = std::time::Instant::now();
-    let out = rig.frame(start + year);
+    let out = rig.tick_to(start + year);
     let elapsed = wall.elapsed();
-    eprintln!("a year on rails ({orbits:.0} orbits) in one frame: {elapsed:?}");
+    eprintln!("a year on rails ({orbits:.0} orbits) in one tick: {elapsed:?}");
     assert!(orbits > 4_000.0);
     assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
-
-    // KSP is told the world is there, and the cryo tank's new mass.
-    let frame = rig.last_frame.clone().unwrap();
-    assert_eq!(frame.simulated_through_ut, start + year);
-    assert_eq!(frame.vessels.len(), 1);
+    let ut = rig.core.ut();
+    assert!((ut - (start + year)).abs() < 1e-6, "{ut}");
     // The UI got one message for the whole year: where the clock is, and
     // the final segment of everything that moved.
     assert_eq!(out.topics.len(), 1);
     assert_eq!(rig.messages.len() - from, 1);
-    let clock = rig.clock.unwrap();
-    assert_eq!(clock.ut, start + year);
+    // The UI's clock runs at the warp, from where it was asked for.
+    let shown = rig.clock.unwrap();
+    assert!(!shown.paused && shown.rate == year / 0.02, "{shown:?}");
+
+    // KSP is told the world is there, and the cryo tank's new mass.
+    rig.command(cp::command::Op::SetWarp(cp::SetWarp { rate: 1.0 }));
+    rig.frame(ut);
+    let frame = rig.last_frame.clone().unwrap();
+    assert_eq!(frame.simulated_through_ut, ut);
+    assert_eq!(frame.vessels.len(), 1);
     rig.assert_bus_balances();
     let ramp = rig.battery().charge.unwrap();
-    assert!(ramp.ut <= clock.ut && ramp.ut > clock.ut - d.period, "anchored in the last orbit: {ramp:?}");
+    assert!(ramp.ut <= ut && ramp.ut > ut - d.period, "anchored in the last orbit: {ramp:?}");
     assert!(ramp.value >= 3_600.0 - 1e-6 && ramp.value <= 18_000.0, "{ramp:?}");
-    let now = rig.charge(clock.ut);
+    let now = rig.charge(ut);
     assert!((3_600.0 - 1e-6..=18_000.0).contains(&now), "the battery is where its controller keeps it: {now}");
     // What the UI shows agrees with the day or night it is.
     // (The shadow has gone once round the orbit in the year: the schedule
     // is the one for this UT, not the one the year began with.)
     let orbit = rig.core.world().vessels[&v].orbit.unwrap();
-    let lit = daylight(rig.core.bodies(), &orbit, clock.ut).unwrap().lit(clock.ut);
+    let lit = daylight(rig.core.bodies(), &orbit, ut).unwrap().lit(ut);
     assert_eq!(rig.device(PowerDeviceKind::SolarPanel).on, lit);
     assert_eq!(rig.core.world().vessels[&v].sunlit, lit);
 
@@ -490,7 +526,7 @@ fn a_year_of_warp_in_one_frame_is_skipped_in_whole_orbits_and_the_ui_gets_one_co
     let dark_run = night - 0.8 * 18_000.0 / bus_load();
     let run = dark_run + (0.6 * 18_000.0 - (50.0 - bus_load()) * dark_run) / (110.0 - bus_load());
     // (Less what boiled off in the year, at the hundredth its cooler leaves.)
-    let burned = hydrogen_before - rig.hydrogen(clock.ut) - BOILOFF * year;
+    let burned = hydrogen_before - rig.hydrogen(ut) - BOILOFF * year;
     assert!((burned / (1.25e-5 * run) - orbits).abs() <= 1.0, "{burned} L over {orbits} orbits at {run} s of cell an orbit");
     assert!(burned < 2000.0 - 1.0, "the tank outlasts the year");
 

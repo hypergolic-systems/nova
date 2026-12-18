@@ -1221,9 +1221,8 @@ impl ScriptedClient {
         let frame = cp::FrameInput {
             seq,
             epoch: self.epoch,
-            ut: self.ut,
-            warp_rate: self.warp_rate,
-            paused: self.paused,
+            // The server's clock is its own (architecture §6); this frame
+            // loop is rewritten for it with the real-time channel.
             vessels: self
                 .vessels
                 .values()

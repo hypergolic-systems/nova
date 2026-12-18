@@ -69,6 +69,10 @@ struct Args {
     /// NOVA_DEV_COMMANDS=1 in the environment, and always on with --dev.
     #[arg(long)]
     dev_commands: bool,
+    /// Run the clock's ticks as fast as the core takes them, not at the
+    /// wall clock's pace (tests and the harness).
+    #[arg(long)]
+    fast_clock: bool,
     /// Where saves and the log live.
     #[arg(long, default_value = "nova-data")]
     data_dir: PathBuf,
@@ -312,6 +316,7 @@ fn main() -> ExitCode {
             linger: Duration::from_secs_f64(args.linger_secs.clamp(0.0, 86_400.0)),
             watch_stdin: !args.dev && !args.no_parent_watch,
             data_dir: args.data_dir.clone(),
+            fast_clock: args.fast_clock,
         };
         let reason = net::run(core, listeners, opts, meshes, start).await;
         log::info!(target: "server", "stopping: {reason}");

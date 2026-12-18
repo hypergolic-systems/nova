@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 25;
+  PROTOCOL_VERSION_CURRENT = 26;
 }
 
 // ---------------------------------------------------------------------------
@@ -340,15 +340,10 @@ message FrameInput {
   // are answered with an empty FrameOutput { stale = true } and otherwise
   // ignored. This is what makes a non-blocking exchange safe across a load.
   uint32 epoch = 2;
-  // KSP is the time master (architecture §6): the server advances the world
-  // to this UT. A UT earlier than the server's is ignored (logged).
-  double ut = 3;
-  double warp_rate = 4;  // UT seconds per real second being attempted
-  bool paused = 5;
   repeated VesselInput vessels = 6;  // every vessel in the bubble
   Controls controls = 7;             // for the active vessel
-  // Events since the previous frame, in the order they happened. They are
-  // applied after the world has advanced to `ut`.
+  // Events since the previous frame, in the order they happened. The server's
+  // clock moves on its own ticks (architecture §6), never on a frame.
   repeated Event events = 8;
   // Answers to SnapshotRequest directives (architecture §8).
   repeated Snapshot snapshots = 9;
@@ -662,6 +657,9 @@ message Command {
     // CHOICE: scene changes are requested by the client (the player clicked a
     // building) and granted by the server with EnterScene + Reconcile.
     RequestScene request_scene = 15;
+    // Clock (architecture §6): the server is the master clock in every scene.
+    SetWarp set_warp = 16;
+    SetPaused set_paused = 17;
     // Flight
     Launch launch = 20;
     RevertToLaunch revert_to_launch = 21;
@@ -687,6 +685,18 @@ message Command {
     SaveCraft save_craft = 45;
     ListCrafts list_crafts = 46;
   }
+}
+
+// The warp rate the player asks for, in UT seconds per second (1 is real
+// time). Up to 4 is physics warp: more ticks a second, each one step of
+// physics. Above it every vessel is on rails and a tick moves UT by the step
+// times the rate. The server may hold its own rate below this (WarpLimit).
+message SetWarp {
+  double rate = 1;
+}
+// Stop or restart the clock.
+message SetPaused {
+  bool paused = 1;
 }
 
 message ToggleSas {
@@ -1642,18 +1652,18 @@ message SetOrbit {
   Orbit orbit = 2;
 }
 
-// What the client must hold time warp to. Each one replaces the last.
+// Why the server holds its own warp below the rate the player asked for
+// (SetWarp), for the client to show. Each one replaces the last.
 //
 // `ut`: the next event on the trajectory of a materialised vessel (a
 // sphere-of-influence change, atmosphere entry, impact); 0 for none. The
-// client does not pass it at more than 50 times real time. The server's
-// orbits do not need this to be right (a patch is exact however far a
-// frame steps); it is so that the player sees the event happen.
+// server steps its warp down as the clock nears it and passes it at no more
+// than 50 times real time, so that the player sees the event happen.
 //
 // `max_rate`: the highest warp rate the server can keep up with now, in
-// UT seconds per second; 0 for no limit. Sent when the resource
-// simulations of vessels in the background fall behind KSP's clock, and
-// cleared when they have caught up.
+// UT seconds per second; 0 for no limit. Set when the resource simulations
+// of vessels in the background fall behind the clock, and cleared when
+// they have caught up.
 message WarpLimit {
   double ut = 1;
   string reason = 2;

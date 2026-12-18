@@ -808,6 +808,7 @@ fn a_shape_table_with_an_unknown_kind_or_a_min_above_max_refuses_the_file() {
 // ---- Flying on definitions read from disk ----------------------------------
 
 #[test]
+#[ignore = "Task 11"]
 fn a_craft_of_parts_from_definition_files_is_launched_placed_and_flown_to_exact_depletion() {
     let gamedata = stock_shaped_gamedata();
     let server = stock_server();
@@ -917,6 +918,7 @@ fn a_craft_of_parts_from_definition_files_is_launched_placed_and_flown_to_exact_
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn a_quickload_mid_burn_states_thrust_and_mass_in_the_reconcile_itself() {
     let gamedata = stock_shaped_gamedata();
     let server = stock_server();

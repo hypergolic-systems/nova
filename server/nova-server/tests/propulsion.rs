@@ -34,6 +34,36 @@ struct Rig {
 }
 
 impl Rig {
+    /// The server's clock moves only on its ticks (architecture §6): tick
+    /// it to `ut`, or the first tick past it. Everything they sent.
+    fn tick_to(&mut self, ut: f64) -> Output {
+        let mut all = Output::default();
+        // A long way at real time is crossed at rails warp, as KSP warping
+        // there would have.
+        let gap = ut - self.core.ut();
+        let warped = gap > 60.0 && self.core.warp_rate() <= 4.0;
+        if warped {
+            let rate = (gap / 0.02).min(nova_server::core::MAX_WARP);
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            let out = self.feed(Input::Tick);
+            all.control.extend(out.control);
+            all.close_control.extend(out.close_control);
+            all.topics.extend(out.topics);
+            all.close_topics.extend(out.close_topics);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        if warped {
+            let rate = 1.0;
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        all
+    }
+
     fn new(name: &str) -> Rig {
         let data_dir = std::env::temp_dir().join(format!("nova-propulsion-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data_dir);
@@ -119,11 +149,10 @@ impl Rig {
         self.seq += 1;
         self.ut += dt;
         self.now += dt;
+        self.tick_to(self.ut);
         let input = cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut: self.ut,
-            warp_rate: 1.0,
             separations_applied: u32::MAX,
             controls: Some(cp::Controls { vessel: self.vessel, throttle: self.throttle, ..Default::default() }),
             ..Default::default()

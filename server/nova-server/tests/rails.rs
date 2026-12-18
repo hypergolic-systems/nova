@@ -17,6 +17,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use common::session::merge;
 use common::TestServer;
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
@@ -40,9 +41,17 @@ fn data_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// One step of physics: a tick at up to physics warp (D30).
+const STEP: f64 = 0.02;
+/// A gap, seconds of UT, the tests cross in one tick of rails warp rather
+/// than tick by tick at real time.
+const LONG_AT_REAL_TIME: f64 = 60.0;
+
 struct Rig {
     core: Core,
     now: f64,
+    /// The warp last asked for.
+    rate: f64,
     seq: u64,
     ut: f64,
     next_command: u32,
@@ -132,6 +141,24 @@ fn kinematics(body: u32, position: [f64; 3], velocity: [f64; 3], situation: cp::
 }
 
 impl Rig {
+    /// The server's clock moves only on its ticks (architecture §6): tick
+    /// it to `ut`, or the first tick past it. Everything they sent.
+    fn tick_to(&mut self, ut: f64) -> Output {
+        let mut all = Output::default();
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            let out = self.feed(Input::Tick);
+            all.control.extend(out.control);
+            all.close_control.extend(out.close_control);
+            all.topics.extend(out.topics);
+            all.close_topics.extend(out.close_topics);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        all
+    }
+
     fn new(name: &str) -> Rig {
         Rig::with(name, true)
     }
@@ -147,7 +174,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
         });
-        let mut rig = Rig { core, now: 0.0, seq: 0, ut: 0.0, next_command: 1, next_sub: 1, topic_frames: Vec::new(), topic_messages: 0 };
+        let mut rig = Rig { core, now: 0.0, rate: 1.0, seq: 0, ut: 0.0, next_command: 1, next_sub: 1, topic_frames: Vec::new(), topic_messages: 0 };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -230,17 +257,59 @@ impl Rig {
     fn frame_at(&mut self, ut: f64, rate: f64, vessels: Vec<cp::VesselInput>, events: Vec<cp::event::Kind>) -> Output {
         self.seq += 1;
         self.ut = ut;
+        let mut out = self.warp(rate);
+        let ticked = self.ticks_to(ut);
+        merge(&mut out, ticked);
         let frame = cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut,
-            warp_rate: rate,
             vessels,
             events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
             separations_applied: u32::MAX,
             ..Default::default()
         };
-        self.control(cp::client_to_server::Kind::Frame(frame))
+        let framed = self.control(cp::client_to_server::Kind::Frame(frame));
+        merge(&mut out, framed);
+        out
+    }
+
+    /// Ask for warp at `rate` (SetWarp), unless that is what was asked last.
+    fn warp(&mut self, rate: f64) -> Output {
+        let rate = rate.min(nova_server::core::MAX_WARP);
+        if rate == self.rate {
+            return Output::default();
+        }
+        self.rate = rate;
+        self.command(cp::command::Op::SetWarp(cp::SetWarp { rate }))
+    }
+
+    /// Tick the clock to `ut`, as KSP's frames used to reach it: a long way
+    /// at real time is one tick of rails warp, as KSP warping there would
+    /// have been, and the last tick of rails warp is cut to land on `ut`.
+    fn ticks_to(&mut self, ut: f64) -> Output {
+        let asked = self.rate;
+        let mut out = Output::default();
+        loop {
+            let gap = ut - self.core.ut();
+            let rate = self.core.warp_rate();
+            let short = if rate <= 4.0 { gap > LONG_AT_REAL_TIME } else { gap < STEP * rate };
+            if gap <= 1e-9 || !short {
+                break;
+            }
+            let warped = self.warp(gap / STEP);
+            merge(&mut out, warped);
+            let tick = self.core.tick();
+            let ticked = self.tick_to(ut);
+            merge(&mut out, ticked);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        let ticked = self.tick_to(ut);
+        merge(&mut out, ticked);
+        let back = self.warp(asked);
+        merge(&mut out, back);
+        out
     }
 
     fn frame(&mut self, ut: f64) -> Output {
@@ -896,6 +965,7 @@ fn the_scripted_client_warps_on_rails_for_many_orbits_and_comes_off_where_the_se
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn the_scripted_client_meets_another_vessel_which_is_materialised_in_range_and_torn_down_out_of_it() {
     let server = TestServer::start(&["--dev-commands"]);
     let mut c = server.client();

@@ -58,6 +58,36 @@ fn kinematics_at(position: [f64; 3], rotation: [f64; 4]) -> cp::Kinematics {
 }
 
 impl Rig {
+    /// The server's clock moves only on its ticks (architecture §6): tick
+    /// it to `ut`, or the first tick past it. Everything they sent.
+    fn tick_to(&mut self, ut: f64) -> Output {
+        let mut all = Output::default();
+        // A long way at real time is crossed at rails warp, as KSP warping
+        // there would have.
+        let gap = ut - self.core.ut();
+        let warped = gap > 60.0 && self.core.warp_rate() <= 4.0;
+        if warped {
+            let rate = (gap / 0.02).min(nova_server::core::MAX_WARP);
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            let out = self.feed(Input::Tick);
+            all.control.extend(out.control);
+            all.close_control.extend(out.close_control);
+            all.topics.extend(out.topics);
+            all.close_topics.extend(out.close_topics);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        if warped {
+            let rate = 1.0;
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        all
+    }
+
     fn new(name: &str, craft: &str) -> Rig {
         let data_dir = data_dir(name);
         let catalog = if craft == "slice" {
@@ -129,11 +159,10 @@ impl Rig {
     fn input(&mut self, vessels: &[(u32, cp::Kinematics)], events: Vec<cp::event::Kind>, applied: u32) -> cp::FrameInput {
         self.seq += 1;
         self.ut += 0.02;
+        self.tick_to(self.ut);
         cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut: self.ut,
-            warp_rate: 1.0,
             vessels: vessels
                 .iter()
                 .map(|(vessel, k)| cp::VesselInput { vessel: *vessel, kinematics: Some(k.clone()), ..Default::default() })
@@ -342,7 +371,6 @@ fn a_quicksave_in_the_window_saves_both_vessels_where_they_are_still_joined() {
     let h = std::f64::consts::FRAC_1_SQRT_2;
     let k = kinematics_at([700_100.0, 0.0, 0.0], [0.0, h, 0.0, h]);
     let mut input = rig.input(&[(v, k.clone())], vec![], 0);
-    input.paused = true;
     input.snapshots = vec![cp::Snapshot { id: snapshot, vessels: vec![cp::VesselSnapshot { vessel: v, kinematics: Some(k), parts: vec![] }] }];
     let out = rig.control(cp::client_to_server::Kind::Frame(input));
     assert_eq!(result(&out).status, cp::Status::Ok as i32, "the save completes; it does not wait for the separation");

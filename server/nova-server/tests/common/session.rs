@@ -23,6 +23,37 @@ pub fn data_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// One step of physics: what a tick moves UT by below rails warp (D30).
+pub const STEP: f64 = 0.02;
+
+/// Put what `out` sent after what `into` holds.
+pub fn merge(into: &mut Output, out: Output) {
+    into.control.extend(out.control);
+    into.close_control.extend(out.close_control);
+    into.topics.extend(out.topics);
+    into.close_topics.extend(out.close_topics);
+    into.debug.extend(out.debug);
+    into.close_debug.extend(out.close_debug);
+    into.goodbye |= out.goodbye;
+}
+
+/// The clock moves only on the server's ticks (architecture §6): tick
+/// until it is at `ut` or the first tick past it, each fed a step of real
+/// time after the last (`now`). Nothing if the clock holds. Everything the
+/// ticks sent, merged.
+pub fn tick_to(core: &mut Core, now: &mut f64, ut: f64) -> Output {
+    let mut all = Output::default();
+    while core.ut() < ut - 1e-9 {
+        let tick = core.tick();
+        *now += STEP;
+        merge(&mut all, core.handle(*now, Input::Tick));
+        if core.tick() == tick {
+            break;
+        }
+    }
+    all
+}
+
 pub struct Session {
     pub core: Core,
     pub now: f64,
@@ -57,6 +88,13 @@ impl Session {
     pub fn feed(&mut self, input: Input) -> &Output {
         self.now += 0.001;
         let out = self.core.handle(self.now, input);
+        self.outs.push(out);
+        self.outs.last().unwrap()
+    }
+
+    /// Tick the clock to `ut` ([`tick_to`]), keeping what it sent.
+    pub fn tick_to(&mut self, ut: f64) -> &Output {
+        let out = tick_to(&mut self.core, &mut self.now, ut);
         self.outs.push(out);
         self.outs.last().unwrap()
     }

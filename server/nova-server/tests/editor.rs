@@ -864,11 +864,10 @@ fn launching_a_document_gives_the_same_vessel_as_the_equivalent_fixture() {
     let frame = |s: &mut Session, seq: u64, ut: f64| {
         let epoch = s.core.epoch();
         let vessel = s.core.world().active_vessel;
+        s.tick_to(ut);
         s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
             seq,
             epoch,
-            ut,
-            warp_rate: 1.0,
             controls: Some(cp::Controls { vessel, throttle: 1.0, ..Default::default() }),
             ..Default::default()
         }));
@@ -908,11 +907,10 @@ fn the_same_editor_session_gives_the_same_bytes() {
 fn frame_at(s: &mut Session, seq: u64, ut: f64, throttle: f64) {
     let epoch = s.core.epoch();
     let vessel = s.core.world().active_vessel;
+    s.tick_to(ut);
     s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
         seq,
         epoch,
-        ut,
-        warp_rate: 1.0,
         controls: Some(cp::Controls { vessel, throttle, ..Default::default() }),
         ..Default::default()
     }));

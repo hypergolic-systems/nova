@@ -34,13 +34,24 @@ use crate::craft::{self, CraftDoc};
 use crate::orbit;
 use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
 
-/// Clock drift, in seconds of real time, tolerated before a correction is
-/// sent (specs/topic-protocol.md §12, question 2).
-const CLOCK_TOLERANCE: f64 = 0.02;
-/// The least real time, in seconds, a rate is measured over. A gap this
-/// long between two frames that follows a shorter one is a hitch (one
-/// stop), not a rate; a run of them is the pace KSP keeps.
-const CLOCK_MEASURE: f64 = 0.5;
+/// One tick of the clock: one step of physics, seconds (D30).
+pub const TICK_STEP: f64 = 0.02;
+/// Ticks a second at real time (architecture §6).
+pub const TICKS_PER_SECOND: f64 = 50.0;
+/// The fastest physics warp: up to it, warp is more ticks a second, each
+/// one step; above it every vessel is on rails and a tick moves UT by the
+/// step times the rate (D30).
+pub const MAX_PHYSICS_WARP: f64 = 4.0;
+/// The fastest warp the server takes, times real time: a guard against
+/// nonsense, far above any rate a player picks (a year in a tick is 4.6e8).
+pub const MAX_WARP: f64 = 1.0e9;
+/// The rate at which the clock passes an event on a materialised vessel's
+/// trajectory, at most (architecture §6, "Events that limit warp").
+const EVENT_WARP: f64 = 50.0;
+/// The real time, seconds, the clock is given to reach the next event at
+/// whatever rate it runs: above [`EVENT_WARP`] the rate is held to the UT
+/// left divided by this, so that warp steps down as the event nears.
+const EVENT_LEAD: f64 = 2.0;
 
 pub const QUICKSAVE: &str = "quicksave";
 /// The single persistent save (`<data_dir>/saves/persistent.nvs`), auto-saved
@@ -48,9 +59,8 @@ pub const QUICKSAVE: &str = "quicksave";
 /// menu if present. Proper named saves are tracked in issue #137.
 pub const PERSISTENT: &str = "persistent";
 
-/// The latest UT a frame may report, seconds: about 3,000 years. Beyond it
-/// absolute times are too coarse to place events, and a frame claiming it is
-/// a fault in the client, not a long warp.
+/// The latest UT the clock reaches, seconds: about 3,000 years. Beyond it
+/// absolute times are too coarse to place events.
 pub const MAX_UT: f64 = 1.0e11;
 
 /// A vessel that is not materialised is, once it is within this distance of
@@ -260,17 +270,26 @@ struct PendingSeparation {
     pose: RelativePose,
 }
 
+/// The server's clock (architecture §6, D30): the core counts ticks, the
+/// network layer paces them.
 struct Clock {
-    /// `ut` held at server time `time`, moving at `rate` unless paused.
+    /// What the UI is told: `ut` held at server time `time`, moving at
+    /// `rate` unless paused.
     ut: f64,
     time: f64,
+    /// The rate the clock runs at: what the player asked for, held below
+    /// it by the warp limits.
     rate: f64,
-    /// The rate the client last said it was attempting.
+    /// The rate the player asked for (`SetWarp`).
     nominal: f64,
+    /// The player's pause (`SetPaused`).
     paused: bool,
-    /// Server time of the last frame observed, and the gap before it.
-    frame_time: f64,
-    frame_gap: f64,
+    /// Ticks run (server time is this times [`TICK_STEP`]).
+    tick: u64,
+    /// UT at tick `anchor_tick`, from which each tick's UT is worked out
+    /// at the current rate, as a product, so that it never drifts.
+    anchor_ut: f64,
+    anchor_tick: u64,
 }
 
 /// The result of an operation, in the control channel's vocabulary.
@@ -633,9 +652,6 @@ pub struct Core {
     /// Timeline epoch: changes whenever the world is replaced.
     epoch: u32,
     clock: Clock,
-    /// The world was replaced and the control client has not yet sent a frame
-    /// on the new timeline: UT is held.
-    awaiting_frame: bool,
     now: f64,
 
     /// Control connections that have opened but not said Hello.
@@ -837,8 +853,7 @@ impl Core {
             remote_broadcasts: BTreeMap::new(),
             science_packets: BTreeMap::new(),
             epoch: 1,
-            clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: true, frame_time: 0.0, frame_gap: 0.0 },
-            awaiting_frame: false,
+            clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: false, tick: 0, anchor_ut: 0.0, anchor_tick: 0 },
             now: 0.0,
             control_unwelcomed: BTreeSet::new(),
             control: None,
@@ -977,10 +992,37 @@ impl Core {
         self.announcement = announcement;
     }
 
-    /// Whether a debug peer is running the clock (`Run`): the network
-    /// layer then feeds [`Input::Tick`].
-    pub fn clock_running(&self) -> bool {
-        self.run.is_some()
+    /// Ticks run so far: server time is this times [`TICK_STEP`].
+    pub fn tick(&self) -> u64 {
+        self.clock.tick
+    }
+
+    /// The clock's UT, where the world is.
+    pub fn ut(&self) -> f64 {
+        self.world.ut
+    }
+
+    /// The rate the clock runs at, UT seconds a second: the player's, held
+    /// below it by the warp limits.
+    pub fn warp_rate(&self) -> f64 {
+        self.clock.rate
+    }
+
+    /// How many [`Input::Tick`]s a second of real time the network layer is
+    /// to feed; `None` while the clock holds (paused, or no one to run it
+    /// for). 50 at real time, 50 times the rate at physics warp, 50 above
+    /// it (architecture §6).
+    pub fn ticks_per_second(&self) -> Option<f64> {
+        self.clock_runs().then(|| {
+            let rate = self.clock.rate;
+            TICKS_PER_SECOND * if rate > MAX_PHYSICS_WARP { 1.0 } else { rate }
+        })
+    }
+
+    /// Whether ticks move the clock: a control client is connected (or,
+    /// with none, a debug peer runs it) and the game is not paused.
+    fn clock_runs(&self) -> bool {
+        !self.clock.paused && (self.control.is_some() || self.run.is_some())
     }
 
     /// Whether a control client has completed the handshake and is connected.
@@ -1029,15 +1071,19 @@ impl Core {
             ut: self.clock.ut,
             rate: self.clock.rate,
             // With no KSP the clock stands, unless a debug peer runs it.
-            paused: self.clock.paused || self.awaiting_frame || (self.control.is_none() && self.run.is_none()),
+            paused: !self.clock_runs(),
             server_time: self.clock.time,
             epoch: self.epoch,
         }
     }
 
+    /// The clock starts again from where the world is: what the UI is
+    /// told, and where the ticks count from.
     fn hold_clock(&mut self) {
         self.clock.ut = self.world.ut;
         self.clock.time = self.now;
+        self.clock.anchor_ut = self.world.ut;
+        self.clock.anchor_tick = self.clock.tick;
         self.pending.clock = true;
     }
 
@@ -1769,7 +1815,7 @@ impl Core {
         }
         self.pending.summary.extend(self.world.vessels.keys().copied());
         self.send_control(cp::server_to_client::Kind::Reconcile(reconcile));
-        self.send_warp_limit();
+        self.update_warp();
     }
 
     /// Replace the world with one from another timeline: load, quickload,
@@ -1815,9 +1861,10 @@ impl Core {
             }
         }
         self.reset_bubble();
-        self.awaiting_frame = self.control.is_some();
         self.clock.ut = self.world.ut;
         self.clock.time = self.now;
+        self.clock.anchor_ut = self.world.ut;
+        self.clock.anchor_tick = self.clock.tick;
         // A save waiting for a snapshot was a save of the world that is gone.
         for s in std::mem::take(&mut self.pending_saves) {
             self.reply(s.origin, Outcome::new(cp::Status::Unavailable, "the game was reloaded before the save completed"));
@@ -2349,7 +2396,6 @@ impl Core {
         self.directive_sent = None;
         self.client_scene = None;
         self.client_active = None;
-        self.awaiting_frame = false;
         self.pending_separations.clear();
         self.hold_clock();
         for s in std::mem::take(&mut self.pending_saves) {
@@ -2427,12 +2473,14 @@ impl Core {
         self.control_client = hello.client.chars().take(200).collect();
         self.directive_sent = None;
         if self.run.take().is_some() {
-            log::info!(target: "debug", "KSP attached: the debug channel's clock stops; KSP's frames own it");
+            log::info!(target: "debug", "KSP attached: the debug channel's clock stops; the clock runs for KSP");
         }
         self.client_scene = None;
         self.client_active = None;
-        // UT is held until the client's first frame says where it is.
-        self.awaiting_frame = true;
+        // A KSP session starts at real time; the clock runs from now.
+        self.clock.nominal = 1.0;
+        self.clock.paused = false;
+        self.update_warp();
         self.hold_clock();
         self.send_control(cp::server_to_client::Kind::Welcome(cp::Welcome {
             protocol: cp::PROTOCOL,
@@ -2446,46 +2494,6 @@ impl Core {
         // The air, once per connection (AERO-2, D29): KSP evaluates it.
         self.send_atmospheres();
         self.send_desired_world(true);
-    }
-
-    fn observe_clock(&mut self, ut: f64, nominal: f64, paused: bool) {
-        let nominal = if nominal.is_finite() && nominal >= 0.0 { nominal } else { self.clock.nominal };
-        let c = &mut self.clock;
-        let mut changed = self.awaiting_frame || c.paused != paused || c.nominal != nominal;
-        self.awaiting_frame = false;
-        let gap = self.now - c.frame_time;
-        let hitch = gap >= CLOCK_MEASURE && c.frame_gap < CLOCK_MEASURE;
-        c.frame_time = self.now;
-        c.frame_gap = gap;
-        if c.nominal != nominal {
-            c.nominal = nominal;
-            c.rate = nominal;
-        }
-        if !changed {
-            let elapsed = self.now - c.time;
-            let predicted = if c.paused { c.ut } else { c.ut + c.rate * elapsed };
-            if (predicted - ut).abs() > CLOCK_TOLERANCE * c.rate.max(1.0) {
-                changed = true;
-                // KSP does not hold its nominal rate under load: report the
-                // rate actually observed, once there is enough to measure.
-                // Not across a hitch: one long gap after frames that came in
-                // time (KSP stopped, or this server was busy answering the
-                // frame before, as an aerodynamic build keeps it) says
-                // nothing of the rate UT moves at either side of it.
-                if !paused && elapsed >= CLOCK_MEASURE && !hitch {
-                    let observed = (ut - c.ut) / elapsed;
-                    if observed.is_finite() && observed > 0.0 {
-                        c.rate = observed;
-                    }
-                }
-            }
-        }
-        if changed {
-            c.ut = ut;
-            c.time = self.now;
-            c.paused = paused;
-            self.pending.clock = true;
-        }
     }
 
     fn on_frame(&mut self, conn: ConnId, frame: cp::FrameInput) {
@@ -2515,15 +2523,8 @@ impl Core {
             .collect();
         self.book_applied(&frame, &unpacked);
 
-        // KSP is the time master: advance the world to the frame's UT.
-        let from = self.world.ut;
-        if frame.ut.is_finite() && frame.ut >= from && frame.ut <= MAX_UT {
-            self.advance_to(frame.ut);
-        } else {
-            log::warn!(target: "control", "frame {} has UT {} but the world is at {from}; not advancing", frame.seq, frame.ut);
-        }
-        self.observe_clock(self.world.ut, frame.warp_rate, frame.paused);
-        self.propagate();
+        // The world is where the server's ticks have brought it (§6): a
+        // frame reports on it and moves no time.
 
         // A vessel that comes off rails in this frame is reported where
         // physics has it, in this same frame.
@@ -2675,7 +2676,7 @@ impl Core {
         }
         // After the answer: a scene change the frame's events caused.
         self.finish_flight();
-        self.send_warp_limit();
+        self.update_warp();
     }
 
     /// Build the models of the materialised vessels that are due (aero
@@ -2851,7 +2852,7 @@ impl Core {
                 }
             }
         }
-        let lazy = self.clock.nominal > LAZY_ABOVE_RATE && self.now - self.background_advanced < LAZY_INTERVAL;
+        let lazy = self.clock.rate > LAZY_ABOVE_RATE && self.now - self.background_advanced < LAZY_INTERVAL;
         let changes = if lazy {
             let mut now: BTreeSet<VesselId> = self.bubble.clone();
             now.extend(self.watched());
@@ -3030,11 +3031,11 @@ impl Core {
 
     /// The next event on the trajectory of a materialised vessel, and the
     /// greatest rate the background can keep up with: told to the client
-    /// when either changes (proto/nova_control.proto, WarpLimit).
-    fn send_warp_limit(&mut self) {
-        if self.control.is_none() {
-            return;
-        }
+    /// when either changes (proto/nova_control.proto, WarpLimit), and the
+    /// clock's own rate held to them (architecture §6): below the rate
+    /// asked for while the background lags, stepped down as the event
+    /// nears so that it is passed at no more than [`EVENT_WARP`].
+    fn update_warp(&mut self) {
         let ut = self.world.ut;
         let mut next: Option<(f64, String)> = None;
         if self.world.scene == Scene::Flight {
@@ -3065,8 +3066,21 @@ impl Core {
         let max_rate = if self.lagging && self.warp_limit.1 > 0.0 { self.warp_limit.1 } else { max_rate };
         if (at, max_rate) != self.warp_limit {
             self.warp_limit = (at, max_rate);
-            let reason = if max_rate > 0.0 && reason.is_empty() { "the simulation of vessels in the background is behind".to_string() } else { reason };
-            self.send_control(cp::server_to_client::Kind::WarpLimit(cp::WarpLimit { ut: at, reason, max_rate }));
+            if self.control.is_some() {
+                let reason = if max_rate > 0.0 && reason.is_empty() { "the simulation of vessels in the background is behind".to_string() } else { reason };
+                self.send_control(cp::server_to_client::Kind::WarpLimit(cp::WarpLimit { ut: at, reason, max_rate }));
+            }
+        }
+        let mut rate = self.clock.nominal;
+        if max_rate > 0.0 {
+            rate = rate.min(max_rate);
+        }
+        if at > ut {
+            rate = rate.min(EVENT_WARP.max((at - ut) / EVENT_LEAD));
+        }
+        if rate != self.clock.rate {
+            self.clock.rate = rate;
+            self.hold_clock();
         }
     }
 
@@ -3380,6 +3394,23 @@ impl Core {
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
+            Op::SetWarp(w) => {
+                if !(w.rate.is_finite() && w.rate > 0.0 && w.rate <= MAX_WARP) {
+                    Outcome::new(cp::Status::InvalidArgument, format!("cannot warp at {}x: give a rate above 0, at most {MAX_WARP}", w.rate))
+                } else {
+                    self.clock.nominal = w.rate;
+                    self.update_warp();
+                    self.pending.clock = true;
+                    Outcome::ok()
+                }
+            }
+            Op::SetPaused(p) => {
+                if self.clock.paused != p.paused {
+                    self.clock.paused = p.paused;
+                    self.hold_clock();
+                }
+                Outcome::ok()
+            }
             Op::ToggleSas(t) => match self.control_target(t.vessel).map(|v| v.attitude.sas) {
                 Some(on) => self.op_set_sas(self.control_target_id(t.vessel), !on),
                 None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
@@ -4890,8 +4921,6 @@ impl Core {
             }
             Kind::Stop(_) => {
                 if self.run.is_some() {
-                    // Where it had got to, then no further.
-                    self.on_tick_to(self.now);
                     self.run = None;
                     self.hold_clock();
                     log::info!(target: "debug", "the debug channel's clock stopped at UT {:.3}", self.world.ut);
@@ -4936,9 +4965,10 @@ impl Core {
         }
     }
 
-    /// The clock belongs to KSP's frames while one is attached.
+    /// The debug channel's clock is for a server with no KSP: with one
+    /// attached the clock runs for it, and warp and pause are its commands.
     fn debug_clock_refusal(&self) -> Option<String> {
-        self.control.is_some().then(|| "a KSP is attached: its frames own the clock".to_string())
+        self.control.is_some().then(|| "a KSP is attached: the clock runs for it (SetWarp, SetPaused)".to_string())
     }
 
     fn debug_advance(&mut self, seconds: f64) -> Result<(), String> {
@@ -4948,6 +4978,8 @@ impl Core {
         if !(0.0..=MAX_DEBUG_ADVANCE).contains(&seconds) {
             return Err(format!("cannot advance by {seconds} s: give 0 to {MAX_DEBUG_ADVANCE} s"));
         }
+        // At once, as one tick of rails warp would: with no KSP every
+        // vessel is on rails.
         let to = (self.world.ut + seconds).min(MAX_UT);
         self.advance_without_ksp(to);
         // A running clock carries on from here.
@@ -4962,37 +4994,46 @@ impl Core {
         if !(rate.is_finite() && rate > 0.0 && rate <= MAX_DEBUG_RATE) {
             return Err(format!("cannot run at {rate}x: give a rate above 0, at most {MAX_DEBUG_RATE}"));
         }
-        // Where a clock already running has got to, first.
-        if self.run.is_some() {
-            self.on_tick_to(self.now);
-        }
         self.run = Some(rate);
-        self.clock.rate = rate;
         self.clock.nominal = rate;
         self.clock.paused = false;
+        self.update_warp();
         self.hold_clock();
         log::info!(target: "debug", "the debug channel runs the clock at {rate}x from UT {:.3}", self.world.ut);
         Ok(())
     }
 
+    /// One tick of the clock (architecture §6, D30): one step of 0.02 s,
+    /// or above physics warp the step times the rate with every vessel on
+    /// rails. Nothing moves while the clock holds; outside a game (the
+    /// main menu) the tick is counted and UT stays.
     fn on_tick(&mut self) {
-        if self.run.is_some() {
-            self.on_tick_to(self.now);
-        }
-    }
-
-    /// Advance the world to where the running clock is at server time
-    /// `now`.
-    fn on_tick_to(&mut self, now: f64) {
-        let Some(rate) = self.run else { return };
-        if self.control.is_some() {
+        if !self.clock_runs() {
             return;
         }
-        let elapsed = (now - self.clock.time).max(0.0);
-        let to = (self.clock.ut + rate * elapsed).min(MAX_UT);
-        if to > self.world.ut {
-            self.advance_without_ksp(to);
+        self.clock.tick += 1;
+        if self.world.scene == Scene::MainMenu {
+            self.clock.anchor_ut = self.world.ut;
+            self.clock.anchor_tick = self.clock.tick;
+            return;
         }
+        let rails = self.clock.rate > MAX_PHYSICS_WARP;
+        let step = if rails { TICK_STEP * self.clock.rate } else { TICK_STEP };
+        let mut to = self.clock.anchor_ut + (self.clock.tick - self.clock.anchor_tick) as f64 * step;
+        if !(to > self.world.ut) {
+            // The world was moved without the clock (it cannot go back).
+            self.clock.anchor_ut = self.world.ut;
+            self.clock.anchor_tick = self.clock.tick - 1;
+            to = self.world.ut + step;
+        }
+        let to = to.min(MAX_UT);
+        if rails || self.control.is_none() {
+            self.advance_without_ksp(to);
+        } else {
+            self.advance_to(to);
+            self.propagate();
+        }
+        self.update_warp();
     }
 
     /// With no KSP, move the world to `ut` as a frame would: nothing is
@@ -5074,8 +5115,9 @@ impl Core {
             ),
             "clients" => {
                 let mut text = format!(
-                    "control: {:?} ({:?})\ncontrol connections not yet welcomed: {:?}\nscene told: {:?}\nactive told: {:?}\nawaiting frame: {}\n",
-                    self.control, self.control_client, self.control_unwelcomed, self.client_scene, self.client_active, self.awaiting_frame
+                    "control: {:?} ({:?})\ncontrol connections not yet welcomed: {:?}\nscene told: {:?}\nactive told: {:?}\nclock: tick {}, UT {}, {}x (asked {}x){}\n",
+                    self.control, self.control_client, self.control_unwelcomed, self.client_scene, self.client_active,
+                    self.clock.tick, self.world.ut, self.clock.rate, self.clock.nominal, if self.clock_runs() { "" } else { ", holding" }
                 );
                 text.push_str(&format!("topic connections: {:#?}\n", self.topic_conns));
                 text.push_str(&format!("debug connections: {:#?}\n", self.debug_conns));

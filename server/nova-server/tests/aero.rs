@@ -48,7 +48,8 @@ fn frame(s: &mut Session, ut: f64) {
     let seq = s.next as u64;
     s.next += 1;
     let epoch = s.core.epoch();
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, ut, warp_rate: 1.0, separations_applied: u32::MAX, ..Default::default() }));
+    s.tick_to(ut);
+    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq, epoch, separations_applied: u32::MAX, ..Default::default() }));
 }
 
 fn launch(s: &mut Session, craft: &str) -> u32 {
@@ -251,11 +252,10 @@ fn a_revert_or_quickload_takes_the_models_already_built() {
     let seq = s.next as u64;
     s.next += 1;
     let epoch = s.core.epoch();
+    s.tick_to(0.02);
     s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
         seq,
         epoch,
-        ut: 0.02,
-        warp_rate: 1.0,
         separations_applied: u32::MAX,
         snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
         ..Default::default()
@@ -459,11 +459,10 @@ fn a_quickload_sends_the_models_it_kept() {
     let seq = s.next as u64;
     s.next += 1;
     let epoch = s.core.epoch();
+    s.tick_to(0.02);
     s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
         seq,
         epoch,
-        ut: 0.02,
-        warp_rate: 1.0,
         separations_applied: u32::MAX,
         snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
         ..Default::default()
@@ -682,11 +681,10 @@ fn fly(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
         angular_velocity: Some(cp::Vec3d::default()),
         situation: cp::Situation::Flying as i32,
     };
+    s.tick_to(ut);
     s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
         seq,
         epoch,
-        ut,
-        warp_rate: 1.0,
         separations_applied: u32::MAX,
         vessels: vec![cp::VesselInput { vessel: v, kinematics: Some(kinematics), packed: false, poses: vec![] }],
         ..Default::default()
@@ -826,11 +824,10 @@ fn the_chute_state_survives_a_save_and_load() {
     let seq = s.next as u64;
     s.next += 1;
     let epoch = s.core.epoch();
+    s.tick_to(0.04);
     s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
         seq,
         epoch,
-        ut: 0.04,
-        warp_rate: 1.0,
         separations_applied: u32::MAX,
         snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
         ..Default::default()
@@ -953,11 +950,10 @@ fn held_in_air(name: &str, altitude_m: f64, speed: f64, sas: bool, pitch_first: 
             angular_velocity: Some(cp::Vec3d::default()),
             situation: cp::Situation::Flying as i32,
         };
+        s.tick_to(ut);
         s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
             seq,
             epoch,
-            ut,
-            warp_rate: 1.0,
             separations_applied: u32::MAX,
             applied: seq.saturating_sub(1 + delay),
             vessels: vec![cp::VesselInput { vessel: v, kinematics: Some(kinematics), packed: false, poses: vec![] }],

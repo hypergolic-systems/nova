@@ -45,8 +45,6 @@ const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 /// Relays waiting for KSP at once, over every debug connection.
 const RELAYS_MAX: usize = 256;
-/// How often the clock a debug peer runs (`Run`) is advanced.
-const TICK: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -59,6 +57,42 @@ pub struct Options {
     pub watch_stdin: bool,
     /// The server's data directory: KSP's log is written to `ksp.log` in it.
     pub data_dir: PathBuf,
+    /// Feed the core's ticks as fast as it takes them, not at the wall
+    /// clock's pace (tests and the harness).
+    pub fast_clock: bool,
+}
+
+/// Paces the core's ticks (architecture §6): `Core::ticks_per_second` of
+/// them a second of wall time. A late tick is fired at once and the next
+/// counted from it, so that a slow core slows the game and never makes it
+/// skip a step or run a burst to catch up.
+struct Pacer {
+    next: Option<tokio::time::Instant>,
+}
+
+impl Pacer {
+    /// When the next tick is due, if the clock runs at all.
+    fn due(&mut self, per_second: Option<f64>, fast: bool) -> Option<tokio::time::Instant> {
+        let Some(per_second) = per_second.filter(|r| r.is_finite() && *r > 0.0) else {
+            self.next = None;
+            return None;
+        };
+        let now = tokio::time::Instant::now();
+        if fast {
+            return Some(now);
+        }
+        let period = Duration::from_secs_f64(1.0 / per_second);
+        let next = *self.next.get_or_insert(now + period);
+        // A rate that went up must not wait out the old, longer period.
+        Some(next.min(now + period))
+    }
+
+    /// The tick due at `due` has fired: the next is a period on from it,
+    /// or now if the core took longer than that.
+    fn fired(&mut self, due: tokio::time::Instant, per_second: Option<f64>) {
+        let now = tokio::time::Instant::now();
+        self.next = per_second.filter(|r| r.is_finite() && *r > 0.0).map(|r| (due + Duration::from_secs_f64(1.0 / r)).max(now));
+    }
 }
 
 pub struct Listeners {
@@ -493,8 +527,7 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
     let (events_tx, mut events) = mpsc::channel::<Event>(4096);
     let mut router = Router { control: HashMap::new(), topics: HashMap::new(), debug: HashMap::new() };
     let mut relays = Relays::default();
-    let mut tick = tokio::time::interval(TICK);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pacer = Pacer { next: None };
     let mut next_conn: ConnId = 1;
     // KSP's log (`KspLog`) never reaches the core: it is written here, for
     // the connection the core last welcomed, and the file starts again with
@@ -561,7 +594,14 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
                 None => std::future::pending().await,
             }
         };
-        let running = core.clock_running();
+        let per_second = core.ticks_per_second();
+        let tick_due = pacer.due(per_second, opts.fast_clock);
+        let tick = async {
+            match tick_due {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending().await,
+            }
+        };
         let queue: Vec<Input> = tokio::select! {
             accepted = listeners.control.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
@@ -592,7 +632,12 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
             }
             // Inputs only if answering made a debug peer's queue overflow.
             _ = relay_timeout => relays.expire(&mut router, tokio::time::Instant::now()),
-            _ = tick.tick(), if running => vec![Input::Tick],
+            _ = tick => {
+                if let Some(due) = tick_due {
+                    pacer.fired(due, per_second);
+                }
+                vec![Input::Tick]
+            }
             event = events.recv() => match event {
                 Some(Event::Input(input)) => vec![input],
                 Some(Event::Stop(reason)) => break reason,

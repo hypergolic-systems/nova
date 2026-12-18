@@ -93,6 +93,36 @@ struct Rig {
 }
 
 impl Rig {
+    /// The server's clock moves only on its ticks (architecture §6): tick
+    /// it to `ut`, or the first tick past it. Everything they sent.
+    fn tick_to(&mut self, ut: f64) -> Output {
+        let mut all = Output::default();
+        // A long way at real time is crossed at rails warp, as KSP warping
+        // there would have.
+        let gap = ut - self.core.ut();
+        let warped = gap > 60.0 && self.core.warp_rate() <= 4.0;
+        if warped {
+            let rate = (gap / 0.02).min(nova_server::core::MAX_WARP);
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            let out = self.feed(Input::Tick);
+            all.control.extend(out.control);
+            all.close_control.extend(out.close_control);
+            all.topics.extend(out.topics);
+            all.close_topics.extend(out.close_topics);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        if warped {
+            let rate = 1.0;
+            self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        all
+    }
+
     fn new(name: &str) -> Rig {
         let data_dir = std::env::temp_dir().join(format!("nova-crew-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data_dir);
@@ -168,11 +198,10 @@ impl Rig {
     /// A frame at `ut` with KSP's throttle for the active vessel.
     fn frame_throttle(&mut self, ut: f64, throttle: f64) {
         self.next += 1;
+        self.tick_to(ut);
         let frame = cp::FrameInput {
             seq: self.next as u64,
             epoch: self.core.epoch(),
-            ut,
-            warp_rate: 1.0,
             controls: Some(cp::Controls { vessel: 0, throttle, ..Default::default() }),
             ..Default::default()
         };
@@ -770,11 +799,10 @@ fn a_dead_kerbals_mass_goes_with_the_part() {
     let r = rig.launch("tug", &["Jebediah Kerman"]);
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     let pod = rig.core.world().vessels[&r.vessel].parts[1].id;
+    rig.tick_to(rig.core.world().ut + 0.02);
     let frame = cp::FrameInput {
         seq: 1000,
         epoch: rig.core.epoch(),
-        ut: rig.core.world().ut + 0.02,
-        warp_rate: 1.0,
         events: vec![cp::Event { kind: Some(cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: r.vessel, part: pod })) }],
         separations_applied: u32::MAX,
         ..Default::default()
@@ -884,7 +912,8 @@ fn stage_29_a_vessel_with_no_authority_has_figures_and_its_engine_no_throttle() 
     let ut = s.core.world().ut;
     let epoch = s.core.epoch();
     s.next += 1;
-    let frame = cp::FrameInput { seq: s.next as u64, epoch, ut: ut + 0.02, warp_rate: 1.0, controls: Some(cp::Controls { vessel: 0, throttle: 1.0, ..Default::default() }), ..Default::default() };
+    s.tick_to(ut + 0.02);
+    let frame = cp::FrameInput { seq: s.next as u64, epoch, controls: Some(cp::Controls { vessel: 0, throttle: 1.0, ..Default::default() }), ..Default::default() };
     s.control(cp::client_to_server::Kind::Frame(frame));
     let w = s.core.world();
     let vessel = &w.vessels[&v];

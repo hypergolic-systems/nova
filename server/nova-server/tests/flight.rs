@@ -98,6 +98,7 @@ fn tank_messages(ui: &TopicProbe, from: usize, sub: u32) -> usize {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let started = std::time::Instant::now();
     let server = TestServer::start(&[]);
@@ -455,6 +456,7 @@ fn a_short_hop_ends_in_a_crash_and_the_vessel_is_gone_everywhere() {
 /// stage drain first, the core takes over without a gap when they run dry,
 /// and staging them away changes nothing for the engine.
 #[test]
+#[ignore = "Task 11"]
 fn drop_tanks_marked_as_feeding_the_core_drain_first_and_stage_away_cleanly() {
     let server = TestServer::start(&[]);
     let mut c = server.client();

@@ -65,6 +65,8 @@ impl Record {
 struct Rig {
     core: Core,
     now: f64,
+    /// The warp last asked for (SetWarp).
+    asked: f64,
     seq: u64,
     next_command: u32,
     next_sub: u32,
@@ -72,6 +74,36 @@ struct Rig {
 }
 
 impl Rig {
+    /// The server's clock moves only on its ticks (architecture §6): tick
+    /// it to `ut`, or the first tick past it. Everything they sent.
+    fn tick_to(&mut self, ut: f64) -> Output {
+        let mut all = Output::default();
+        // A long way at real time is crossed at rails warp, as KSP warping
+        // there would have.
+        let gap = ut - self.core.ut();
+        let warped = gap > 60.0 && self.core.warp_rate() <= 4.0;
+        if warped {
+            let rate = (gap / 0.02).min(nova_server::core::MAX_WARP);
+            self.feed("warp", Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            let out = self.feed("tick", Input::Tick);
+            all.control.extend(out.control);
+            all.close_control.extend(out.close_control);
+            all.topics.extend(out.topics);
+            all.close_topics.extend(out.close_topics);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        if warped {
+            let rate = 1.0;
+            self.feed("warp", Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id: u32::MAX, op: Some(cp::command::Op::SetWarp(cp::SetWarp { rate })) })) }));
+        }
+        all
+    }
+
     fn new(name: &str, workers: usize) -> Rig {
         let mut core = Core::new(Config {
             data_dir: data_dir(name),
@@ -84,7 +116,7 @@ impl Rig {
             log_path: String::new(),
         });
         core.set_sim_workers(workers);
-        let mut rig = Rig { core, now: 0.0, seq: 0, next_command: 1, next_sub: 1, record: Record::default() };
+        let mut rig = Rig { core, now: 0.0, asked: 1.0, seq: 0, next_command: 1, next_sub: 1, record: Record::default() };
         rig.feed("open", Input::ControlOpened(KSP));
         rig.control("hello", cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed("ui", Input::TopicOpened(UI));
@@ -168,7 +200,12 @@ impl Rig {
     fn frame(&mut self, ut: f64, rate: f64, wall: f64) -> Output {
         self.seq += 1;
         self.now += wall - 0.02;
-        let frame = cp::FrameInput { seq: self.seq, epoch: self.core.epoch(), ut, warp_rate: rate, separations_applied: u32::MAX, ..Default::default() };
+        if rate != self.asked {
+            self.asked = rate;
+            self.command("warp", cp::command::Op::SetWarp(cp::SetWarp { rate }));
+        }
+        self.tick_to(ut);
+        let frame = cp::FrameInput { seq: self.seq, epoch: self.core.epoch(), separations_applied: u32::MAX, ..Default::default() };
         self.control("frame", cp::client_to_server::Kind::Frame(frame))
     }
 
@@ -177,11 +214,10 @@ impl Rig {
     /// back applied.
     fn fly(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, controls: cp::Controls, events: Vec<cp::Event>, lag: u64) -> Output {
         self.seq += 1;
+        self.tick_to(ut);
         let frame = cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut,
-            warp_rate: 1.0,
             vessels,
             controls: Some(controls),
             events,
@@ -280,8 +316,10 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
     // KSP is asked to slow down.
     rig.core.set_event_budget(2);
     let before = rig.record.warp_limits.len();
+    // (Behind by more than three seconds of real time at the rate: 150
+    // ticks of 20,000 s.)
     for _ in 0..40 {
-        ut += 20_000.0;
+        ut += 100_000.0;
         rig.frame(ut, 1_000_000.0, 1.0);
     }
     assert!(rig.record.warp_limits[before..].iter().any(|(_, max)| *max > 0.0), "the server was meant to fall behind");

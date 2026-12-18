@@ -46,6 +46,28 @@ struct Rig {
 }
 
 impl Rig {
+    /// The server's clock moves only on its ticks (architecture §6): tick
+    /// it to `ut`, or the first tick past it.
+    fn tick_to(&mut self, ut: f64) {
+        // A long way at real time is crossed at rails warp, as KSP warping
+        // there would have.
+        let gap = ut - self.core.ut();
+        let warped = gap > 60.0 && self.core.warp_rate() <= 4.0;
+        if warped {
+            self.control_cmd(cp::command::Op::SetWarp(cp::SetWarp { rate: (gap / 0.02).min(nova_server::core::MAX_WARP) }));
+        }
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            self.feed(Input::Tick);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        if warped {
+            self.control_cmd(cp::command::Op::SetWarp(cp::SetWarp { rate: 1.0 }));
+        }
+    }
+
     fn with_catalog(name: &str, catalog: Catalog) -> Self {
         let cfg = Config {
             data_dir: data_dir(name),
@@ -159,12 +181,10 @@ impl Rig {
     fn frame(&mut self, ut: f64) {
         self.seq += 1;
         self.ut = ut;
+        self.tick_to(ut);
         let frame = cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut,
-            warp_rate: 1.0,
-            paused: false,
             ..Default::default()
         };
         self.control(cp::client_to_server::Kind::Frame(frame));
@@ -174,12 +194,10 @@ impl Rig {
     fn frame_throttle(&mut self, ut: f64, throttle: f64) {
         self.seq += 1;
         self.ut = ut;
+        self.tick_to(ut);
         let frame = cp::FrameInput {
             seq: self.seq,
             epoch: self.core.epoch(),
-            ut,
-            warp_rate: 1.0,
-            paused: false,
             controls: Some(cp::Controls { vessel: 0, throttle, ..Default::default() }),
             ..Default::default()
         };

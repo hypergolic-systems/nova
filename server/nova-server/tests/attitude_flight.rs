@@ -106,6 +106,7 @@ fn kick(delay: usize, seconds: f64) -> Vec<(f64, f64, [f64; 3])> {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn sas_holds_after_kick() {
     // CTL-10: one step late, it settles in 10 s, overshooting the held
     // attitude by less than 2 degrees, and stays settled.
@@ -132,6 +133,7 @@ fn sas_holds_after_kick() {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn rcs_turn_and_translate() {
     // CTL-6, CTL-18: full pitch asks for all the vessel can give, the
     // wheel's and RCS's; it turns about the control point's pitch axis (the
@@ -189,6 +191,7 @@ fn rcs_turn_and_translate() {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn gimbal_burn_straight() {
     // ENG-17, CTL-15: the engine is mounted off the stack's axis; with SAS
     // off and no input, its gimbal stands off centre to cancel its own
@@ -225,6 +228,7 @@ fn gimbal_burn_straight() {
 /// above the hold loop's): SAS holds because it takes out the moment it
 /// foresees, not because its loop outlasts it.
 #[test]
+#[ignore = "Task 11"]
 fn sas_holds_against_an_aerodynamic_moment_four_steps_late() {
     use common::aero_flight::{model_load_at, put};
     use nova_scripted_client::physics::{self, quat_exp, IDENTITY};

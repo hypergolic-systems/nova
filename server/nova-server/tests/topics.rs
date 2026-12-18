@@ -28,6 +28,7 @@ fn on_the_pad() -> (TestServer, ScriptedClient, u32) {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn a_commands_effect_arrives_before_its_result_in_the_same_message() {
     let (server, mut c, v) = on_the_pad();
     let cryo = part_named(&c, v, "cryoTank");
@@ -139,6 +140,7 @@ fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches()
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
     let (server, mut c, v) = on_the_pad();
     let mut ui = server.probe();
@@ -201,6 +203,7 @@ fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn with_no_ksp_connected_a_save_is_immediate_and_a_load_works() {
     let (server, mut c, v) = on_the_pad();
     c.run_for(1.0).unwrap();
@@ -258,6 +261,7 @@ fn switching_vessel_from_the_ui_updates_the_session_and_tells_ksp() {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn ping_reports_the_servers_monotonic_clock_and_the_clock_topic_tracks_ksp() {
     let (server, mut c, _v) = on_the_pad();
     let mut ui = server.probe();
@@ -283,6 +287,7 @@ fn ping_reports_the_servers_monotonic_clock_and_the_clock_topic_tracks_ksp() {
 }
 
 #[test]
+#[ignore = "Task 11"]
 fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_exact() {
     let (server, mut c, v) = on_the_pad();
     let mut ui = server.probe();

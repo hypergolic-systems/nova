@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
+use common::session::{tick_to, STEP};
 use nova_server::core::{Config, Core, Input, Output};
 use tp::server_event::Kind as Ev;
 use tp::TopicKind;
@@ -50,12 +51,10 @@ fn subscribe(sub: u32, kind: TopicKind, id: u32) -> Input {
     topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub, topic: Some(tp::TopicRef { kind: kind as i32, id }) }))
 }
 
-fn frame(seq: u64, epoch: u32, ut: f64, events: Vec<cp::event::Kind>) -> Input {
+fn frame(seq: u64, epoch: u32, events: Vec<cp::event::Kind>) -> Input {
     control(cp::client_to_server::Kind::Frame(cp::FrameInput {
         seq,
         epoch,
-        ut,
-        warp_rate: 1.0,
         events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
         ..Default::default()
     }))
@@ -125,29 +124,35 @@ fn scripted_run(name: &str) -> String {
     let (mut c, mut outs, v) = session(name, &["two-stage", "probe"]);
     let v = v[0];
     let mut now = 1.0;
-    let mut feed = |c: &mut Core, input: Input| {
-        now += 0.0137;
-        c.handle(now, input)
+    let feed = |c: &mut Core, now: &mut f64, input: Input| {
+        *now += 0.0137;
+        c.handle(*now, input)
     };
-    outs.push(feed(&mut c, subscribe(1, TopicKind::Clock, 0)));
-    outs.push(feed(&mut c, subscribe(2, TopicKind::VesselTanks, v)));
-    outs.push(feed(&mut c, command(20, cp::command::Op::SwitchTo(cp::SwitchTo { vessel: v }))));
-    outs.push(feed(&mut c, command(21, cp::command::Op::Stage(cp::Stage {}))));
-    let mut input = cp::FrameInput { seq: 1, epoch: 2, ut: 0.02, warp_rate: 1.0, ..Default::default() };
+    outs.push(feed(&mut c, &mut now, subscribe(1, TopicKind::Clock, 0)));
+    outs.push(feed(&mut c, &mut now, subscribe(2, TopicKind::VesselTanks, v)));
+    outs.push(feed(&mut c, &mut now, command(20, cp::command::Op::SwitchTo(cp::SwitchTo { vessel: v }))));
+    outs.push(feed(&mut c, &mut now, command(21, cp::command::Op::Stage(cp::Stage {}))));
+    outs.push(tick_to(&mut c, &mut now, 0.02));
+    let mut input = cp::FrameInput { seq: 1, epoch: 2, ..Default::default() };
     input.controls = Some(cp::Controls { vessel: v, throttle: 0.8, ..Default::default() });
-    outs.push(feed(&mut c, control(cp::client_to_server::Kind::Frame(input))));
+    outs.push(feed(&mut c, &mut now, control(cp::client_to_server::Kind::Frame(input))));
     for i in 2..400u64 {
-        outs.push(feed(&mut c, frame(i, 2, 0.37 * i as f64, vec![])));
+        outs.push(tick_to(&mut c, &mut now, 0.37 * i as f64));
+        outs.push(feed(&mut c, &mut now, frame(i, 2, vec![])));
     }
-    outs.push(feed(&mut c, command(22, cp::command::Op::Quicksave(cp::Quicksave {}))));
-    let mut input = cp::FrameInput { seq: 400, epoch: 2, ut: 150.0, warp_rate: 1.0, ..Default::default() };
+    outs.push(feed(&mut c, &mut now, command(22, cp::command::Op::Quicksave(cp::Quicksave {}))));
+    outs.push(tick_to(&mut c, &mut now, 150.0));
+    let mut input = cp::FrameInput { seq: 400, epoch: 2, ..Default::default() };
     input.snapshots = vec![cp::Snapshot { id: 1, vessels: vec![] }];
-    outs.push(feed(&mut c, control(cp::client_to_server::Kind::Frame(input))));
-    outs.push(feed(&mut c, frame(401, 2, 160.0, vec![])));
-    outs.push(feed(&mut c, command(23, cp::command::Op::Quickload(cp::Quickload {}))));
-    outs.push(feed(&mut c, frame(402, 3, 150.0, vec![])));
-    outs.push(feed(&mut c, command(24, cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}))));
-    outs.push(feed(&mut c, frame(403, 4, 0.0, vec![])));
+    outs.push(feed(&mut c, &mut now, control(cp::client_to_server::Kind::Frame(input))));
+    outs.push(tick_to(&mut c, &mut now, 160.0));
+    outs.push(feed(&mut c, &mut now, frame(401, 2, vec![])));
+    outs.push(feed(&mut c, &mut now, command(23, cp::command::Op::Quickload(cp::Quickload {}))));
+    outs.push(feed(&mut c, &mut now, frame(402, 3, vec![])));
+    outs.push(feed(&mut c, &mut now, command(24, cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}))));
+    outs.push(feed(&mut c, &mut now, frame(403, 4, vec![])));
+    let end = c.ut() + 1.0;
+    outs.push(tick_to(&mut c, &mut now, end));
     transcript(&outs)
 }
 
@@ -175,9 +180,10 @@ fn docking_merges_into_the_first_vessel_and_every_topic_of_the_other_goes_absent
     c.handle(2.0, subscribe(6, TopicKind::VesselTanks, a));
     let mass_before: f64 = c.world().vessels.values().map(|x| x.mass(1.0, 0.0)).sum();
 
+    tick_to(&mut c, &mut 2.0, 1.0);
     let out = c.handle(
         2.1,
-        frame(1, c.epoch(), 1.0, vec![cp::event::Kind::VesselsDocked(cp::VesselsDocked { a, port_a, b, port_b })]),
+        frame(1, c.epoch(), vec![cp::event::Kind::VesselsDocked(cp::VesselsDocked { a, port_a, b, port_b })]),
     );
     let f = frame_output(&out);
     assert_eq!(f.event_results[0].status, cp::Status::Ok as i32);
@@ -237,9 +243,10 @@ fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() 
     // booster, were attached to it. Said on its own, that leaves the server
     // to decide what the pieces are; it does not.
     let before = c.world().clone();
+    tick_to(&mut c, &mut 2.0, 1.0);
     let out = c.handle(
         2.1,
-        frame(1, c.epoch(), 1.0, vec![cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: ids[2] })]),
+        frame(1, c.epoch(), vec![cp::event::Kind::PartDestroyed(cp::PartDestroyed { vessel: v, part: ids[2] })]),
     );
     let r = &frame_output(&out).event_results[0];
     assert_eq!(r.status, cp::Status::InvalidArgument as i32);
@@ -253,7 +260,6 @@ fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() 
         frame(
             2,
             c.epoch(),
-            1.0,
             vec![
                 cp::event::Kind::VesselSplit(cp::VesselSplit {
                     vessel: v,
@@ -324,9 +330,10 @@ fn going_on_rails_hands_the_trajectory_to_the_server_which_answers_with_the_orbi
         situation: cp::Situation::Orbiting as i32,
         ..Default::default()
     };
+    tick_to(&mut c, &mut 2.0, 100.0);
     let out = c.handle(
         2.0,
-        frame(1, c.epoch(), 100.0, vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics), ..Default::default() })]),
+        frame(1, c.epoch(), vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics), ..Default::default() })]),
     );
     assert_eq!(frame_output(&out).event_results[0].status, cp::Status::Ok as i32);
     let set = out
@@ -357,28 +364,10 @@ fn going_on_rails_hands_the_trajectory_to_the_server_which_answers_with_the_orbi
     let restored = nova_server::save::decode(&nova_server::save::encode(c.world())).unwrap();
     assert_eq!(restored.vessels[&v].orbit, c.world().vessels[&v].orbit);
 
-    let out = c.handle(2.2, frame(2, c.epoch(), 101.0, vec![cp::event::Kind::OffRails(cp::OffRails { vessel: v })]));
+    tick_to(&mut c, &mut 2.2, 101.0);
+    let out = c.handle(2.2, frame(2, c.epoch(), vec![cp::event::Kind::OffRails(cp::OffRails { vessel: v })]));
     assert_eq!(frame_output(&out).event_results[0].status, cp::Status::Ok as i32);
     assert!(c.world().vessels[&v].orbit.is_none());
-}
-
-#[test]
-fn a_frame_claiming_an_impossible_time_is_answered_and_not_followed() {
-    let (mut c, _, v) = session("time", &["two-stage"]);
-    let v = v[0];
-    let epoch = c.epoch();
-    c.handle(2.0, frame(1, epoch, 5.0, vec![]));
-    let lh2 = c.world().vessels[&v].parts[2].tanks[0].level;
-    for (seq, ut) in [(2, f64::NAN), (3, f64::INFINITY), (4, 1.0e300), (5, -4.0), (6, 4.0)] {
-        let out = c.handle(2.0 + seq as f64, frame(seq, epoch, ut, vec![]));
-        let f = frame_output(&out);
-        assert_eq!((f.seq, f.stale, f.simulated_through_ut), (seq, false, 5.0), "UT {ut}");
-        assert_eq!(c.world().ut, 5.0);
-        assert_eq!(c.world().vessels[&v].parts[2].tanks[0].level, lh2);
-    }
-    // And time goes on from where it was.
-    let out = c.handle(9.0, frame(7, epoch, 6.0, vec![]));
-    assert_eq!(frame_output(&out).simulated_through_ut, 6.0);
 }
 
 /// Every Clock frame the UI was sent in `out`.
@@ -393,57 +382,6 @@ fn clocks(out: &Output) -> Vec<tp::Clock> {
             _ => None,
         })
         .collect()
-}
-
-/// A single long gap between two frames is a hitch (KSP stopped, or the
-/// server was busy answering the frame before, as an aerodynamic build
-/// keeps it), not a rate: the clock's rate stays the rate UT moves at
-/// either side of it (specs/topic-protocol.md §5, "the rate actually
-/// observed").
-#[test]
-fn a_hitch_between_two_frames_does_not_set_the_clock_s_rate() {
-    let (mut c, _, _) = session("hitch", &["two-stage"]);
-    let epoch = c.epoch();
-    let warp = 20.0;
-    let mut now = 1.0;
-    c.handle(now, subscribe(1, TopicKind::Clock, 0));
-    let mut sent = Vec::new();
-    let mut seq = 0;
-    let mut ut = 0.0;
-    let mut fly = |c: &mut Core, now: f64, ut: f64, sent: &mut Vec<tp::Clock>| {
-        seq += 1;
-        let input = cp::FrameInput { seq, epoch, ut, warp_rate: warp, ..Default::default() };
-        sent.extend(clocks(&c.handle(now, control(cp::client_to_server::Kind::Frame(input)))));
-    };
-    // A second of frames at 20x, then one that comes 1.4 s late with one
-    // physics step of UT, then a second more at 20x.
-    for _ in 0..1000 {
-        fly(&mut c, now, ut, &mut sent);
-        now += 0.001;
-        ut += 0.02;
-    }
-    now += 1.4;
-    fly(&mut c, now, ut, &mut sent);
-    for _ in 0..1000 {
-        now += 0.001;
-        ut += 0.02;
-        fly(&mut c, now, ut, &mut sent);
-    }
-    assert!(!sent.is_empty(), "the clock was sent");
-    for k in &sent {
-        assert!(!k.paused && k.rate == warp, "the rate UT moves at, not the hitch's: {k:?}");
-    }
-
-    // A pace of long gaps is not a hitch: KSP keeping one physics step
-    // every 0.6 s is a rate, and it is the one reported.
-    sent.clear();
-    for _ in 0..5 {
-        now += 0.6;
-        ut += 0.02;
-        fly(&mut c, now, ut, &mut sent);
-    }
-    let last = sent.last().expect("the clock was corrected");
-    assert!((last.rate - 0.02 / 0.6).abs() < 1e-9, "the pace KSP keeps: {last:?}");
 }
 
 #[test]
@@ -503,7 +441,8 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
             _ => None,
         })
         .expect("launch result");
-    c1.handle(0.3, frame(1, c1.epoch(), 42.0, vec![]));
+    tick_to(&mut c1, &mut 0.3, 42.0);
+    let ut1 = c1.ut();
     // Returning to main menu and re-entering in the same session keeps the live
     // world and epoch without reloading from disk.
     let epoch_before = c1.epoch();
@@ -528,7 +467,7 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
     let out = c2.handle(0.1, command(1, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));
     assert!(out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.status == cp::Status::Ok as i32)));
     assert_eq!(c2.world().scene, nova_server::world::Scene::SpaceCenter);
-    assert_eq!(c2.world().ut, 42.0);
+    assert_eq!(c2.world().ut, ut1);
     assert!(c2.world().vessels.contains_key(&id), "saved vessel resumed");
     assert!(c2.world().vessels[&id].on_rails(), "resumed into SpaceCenter puts vessels on rails");
 
@@ -1145,4 +1084,152 @@ fn atmospheres_round_trip_through_the_protocol() {
 /// aside ([`nova_server::world::Vessel::without_frame_state`]).
 fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
     vessels.iter().map(|(id, v)| (*id, v.without_frame_state())).collect()
+}
+
+// ---- The clock (architecture §6, D30) ----------------------------------------
+
+fn tick(c: &mut Core, now: &mut f64) -> Output {
+    *now += STEP;
+    c.handle(*now, Input::Tick)
+}
+
+fn ok(out: &Output) {
+    let r = command_result(out);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+}
+
+fn warp_limits(out: &Output) -> Vec<cp::WarpLimit> {
+    out.control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::WarpLimit(w)) => Some(w.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn clock_advances_only_on_ticks() {
+    let (mut c, _, v) = session("clock-ticks", &["probe"]);
+    let (ut0, tick0) = (c.ut(), c.tick());
+    let mut now = 1.0;
+    // Messages from the client move nothing, whatever time they arrive at.
+    now += 5.0;
+    c.handle(now, frame(1, c.epoch(), vec![]));
+    c.handle(now + 5.0, command(30, cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v[0] })));
+    assert_eq!((c.ut(), c.tick()), (ut0, tick0), "only a tick moves the clock");
+    // Each tick is one step of 0.02 s at real time: 1000 are 20 s, exactly.
+    for _ in 0..1000 {
+        tick(&mut c, &mut now);
+    }
+    assert_eq!(c.tick(), tick0 + 1000);
+    assert_eq!(c.ut(), ut0 + 1000.0 * STEP);
+    assert_eq!(c.world().ut, c.ut(), "the world is at the clock");
+    assert_eq!(c.ticks_per_second(), Some(50.0), "paced at 50 Hz at real time");
+}
+
+#[test]
+fn paused_ticks_move_nothing() {
+    let (mut c, _, _) = session("clock-paused", &["probe"]);
+    let mut now = 1.0;
+    c.handle(now, subscribe(1, TopicKind::Clock, 0));
+    ok(&c.handle(now, command(30, cp::command::Op::SetPaused(cp::SetPaused { paused: true }))));
+    let (ut0, tick0) = (c.ut(), c.tick());
+    assert_eq!(c.ticks_per_second(), None, "the pacer stands while paused");
+    let mut shown = Vec::new();
+    for _ in 0..100 {
+        let out = tick(&mut c, &mut now);
+        shown.extend(clocks(&out));
+    }
+    assert_eq!((c.ut(), c.tick()), (ut0, tick0), "a tick while paused moves nothing");
+    let out = c.handle(now, command(31, cp::command::Op::SetPaused(cp::SetPaused { paused: false })));
+    ok(&out);
+    assert!(clocks(&out).last().is_some_and(|k| !k.paused), "the UI is told the clock runs again");
+    tick(&mut c, &mut now);
+    assert_eq!(c.tick(), tick0 + 1);
+    assert_eq!(c.ut(), ut0 + STEP);
+}
+
+#[test]
+fn rails_warp_tick_moves_ut_by_rate() {
+    let (mut c, _, v) = session("clock-rails", &["probe"]);
+    let mut now = 1.0;
+    // Physics warp: more ticks a second, each the same step (D30).
+    ok(&c.handle(now, command(30, cp::command::Op::SetWarp(cp::SetWarp { rate: 3.0 }))));
+    assert_eq!(c.ticks_per_second(), Some(150.0));
+    let ut0 = c.ut();
+    tick(&mut c, &mut now);
+    assert_eq!(c.ut(), ut0 + STEP);
+    assert!(!c.world().vessels[&v[0]].on_rails(), "physics warp keeps the vessel in physics");
+    // Rails warp: 50 ticks a second, each moving UT by the step times the
+    // rate, with every vessel on rails.
+    ok(&c.handle(now, command(31, cp::command::Op::SetWarp(cp::SetWarp { rate: 100.0 }))));
+    assert_eq!(c.ticks_per_second(), Some(50.0));
+    let (ut1, tick1) = (c.ut(), c.tick());
+    for _ in 0..10 {
+        tick(&mut c, &mut now);
+    }
+    assert_eq!(c.tick(), tick1 + 10);
+    assert!((c.ut() - (ut1 + 10.0 * STEP * 100.0)).abs() < 1e-9, "{} after {ut1}", c.ut());
+    assert!(c.world().vessels.values().all(|v| v.on_rails()), "every vessel is on rails above physics warp");
+    // Rates the server cannot take are refused.
+    for rate in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let out = c.handle(now, command(32, cp::command::Op::SetWarp(cp::SetWarp { rate })));
+        assert_ne!(command_result(&out).status, cp::Status::Ok as i32, "{rate}");
+    }
+}
+
+#[test]
+fn warp_command_clamped_by_warp_limit() {
+    let (mut c, _, _) = session("clock-limit", &[]);
+    let mut now = 1.0;
+    // From its apoapsis, down into Kerbin's air: an atmosphere entry ahead.
+    let (rp, ra) = (630_000.0, 1_300_000.0);
+    let orbit = cp::Orbit {
+        body: 1,
+        semi_major_axis: 0.5 * (rp + ra),
+        eccentricity: (ra - rp) / (ra + rp),
+        mean_anomaly_at_epoch: std::f64::consts::PI,
+        epoch: c.ut(),
+        ..Default::default()
+    };
+    let out = c.handle(
+        now,
+        command(
+            30,
+            cp::command::Op::DevPlace(cp::DevPlace {
+                craft: "probe".into(),
+                name: "Dive".into(),
+                place: Some(cp::dev_place::Place::Orbit(orbit)),
+                activate: true,
+            }),
+        ),
+    );
+    ok(&out);
+    let out = c.handle(now, command(31, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 })));
+    let mut limits = warp_limits(&out);
+    let out = c.handle(now, command(32, cp::command::Op::SetWarp(cp::SetWarp { rate: 100_000.0 })));
+    ok(&out);
+    limits.extend(warp_limits(&out));
+    let limit = limits.pop().expect("the event is announced");
+    assert!(limit.ut > c.ut() && limit.reason.contains("atmosphere"), "{limit:?}");
+    assert!(c.warp_rate() < 100_000.0 && c.warp_rate() >= 50.0, "held below the rate asked for: {}", c.warp_rate());
+    // Stepped down as the clock nears it; passed at no more than 50x.
+    let mut last = c.warp_rate();
+    let mut passed = false;
+    for _ in 0..100_000 {
+        let rate = c.warp_rate();
+        let before = c.ut();
+        tick(&mut c, &mut now);
+        if before < limit.ut {
+            assert!(rate <= last, "the rate only falls before the event: {last} then {rate}");
+            last = rate;
+        }
+        if before < limit.ut && c.ut() >= limit.ut {
+            assert!(rate <= 50.0, "passed the event at {rate}x");
+            passed = true;
+            break;
+        }
+    }
+    assert!(passed, "the clock reached the event");
 }
