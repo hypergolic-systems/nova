@@ -141,7 +141,7 @@ fn nothing_is_sent_while_nothing_changes_and_nothing_for_topics_nobody_watches()
 }
 
 #[test]
-#[ignore = "Task 11"]
+#[ignore = "Task 11: a save no longer waits for KSP (architecture §8); rewrite with the real-time client"]
 fn a_ui_quicksave_waits_for_ksps_snapshot_and_a_ui_quickload_reaches_ksp() {
     let (server, mut c, v) = on_the_pad();
     let mut ui = server.probe();

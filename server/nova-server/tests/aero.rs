@@ -237,29 +237,9 @@ fn a_revert_or_quickload_takes_the_models_already_built() {
     assert!(serial > first, "the reverted vessel is given its model again");
     assert!(Arc::ptr_eq(&launched, &reverted), "the revert took the model kept, not a new build");
 
-    // A quicksave answers once KSP has sent the snapshot it asks for.
-    let id = s.next;
-    s.next += 1;
-    let out = s.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
-    let snapshot = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
-            _ => None,
-        })
-        .expect("a snapshot asked for");
-    let seq = s.next as u64;
-    s.next += 1;
-    let epoch = s.core.epoch();
+    // A quicksave, written at once.
     s.tick_to(0.02);
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-        seq,
-        epoch,
-        separations_applied: u32::MAX,
-        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
-        ..Default::default()
-    }));
+    s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     s.command(cp::command::Op::Quickload(cp::Quickload {}));
     frame(&mut s, 0.02);
     let (loaded, _) = s.core.aero_models().get(v).map(|(m, n)| (m.clone(), n)).expect("a model after the quickload");
@@ -445,28 +425,8 @@ fn a_quickload_sends_the_models_it_kept() {
     frame(&mut s, 0.0);
     let model_of = |r: &cp::Reconcile| r.vessels.iter().find(|d| d.vessel == v).and_then(|d| d.aero.clone());
     let before = reconciles(&s).iter().rev().find_map(model_of).expect("the launch's model");
-    let id = s.next;
-    s.next += 1;
-    let out = s.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
-    let snapshot = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
-            _ => None,
-        })
-        .expect("a snapshot asked for");
-    let seq = s.next as u64;
-    s.next += 1;
-    let epoch = s.core.epoch();
     s.tick_to(0.02);
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-        seq,
-        epoch,
-        separations_applied: u32::MAX,
-        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
-        ..Default::default()
-    }));
+    s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     let reconciled = reconciles(&s).len();
     s.command(cp::command::Op::Quickload(cp::Quickload {}));
     let after = reconciles(&s)[reconciled..].iter().find_map(model_of).expect("the quickload's Reconcile carries the model");
@@ -808,28 +768,8 @@ fn the_chute_state_survives_a_save_and_load() {
     let open = chute_state(&s, v, chute);
     assert_eq!(open, Some(ChuteState::Full { since: 0.0 }));
 
-    let id = s.next;
-    s.next += 1;
-    let out = s.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
-    let snapshot = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
-            _ => None,
-        })
-        .expect("a snapshot asked for");
-    let seq = s.next as u64;
-    s.next += 1;
-    let epoch = s.core.epoch();
     s.tick_to(0.04);
-    s.control(cp::client_to_server::Kind::Frame(cp::FrameInput {
-        seq,
-        epoch,
-        separations_applied: u32::MAX,
-        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
-        ..Default::default()
-    }));
+    s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     // Stowed again in the world, then the save loaded.
     s.command(cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}));
     let launched = s.core.world().vessels.values().flat_map(|v| &v.parts).find(|p| p.name == "fixtureChute").and_then(|p| p.chute);

@@ -408,7 +408,6 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
     scratch.next_part_id = world.next_part_id;
     let mut v = live.clone();
     v.kinematics = nowhere();
-    v.part_kinematics.clear();
     v.orbit = None;
     v.trajectory = Default::default();
     v.surface = None;

@@ -80,6 +80,12 @@ message SaveFile {
   // nova-server: the craft open in the editor, if one is. Part ids in it
   // come from next_part_id like every other part's.
   CraftDocument editor_craft = 10;
+  // nova-server: where the clock's UT is counted from (architecture §6):
+  // UT is `clock_anchor_ut` plus `clock_anchor_ticks` steps, so that a load
+  // goes on counting it as the saved game did, to the bit. Absent (0 ticks)
+  // when the clock has not ticked since UT was set.
+  double clock_anchor_ut = 11;
+  uint64 clock_anchor_ticks = 12;
 }
 
 // --- The editor's craft document (nova-server; architecture §9) ---
@@ -706,11 +712,13 @@ message FlightState {
   // currentStage at the default 0 and pressing space tries to fire
   // stage -1 → no parts → engine never activates.
   int32 current_stage = 5;
-  // nova-server: the kinematic snapshot of a vessel in the physics bubble
-  // (architecture §8), which only the KSP client has. Double precision, in
-  // the control channel's frame (proto/nova_control.proto).
+  // nova-server: the vessel's motion as the server's world holds it
+  // (architecture §8): for a vessel in the server's physics, its rigid
+  // body's state (the root part's frame), exactly. Double precision, in the
+  // control channel's frame (proto/nova_control.proto).
   KinematicState kinematics = 6;
-  // True when `orbit` is authoritative (the vessel is on rails).
+  // True when `orbit` or `surface` is authoritative (the vessel is on
+  // rails); false for a vessel the server's physics holds.
   bool on_rails = 7;
   // nova-server: the throttle setpoint in double precision. `main_throttle`
   // holds the same value rounded; a loader uses this one when the two agree.
@@ -721,6 +729,33 @@ message FlightState {
   // nova-server: the id the next stage made on the vessel will have
   // (VesselState.stages hold the ids of the stages it has).
   uint32 next_stage_id = 10;
+  // nova-server: what the vessel's body in the server's physics carries
+  // from step to step beyond `kinematics` (architecture §8): with it a load
+  // makes the body again and it steps on as it would have. Absent on rails.
+  RigidCarried carried = 11;
+}
+
+message RigidCarried {
+  Vec3D com_velocity = 1;  // the centre of mass's, m/s
+  Vec3D last_gravity = 2;  // the last step's, m/s²; absent before the first
+  uint64 age = 3;          // steps since the body was made
+  bool on_ground = 4;      // made standing on the ground (gravity eased in)
+  // One per part, in part order: each joint's gauges, smoothed.
+  repeated JointGauges gauges = 5;
+  // Each wing's stall, by its part's index in the vessel.
+  repeated WingStall wings = 6;
+}
+
+message JointGauges {
+  double shown_force = 1;
+  double shown_torque = 2;
+  double held_force = 3;
+  double held_torque = 4;
+}
+
+message WingStall {
+  uint32 part_index = 1;
+  double stall = 2;
 }
 
 // Where a vessel stands, in the frame that turns with its body: +X through
@@ -750,14 +785,6 @@ message KinematicState {
   Vec3D  velocity = 3;          // metres per second
   QuatD  rotation = 4;
   Vec3D  angular_velocity = 5;  // rad/s
-  repeated PartKinematics parts = 6;  // may be empty for a rigid vessel
-}
-
-message PartKinematics {
-  uint32 id = 1;
-  Vec3D  position = 2;  // relative to the vessel
-  Vec3D  velocity = 3;
-  QuatD  rotation = 4;
 }
 
 message OrbitalState {

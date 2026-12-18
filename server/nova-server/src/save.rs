@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::catalog::{Catalog, Placement};
 use crate::craft::CraftDoc;
 use crate::world::{
-    Battery, Devices, Kinematics, Level, Orbit, Part, PartKinematics, Scene, Situation, SurfaceFix, Tank, Vessel,
+    Battery, Devices, Kinematics, Level, Orbit, Part, Scene, Situation, SurfaceFix, Tank, Vessel,
     VesselKind, World,
 };
 
@@ -314,16 +314,14 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 velocity: v3(k.velocity),
                 rotation: q4(k.rotation),
                 angular_velocity: v3(k.angular_velocity),
-                parts: v
-                    .part_kinematics
-                    .iter()
-                    .map(|pk| pb::PartKinematics {
-                        id: pk.part,
-                        position: v3(pk.position),
-                        velocity: v3(pk.velocity),
-                        rotation: q4(pk.rotation),
-                    })
-                    .collect(),
+            }),
+            carried: v.carried.as_ref().filter(|c| c.fits(v)).map(|c| pb::RigidCarried {
+                com_velocity: v3(c.com_velocity),
+                last_gravity: c.last_gravity.and_then(v3),
+                age: c.age,
+                on_ground: c.on_ground,
+                gauges: c.gauges.iter().map(|g| pb::JointGauges { shown_force: g[0], shown_torque: g[1], held_force: g[2], held_torque: g[3] }).collect(),
+                wings: c.wings.iter().map(|(&part_index, &stall)| pb::WingStall { part_index, stall }).collect(),
             }),
             ..Default::default()
         }),
@@ -346,6 +344,8 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         next_vessel_id: world.next_vessel_id,
         next_part_id: world.next_part_id,
         editor_craft: world.editor.as_ref().map(CraftDoc::to_proto),
+        clock_anchor_ut: world.clock_anchor.0,
+        clock_anchor_ticks: world.clock_anchor.1,
         crew: crew_to_proto(world),
         science_archive: Some(pb::ScienceArchive {
             records: world
@@ -731,17 +731,6 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         )?
         .clamp(0.0, 1.0),
         kinematics,
-        part_kinematics: k
-            .parts
-            .iter()
-            .filter(|p| ids.contains(&p.id))
-            .map(|p| PartKinematics {
-                part: p.id,
-                position: from_v3(&p.position),
-                velocity: from_v3(&p.velocity),
-                rotation: from_q4(&p.rotation),
-            })
-            .collect(),
         orbit,
         // Derived from the orbit and the bodies: the core works it out when
         // it takes the world on.
@@ -753,6 +742,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         sunlit: true,
         fault: None,
         assume_flown: false,
+        carried: None,
         attitude: crate::world::Attitude {
             sas: control.sas,
             sas_mode: crate::world::SasMode::Hold,
@@ -765,6 +755,29 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
     let saved_kind = kind_from_i32(state.vessel_type);
     if let Some(kind) = saved_kind {
         vessel.kind = kind;
+    }
+    // The body it had in the server's physics, carried on (a vessel on
+    // rails has none).
+    if let Some(c) = flight.carried.as_ref().filter(|_| !vessel.on_rails()) {
+        let gauges: Vec<[f64; 4]> = c.gauges.iter().map(|g| [g.shown_force, g.shown_torque, g.held_force, g.held_torque]).collect();
+        let com_velocity = from_v3(&c.com_velocity);
+        let last_gravity = c.last_gravity.as_ref().map(|g| [g.x, g.y, g.z]);
+        let numbers = gauges.iter().flatten().chain(&com_velocity).chain(last_gravity.iter().flatten()).chain(c.wings.iter().map(|w| &w.stall));
+        for x in numbers {
+            finite(*x, "carried motion")?;
+        }
+        if gauges.len() != vessel.parts.len() {
+            return invalid(format!("vessel {id}: {} joint gauges for {} parts", gauges.len(), vessel.parts.len()));
+        }
+        vessel.carried = Some(crate::world::Carried {
+            with: (vessel.kinematics, vessel.revision),
+            com_velocity,
+            last_gravity,
+            age: c.age,
+            on_ground: c.on_ground,
+            gauges,
+            wings: c.wings.iter().map(|w| (w.part_index, w.stall)).collect(),
+        });
     }
     // Never an id one of its stages has.
     vessel.next_stage_id = flight.next_stage_id.max(vessel.stages.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1));
@@ -808,6 +821,7 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
     let game = file.game.clone().unwrap_or_default();
     let mut world = World::new(&game.title);
     world.ut = ut;
+    world.clock_anchor = (finite(file.clock_anchor_ut, "clock anchor")?, file.clock_anchor_ticks);
     world.scene = scene_from_i32(game.scene);
     let mut part_ids = BTreeSet::new();
     let mut unclassified = Vec::new();
@@ -997,12 +1011,19 @@ mod tests {
         }
         let d = w.vessels.get_mut(&debris).unwrap();
         d.orbit = Some(Orbit { body: 1, elements: OrbitalElements::circular(700_000.0) });
-        d.part_kinematics.push(PartKinematics {
-            part: decoupler,
-            position: [0.0, 1.0, 2.0],
-            velocity: [0.1, 0.0, 0.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
+        // The flown vessel in the server's physics, with what its body
+        // carries from step to step; and where the clock counts from.
+        let flown = w.vessels.get_mut(&v).unwrap();
+        flown.carried = Some(crate::world::Carried {
+            with: (flown.kinematics, flown.revision),
+            com_velocity: [1.25, 175.0, -0.5],
+            last_gravity: Some([-9.75, 0.0, 0.125]),
+            age: 123,
+            on_ground: true,
+            gauges: flown.parts.iter().enumerate().map(|(i, _)| [0.1 * i as f64, 0.2, 0.3, 0.4]).collect(),
+            wings: [(2, 0.5), (3, 0.0)].into_iter().collect(),
         });
+        w.clock_anchor = (480.0, 1_000);
         w
     }
 
@@ -1012,6 +1033,9 @@ mod tests {
     fn comparable(mut w: World) -> World {
         for v in w.vessels.values_mut() {
             v.revision = 1;
+            if let Some(c) = &mut v.carried {
+                c.with.1 = 1;
+            }
             v.dirty = true;
             v.sunlit = true;
             for p in &mut v.parts {

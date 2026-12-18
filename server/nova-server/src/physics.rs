@@ -60,6 +60,15 @@ struct Pad {
     top_m: f64,
 }
 
+/// What [`Physics::sync`] did for the core to act on.
+#[derive(Debug, Default)]
+pub struct Synced {
+    /// Vessels that cannot be held: the core keeps them on rails.
+    pub refused: Vec<VesselId>,
+    /// Vessels taken off rails into the physics.
+    pub entered: Vec<VesselId>,
+}
+
 /// What a step changed for the core to tell.
 #[derive(Debug, Default)]
 pub struct Stepped {
@@ -224,6 +233,14 @@ impl Physics {
         Some(arr(self.worlds.get(&h.body)?.centre_of_mass(h.handle)))
     }
 
+    /// The position and velocity of a held vessel's centre of mass, world:
+    /// the state its trajectory follows when it goes on rails (D16).
+    pub fn centre_of_mass_motion(&self, vessel: VesselId) -> Option<([f64; 3], [f64; 3])> {
+        let h = self.held.get(&vessel)?;
+        let w = self.worlds.get(&h.body)?;
+        Some((arr(w.centre_of_mass(h.handle)), arr(w.centre_of_mass_velocity(h.handle))))
+    }
+
     /// A vessel's angular momentum about its centre of mass, world axes,
     /// N m s.
     pub fn angular_momentum(&self, vessel: VesselId) -> Option<[f64; 3]> {
@@ -299,20 +316,26 @@ impl Physics {
         self.pads.insert(key, (id, Pad { body: site.body, up, top_m: top }));
     }
 
-    /// Hold exactly the vessels of `keep` (each in the world, materialised,
-    /// not on rails): a vessel that left is let go, a new one (or one whose
-    /// structure or body changed) is built from its kinematics. Returns the
-    /// vessels that cannot be held, for the core to keep on rails: one
-    /// with no collidable part, and one on the ground with no ground known
-    /// under it (it would fall through). A vessel with no mass, or parts
-    /// whose poses are not numbers, is not held either.
-    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>) -> Vec<VesselId> {
-        let mut refused = Vec::new();
+    /// Hold exactly the vessels of `keep` (each in the world and
+    /// materialised): a vessel that left is let go, a new one (or one
+    /// whose structure or body changed) is built from its kinematics, and
+    /// one on rails is taken off them, its body made from its trajectory's
+    /// state at the world's UT (design §5.2): in orbit its centre of mass
+    /// where the orbit has it (the orbit is the centre of mass's, D16), on
+    /// the ground its root where it stands on the turning body.
+    ///
+    /// What cannot be held is left for the core to keep on rails (it stays
+    /// on them if it is): a vessel with no collidable part, and one on the
+    /// ground with no ground known under it (it would fall through). A
+    /// vessel with no mass, or parts whose poses are not numbers, is not
+    /// held either.
+    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>) -> Synced {
+        let mut out = Synced::default();
         let stale: Vec<VesselId> = self
             .held
             .iter()
             .filter(|(id, h)| {
-                !keep.contains(id) || world.vessels.get(id).is_none_or(|v| v.revision != h.revision || v.kinematics.body != h.body || v.part_ids() != h.parts)
+                !keep.contains(id) || world.vessels.get(id).is_none_or(|v| v.on_rails() || v.revision != h.revision || v.kinematics.body != h.body || v.part_ids() != h.parts)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -326,12 +349,16 @@ impl Physics {
                 continue;
             }
             let Some(v) = world.vessels.get_mut(id) else { continue };
-            let Some(b) = crate::trajectory::body(bodies, v.kinematics.body) else { continue };
+            // Off rails: from where the trajectory has it now.
+            let (k, at_com) = match v.rails_kinematics(bodies, ut) {
+                Some(k) => (k, v.orbit.is_some()),
+                None => (v.kinematics, false),
+            };
+            let Some(b) = crate::trajectory::body(bodies, k.body) else { continue };
             let Some(parts) = part_specs(v, ut, kerbal_kg) else { continue };
             if !(parts.iter().map(|p| p.mass_kg).sum::<f64>() > 0.0) {
                 continue;
             }
-            let k = v.kinematics;
             if !(finite3(k.position) && finite3(k.velocity) && finite3(k.angular_velocity) && k.rotation.iter().all(|x| x.is_finite())) {
                 continue;
             }
@@ -341,28 +368,73 @@ impl Physics {
                 rotation: quat(k.rotation),
                 angular_velocity: v3(k.angular_velocity),
             };
+            let landed = matches!(k.situation, Situation::Prelaunch | Situation::Landed | Situation::Splashed);
             if parts.iter().all(|p| p.hulls.is_empty()) {
-                log::warn!(target: "physics", "vessel {id} ({}) has no part with a collider: it stays on rails", v.name);
-                refused.push(*id);
+                if !v.on_rails() {
+                    log::warn!(target: "physics", "vessel {id} ({}) has no part with a collider: it stays on rails", v.name);
+                }
+                out.refused.push(*id);
                 continue;
             }
-            if v.landed() && self.pad_under(b, state.position, ut).is_none() {
-                log::warn!(target: "physics", "vessel {id} ({}) stands where the server knows no ground: it stays on rails", v.name);
-                refused.push(*id);
+            if landed && self.pad_under(b, state.position, ut).is_none() {
+                if !v.on_rails() {
+                    log::warn!(target: "physics", "vessel {id} ({}) stands where the server knows no ground: it stays on rails", v.name);
+                }
+                out.refused.push(*id);
                 continue;
             }
             // A craft on its launch pad stands on it by its colliders.
+            let mut moved = v.on_rails();
             if k.situation == Situation::Prelaunch {
                 if let Some(lift) = self.pad_lift(b, &state, &parts, ut) {
                     state.position += lift;
-                    v.kinematics.position = arr(state.position);
+                    moved = true;
                 }
             }
-            let handle = self.world(b.id.0).add_vessel(parts, state, v.landed());
+            // A body the world's mirror says it had, carried on exactly
+            // (a load: architecture §8); else a new one.
+            let carried = v.carried.as_ref().filter(|c| !v.on_rails() && !moved && c.fits(v));
+            let w = self.world(b.id.0);
+            let (handle, wings) = match carried {
+                Some(c) => {
+                    let exact = RigidState { rotation: Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]), ..state };
+                    let carried = nova_physics::Carried {
+                        com_velocity: v3(c.com_velocity),
+                        last_gravity: c.last_gravity.map(v3),
+                        age: c.age,
+                        on_ground: c.on_ground,
+                        gauges: c.gauges.clone(),
+                    };
+                    let wings = c.wings.iter().map(|(&i, &stall)| (i, WingState { stall })).collect();
+                    (w.add_vessel_carried(parts, exact, &carried), wings)
+                }
+                None => {
+                    let handle = w.add_vessel(parts, state, landed);
+                    if at_com {
+                        w.place_centre_of_mass(handle, state.position, state.velocity);
+                    }
+                    (handle, BTreeMap::new())
+                }
+            };
+            let s = w.state(handle);
+            if v.on_rails() {
+                v.off_rails();
+                out.entered.push(*id);
+            }
+            if moved {
+                v.kinematics = Kinematics {
+                    body: b.id.0,
+                    position: arr(s.position),
+                    velocity: arr(s.velocity),
+                    rotation: [s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w],
+                    angular_velocity: arr(s.angular_velocity),
+                    situation: k.situation,
+                };
+            }
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
-            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), wings: BTreeMap::new() });
+            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), wings });
         }
-        refused
+        out
     }
 
     /// The pad under a point (world, body-centred) at `ut`: within its
@@ -460,6 +532,16 @@ impl Physics {
                     stepped.situation.insert(*id);
                 }
                 v.kinematics = k;
+                let c = w.carried(h.handle);
+                v.carried = Some(world::Carried {
+                    with: (k, v.revision),
+                    com_velocity: arr(c.com_velocity),
+                    last_gravity: c.last_gravity.map(arr),
+                    age: c.age,
+                    on_ground: c.on_ground,
+                    gauges: c.gauges,
+                    wings: h.wings.iter().map(|(&i, s)| (i, s.stall)).collect(),
+                });
             }
         }
         stepped

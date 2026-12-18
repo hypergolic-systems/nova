@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
-use nova_server::core::{Config, Core, Input, Output};
+use nova_server::core::{Config, Core, Input, Output, MAX_PHYSICS_WARP};
 
 const KSP: u64 = 1;
 const UI: u64 = 2;
@@ -164,15 +164,15 @@ impl Rig {
         self.core.world().vessels[&v].kinematics
     }
 
-    /// `craft` placed on `orbit`, flown, and taken off rails as KSP's
-    /// physics range would: in the server's physics from the next tick.
+    /// `craft` placed on `orbit` (on rails) and flown: the server takes it
+    /// off rails into its physics at the next tick (design §5.2).
     fn in_orbit(name: &str, craft: &str, orbit: cp::Orbit) -> (Rig, u32) {
         let mut rig = Rig::new(name);
         let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: craft.into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
         rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
-        rig.frame(None, vec![cp::event::Kind::OffRails(cp::OffRails { vessel: v })]);
-        assert!(!rig.core.world().vessels[&v].on_rails());
+        assert!(rig.core.world().vessels[&v].on_rails());
         rig.tick();
+        assert!(!rig.core.world().vessels[&v].on_rails());
         assert!(rig.core.physics().holds(v), "held by the server's physics");
         (rig, v)
     }
@@ -503,17 +503,7 @@ fn reloaded_vessel_on_pad_stands() {
         for _ in 0..60 {
             rig.tick();
         }
-        let out = rig.control(cp::client_to_server::Kind::Command(cp::Command { id: 900, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
-        let snapshot = out
-            .control
-            .iter()
-            .find_map(|(_, m)| match &m.kind {
-                Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
-                _ => None,
-            })
-            .expect("a snapshot asked for");
-        rig.seq += 1;
-        rig.control(cp::client_to_server::Kind::Frame(cp::FrameInput { seq: rig.seq, epoch: rig.core.epoch(), snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }], ..Default::default() }));
+        rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
         v
     };
     let mut rig = Rig::open(dir, nova_server::catalog::Catalog::builtin().clone());
@@ -559,3 +549,159 @@ fn vessel_without_hulls_stays_on_rails() {
     }
     assert_eq!(rig.core.world().vessels[&v].surface, Some(fix), "where it stands");
 }
+
+/// Kepler's motion of a point from `r0`, `v0` over `dt` (an ellipse), by
+/// the f and g functions of the eccentric anomaly: independent of the
+/// server's orbit code.
+fn kepler(mu: f64, r0: [f64; 3], v0: [f64; 3], dt: f64) -> ([f64; 3], [f64; 3]) {
+    let r0n = norm(r0);
+    let a = 1.0 / (2.0 / r0n - dot(v0, v0) / mu);
+    assert!(a > 0.0, "an ellipse");
+    let n = (mu / (a * a * a)).sqrt();
+    let sigma = dot(r0, v0) / mu.sqrt();
+    let m = n * dt;
+    // Kepler's equation in the change of eccentric anomaly.
+    let f = |e: f64| e - (1.0 - r0n / a) * e.sin() + sigma / a.sqrt() * (1.0 - e.cos()) - m;
+    let df = |e: f64| 1.0 - (1.0 - r0n / a) * e.cos() + sigma / a.sqrt() * e.sin();
+    let mut e = m;
+    for _ in 0..50 {
+        let step = f(e) / df(e);
+        e -= step;
+        if step.abs() < 1e-15 {
+            break;
+        }
+    }
+    let r = a + (r0n - a) * e.cos() + sigma * a.sqrt() * e.sin();
+    let ff = 1.0 - a / r0n * (1.0 - e.cos());
+    let gg = dt - (a * a * a / mu).sqrt() * (e - e.sin());
+    let fd = -(mu * a).sqrt() / (r * r0n) * e.sin();
+    let gd = 1.0 - a / r * (1.0 - e.cos());
+    (std::array::from_fn(|i| ff * r0[i] + gg * v0[i]), std::array::from_fn(|i| fd * r0[i] + gd * v0[i]))
+}
+
+impl Rig {
+    /// Ask for warp at `rate` (SetWarp).
+    fn warp(&mut self, rate: f64) {
+        self.command(cp::command::Op::SetWarp(cp::SetWarp { rate }));
+    }
+
+    /// The root's place in the body's own (turning) axes.
+    fn on_the_ground(&self, v: u32) -> [f64; 3] {
+        let body = kerbin(&self.core);
+        let a = -nova_server::world::meridian(&body, self.core.ut());
+        let p = self.kinematics(v).position;
+        [a.cos() * p[0] - a.sin() * p[1], a.sin() * p[0] + a.cos() * p[1], p[2]]
+    }
+
+    /// Tick until UT has moved on by `seconds`.
+    fn run_for(&mut self, seconds: f64) {
+        let until = self.core.ut() + seconds;
+        while self.core.ut() < until {
+            self.tick();
+        }
+    }
+}
+
+/// Design §5.2, architecture §5.9 (leaving and entering physics): rails
+/// warp, or a rate brought down into physics warp and up again, puts a
+/// vessel on rails inside the server from its state in the physics and
+/// takes it back from its trajectory's state. In orbit, after 1000 s at
+/// 100x, its centre of mass is where Kepler's motion from the state it
+/// left with puts it, within a metre and a millimetre a second; on the
+/// pad, it stands where it stood on the turning ground, within a
+/// centimetre.
+#[test]
+fn rails_round_trip_keeps_state() {
+    // In orbit, through 100x and back.
+    let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
+    let (mut rig, v) = Rig::in_orbit("rails-orbit", "attitude", orbit);
+    let mu = kerbin(&rig.core).mu;
+    for _ in 0..10 {
+        rig.tick();
+    }
+    let check = |rig: &mut Rig, rate: f64, back: f64, seconds: f64, what: &str| {
+        let (v0, c0) = rig.com_velocity(v);
+        let ut0 = rig.core.ut();
+        rig.warp(rate);
+        rig.tick();
+        assert!(!rig.core.physics().holds(v) && rig.core.world().vessels[&v].on_rails(), "{what}: on rails");
+        rig.run_for(seconds - (rig.core.ut() - ut0));
+        rig.warp(back);
+        rig.tick();
+        assert!(rig.core.physics().holds(v) && !rig.core.world().vessels[&v].on_rails(), "{what}: in the physics again");
+        let (v1, c1) = rig.com_velocity(v);
+        let (pk, vk) = kepler(mu, c0, v0, rig.core.ut() - ut0);
+        let (dp, dv) = (norm(sub(c1, pk)), norm(sub(v1, vk)));
+        println!("{what}: after {:.1} s the centre of mass is {dp:.3e} m and {dv:.3e} m/s from Kepler's", rig.core.ut() - ut0);
+        assert!(dp < 1.0 && dv < 1e-3, "{what}: {dp} m, {dv} m/s from Kepler's motion");
+    };
+    check(&mut rig, 100.0, 1.0, 1000.0, "orbit, 100x to 1x");
+    // Whatever brings the clock's rate down into physics warp (the
+    // player, backpressure, an event ahead) takes the vessel back: here
+    // from 10x to the edge of physics warp.
+    check(&mut rig, 10.0, MAX_PHYSICS_WARP, 200.0, "orbit, 10x to 4x");
+
+    // On the pad, through 100x and back.
+    let mut rig = Rig::new("rails-pad");
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let before = rig.on_the_ground(v);
+    rig.warp(100.0);
+    rig.run_for(1000.0);
+    assert!(rig.core.world().vessels[&v].surface.is_some(), "held on the ground");
+    rig.warp(1.0);
+    let mut worst: f64 = 0.0;
+    for _ in 0..150 {
+        rig.tick();
+        assert!(rig.core.physics().holds(v) && rig.core.world().vessels[&v].landed());
+        worst = worst.max(norm(sub(rig.on_the_ground(v), before)));
+    }
+    println!("pad: the root within {worst:.3e} m of where it stood, over 3 s back in the physics");
+    assert!(worst < 0.01, "{worst} m");
+}
+
+/// Architecture §8, design §5.9: a save is the world's state, the motion
+/// of the vessels in the server's physics included, written at once. A
+/// quicksave mid-ascent and a quickload give the same next 100 ticks as
+/// the run that was never saved.
+#[test]
+fn quicksave_quickload_restores_motion() {
+    let ascent = |name: &str| {
+        let mut rig = Rig::new(name);
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+        for _ in 0..60 {
+            rig.tick();
+        }
+        rig.command(cp::command::Op::Stage(cp::Stage {}));
+        rig.frame(Some(controls(1.0, 0.05)), vec![]);
+        for _ in 0..150 {
+            rig.tick();
+        }
+        assert!(!rig.core.world().vessels[&v].landed(), "off the pad");
+        (rig, v)
+    };
+    let record = |rig: &mut Rig, v: u32| {
+        (0..100)
+            .map(|_| {
+                rig.tick();
+                let k = rig.kinematics(v);
+                let bits = |a: &[f64]| a.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+                (rig.core.ut().to_bits(), bits(&k.position), bits(&k.velocity), bits(&k.rotation), bits(&k.angular_velocity), rig.core.world().vessel_mass(v).to_bits())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (mut never, v) = ascent("qs-never");
+    let unsaved = record(&mut never, v);
+    let (mut rig, v) = ascent("qs-saved");
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    let saved = record(&mut rig, v);
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    rig.frame(Some(controls(1.0, 0.05)), vec![]);
+    let loaded = record(&mut rig, v);
+    let first = |a: &[_], b: &[_]| a.iter().zip(b).position(|(x, y)| x != y);
+    assert_eq!(first(&saved, &unsaved), None, "saving changed nothing");
+    assert_eq!(first(&loaded, &unsaved), None, "the loaded run is the run that was never saved");
+}
+

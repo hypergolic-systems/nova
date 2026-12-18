@@ -139,8 +139,8 @@ fn a_control_command_from_a_debug_peer_acts_as_from_ksp_and_answers_the_peer() {
     assert_eq!(status.active_vessel, launched.vessel);
     assert_eq!(status.scene, "Flight");
 
-    // A quicksave in flight waits for KSP's snapshot; its result reaches
-    // the peer once KSP has sent it.
+    // A quicksave in flight is written at once (architecture §8), and
+    // its result reaches the peer.
     let ksp = run(c);
     ok(p.control(cp::command::Op::Quicksave(cp::Quicksave {})));
     let c = ksp.stop();

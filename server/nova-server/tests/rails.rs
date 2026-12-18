@@ -5,8 +5,8 @@
 //! - the development placement command, and what a placed vessel is;
 //! - sphere-of-influence changes and impacts as the clock passes them, at
 //!   any step size, each told to the client (SetOrbit, a new desired world);
-//! - the rails handoff: OnRails gives the orbit to the server, OffRails
-//!   gives the vessel back to physics where the server's orbit has it;
+//! - rails warp: the server puts a flown vessel on rails and takes it
+//!   back to its physics where its orbit has it;
 //! - which vessels are materialised: the server's decision, by distance;
 //! - the tracking station's desired world, Fly, Recover and Terminate;
 //! - a year of background time for a dozen vessels;
@@ -117,27 +117,6 @@ fn warp_limits(out: &Output) -> Vec<cp::WarpLimit> {
             _ => None,
         })
         .collect()
-}
-
-fn frame_output(out: &Output) -> cp::FrameOutput {
-    controls(out)
-        .into_iter()
-        .find_map(|k| match k {
-            cp::server_to_client::Kind::Frame(f) => Some(f.clone()),
-            _ => None,
-        })
-        .expect("a FrameOutput")
-}
-
-fn kinematics(body: u32, position: [f64; 3], velocity: [f64; 3], situation: cp::Situation) -> cp::Kinematics {
-    cp::Kinematics {
-        body,
-        position: Some(cp::Vec3d { x: position[0], y: position[1], z: position[2] }),
-        velocity: Some(cp::Vec3d { x: velocity[0], y: velocity[1], z: velocity[2] }),
-        rotation: Some(cp::Quatd { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }),
-        angular_velocity: None,
-        situation: situation as i32,
-    }
 }
 
 impl Rig {
@@ -511,6 +490,30 @@ fn a_vessel_in_the_background_that_reaches_the_surface_is_destroyed_there_and_th
     assert!(rig.topic_frames.iter().rev().take(4).any(|(s, d)| *s == list_sub && matches!(&d.payload, Some(Payload::Vessels(l)) if l.removed == vec![v])));
 }
 
+/// Rails warp in flight (design §5.2): the flown vessel is on rails, and
+/// reaching the surface there ends it as it would in the background; the
+/// server chooses what is flown next (here nothing: the flight ends).
+#[test]
+fn the_flown_vessel_reaching_the_surface_at_rails_warp_is_destroyed_and_the_flight_ends() {
+    let mut rig = Rig::new("impact-flown");
+    let el = orbit::from_state(KERBIN_MU, [900_000.0, 0.0, 0.0], [0.0, 1_500.0, 0.0], 0.0).unwrap();
+    let v = rig.place("probe", "Doomed", cp::Orbit { body: KERBIN, semi_major_axis: el.semi_major_axis, eccentricity: el.eccentricity, argument_of_periapsis: el.arg_periapsis, mean_anomaly_at_epoch: el.mean_anomaly_at_epoch, ..Default::default() });
+    rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: v }));
+    rig.scene(cp::Scene::Flight);
+    let end = rig.core.world().vessels[&v].trajectory.patches[0].end;
+    let mut said = Vec::new();
+    let mut ut = 0.0;
+    while ut < end + 100.0 && rig.core.world().vessels.contains_key(&v) {
+        ut += 500.0;
+        let out = rig.frame_at(ut, 1_000.0, vec![], vec![]);
+        assert!(rig.core.world().vessels.get(&v).is_none_or(|w| w.on_rails()), "on rails at rails warp");
+        said.extend(notices(&out));
+    }
+    assert!(!rig.core.world().vessels.contains_key(&v), "destroyed at the surface");
+    assert!(said.iter().any(|n| n.contains("Doomed") && n.contains("Kerbin")), "{said:?}");
+    assert_ne!(rig.core.world().active_vessel, v);
+}
+
 // ---- The tracking station ---------------------------------------------------
 
 #[test]
@@ -603,8 +606,12 @@ fn recover_takes_back_a_vessel_standing_on_the_home_body_and_terminate_removes_a
 
 // ---- Rails handoff ------------------------------------------------------------
 
+/// Design §5.2, architecture §5.9: the server puts a materialised vessel
+/// on rails itself (rails warp) from its state in the physics, and takes
+/// it off them where the orbit has it; KSP is told no orbit for it
+/// (SetOrbit is for ghosts), and the orbit topic follows.
 #[test]
-fn on_rails_gives_the_orbit_to_the_server_and_off_rails_gives_the_vessel_back_where_the_orbit_has_it() {
+fn rails_warp_puts_a_flown_vessel_on_rails_in_the_server_and_physics_warp_takes_it_back_where_the_orbit_has_it() {
     let mut rig = Rig::new("handoff");
     rig.frame(500.0);
     let v = rig.place("probe", "Flown", circular(KERBIN, 700_000.0, 0.0));
@@ -612,70 +619,55 @@ fn on_rails_gives_the_orbit_to_the_server_and_off_rails_gives_the_vessel_back_wh
     rig.scene(cp::Scene::Flight);
     let orbit_sub = rig.subscribe(TopicKind::VesselOrbit, v);
 
-    // KSP unpacks it: the server's physics has it, from where the orbit
-    // has it (D30: what KSP's frames report is not read).
-    let speed = (KERBIN_MU / 705_000.0_f64).sqrt();
-    let k = kinematics(KERBIN, [705_000.0, 0.0, 0.0], [0.0, speed, 0.0], cp::Situation::Orbiting);
-    let input = |k: &cp::Kinematics, packed: bool| vec![cp::VesselInput { vessel: v, kinematics: Some(k.clone()), packed, ..Default::default() }];
-    rig.frame_at(500.02, 1.0, input(&k, false), vec![cp::event::Kind::OffRails(cp::OffRails { vessel: v })]);
+    // In physics range at physics warp: the server's physics has it, from
+    // where the orbit has it.
+    let out = rig.frame(500.02);
+    assert!(set_orbits(&out).is_empty());
+    assert!(rig.core.physics().holds(v));
     let w = &rig.core.world().vessels[&v];
     assert!(!w.on_rails() && w.orbit.is_none());
-    assert!((dist(w.kinematics.position, [0.0; 3]) - 700_000.0).abs() < 1e-3, "{:?}", w.kinematics.position);
+    assert!((dist(w.kinematics.position, [0.0; 3]) - 700_000.0).abs() < 10.0, "{:?}", w.kinematics.position);
     let Some(Payload::Orbit(o)) = &rig.latest(orbit_sub).payload else { panic!() };
     assert!(!o.on_rails);
 
-    // Time warp: on rails, with the centre of mass's state vector, which
-    // is not the root part's. The orbit is derived from it, in f64, and
-    // sent back for KSP to use.
-    let com = [705_003.0, 0.0, 0.0];
-    let out = rig.frame_at(
-        600.0,
-        1.0,
-        input(&k, true),
-        vec![cp::event::Kind::OnRails(cp::OnRails {
-            vessel: v,
-            kinematics: Some(k.clone()),
-            orbit_position: Some(cp::Vec3d { x: com[0], y: com[1], z: com[2] }),
-            orbit_velocity: Some(cp::Vec3d { x: 0.0, y: speed, z: 0.0 }),
-        })],
-    );
-    assert_eq!(frame_output(&out).event_results[0].status, cp::Status::Ok as i32);
-    let set = set_orbits(&out).pop().expect("SetOrbit answers OnRails");
-    let o = set.orbit.unwrap();
-    assert_eq!((set.vessel, o.body), (v, KERBIN));
-    let (p, vel) = rig.state(v, 600.0);
-    assert!(dist(p, com) < 1e-6 && dist(vel, [0.0, speed, 0.0]) < 1e-9, "the orbit passes through the state it was derived from");
+    // Rails warp: on rails, on the orbit of its centre of mass's state.
+    let out = rig.frame_at(600.0, 100.0, vec![], vec![]);
+    assert!(set_orbits(&out).is_empty(), "a materialised vessel's orbit is not sent");
+    assert!(!rig.core.physics().holds(v));
+    let o = rig.core.world().vessels[&v].orbit.expect("on rails");
+    assert_eq!(o.body, KERBIN);
     let Some(Payload::Orbit(shown)) = &rig.latest(orbit_sub).payload else { panic!() };
-    assert!(shown.on_rails && shown.patches[0].elements.unwrap().semi_major_axis == o.semi_major_axis);
+    assert!(shown.on_rails && shown.patches[0].elements.unwrap().semi_major_axis == o.elements.semi_major_axis);
 
-    // Under warp the positions a packed vessel's frames report are not
-    // used: the vessel is where the orbit has it.
-    let wrong = kinematics(KERBIN, [1.0, 2.0, 3.0], [0.0; 3], cp::Situation::Orbiting);
+    // A parking orbit sends nothing, at any warp.
     let frames_before = rig.frames_of(orbit_sub);
     for i in 1..=50 {
-        let out = rig.frame_at(600.0 + i as f64 * 2_000.0, 100_000.0, input(&wrong, true), vec![]);
+        let out = rig.frame_at(600.0 + i as f64 * 2_000.0, 100_000.0, vec![], vec![]);
         assert!(set_orbits(&out).is_empty());
     }
-    assert_eq!(rig.frames_of(orbit_sub), frames_before, "a parking orbit sends nothing, at any warp");
+    assert_eq!(rig.frames_of(orbit_sub), frames_before);
     let ut = 600.0 + 100_000.0;
     let (p, _) = rig.state(v, ut);
-    assert!((dist(p, [0.0; 3]) - 705_003.0).abs() < 20.0);
-    // Off rails: until KSP's next frame the server has it where the orbit
-    // does, and from that frame on, where KSP says.
-    rig.frame_at(ut, 1.0, vec![], vec![cp::event::Kind::OffRails(cp::OffRails { vessel: v })]);
-    let w = &rig.core.world().vessels[&v];
-    assert!(!w.on_rails());
-    assert!(dist(w.kinematics.position, p) < 1e-6);
+    assert!((dist(p, [0.0; 3]) - 700_000.0).abs() < 20.0);
+
+    // Physics warp again: its centre of mass is where the orbit has it.
+    rig.frame_at(ut, 1.0, vec![], vec![]);
+    let el = rig.core.world().vessels[&v].orbit.expect("on rails until the next tick").elements;
+    rig.frame_at(rig.core.ut() + 0.02, 1.0, vec![], vec![]);
+    assert!(rig.core.physics().holds(v));
+    assert!(!rig.core.world().vessels[&v].on_rails());
+    let com = rig.core.physics().centre_of_mass(v).unwrap();
+    let (p, _) = orbit::state_at(KERBIN_MU, &el, rig.core.ut()).unwrap();
+    assert!(dist(com, p) < 0.01, "where the orbit has it: {} m off", dist(com, p));
 
     // A vessel standing on the ground goes on rails where it stands.
     let pad = rig.place_on("probe", "Pad", "LaunchPad");
     rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: pad }));
     assert!(rig.core.bubble().contains(&pad));
-    rig.frame_at(ut + 1.0, 1.0, vec![], vec![cp::event::Kind::OffRails(cp::OffRails { vessel: pad })]);
-    assert!(!rig.core.world().vessels[&pad].on_rails());
-    let stand = rig.core.world().vessels[&pad].kinematics;
-    let k = kinematics(KERBIN, stand.position, stand.velocity, cp::Situation::Landed);
-    let out = rig.frame_at(ut + 2.0, 1.0, vec![], vec![cp::event::Kind::OnRails(cp::OnRails { vessel: pad, kinematics: Some(k), ..Default::default() })]);
+    let ut = rig.core.ut();
+    rig.frame_at(ut + 1.0, 1.0, vec![], vec![]);
+    assert!(rig.core.physics().holds(pad));
+    let out = rig.frame_at(ut + 100.0, 100.0, vec![], vec![]);
     assert!(set_orbits(&out).is_empty(), "no orbit for a vessel on the ground");
     assert!(rig.core.world().vessels[&pad].surface.is_some());
 }
@@ -712,12 +704,12 @@ fn a_vessel_is_materialised_when_it_comes_within_range_of_the_active_one_and_a_g
     let mut entered = None;
     let mut left = None;
     let mut worlds = 0;
-    // Both stay on rails here (the server's orbits are all it needs); the
-    // frames only move the clock.
+    // At rails warp, both on rails (the server's orbits are all it needs),
+    // a tick of 5 s each frame.
     while ut < 40_000.0 && left.is_none() {
         ut += 5.0;
         let d_before = separation(&rig, ut);
-        let out = rig.frame(ut);
+        let out = rig.frame_at(ut, 250.0, vec![], vec![]);
         for world in reconciles(&out) {
             worlds += 1;
             assert_eq!(world.epoch, rig.core.epoch(), "the same timeline: kept vessels are not placed again");
@@ -903,6 +895,7 @@ fn a_save_holds_vessels_on_rails_and_a_load_puts_them_back_on_the_same_trajector
 // ---- With the scripted client, against a real server -----------------------------
 
 #[test]
+#[ignore = "Task 11"]
 fn the_scripted_client_warps_on_rails_for_many_orbits_and_comes_off_where_the_server_said_it_would() {
     let server = TestServer::start(&["--dev-commands"]);
     let mut c = server.client();

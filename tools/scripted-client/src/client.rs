@@ -69,7 +69,7 @@ pub struct SimVessel {
     /// Inertial, rad/s.
     pub angular_velocity: V3,
     pub situation: cp::Situation,
-    /// The orbit the server last set for it (after `OnRails`).
+    /// The orbit the server last set for it (a ghost's, `SetOrbit`).
     pub orbit: Option<cp::Orbit>,
     /// The body its position is relative to.
     pub body: u32,
@@ -315,7 +315,6 @@ pub struct ScriptedClient {
     /// integrating, as KSP's first frame after a load does.
     needs_sync: bool,
     pending_events: Vec<cp::Event>,
-    pending_snapshots: Vec<u32>,
     /// Separate directives received and not yet carried out, in order.
     pending_separations: Vec<cp::Separate>,
     /// The id of the last Separate directive carried out.
@@ -406,7 +405,6 @@ impl ScriptedClient {
             next_command: 1,
             needs_sync: true,
             pending_events: Vec::new(),
-            pending_snapshots: Vec::new(),
             pending_separations: Vec::new(),
             separations_applied: 0,
             separation_notes: Vec::new(),
@@ -480,7 +478,6 @@ impl ScriptedClient {
                 self.scene = cp::Scene::try_from(s.scene).unwrap_or(cp::Scene::Unspecified);
             }
             Some(Kind::Reconcile(r)) => self.reconcile(r),
-            Some(Kind::SnapshotRequest(s)) => self.pending_snapshots.push(s.id),
             Some(Kind::SetOrbit(s)) => {
                 if let Some(v) = self.vessels.get_mut(&s.vessel) {
                     v.orbit = s.orbit;
@@ -565,7 +562,6 @@ impl ScriptedClient {
             self.ut = r.ut;
             self.needs_sync = true;
             self.pending_events.clear();
-            self.pending_snapshots.clear();
             self.pending_separations.clear();
             self.limbo.clear();
             self.outputs.clear();
@@ -1141,33 +1137,19 @@ impl ScriptedClient {
         }
     }
 
-    /// Vessels go on and off rails as KSP's do: all of them on while time
-    /// is warped on rails, and off again (placed from the server's orbit)
-    /// when it is not.
+    /// Vessels go on and off rails while time is warped on rails (the
+    /// server puts them there itself, design §5.2; this stand-in is
+    /// rewritten for the real-time channel).
     fn pack_and_unpack(&mut self) {
-        let body = self.body;
         let warping = self.rails_warp > 0.0;
-        let mut events = Vec::new();
         for v in self.vessels.values_mut() {
             if warping && !v.packed {
                 v.packed = true;
                 // On rails a vessel keeps its attitude and stops turning.
                 v.angular_velocity = [0.0; 3];
-                let k = v.kinematics(&body);
-                let (position, velocity) = if v.landed() { (None, None) } else { (k.position, k.velocity) };
-                events.push(event::Kind::OnRails(cp::OnRails {
-                    vessel: v.id,
-                    kinematics: Some(k),
-                    orbit_position: position,
-                    orbit_velocity: velocity,
-                }));
             } else if !warping && v.packed {
                 v.packed = false;
-                events.push(event::Kind::OffRails(cp::OffRails { vessel: v.id }));
             }
-        }
-        for e in events {
-            self.push_event(e);
         }
     }
 
@@ -1207,17 +1189,6 @@ impl ScriptedClient {
         self.seq += 1;
         let seq = self.seq;
         let events = std::mem::take(&mut self.pending_events);
-        let snapshots = std::mem::take(&mut self.pending_snapshots)
-            .into_iter()
-            .map(|id| cp::Snapshot {
-                id,
-                vessels: self
-                    .vessels
-                    .values()
-                    .map(|v| cp::VesselSnapshot { vessel: v.id, kinematics: Some(v.kinematics(&body)), parts: vec![] })
-                    .collect(),
-            })
-            .collect();
         let frame = cp::FrameInput {
             seq,
             epoch: self.epoch,
@@ -1251,7 +1222,6 @@ impl ScriptedClient {
                 rcs_translation: Some(v3([self.input[3], self.input[4], self.input[5]])),
             }),
             events: events.clone(),
-            snapshots,
             separations_applied: self.separations_applied,
             separation_notes: std::mem::take(&mut self.separation_notes),
             applied: self.applied,
@@ -1420,10 +1390,6 @@ impl ScriptedClient {
             }
             if Instant::now() > deadline {
                 bail!("no result for command {id}");
-            }
-            if !self.pending_snapshots.is_empty() {
-                self.step()?;
-                continue;
             }
             let msg = self.conn.recv()?;
             if self.on_message(msg)?.is_some() {

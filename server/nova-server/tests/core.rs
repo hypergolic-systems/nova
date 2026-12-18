@@ -142,9 +142,7 @@ fn scripted_run(name: &str) -> String {
     }
     outs.push(feed(&mut c, &mut now, command(22, cp::command::Op::Quicksave(cp::Quicksave {}))));
     outs.push(tick_to(&mut c, &mut now, 150.0));
-    let mut input = cp::FrameInput { seq: 400, epoch: 2, ..Default::default() };
-    input.snapshots = vec![cp::Snapshot { id: 1, vessels: vec![] }];
-    outs.push(feed(&mut c, &mut now, control(cp::client_to_server::Kind::Frame(input))));
+    outs.push(feed(&mut c, &mut now, frame(400, 2, vec![])));
     outs.push(tick_to(&mut c, &mut now, 160.0));
     outs.push(feed(&mut c, &mut now, frame(401, 2, vec![])));
     outs.push(feed(&mut c, &mut now, command(23, cp::command::Op::Quickload(cp::Quickload {}))));
@@ -316,41 +314,40 @@ fn a_part_destroyed_mid_tree_is_reported_with_where_everything_beyond_it_went() 
     assert_eq!(added, Some(vec![r.vessels[1].vessel, r.vessels[2].vessel]));
 }
 
+/// Design §5.2, architecture §7: leaving flight puts a vessel the
+/// server's physics holds on rails, on the orbit of its centre of mass's
+/// state; the orbit is part of the world, in the ghost and in a save. KSP
+/// is told it in the ghost, not by SetOrbit.
 #[test]
-fn going_on_rails_hands_the_trajectory_to_the_server_which_answers_with_the_orbit() {
+fn leaving_flight_puts_a_flying_vessel_on_the_orbit_of_its_state() {
     let (mut c, _, v) = session("rails", &["probe"]);
     let v = v[0];
     // A circular equatorial orbit at 100 km.
     let r = 700_000.0;
     let speed = (3.5316e12_f64 / r).sqrt();
-    let kinematics = cp::Kinematics {
+    let mut now = 2.0;
+    tick_to(&mut c, &mut now, 100.0);
+    let k = nova_server::world::Kinematics {
         body: 1,
-        position: Some(cp::Vec3d { x: r, y: 0.0, z: 0.0 }),
-        velocity: Some(cp::Vec3d { x: 0.0, y: speed, z: 0.0 }),
-        situation: cp::Situation::Orbiting as i32,
-        ..Default::default()
+        position: [r, 0.0, 0.0],
+        velocity: [0.0, speed, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        angular_velocity: [0.0; 3],
+        situation: nova_server::world::Situation::Orbiting,
     };
-    tick_to(&mut c, &mut 2.0, 100.0);
-    let out = c.handle(
-        2.0,
-        frame(1, c.epoch(), vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics), ..Default::default() })]),
-    );
-    assert_eq!(frame_output(&out).event_results[0].status, cp::Status::Ok as i32);
-    let set = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::SetOrbit(s)) => Some(*s),
-            _ => None,
-        })
-        .expect("SetOrbit");
-    let orbit = set.orbit.unwrap();
-    assert_eq!((set.vessel, orbit.body, orbit.epoch), (v, 1, 100.0));
-    assert!((orbit.semi_major_axis - r).abs() < 1e-3 && orbit.eccentricity < 1e-9 && orbit.inclination < 1e-12);
-    assert!(c.world().vessels[&v].orbit.is_some());
-
-    // The orbit is part of the world: it is in a save and in a ghost.
-    let out = c.handle(2.1, command(30, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));
+    c.set_motion_for_test(v, k);
+    let next = c.ut() + STEP;
+    tick_to(&mut c, &mut now, next);
+    assert!(c.physics().holds(v));
+    let com = c.physics().centre_of_mass(v).unwrap();
+    let out = c.handle(now, command(30, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));
+    assert!(!out.control.iter().any(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::SetOrbit(_)))));
+    assert!(!c.physics().holds(v));
+    let orbit = c.world().vessels[&v].orbit.expect("on rails, in orbit");
+    assert_eq!(orbit.body, 1);
+    let (p, _) = nova_server::orbit::state_at(3.5316e12, &orbit.elements, c.ut()).unwrap();
+    let d = ((p[0] - com[0]).powi(2) + (p[1] - com[1]).powi(2) + (p[2] - com[2]).powi(2)).sqrt();
+    assert!(d < 1e-3, "the orbit passes through the centre of mass: {d} m");
     let reconcile = out
         .control
         .iter()
@@ -360,14 +357,10 @@ fn going_on_rails_hands_the_trajectory_to_the_server_which_answers_with_the_orbi
         })
         .expect("Reconcile");
     assert!(reconcile.vessels.is_empty());
-    assert_eq!(reconcile.ghosts[0].orbit, Some(orbit));
+    let ghost = reconcile.ghosts[0].orbit.expect("the ghost's orbit");
+    assert_eq!((ghost.semi_major_axis, ghost.epoch), (orbit.elements.semi_major_axis, orbit.elements.epoch));
     let restored = nova_server::save::decode(&nova_server::save::encode(c.world())).unwrap();
     assert_eq!(restored.vessels[&v].orbit, c.world().vessels[&v].orbit);
-
-    tick_to(&mut c, &mut 2.2, 101.0);
-    let out = c.handle(2.2, frame(2, c.epoch(), vec![cp::event::Kind::OffRails(cp::OffRails { vessel: v })]));
-    assert_eq!(frame_output(&out).event_results[0].status, cp::Status::Ok as i32);
-    assert!(c.world().vessels[&v].orbit.is_none());
 }
 
 /// Every Clock frame the UI was sent in `out`.

@@ -76,7 +76,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 26;
+  PROTOCOL_VERSION_CURRENT = 27;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +111,6 @@ message ServerToClient {
     // Directives (architecture §5.4).
     EnterScene enter_scene = 10;
     Reconcile reconcile = 11;
-    SnapshotRequest snapshot_request = 12;
     SetOrbit set_orbit = 13;
     WarpLimit warp_limit = 14;
     Separate separate = 15;
@@ -345,8 +344,6 @@ message FrameInput {
   // Events since the previous frame, in the order they happened. The server's
   // clock moves on its own ticks (architecture §6), never on a frame.
   repeated Event events = 8;
-  // Answers to SnapshotRequest directives (architecture §8).
-  repeated Snapshot snapshots = 9;
   // The id of the last Separate directive the client had carried out when
   // it sent this frame (0: none). Until it reaches a directive's id the
   // frame still describes the vessel as it was before: `vessels` has no
@@ -498,8 +495,6 @@ message Event {
     PartDestroyed part_destroyed = 1;
     VesselSplit vessel_split = 2;
     VesselsDocked vessels_docked = 3;
-    OnRails on_rails = 4;
-    OffRails off_rails = 5;
     SituationChanged situation_changed = 6;
     VesselDestroyed vessel_destroyed = 7;
     CrewEva crew_eva = 8;
@@ -546,36 +541,6 @@ message VesselsDocked {
   uint32 port_a = 2;
   uint32 b = 3;
   uint32 port_b = 4;
-}
-
-// The vessel went on rails (time warp, out of physics range of the active
-// vessel): its trajectory is the server's from here on.
-//
-// In flight (not landed): the server derives the orbit, in f64, from
-// `orbit_position` and `orbit_velocity`, and answers with SetOrbit; the
-// client sets KSP's orbit for the vessel to that one (decision D16). From
-// then on the vessel is where the server's orbit says it is, through
-// sphere-of-influence changes too (each one a SetOrbit), and the positions
-// the client's frames report for it are not used.
-//
-// On the ground: the server holds it where `kinematics` puts it on the
-// body's surface, turning with the body. No SetOrbit follows.
-message OnRails {
-  uint32 vessel = 1;
-  Kinematics kinematics = 2;
-  // The state vector that follows the orbit: position and velocity of the
-  // vessel's centre of mass (Kinematics.position is the root part's), in
-  // the frame of `kinematics.body`, at the frame's UT. Unset for a vessel
-  // on the ground.
-  Vec3d orbit_position = 3;
-  Vec3d orbit_velocity = 4;
-}
-
-// KSP's physics has the vessel again. The client has placed it from the
-// orbit the server gave it; from this frame on its reported kinematics are
-// where it is.
-message OffRails {
-  uint32 vessel = 1;
 }
 
 // CHOICE: one event for Landed / Splashed / lift-off; the new situation is
@@ -629,8 +594,6 @@ message EventResult {
   // one named, the original first (absent if its last part was destroyed).
   // VesselsDocked: the survivor only.
   repeated VesselIdentity vessels = 3;
-  // SnapshotRequest-style follow-ups (SetOrbit after OnRails) arrive as
-  // directives, not here.
 }
 
 // A vessel's id, its parts and the hash the next Reconcile will carry for it.
@@ -712,8 +675,7 @@ message NewGame {
 message LoadGame {
   string name = 1;
 }
-// Quicksave and SaveAs complete only after the client has answered the
-// SnapshotRequest they cause; the CommandResult follows that.
+// A save is the server's state and is written at once (architecture §8).
 message Quicksave {}
 message Quickload {}
 message SaveAs {
@@ -1618,35 +1580,10 @@ message GhostVessel {
   string root_part = 7;
 }
 
-// CHOICE: no UT argument. KSP is the time master, so "the state at UT x" can
-// only be the state of a frame the client has not sent yet: the client
-// attaches a Snapshot with this id to its next FrameInput.
-message SnapshotRequest {
-  uint32 id = 1;
-}
-
-message Snapshot {
-  uint32 id = 1;
-  repeated VesselSnapshot vessels = 2;
-}
-
-message VesselSnapshot {
-  uint32 vessel = 1;
-  Kinematics kinematics = 2;
-  repeated PartSnapshot parts = 3;  // may be empty for a rigid vessel
-}
-
-message PartSnapshot {
-  uint32 part = 1;
-  Vec3d position = 2;  // relative to the vessel's kinematics.position
-  Vec3d velocity = 3;  // relative to the vessel's kinematics.velocity
-  Quatd rotation = 4;
-}
-
-// The orbit of a vessel the client holds, materialised and on rails or a
-// ghost, is this from now on: after OnRails, and at every sphere-of-
-// influence change the server's propagation makes. The client replaces
-// KSP's own orbit for the vessel, body included.
+// The orbit of a ghost is this from now on: at every sphere-of-influence
+// change the server's propagation makes (architecture §5.4). The client
+// replaces KSP's own orbit for the vessel, body included. A materialised
+// vessel, on rails or not, is placed from the server's stream instead.
 message SetOrbit {
   uint32 vessel = 1;
   Orbit orbit = 2;

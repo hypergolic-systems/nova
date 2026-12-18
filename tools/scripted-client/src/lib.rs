@@ -2,7 +2,7 @@
 //!
 //! It plays the KSP mod's part on the control channel, message for message:
 //! handshake, one `FrameInput` per physics frame, events, commands, and the
-//! directives (`Reconcile`, `SnapshotRequest`, `Decouple`, …). In place of
+//! directives (`Reconcile`, `Separate`, `SetOrbit`, …). In place of
 //! Unity it has [`physics`]: each vessel is a point mass under one body's
 //! gravity plus the thrust the server reports, and a rigid body that turns
 //! under the torques of the actuator settings the server sends (wheels,

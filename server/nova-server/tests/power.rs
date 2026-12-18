@@ -226,7 +226,7 @@ impl Rig {
     }
 
     /// One frame from KSP at `ut`, with events.
-    fn frame_with(&mut self, ut: f64, events: Vec<cp::event::Kind>, snapshots: Vec<cp::Snapshot>) -> Output {
+    fn frame_with(&mut self, ut: f64, events: Vec<cp::event::Kind>) -> Output {
         self.seq += 1;
         self.ut = ut;
         self.tick_to(ut);
@@ -234,7 +234,6 @@ impl Rig {
             seq: self.seq,
             epoch: self.core.epoch(),
             events: events.into_iter().map(|k| cp::Event { kind: Some(k) }).collect(),
-            snapshots,
             ..Default::default()
         }));
         let frame = self.last_frame.as_ref().expect("a FrameOutput");
@@ -246,7 +245,7 @@ impl Rig {
     }
 
     fn frame(&mut self, ut: f64) -> Output {
-        self.frame_with(ut, vec![], vec![])
+        self.frame_with(ut, vec![])
     }
 
     /// Frames every `dt` up to `until`; returns the number sent.
@@ -259,20 +258,15 @@ impl Rig {
         n
     }
 
-    /// Launch `power-sat`, put it on rails in a 100 km orbit at UT 10 with
-    /// its cryocooler on, and subscribe the UI to it.
+    /// Place `power-sat` on rails in a 100 km orbit, run to UT 10, turn
+    /// its cryocooler on, and subscribe the UI to it. Out of flight: it
+    /// stays on rails.
     fn satellite(name: &str) -> (Rig, u32, Daylight) {
         let mut rig = Rig::new(name);
-        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "power-sat".into(), ..Default::default() }));
-        let r = 700_000.0;
-        let kinematics = cp::Kinematics {
-            body: 1,
-            position: Some(cp::Vec3d { x: r, y: 0.0, z: 0.0 }),
-            velocity: Some(cp::Vec3d { x: 0.0, y: (3.5316e12_f64 / r).sqrt(), z: 0.0 }),
-            situation: cp::Situation::Orbiting as i32,
-            ..Default::default()
-        };
-        rig.frame_with(10.0, vec![cp::event::Kind::OnRails(cp::OnRails { vessel: v, kinematics: Some(kinematics), ..Default::default() })], vec![]);
+        let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+        let place = cp::DevPlace { craft: "power-sat".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true };
+        let v = rig.command(cp::command::Op::DevPlace(place));
+        rig.frame(10.0);
         let cryo = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "cryoTank").unwrap().id;
         rig.subscribe(POWER, TopicKind::VesselPower, v);
         rig.subscribe(TANKS, TopicKind::VesselTanks, v);
@@ -562,9 +556,7 @@ fn a_quickload_mid_cycle_puts_the_ui_and_the_simulation_back_exactly() {
     rig.run(save_at, 10.0);
     assert!(rig.device(PowerDeviceKind::FuelCell).on);
     rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
-    // The save waits for KSP's snapshot (the first request has id 1).
-    let save_ut = rig.ut + 10.0;
-    rig.frame_with(save_ut, vec![], vec![cp::Snapshot { id: 1, vessels: vec![] }]);
+    let save_ut = rig.ut;
     let saved_power = rig.power.clone();
     let saved_tanks = rig.tanks.clone();
     let saved_world = rig.core.world().clone();

@@ -582,16 +582,6 @@ pub struct SurfaceFix {
     pub situation: Situation,
 }
 
-/// Per-part kinematic detail from a client snapshot. The server stores it
-/// and hands it back; it does not interpret it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PartKinematics {
-    pub part: PartId,
-    pub position: [f64; 3],
-    pub velocity: [f64; 3],
-    pub rotation: [f64; 4],
-}
-
 /// What SAS does (CTL-8). Only hold is built.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SasMode {
@@ -671,7 +661,6 @@ pub struct Vessel {
     /// 0..1, from the client's controls.
     pub throttle: f64,
     pub kinematics: Kinematics,
-    pub part_kinematics: Vec<PartKinematics>,
     /// Set while the vessel is on rails in orbit: the patch it is on.
     /// Then the server's orbit is where the vessel is, and `kinematics` is
     /// only as fresh as the last [`World::settle`].
@@ -703,6 +692,36 @@ pub struct Vessel {
     pub assume_flown: bool,
     /// SAS, RCS and the control point (control.md).
     pub attitude: Attitude,
+    /// What its body in the server's physics carries from step to step
+    /// beyond `kinematics`, while it is the body's (architecture §8).
+    pub carried: Option<Carried>,
+}
+
+/// What a vessel in the server's physics carries from step to step beyond
+/// its [`Kinematics`] (`nova_physics::Carried`, and each wing's stall), as
+/// of the kinematics it was taken with: with them, enough to make its body
+/// again and have it take the same steps (a save and its load). Used only
+/// with the kinematics and structure it was taken with (`with`), never
+/// after either has changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carried {
+    pub with: (Kinematics, u64),
+    /// The centre of mass's velocity, world.
+    pub com_velocity: [f64; 3],
+    pub last_gravity: Option<[f64; 3]>,
+    pub age: u64,
+    pub on_ground: bool,
+    /// Per part, in part order: each joint's gauges, shown and held.
+    pub gauges: Vec<[f64; 4]>,
+    /// Each wing's stall, by its part's index in the aerodynamic model.
+    pub wings: BTreeMap<u32, f64>,
+}
+
+impl Carried {
+    /// Whether it goes with the vessel as it is now.
+    pub fn fits(&self, v: &Vessel) -> bool {
+        self.with == (v.kinematics, v.revision) && self.gauges.len() == v.parts.len()
+    }
 }
 
 /// Whether a kerbal who can fly sits in one of this part's seats at
@@ -883,7 +902,7 @@ impl Vessel {
     }
 
     /// On rails: the server has its trajectory (an orbit, or a place on
-    /// the ground) and KSP's physics does not hold it.
+    /// the ground) and its physics does not hold it.
     pub fn on_rails(&self) -> bool {
         self.orbit.is_some() || self.surface.is_some()
     }
@@ -920,7 +939,7 @@ impl Vessel {
         Some(())
     }
 
-    /// KSP's physics has the vessel: the server holds no trajectory for it.
+    /// The server's physics has the vessel: no trajectory holds it.
     pub fn off_rails(&mut self) {
         if self.on_rails() {
             self.orbit = None;
@@ -930,8 +949,9 @@ impl Vessel {
         }
     }
 
-    /// Where the rails have the vessel at `ut`; `None` if it is not on
-    /// rails (then `kinematics` is what KSP last reported).
+    /// Where the rails have the vessel at `ut`: in orbit the centre of
+    /// mass's state (D16), on the ground the root's; `None` if it is not
+    /// on rails (then `kinematics` is its body's in the server's physics).
     pub fn rails_kinematics(&self, bodies: &nova_sim::Ephemeris, ut: f64) -> Option<Kinematics> {
         if let Some(o) = &self.orbit {
             let (position, velocity) = trajectory::state_at(bodies, o, ut)?;
@@ -960,7 +980,7 @@ impl Vessel {
     }
 
     /// Where the vessel is at `ut`, relative to its body: from its rails,
-    /// or as KSP last reported it.
+    /// or where the server's physics has it.
     pub fn position_at(&self, bodies: &nova_sim::Ephemeris, ut: f64) -> (u32, [f64; 3]) {
         match self.rails_kinematics(bodies, ut) {
             Some(k) => (k.body, k.position),
@@ -1052,7 +1072,6 @@ impl Vessel {
             !stage.parts.is_empty() || (keep_added && held == 0)
         });
         self.keep_marks(&before);
-        self.part_kinematics.retain(|k| ids.contains(&k.part));
     }
 
     /// The number each remaining stage has ([`Self::stage_number`]), by id.
@@ -1407,6 +1426,10 @@ pub struct World {
     /// ([`crate::catalog::Catalog::kerbal_mass_kg`]), set by whoever builds
     /// the world from one. Not saved: it is data, not state.
     pub kerbal_mass_kg: f64,
+    /// Where the clock counts UT from: `ut` is the first plus the second
+    /// number of ticks' steps (architecture §6). Kept by the core as it
+    /// ticks and saved, so that a load counts on as the saved game did.
+    pub clock_anchor: (f64, u64),
 }
 
 impl World {
@@ -1423,6 +1446,7 @@ impl World {
             roster: Vec::new(),
             archive: BTreeMap::new(),
             kerbal_mass_kg: 0.0,
+            clock_anchor: (0.0, 0),
         }
     }
 
@@ -1565,7 +1589,6 @@ impl World {
                 stages: stages.into_iter().enumerate().map(|(i, parts)| Stage { id: i as StageId + 1, parts }).collect(),
                 throttle: 0.0,
                 kinematics,
-                part_kinematics: Vec::new(),
                 orbit: None,
                 trajectory: Trajectory::default(),
                 surface: None,
@@ -1576,6 +1599,7 @@ impl World {
                 bus_gauge: Gauge::Nominal,
                 fault: None,
                 assume_flown: false,
+                carried: None,
                 attitude: Default::default(),
             },
         );
@@ -1662,7 +1686,6 @@ impl World {
                 next_stage_id,
                 throttle: 0.0,
                 kinematics: kin.unwrap_or(v.kinematics),
-                part_kinematics: v.part_kinematics.iter().filter(|k| members.contains(&k.part)).cloned().collect(),
                 // A piece starts where physics has it; if the vessel was on
                 // rails the caller puts the piece on rails too.
                 orbit: None,
@@ -1674,6 +1697,7 @@ impl World {
                 sunlit: v.sunlit,
                 fault: None,
                 assume_flown: v.assume_flown,
+                carried: None,
                 // A vessel that separates keeps the switches (CTL-7); SAS
                 // holds what the piece has at its first controlled frame.
                 attitude: Attitude {
@@ -1777,7 +1801,6 @@ impl World {
             stage.id = crate::staging::mint(&mut va.next_stage_id);
             va.stages.push(stage);
         }
-        va.part_kinematics.append(&mut vb.part_kinematics);
         va.revision += 1;
         va.dirty = true;
         va.normalise();

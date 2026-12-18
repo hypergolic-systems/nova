@@ -270,7 +270,7 @@ impl Rig {
         }
     }
 
-    fn frame_with(&mut self, ut: f64, vessels: Vec<cp::VesselInput>, snapshots: Vec<cp::Snapshot>) {
+    fn frame_with(&mut self, ut: f64, vessels: Vec<cp::VesselInput>) {
         self.seq += 1;
         self.ut = ut;
         self.place(&vessels);
@@ -279,14 +279,13 @@ impl Rig {
             seq: self.seq,
             epoch: self.core.epoch(),
             vessels,
-            snapshots,
             ..Default::default()
         }));
         assert!(!self.last_frame.as_ref().expect("a FrameOutput").stale);
     }
 
     fn frame(&mut self, ut: f64) {
-        self.frame_with(ut, vec![], vec![]);
+        self.frame_with(ut, vec![]);
     }
 
     /// What `VesselOutput.control` said in the last FrameOutput, if it did.
@@ -352,7 +351,7 @@ fn ctl_9_switching_sas_on_holds_the_attitude_the_vessel_has_and_off_lets_go() {
         situation: cp::Situation::Flying as i32,
         ..Default::default()
     };
-    rig.frame_with(1.4, vec![cp::VesselInput { vessel: v, kinematics: Some(k), ..Default::default() }], vec![]);
+    rig.frame_with(1.4, vec![cp::VesselInput { vessel: v, kinematics: Some(k), ..Default::default() }]);
     assert_eq!(rig.core.world().vessels[&v].attitude.hold, None);
     rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
     assert_eq!(rig.core.world().vessels[&v].attitude.hold, Some(rig.core.world().vessels[&v].kinematics.rotation));
@@ -367,9 +366,8 @@ fn ctl_switches_saved() {
     rig.ui_command(tp::command::Op::SetSas(tp::SetSas { vessel: v, on: true }));
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: true }));
     rig.frame(1.4);
-    // The save waits for KSP's snapshot, so there is no result yet.
-    rig.control(cp::client_to_server::Kind::Command(cp::Command { id: 100, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
-    rig.frame_with(2.1, vec![], vec![cp::Snapshot { id: 1, vessels: vec![] }]);
+    rig.frame(2.1);
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     let saved = rig.core.world().vessels[&v].attitude.clone();
     let point = rig.core.world().vessels[&v].control_point(&rig.core.world().roster);
     assert!(saved.sas && saved.rcs && saved.hold.is_some());
@@ -837,9 +835,6 @@ fn on_rails_gets_nothing() {
     assert_ne!(rig.core.world().vessels[&v].attitude.applied, Default::default());
     rig.warp(100.0);
     rig.fly(10.0, vec![], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
-    rig.warp(1.0);
-    let ut = rig.core.ut();
-    rig.fly(ut + 0.04, vec![], Some(input([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)));
     assert!(rig.core.world().vessels[&v].on_rails());
     let att = &rig.core.world().vessels[&v].attitude;
     assert_eq!(att.applied, Default::default(), "booked as nothing from the step it goes on rails");
@@ -1138,9 +1133,9 @@ fn pow_22_wheel_store_saved() {
     }
     let saved = rig.wheel_store(v);
     assert!(saved.refilling && saved.level.at(rig.ut, saved.capacity) < saved.capacity);
-    rig.control(cp::client_to_server::Kind::Command(cp::Command { id: 100, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
     let at = rig.ut + 0.1;
-    rig.frame_with(at, vec![unpacked(v, [0.0; 3])], vec![cp::Snapshot { id: 1, vessels: vec![] }]);
+    rig.frame_with(at, vec![unpacked(v, [0.0; 3])]);
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     let saved = rig.wheel_store(v);
     // Change it, then load: the save's comes back.
     for i in 1..=50 {

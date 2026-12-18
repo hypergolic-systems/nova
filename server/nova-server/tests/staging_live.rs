@@ -547,29 +547,11 @@ fn stage_40_41_a_quickload_after_a_reorder_puts_back_the_saved_order_ids_next_an
     assert_eq!(parts_of(&saved), vec![vec![upper], vec![decoupler], vec![]]);
     let saved_vessel = rig.core.world().vessels[&v].clone();
 
-    // Quicksave: it completes when KSP's snapshot comes.
+    // Quicksave: written at once (architecture §8).
     let id = rig.next;
     rig.next += 1;
     let out = rig.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(cp::command::Op::Quicksave(cp::Quicksave {})) }));
-    let snapshot = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::SnapshotRequest(s)) => Some(s.id),
-            _ => None,
-        })
-        .expect("the save waits for KSP's snapshot");
-    rig.seq += 1;
-    rig.ut += 0.02;
-    rig.tick_to(rig.ut);
-    let input = cp::FrameInput {
-        seq: rig.seq,
-        epoch: rig.core.epoch(),
-        separations_applied: u32::MAX,
-        snapshots: vec![cp::Snapshot { id: snapshot, vessels: vec![] }],
-        ..Default::default()
-    };
-    rig.control(cp::client_to_server::Kind::Frame(input));
+    assert!(out.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.id == id && r.status == cp::Status::Ok as i32)), "saved");
 
     // Changed again after the save: the order turned back, the empty stage gone.
     let added = saved.stages[2].id;

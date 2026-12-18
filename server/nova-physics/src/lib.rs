@@ -96,6 +96,27 @@ pub struct RigidState {
     pub angular_velocity: V3,
 }
 
+/// What a vessel's motion carries from step to step beyond its
+/// [`RigidState`]: with the state, enough to build the vessel again (after a
+/// save, in a new world) and have it take the same steps, bit for bit, as
+/// long as it touches nothing (contacts are Rapier's own and are not
+/// carried).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carried {
+    /// The centre of mass's velocity, as the body holds it (the root's
+    /// velocity is worked out from it, not the other way round).
+    pub com_velocity: V3,
+    /// The gravity of the last step (velocity Verlet's history).
+    pub last_gravity: Option<V3>,
+    /// Steps taken since the vessel was made, and whether it was set down
+    /// on the ground then (gravity easing in).
+    pub age: u64,
+    pub on_ground: bool,
+    /// Each part's joint gauges: shown (force, torque) and held (force,
+    /// torque), smoothed.
+    pub gauges: Vec<[f64; 4]>,
+}
+
 /// A force (at a world point) and a pure torque on one part, for one step.
 #[derive(Clone, Copy, Debug)]
 pub struct PartLoad {

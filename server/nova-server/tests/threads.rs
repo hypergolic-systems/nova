@@ -281,8 +281,8 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
         };
         let pitch = if i < 30 { 1.0 } else { 0.0 };
         let controls = cp::Controls { vessel: flown, pitch, rcs_translation: v3([0.0, 0.5, 0.0]), ..Default::default() };
-        // Physics takes it off rails in the first frame.
-        let events = if i == 0 { vec![cp::Event { kind: Some(cp::event::Kind::OffRails(cp::OffRails { vessel: flown })) }] } else { vec![] };
+        // The server's physics takes it off rails at its first tick.
+        let events = vec![];
         rig.fly(ut, vec![input], controls, events, i % 3);
     }
     rig.look("after attitude control");

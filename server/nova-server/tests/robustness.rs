@@ -160,13 +160,6 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
         }),
         cp::event::Kind::VesselsDocked(cp::VesselsDocked { a: v, port_a: 1, b: v, port_b: 2 }),
         cp::event::Kind::VesselsDocked(cp::VesselsDocked { a: v, port_a: 1, b: 77, port_b: 2 }),
-        cp::event::Kind::OnRails(cp::OnRails { vessel: v, ..Default::default() }),
-        cp::event::Kind::OnRails(cp::OnRails {
-            vessel: v,
-            kinematics: Some(cp::Kinematics { body: 1, position: nan, velocity: nan, ..Default::default() }),
-            ..Default::default()
-        }),
-        cp::event::Kind::OffRails(cp::OffRails { vessel: 0 }),
         cp::event::Kind::SituationChanged(cp::SituationChanged { vessel: v, situation: 99 }),
         cp::event::Kind::VesselDestroyed(cp::VesselDestroyed { vessel: 4_000_000_000 }),
         cp::event::Kind::CrewEva(Default::default()),
@@ -189,7 +182,6 @@ fn nonsense_inside_valid_messages_is_answered_not_obeyed() {
     ];
     input.applied = u64::MAX;
     input.controls = Some(cp::Controls { vessel: v, throttle: f64::NAN, ..Default::default() });
-    input.snapshots = vec![cp::Snapshot { id: 424242, vessels: vec![cp::VesselSnapshot { vessel: 9, ..Default::default() }] }];
     conn.send(cp::client_to_server::Kind::Frame(input)).unwrap();
     let out = expect_frame(&mut conn);
     assert_eq!(out.event_results.len(), n + 1, "one result per event, in order");

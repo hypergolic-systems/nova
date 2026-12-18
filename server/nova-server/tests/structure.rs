@@ -358,31 +358,15 @@ fn a_quicksave_in_the_window_saves_both_vessels_where_they_are_still_joined() {
     let d = separations(&[&rig.stage()])[0].clone();
     let new = d.result[1].vessel;
 
+    // KSP has not carried the directive out (it is paused, say); the save
+    // is the server's world and is written at once (architecture §8).
     let out = rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
-    let snapshot = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::SnapshotRequest(s)) => Some(s.id),
-            _ => None,
-        })
-        .expect("the save waits for KSP's snapshot");
-
-    // KSP has not carried the directive out (it is paused, say): its
-    // snapshot has the one vessel it still has.
-    let h = std::f64::consts::FRAC_1_SQRT_2;
-    let k = kinematics_at([700_100.0, 0.0, 0.0], [0.0, h, 0.0, h]);
-    let mut input = rig.input(&[(v, k.clone())], vec![], 0);
-    input.snapshots = vec![cp::Snapshot { id: snapshot, vessels: vec![cp::VesselSnapshot { vessel: v, kinematics: Some(k), parts: vec![] }] }];
-    let out = rig.control(cp::client_to_server::Kind::Frame(input));
     assert_eq!(result(&out).status, cp::Status::Ok as i32, "the save completes; it does not wait for the separation");
     assert_eq!(rig.core.separations_pending(), 1);
 
     let saved = save::read_with(rig.core.catalog(), &rig.data_dir.join("saves/quicksave.nvs")).unwrap();
     assert_eq!(saved.vessels.len(), 2, "the save is of the server's world, which is already two vessels");
-    assert_eq!(saved.vessels[&v].kinematics.position, [700_100.0, 0.0, 0.0]);
     let piece = &saved.vessels[&new];
-    assert!(dist(piece.kinematics.position, [700_100.0 - DECOUPLER_BELOW_ROOT, 0.0, 0.0]) < 1e-6, "{:?}", piece.kinematics.position);
     assert_eq!(piece.kinematics.velocity, saved.vessels[&v].kinematics.velocity, "joined: moving as one");
     assert_eq!(save::structure_hash(piece), d.result[1].structure_hash);
     assert_eq!(save::structure_hash(&saved.vessels[&v]), d.result[0].structure_hash);
@@ -847,17 +831,6 @@ fn the_choice_of_active_vessel_is_the_servers_on_every_timeline() {
     let booster = separations(&[&out])[0].result[1].vessel;
     rig.frame(&[], vec![]);
     let out = rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
-    let snapshot = out
-        .control
-        .iter()
-        .find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::SnapshotRequest(r)) => Some(r.id),
-            _ => None,
-        })
-        .unwrap();
-    let mut input = rig.input(&[], vec![], u32::MAX);
-    input.snapshots = vec![cp::Snapshot { id: snapshot, vessels: vec![] }];
-    let out = rig.control(cp::client_to_server::Kind::Frame(input));
     assert_eq!(result(&out).status, cp::Status::Ok as i32);
     let out = rig.command(cp::command::Op::Quickload(cp::Quickload {}));
     assert_eq!(reconciles(&out).pop().unwrap().active_vessel, a, "a save holds which vessel was flown");
@@ -1111,6 +1084,7 @@ fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::worl
         .map(|(id, v)| {
             let mut v = v.without_frame_state();
             v.kinematics = nova_server::world::Kinematics { position: [0.0; 3], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], ..v.kinematics };
+            v.carried = None;
             (*id, v)
         })
         .collect()

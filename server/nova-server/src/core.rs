@@ -23,7 +23,7 @@ use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::attitude::{self, Allocation, Authority, PartSetting};
 use crate::world::{
-    self, Kerbal, Kinematics, Orbit, PartId, PartKinematics, RelativePose, Scene, Situation, Vessel, VesselId, VesselKind, World,
+    self, Kerbal, Kinematics, Orbit, PartId, RelativePose, Scene, Situation, Vessel, VesselId, VesselKind, World,
     WorldError,
 };
 use crate::catalog::{self, Catalog};
@@ -75,7 +75,7 @@ pub const MAX_UT: f64 = 1.0e11;
 pub const BUBBLE_ENTER: f64 = 2_300.0;
 /// A materialised vessel stays so until it is this far from the active
 /// vessel, metres; `BUBBLE_LEAVE_FLYING` while it flies in an atmosphere,
-/// where KSP's physics is the only thing that knows its path.
+/// where only physics knows its path.
 pub const BUBBLE_LEAVE: f64 = 2_500.0;
 pub const BUBBLE_LEAVE_FLYING: f64 = 22_500.0;
 /// Splits physics reported this long before the active vessel ended, in
@@ -150,12 +150,6 @@ enum Origin {
     Topic(ConnId, u32),
     /// A debug peer's request id.
     Debug(ConnId, u32),
-}
-
-struct PendingSave {
-    snapshot: u32,
-    name: String,
-    origin: Origin,
 }
 
 /// The launch site the editor's craft is analysed at (its body's air and
@@ -705,8 +699,6 @@ pub struct Core {
     /// The open document's history as it was at that launch: a revert to
     /// the editor gives the document back with it.
     prelaunch_history: craft::History,
-    pending_saves: Vec<PendingSave>,
-    next_snapshot: u32,
     /// Whether this server has entered or loaded a game yet. While false (still
     /// at the initial main menu after boot), exiting never overwrites
     /// `persistent.nvs`, and entering the game from the main menu resumes
@@ -865,8 +857,6 @@ impl Core {
             launch_snapshot: None,
             prelaunch_snapshot: None,
             prelaunch_history: craft::History::default(),
-            pending_saves: Vec::new(),
-            next_snapshot: 1,
             in_game: false,
             history: craft::History::default(),
             preview: None,
@@ -1166,7 +1156,7 @@ impl Core {
         self.sync_science();
     }
 
-    /// Each thermometer that is on, on a vessel KSP's physics holds, takes
+    /// Each thermometer that is on, on a vessel the server's physics holds, takes
     /// its profile where the vessel is now (science.md SCI-5).
     fn observe_science(&mut self) {
         let ut = self.world.ut;
@@ -1691,24 +1681,34 @@ impl Core {
         }
     }
 
-    /// Put a vessel that KSP's physics is not to hold on rails, from where
-    /// it was last reported: on the ground if it stands there, otherwise on
-    /// the orbit its state vector is on.
+    /// Put a vessel on rails inside the server (rails warp, out of physics
+    /// range, out of flight; design §5.2): on the ground if it stands
+    /// there, otherwise on the orbit of its state, its centre of mass's
+    /// (D16) where the physics holds it. The physics lets go of it.
     fn put_on_rails(&mut self, id: VesselId) {
         let ut = self.world.ut;
+        let com = self.physics.centre_of_mass_motion(id);
+        self.physics.forget(id);
         let Some(v) = self.world.vessels.get_mut(&id) else { return };
         if v.on_rails() {
             return;
         }
+        v.carried = None;
         // On rails nothing acts and nothing is booked (CTL-4).
         if std::mem::take(&mut v.attitude.applied) != Allocation::default() {
             v.dirty = true;
         }
         v.attitude.authority = Authority::default();
+        // And KSP draws nothing working on it.
+        for part in std::mem::take(&mut v.attitude.told).parts.into_keys() {
+            self.told.remove(&part);
+            self.out_parts.entry(id).or_default().insert(part);
+        }
         if !v.landed() {
             let k = v.kinematics;
+            let (position, velocity) = com.unwrap_or((k.position, k.velocity));
             let orbit = trajectory::body(&self.bodies, k.body)
-                .and_then(|b| orbit::from_state(b.mu, k.position, k.velocity, ut))
+                .and_then(|b| orbit::from_state(b.mu, position, velocity, ut))
                 .map(|elements| Orbit { body: k.body, elements });
             if let Some(o) = orbit {
                 v.set_orbit(&self.bodies, o, ut);
@@ -1870,11 +1870,16 @@ impl Core {
         self.reset_bubble();
         self.clock.ut = self.world.ut;
         self.clock.time = self.now;
-        self.clock.anchor_ut = self.world.ut;
-        self.clock.anchor_tick = self.clock.tick;
-        // A save waiting for a snapshot was a save of the world that is gone.
-        for s in std::mem::take(&mut self.pending_saves) {
-            self.reply(s.origin, Outcome::new(cp::Status::Unavailable, "the game was reloaded before the save completed"));
+        // UT counted on from where the saved game counted it, if that is
+        // where it is at this rate (the same steps give the same bits).
+        let (anchor, ticks) = self.world.clock_anchor;
+        let step = if self.clock.rate > MAX_PHYSICS_WARP { TICK_STEP * self.clock.rate } else { TICK_STEP };
+        if ticks <= self.clock.tick && anchor + ticks as f64 * step == self.world.ut {
+            self.clock.anchor_ut = anchor;
+            self.clock.anchor_tick = self.clock.tick - ticks;
+        } else {
+            self.clock.anchor_ut = self.world.ut;
+            self.clock.anchor_tick = self.clock.tick;
         }
         self.solve_dirty();
         self.send_desired_world(true);
@@ -1913,24 +1918,15 @@ impl Core {
 
     // ---- Game operations, shared by both channels --------------------------
 
-    /// Save now, or ask the client for the kinematic snapshot first
-    /// (architecture §8) and answer when it arrives.
+    /// Save now: the world holds every vessel's state, the motion of those
+    /// in the physics included (architecture §8).
     fn op_save(&mut self, name: &str, origin: Origin) {
         if !save::valid_name(name) {
             self.reply(origin, Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _"));
             return;
         }
-        let needs_snapshot =
-            self.control.is_some() && self.world.scene == Scene::Flight && !self.world.vessels.is_empty();
-        if !needs_snapshot {
-            let outcome = self.write_save(name);
-            self.reply(origin, outcome);
-            return;
-        }
-        let snapshot = self.next_snapshot;
-        self.next_snapshot = self.next_snapshot.wrapping_add(1).max(1);
-        self.pending_saves.push(PendingSave { snapshot, name: name.to_string(), origin });
-        self.send_control(cp::server_to_client::Kind::SnapshotRequest(cp::SnapshotRequest { id: snapshot }));
+        let outcome = self.write_save(name);
+        self.reply(origin, outcome);
     }
 
     fn op_load(&mut self, name: &str) -> Outcome {
@@ -2405,9 +2401,6 @@ impl Core {
         self.client_active = None;
         self.pending_separations.clear();
         self.hold_clock();
-        for s in std::mem::take(&mut self.pending_saves) {
-            self.reply(s.origin, Outcome::new(cp::Status::Unavailable, "KSP disconnected before the save completed"));
-        }
         // On a normal non-dev Goodbye, net::run saves right after exiting the loop.
         // Save immediately on unexpected disconnects or in dev mode where the server stays up.
         if !self.out.goodbye || self.cfg.dev {
@@ -2571,11 +2564,6 @@ impl Core {
 
         let event_results: Vec<cp::EventResult> = frame.events.iter().map(|e| self.on_event(e)).collect();
 
-        for snapshot in &frame.snapshots {
-            self.on_snapshot(snapshot);
-        }
-        // A snapshot from before a separation was carried out has no entry
-        // for the new vessel either.
         self.hold_separated();
         self.proximity();
         self.solve_dirty();
@@ -2740,14 +2728,14 @@ impl Core {
         self.told = told;
     }
 
-    /// The vessels the server's physics holds this step (architecture D30,
-    /// CTL-4): materialised in the flight scene and not on rails, at
-    /// physics warp with a client.
+    /// The vessels the server's physics is to hold this step (architecture
+    /// D30, §5.9, CTL-4): every one materialised in the flight scene, at
+    /// physics warp with a client. One on rails comes off them.
     fn in_physics(&self) -> BTreeSet<VesselId> {
         if self.world.scene != Scene::Flight || self.control.is_none() || self.clock.rate > MAX_PHYSICS_WARP {
             return BTreeSet::new();
         }
-        self.bubble.iter().copied().filter(|id| self.world.vessels.get(id).is_some_and(|v| !v.on_rails())).collect()
+        self.bubble.iter().copied().filter(|id| self.world.vessels.contains_key(id)).collect()
     }
 
     /// One tick at physics warp (architecture §6, D30; design §5.2): the
@@ -2768,9 +2756,15 @@ impl Core {
         }
         // What physics cannot hold (nothing to collide with, or ground it
         // does not know under it) stays on rails (D30, D33).
-        let refused = self.physics.sync(&mut self.world, &self.bodies, &held);
+        let synced = self.physics.sync(&mut self.world, &self.bodies, &held);
+        let refused = synced.refused;
         for id in &refused {
             self.put_on_rails(*id);
+        }
+        for id in synced.entered {
+            self.osculating.remove(&id);
+            self.pending.orbit.insert(id);
+            self.pending.summary.insert(id);
         }
         let held: BTreeSet<VesselId> = held.into_iter().filter(|id| !refused.contains(id)).collect();
         let mut input = [0.0; 6];
@@ -2880,17 +2874,16 @@ impl Core {
                         v.dirty = true;
                         self.pending.orbit.insert(id);
                         self.pending.summary.insert(id);
-                        if let Some(conn) = self.control {
+                        // A ghost's orbit is KSP's to draw; a materialised
+                        // vessel is placed from the server's stream.
+                        if let Some(conn) = self.control.filter(|_| !self.bubble.contains(&id)) {
                             let msg = cp::SetOrbit { vessel: id, orbit: Some(orbit_to_proto(&orbit)) };
                             self.out.control.push((conn, s2c(cp::server_to_client::Kind::SetOrbit(msg))));
                         }
                     }
                     Advanced::Impact { ut: at } => {
-                        if self.bubble.contains(&id) {
-                            // Materialised: what happens at the ground is
-                            // KSP's to say.
-                            continue;
-                        }
+                        // On rails, materialised or not (rails warp): the
+                        // server's physics is not there to meet the ground.
                         crashed.push((id, at));
                     }
                 }
@@ -2902,10 +2895,14 @@ impl Core {
                 None => continue,
             };
             let body = trajectory::body(&self.bodies, body).map_or("the ground".to_string(), |b| b.name.clone());
+            let was_active = self.world.active_vessel == id;
             let _ = self.world.remove_vessel(id);
             self.forget_vessel(id, tp::AbsentReason::Destroyed, 0);
             self.pending.session = true;
             self.notice(format!("{name} crashed into {body} at UT {at:.0}."));
+            if was_active {
+                self.choose_active_after(id, "crashed");
+            }
             self.send_desired_world(false);
         }
     }
@@ -2958,7 +2955,7 @@ impl Core {
         self.send_desired_world(false);
     }
 
-    /// The vessels KSP's physics holds: whether each is in sunlight, every
+    /// The vessels the server's physics holds: whether each is in sunlight, every
     /// frame; and its osculating orbit, for the topic channel, once a
     /// second while it changes.
     fn watch_physics(&mut self) {
@@ -3201,55 +3198,6 @@ impl Core {
                     Err(err) => fail(err.into()),
                 }
             }
-            Kind::OnRails(e) => {
-                let ut = self.world.ut;
-                let Some(v) = self.world.vessels.get_mut(&e.vessel) else {
-                    return fail(WorldError::UnknownVessel(e.vessel).into());
-                };
-                let Some(k) = e.kinematics.as_ref().and_then(|k| kinematics_from_proto(k, v.kinematics.situation))
-                else {
-                    return fail(Outcome::new(cp::Status::InvalidArgument, "OnRails without a finite state vector"));
-                };
-                let Some(body) = trajectory::body(&self.bodies, k.body) else {
-                    return fail(Outcome::new(cp::Status::InvalidArgument, format!("no body {}", k.body)));
-                };
-                v.kinematics = k;
-                self.pending.orbit.insert(e.vessel);
-                self.pending.summary.insert(e.vessel);
-                self.osculating.remove(&e.vessel);
-                if v.landed() {
-                    // Standing on the ground: held there, turning with it.
-                    v.set_surface(&self.bodies, ut);
-                    return ok(vec![]);
-                }
-                // The orbit is the centre of mass's (decision D16).
-                let position = arr3(&e.orbit_position).unwrap_or(k.position);
-                let velocity = arr3(&e.orbit_velocity).unwrap_or(k.velocity);
-                let Some(elements) = orbit::from_state(body.mu, position, velocity, ut) else {
-                    return fail(Outcome::new(cp::Status::InvalidArgument, "the state vector has no orbit"));
-                };
-                let o = Orbit { body: k.body, elements };
-                v.set_orbit(&self.bodies, o, ut);
-                let msg = cp::SetOrbit { vessel: e.vessel, orbit: Some(orbit_to_proto(&o)) };
-                self.send_control(cp::server_to_client::Kind::SetOrbit(msg));
-                ok(vec![])
-            }
-            Kind::OffRails(e) => {
-                let ut = self.world.ut;
-                match self.world.vessels.get_mut(&e.vessel) {
-                    Some(v) => {
-                        // Its physics starts where the rails had it.
-                        if let Some(k) = v.rails_kinematics(&self.bodies, ut) {
-                            v.kinematics = Kinematics { rotation: v.kinematics.rotation, ..k };
-                        }
-                        v.off_rails();
-                        self.pending.orbit.insert(e.vessel);
-                        self.pending.summary.insert(e.vessel);
-                        ok(vec![])
-                    }
-                    None => fail(WorldError::UnknownVessel(e.vessel).into()),
-                }
-            }
             Kind::SituationChanged(e) => {
                 let Some(s) = situation_from_proto(e.situation) else {
                     return fail(Outcome::new(cp::Status::InvalidArgument, "unknown situation"));
@@ -3286,38 +3234,6 @@ impl Core {
             Kind::CrewEva(_) | Kind::CrewBoard(_) | Kind::CrewTransfer(_) => {
                 fail(Outcome::new(cp::Status::Unimplemented, "crew events are not implemented"))
             }
-        }
-    }
-
-    fn on_snapshot(&mut self, snapshot: &cp::Snapshot) {
-        for vs in &snapshot.vessels {
-            let Some(v) = self.world.vessels.get_mut(&vs.vessel) else { continue };
-            // Where a vessel the server's physics holds is, is the server's.
-            if !self.physics.holds(vs.vessel) {
-                if let Some(k) = vs.kinematics.as_ref().and_then(|k| kinematics_from_proto(k, v.kinematics.situation)) {
-                    v.kinematics = k;
-                }
-            }
-            v.part_kinematics = vs
-                .parts
-                .iter()
-                .filter(|p| v.parts.iter().any(|x| x.id == p.part))
-                .filter_map(|p| {
-                    Some(PartKinematics {
-                        part: p.part,
-                        position: arr3(&p.position)?,
-                        velocity: arr3(&p.velocity)?,
-                        rotation: p.rotation.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w]),
-                    })
-                })
-                .collect();
-        }
-        let (ready, waiting): (Vec<PendingSave>, Vec<PendingSave>) =
-            std::mem::take(&mut self.pending_saves).into_iter().partition(|s| s.snapshot == snapshot.id);
-        self.pending_saves = waiting;
-        for s in ready {
-            let outcome = self.write_save(&s.name);
-            self.reply(s.origin, outcome);
         }
     }
 
@@ -5016,6 +4932,9 @@ impl Core {
         } else {
             self.physics_tick(to);
         }
+        if self.world.ut == to {
+            self.world.clock_anchor = (self.clock.anchor_ut, self.clock.tick - self.clock.anchor_tick);
+        }
         self.update_warp();
         // The UI extrapolates the clock at its rate from where it was last
         // told; a game that runs slower (or faster) than that is told again.
@@ -5028,8 +4947,8 @@ impl Core {
         }
     }
 
-    /// With no KSP, move the world to `ut` as a frame would: nothing is
-    /// held by KSP's physics, so every vessel rides its rails; the resource
+    /// Above physics warp, or with no KSP: every vessel rides its rails
+    /// (put there from the server's physics, design §5.2); the resource
     /// simulations, trajectories and their events advance.
     fn advance_without_ksp(&mut self, ut: f64) {
         if !(ut.is_finite() && ut >= self.world.ut) {
@@ -5042,6 +4961,9 @@ impl Core {
         self.solve_dirty();
         self.advance_to(ut);
         self.propagate();
+        // In flight, what is materialised still follows the active
+        // vessel's distance, on rails as off them (D22).
+        self.proximity();
         self.solve_dirty();
     }
 

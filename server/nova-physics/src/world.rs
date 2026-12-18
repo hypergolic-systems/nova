@@ -139,6 +139,48 @@ impl World {
         h
     }
 
+    /// Adds a vessel in `state` that carries on from where it was
+    /// (`carried`, from [`World::carried`]): the same body, velocity,
+    /// history and gauges, so that it steps as it would have. `state`'s
+    /// rotation is taken as it is (it came from a body).
+    pub fn add_vessel_carried(
+        &mut self,
+        parts: Vec<PartSpec>,
+        state: RigidState,
+        carried: &Carried,
+    ) -> VesselHandle {
+        let h = self.add_vessel(parts, state, carried.on_ground);
+        let v = self.vessels.get_mut(&h.0).expect("just added");
+        v.age = carried.age;
+        v.last_gravity = carried.last_gravity;
+        for (p, g) in v.parts.iter_mut().zip(&carried.gauges) {
+            p.shown = (g[0], g[1]);
+            p.held = (g[2], g[3]);
+        }
+        let b = &mut self.rapier.bodies[v.body];
+        b.set_position(Pose::from_parts(state.position, state.rotation), true);
+        b.set_linvel(carried.com_velocity, true);
+        b.set_angvel(state.angular_velocity, true);
+        h
+    }
+
+    /// What the vessel carries from step to step beyond its state. Panics
+    /// on a handle not in this world.
+    pub fn carried(&self, h: VesselHandle) -> Carried {
+        let v = self.vessel(h);
+        Carried {
+            com_velocity: self.rapier.bodies[v.body].linvel(),
+            last_gravity: v.last_gravity,
+            age: v.age,
+            on_ground: v.on_ground,
+            gauges: v
+                .parts
+                .iter()
+                .map(|p| [p.shown.0, p.shown.1, p.held.0, p.held.1])
+                .collect(),
+        }
+    }
+
     pub fn remove_vessel(&mut self, h: VesselHandle) {
         if let Some(v) = self.vessels.remove(&h.0) {
             self.rapier.remove_body_with_colliders(v.body, true);
@@ -186,8 +228,26 @@ impl World {
         b.mass_properties().effective_angular_inertia() * b.angvel()
     }
 
-        pub fn centre_of_mass(&self, h: VesselHandle) -> V3 {
+    /// The vessel's centre of mass, world.
+    pub fn centre_of_mass(&self, h: VesselHandle) -> V3 {
         self.rapier.bodies[self.vessel(h).body].center_of_mass()
+    }
+
+    /// The velocity of the vessel's centre of mass, world.
+    pub fn centre_of_mass_velocity(&self, h: VesselHandle) -> V3 {
+        self.rapier.bodies[self.vessel(h).body].linvel()
+    }
+
+    /// Move the vessel, as it is turned now, so that its centre of mass is
+    /// at `com` moving at `velocity` (its rate kept): a vessel coming off
+    /// a trajectory, which is its centre of mass's. Before a step only.
+    pub fn place_centre_of_mass(&mut self, h: VesselHandle, com: V3, velocity: V3) {
+        let body = self.vessel(h).body;
+        let b = &mut self.rapier.bodies[body];
+        let offset = b.center_of_mass() - b.translation();
+        let rotation = *b.rotation();
+        b.set_position(Pose::from_parts(com - offset, rotation), true);
+        b.set_linvel(velocity, true);
     }
 
     /// The planet's rotation now (body-fixed to inertial axes) and its
