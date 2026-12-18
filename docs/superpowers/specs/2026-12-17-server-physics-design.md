@@ -346,16 +346,24 @@ prediction in Rust for tests.
   patch could arrive: its bounds swept along its velocity, widened by
   `a_max·T²/2`, over a horizon of the round trip plus a margin (owner, in
   conversation). In flight this is usually nothing.
-- **Terrain** as height samples, not KSP's collider meshes: the client samples
-  the body's PQS surface height (`PQS.GetSurfaceHeight` or equivalent) on a
-  grid in body-fixed coordinates over the patch the server asks for, at a
-  spacing set by the server (1 m near a vessel), and sends it
-  (`TerrainPatch`, TCP). This works at any place, not only where stock has
-  built collider quads near the camera, and is the shape a server-side planet
-  will have later. The server keeps patches as heightfield colliders on the
-  body's kinematic terrain body, keyed by patch id, and evicts them out of
-  range. Oceans: a plane at sea level for contact; buoyancy is not built
-  (issue).
+- **Terrain** as KSP's own PQS quads (owner, 2026-12-18, replacing height
+  samples): for the region the server asks for, the client sends the
+  triangles stock draws and collides with at the body's finest subdivision
+  level: each quad's vertices (body-fixed, f64) and its triangulation, as
+  `PQ` builds them. The server's ground is then exactly the ground the player
+  sees wherever stock has drawn its finest mesh; a smooth sampling of the
+  height function differs from it by metres (up to ~5 m near KSC). Where
+  stock has not built finest-level quads (far from the camera), the client
+  builds the same quads by the same rule (the quad's place on the body's
+  cube-sphere at that level, vertex heights from the PQS), so the answer does
+  not depend on where the camera is. The server keeps quads as triangle-mesh
+  colliders on the body's kinematic ground, keyed by quad.
+- **Cached by vessel** (owner, 2026-12-18): the server keeps the quads near
+  each of its vessels for as long as the vessel is near them, whatever the
+  camera does, so a vessel far from the camera still collides with the
+  finest-level ground. A quad is evicted only when no vessel's region needs
+  it. Because quads are a fixed lattice, a quad once received is never asked
+  for again while kept.
 - **Scenery**: launch sites' and KSC's static colliders (the pad, runway,
   buildings) as triangle meshes in body-fixed coordinates, sent once per site
   at install or on first approach.
