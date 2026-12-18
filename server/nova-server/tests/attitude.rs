@@ -1175,7 +1175,7 @@ fn pow_22_wheel_store_empty_three_axes_get_what_is_paid_for() {
     assert!((w.vessels[&v].part(part).unwrap().devices.wheel - share).abs() < 1e-6);
 }
 
-/// The parts a FrameOutput restated, for `v`.
+/// The parts the last frame's PartUpdates restated, for `v`.
 fn sent_parts(rig: &Rig, v: u32) -> Vec<u32> {
     rig.last_frame.as_ref().map_or(Vec::new(), |f| f.vessels.iter().filter(|o| o.vessel == v).flat_map(|o| o.parts.iter().map(|p| p.part)).collect())
 }

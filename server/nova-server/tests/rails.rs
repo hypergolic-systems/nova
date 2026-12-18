@@ -383,6 +383,42 @@ fn the_placement_command_is_for_development_only_and_puts_a_vessel_on_rails() {
 
 // ---- Sphere-of-influence changes and impacts --------------------------------
 
+/// Architecture §5.1: a snapshot's acceleration is the change of velocity
+/// since the last in one body's frame; across a change of body (the
+/// velocities are of two frames) it is none, as across a cut.
+#[test]
+fn a_snapshots_acceleration_is_never_across_a_change_of_body() {
+    let (transfer, start) = to_the_mun(14.0);
+    let mut rig = Rig::new("snapshot-soi");
+    rig.frame(start);
+    let out = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "probe".into(), name: "Flyby".into(), place: Some(cp::dev_place::Place::Orbit(transfer)), activate: true }));
+    let v = result(&out).vessel;
+    rig.scene(cp::Scene::Flight);
+    let enter = rig.core.world().vessels[&v].trajectory.patches[0].end;
+    let mut last: Option<(u32, [f32; 3])> = None;
+    let mut crossed = 0;
+    let mut ut = start;
+    while ut < enter + 500.0 {
+        ut += 50.0;
+        let out = rig.frame_at(ut, 50.0 / 0.02);
+        for s in &out.realtime {
+            let Some(m) = s.vessels.iter().find(|m| m.vessel == v) else { continue };
+            let a = m.acceleration.unwrap_or_default();
+            if let Some((body, _)) = last {
+                if body != m.body {
+                    crossed += 1;
+                    assert_eq!((a.x, a.y, a.z), (0.0, 0.0, 0.0), "no acceleration from one body's frame to another's");
+                }
+            }
+            // Otherwise gravity's at most (a few m/s² here), never the jump
+            // between frames (the Mun moves at about 540 m/s).
+            assert!((a.x * a.x + a.y * a.y + a.z * a.z).sqrt() < 100.0, "{a:?}");
+            last = Some((m.body, [a.x, a.y, a.z]));
+        }
+    }
+    assert_eq!(crossed, 1, "the vessel entered the Mun's sphere of influence in the stream");
+}
+
 #[test]
 fn a_flyby_of_the_mun_changes_body_twice_and_the_client_is_told_each_time_whatever_the_step() {
     let (transfer, start) = to_the_mun(14.0);

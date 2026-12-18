@@ -272,6 +272,51 @@ fn late_sample_dropped() {
     assert_eq!(r.controls.unwrap().pitch, 0.5);
 }
 
+/// The player's input is the session's: when the client goes and another
+/// is welcomed, the stick the last one held, and what it had buffered, are
+/// let go.
+#[test]
+fn a_new_session_starts_with_the_stick_let_go() {
+    let (mut rig, v) = Rig::in_orbit("new-session", "wheel");
+    let t = rig.core.tick();
+    // Held hard over, and more buffered for later ticks.
+    rig.send(vec![stick(t + 1, 1.0), stick(t + 3, 1.0), stick(t + 4, 1.0)]);
+    assert!(rate_changes(&mut rig, v, 1)[0] > 0.0);
+    rig.feed(Input::ControlClosed(KSP));
+    rig.feed(Input::ControlOpened(KSP));
+    rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
+    let changes = rate_changes(&mut rig, v, 4);
+    assert!(changes.iter().all(|d| *d < 1e-12), "nothing of the last session's stick: {changes:?}");
+    assert_eq!(rig.snapshots.last().unwrap().last_input_tick, 0);
+}
+
+/// The input is for the vessel flown: when another is flown, what was held
+/// and buffered for the last one (the throttle included, and what it would
+/// cost, CMD-4) is not applied to it.
+#[test]
+fn another_vessel_flown_starts_with_the_stick_let_go() {
+    let (mut rig, a) = Rig::in_orbit("switch", "wheel");
+    let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, mean_anomaly_at_epoch: 1.0e-4, ..Default::default() };
+    let b = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "wheel".into(), name: "B".into(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: false }));
+    rig.tick();
+    rig.tick();
+    assert!(rig.core.physics().holds(b), "the other is near enough to be in the physics");
+    let t = rig.core.tick();
+    let throttled = rp::ControlSample { throttle: 1.0, ..stick(0, 1.0) };
+    rig.send((1..=6).map(|i| rp::ControlSample { tick: t + i, ..throttled }).collect());
+    rig.tick();
+    assert_eq!(rig.core.world().vessels[&a].throttle, 1.0);
+    let (before, store) = (rig.angular_velocity(b), rig.core.world().vessels[&b].throttle);
+    rig.command(cp::command::Op::SwitchTo(cp::SwitchTo { vessel: b }));
+    assert_eq!(rig.core.world().active_vessel, b);
+    for _ in 0..4 {
+        rig.tick();
+    }
+    assert!(norm(sub(rig.angular_velocity(b), before)) < 1e-12, "the last vessel's stick does not turn this one");
+    assert_eq!(rig.core.world().vessels[&b].throttle, store, "nor its throttle open it");
+    assert_eq!(rig.snapshots.last().unwrap().last_input_tick, 0);
+}
+
 /// Architecture §4, §5.1 (Review Focus 3): a datagram with a wrong key,
 /// from another timeline, with no session, with samples beyond what is
 /// kept, or with numbers that are not numbers moves nothing it should not

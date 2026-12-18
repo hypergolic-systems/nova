@@ -91,6 +91,9 @@ const LAZY_INTERVAL: f64 = 1.0;
 /// The background has fallen behind when a simulation is this many seconds
 /// of real time behind the clock at the current rate; it has caught up
 /// when it is within `LAG_CLEAR`.
+const LAG_LIMIT: f64 = 3.0;
+const LAG_CLEAR: f64 = 1.5;
+
 /// The real-time channel (proto/nova_realtime.proto): samples taken from
 /// one packet, and the furthest ahead of the clock a sample may be, ticks
 /// (10 s).
@@ -120,8 +123,6 @@ fn session_key(instance: &str, token: &str, n: u64) -> u64 {
     u64::from_le_bytes(d[..8].try_into().expect("8 bytes")).max(1)
 }
 
-const LAG_LIMIT: f64 = 3.0;
-const LAG_CLEAR: f64 = 1.5;
 /// How often the orbit of a vessel under physics is looked at for the
 /// topic channel, seconds of real time.
 const OSCULATING_INTERVAL: f64 = 1.0;
@@ -704,9 +705,12 @@ pub struct Core {
     samples: BTreeMap<u64, rp::ControlSample>,
     /// The last sample applied, which stays in force, and its tick.
     sample: rp::ControlSample,
-    /// Each vessel's root velocity in the last snapshot: its acceleration
-    /// over the next tick is the change.
-    last_velocity: BTreeMap<VesselId, [f64; 3]>,
+    /// The vessel the held input and the buffered samples are for: the
+    /// active vessel when they came. Another active vessel starts with none.
+    input_vessel: VesselId,
+    /// Each vessel's body and root velocity in the last snapshot: its
+    /// acceleration over the next tick is the change.
+    last_velocity: BTreeMap<VesselId, (u32, [f64; 3])>,
     /// The joint gauge each part was last told (design §5.6), where one
     /// was shown.
     gauges: BTreeMap<PartId, (f32, f32)>,
@@ -883,6 +887,7 @@ impl Core {
             welcomes: 0,
             samples: BTreeMap::new(),
             sample: rp::ControlSample::default(),
+            input_vessel: 0,
             last_velocity: BTreeMap::new(),
             gauges: BTreeMap::new(),
             gauges_now: BTreeMap::new(),
@@ -1086,6 +1091,7 @@ impl Core {
     /// Process one input at server time `now` (monotonic seconds).
     pub fn handle(&mut self, now: f64, input: Input) -> Output {
         self.now = now;
+        let realtime = matches!(input, Input::Realtime(_));
         match input {
             Input::ControlOpened(conn) => {
                 self.control_unwelcomed.insert(conn);
@@ -1114,7 +1120,11 @@ impl Core {
         // After everything else this input caused: a vessel named here is
         // one the client has already been told of.
         self.tell_active();
-        self.send_part_updates();
+        // A datagram changes nothing the parts show (its sample acts at
+        // its tick).
+        if !realtime {
+            self.send_part_updates();
+        }
         self.flush_topics();
         std::mem::take(&mut self.out)
     }
@@ -1911,10 +1921,8 @@ impl Core {
         // Bodies and answers of the timeline that is gone: each vessel
         // held is built again from the world's kinematics.
         self.physics.clear();
-        self.input = [0.0; 6];
         // Samples of the old timeline are not applied to the new one.
-        self.samples.clear();
-        self.sample = rp::ControlSample::default();
+        self.drop_input();
         self.last_velocity.clear();
         self.gauges.clear();
         self.gauges_now.clear();
@@ -2466,7 +2474,7 @@ impl Core {
         log::info!(target: "control", "control client {conn} disconnected");
         self.control = None;
         self.session_key = None;
-        self.samples.clear();
+        self.drop_input();
         self.control_client.clear();
         self.directive_sent = None;
         self.client_scene = None;
@@ -2557,7 +2565,7 @@ impl Core {
         self.welcomes += 1;
         let key = session_key(&self.cfg.instance, &self.cfg.token, self.welcomes);
         self.session_key = Some(key);
-        self.samples.clear();
+        self.drop_input();
         self.send_control(cp::server_to_client::Kind::Welcome(cp::Welcome {
             protocol: cp::PROTOCOL,
             build: self.cfg.build.clone(),
@@ -2583,6 +2591,7 @@ impl Core {
         if self.control.is_none() || Some(packet.session_key) != self.session_key || packet.epoch != self.epoch {
             return;
         }
+        self.follow_active();
         let now = self.clock.tick;
         for sample in packet.samples.into_iter().take(MAX_SAMPLES_PER_PACKET) {
             if sample.tick <= now || sample.tick - now > MAX_SAMPLE_LEAD_TICKS {
@@ -2590,6 +2599,24 @@ impl Core {
             }
             // The latest to arrive for its tick wins.
             self.samples.insert(sample.tick, sample);
+        }
+    }
+
+    /// Let go of the player's input: the held sample, the stick and the
+    /// buffered samples (a new session, another vessel flown).
+    fn drop_input(&mut self) {
+        self.input = [0.0; 6];
+        self.sample = rp::ControlSample::default();
+        self.samples.clear();
+        self.input_vessel = self.world.active_vessel;
+    }
+
+    /// The input is for the vessel flown when it came: when another is
+    /// flown (SwitchTo, SetActiveVessel, a break-up choosing another),
+    /// what was held and buffered for the last one is dropped.
+    fn follow_active(&mut self) {
+        if self.input_vessel != self.world.active_vessel {
+            self.drop_input();
         }
     }
 
@@ -5068,6 +5095,7 @@ impl Core {
             return;
         }
         self.clock.tick += 1;
+        self.follow_active();
         self.take_sample();
         if self.world.scene == Scene::MainMenu {
             self.clock.anchor_ut = self.world.ut;
@@ -5128,14 +5156,15 @@ impl Core {
                 let Some(v) = self.world.vessels.get(id) else { continue };
                 let Some(k) = self.root_motion(v) else { continue };
                 let cut = self.physics.cut(*id);
-                let acceleration = match self.last_velocity.get(id).filter(|_| !cut) {
+                // Not across a cut, nor from one body's frame to another's.
+                let acceleration = match self.last_velocity.get(id).filter(|(body, _)| !cut && *body == k.body).map(|(_, v)| v) {
                     Some(prev) if self.last_snapshot_ut < ut => {
                         let dt = ut - self.last_snapshot_ut;
                         [(k.velocity[0] - prev[0]) / dt, (k.velocity[1] - prev[1]) / dt, (k.velocity[2] - prev[2]) / dt]
                     }
                     _ => [0.0; 3],
                 };
-                velocities.insert(*id, k.velocity);
+                velocities.insert(*id, (k.body, k.velocity));
                 vessels.push(rp::VesselMotion {
                     vessel: *id,
                     structure_revision: v.revision,

@@ -269,10 +269,10 @@ pub struct ScriptedClient {
     pub answer_delay: usize,
     /// The actuator settings applied now, per part.
     pub settings: BTreeMap<u32, Setting>,
-    /// Answers received and not applied yet: each FrameOutput's seq and
-    /// the settings it changed.
+    /// PartUpdates received and not applied yet: the step each came in
+    /// and the settings it changed.
     waiting: VecDeque<(u64, Vec<(u32, Setting)>)>,
-    /// The seq of the last answer applied (`FrameInput.applied`).
+    /// The step of the last PartUpdates applied.
     applied: u64,
     /// Reported in every frame as the rate being attempted (UT seconds per
     /// real second); the binary sets it from its pace and `warp`.
