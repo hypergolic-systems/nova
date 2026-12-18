@@ -243,12 +243,11 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.Welcome:
           welcome = message.Welcome;
           State = Link.Up;
-          Aero.Atmospheres.Connected();
-          Aero.Models.Clear();
           Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
             (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
           UiHandoff.Publish(welcome);
           OpenRealtime(welcome);
+          TerrainConnected();
           break;
         case P.ServerToClient.KindOneofCase.Reject:
           Fail("nova-server refused the connection: " + message.Reject.Message);
@@ -302,12 +301,8 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.SendMeshes:
           foreach (P.PartMeshes answer in PartMeshes.Answer(message.SendMeshes)) SendMeshes(new List<P.PartMeshes> { answer });
           break;
-        case P.ServerToClient.KindOneofCase.SetAtmospheres:
-          Aero.Atmospheres.Set(message.SetAtmospheres);
-          break;
-        case P.ServerToClient.KindOneofCase.SetAeroModel:
-          // Adopted on arrival, on the timeline it was sent on.
-          Aero.Models.Adopt(message.SetAeroModel.Model, receivedEpoch != 0 ? receivedEpoch : epoch);
+        case P.ServerToClient.KindOneofCase.TerrainWanted:
+          OnTerrainWanted(message.TerrainWanted);
           break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
@@ -460,9 +455,6 @@ namespace Nova.Client {
           Refuse(result.Message);
           return;
         }
-        // The SetAtmospheres that follows this answer is keyed by KSP's own
-        // body indices.
-        Aero.Atmospheres.InstallAccepted();
         if (result.Install != null) installWarnings.AddRange(result.Install.Warnings);
         foreach (string warning in installWarnings) Log.Warn("a Nova definition is not in use: " + warning);
         Install.TakeOver(result.Install != null ? result.Install.Parts : new List<P.SimulatedPart>());

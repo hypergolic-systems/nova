@@ -228,9 +228,12 @@ namespace Nova.Client {
           doomed.explode();
           return true;
         }
+        // The ground sent to the server (Terrain.cs); with `body`, `lat` and
+        // `lon` (degrees) also the surface there both ways: as a patch
+        // samples it and as stock's TerrainAltitude has it.
+        case "terrain": return HookTerrain(args);
         // ---- The world beyond the flight scene ------------------------------
         case "ksp_vessels": return HookKspVessels();
-        case "aero": return HookAero(args);
         case "tracking": return HookTracking();
         case "notices": return new List<object>(notices.ToArray());
         // What is holding stock's controls (time warp among them) locked.
@@ -358,83 +361,35 @@ namespace Nova.Client {
       Number(args, "argp", 0) * 180.0 / Math.PI, Number(args, "mna", 0), Number(args, "epoch", 0),
       FlightGlobals.Bodies[(int)Number(args, "body", FlightGlobals.GetHomeBodyIndex())]);
 
-    // The aerodynamics of a vessel's parts in the last physics step (the
-    // active vessel, or `vessel` by the server's id): per simulated part,
-    // the model it flew on (vessel, serial) and whether alone, the altitude
-    // and the server's air used, the flow and the forces in the part's axes
-    // (N) and the forces in the world (kN, as applied); and the vessel's
-    // models as the server sent them, base64 protobuf, once each, so that
-    // the harness can evaluate the same model in Rust.
-    object HookAero(Dictionary<string, object> args) {
-      Vessel v = FlightGlobals.ActiveVessel;
-      if (args.TryGetValue("vessel", out object which) && which != null) {
-        uint id = Convert.ToUInt32(which, System.Globalization.CultureInfo.InvariantCulture);
-        v = live.TryGetValue(id, out LiveVessel lv) ? lv.Vessel : null;
-      }
-      if (v == null || !v.loaded) return new Dictionary<string, object> { ["vessel"] = null };
-      List<object> V(Aero.Vec3d x) => new List<object> { x.X, x.Y, x.Z };
-      List<object> U(Vector3 x) => new List<object> { (double)x.x, (double)x.y, (double)x.z };
-      var parts = new List<object>();
-      var models = new Dictionary<string, object>();
-      foreach (Part part in v.parts) {
-        NovaPartModule nova = part.FindModuleImplementing<NovaPartModule>();
-        if (nova == null) continue;
-        Aero.AeroForces a = nova.Aerodynamics;
-        Aero.Models.Held held = Aero.Models.Of(part.persistentId);
-        var entry = new Dictionary<string, object> {
-          ["id"] = part.persistentId,
-          ["name"] = part.partInfo.name,
-          ["has_model"] = held != null,
-          ["evaluated"] = a.Evaluated,
-        };
-        if (held != null) {
-          entry["model_vessel"] = held.Vessel;
-          entry["model_serial"] = (long)held.Serial;
-          string key = held.Vessel.ToString();
-          if (!models.ContainsKey(key)) {
-            P.AeroModel model = Aero.Models.OfVessel(held.Vessel);
-            if (model != null) {
-              using (var buffer = new System.IO.MemoryStream()) {
-                ProtoBuf.Serializer.Serialize(buffer, model);
-                models[key] = Convert.ToBase64String(buffer.ToArray());
-              }
-            }
-          }
-        }
-        if (a.Evaluated) {
-          entry["alone"] = a.Alone;
-          entry["altitude"] = a.AltitudeM;
-          entry["air"] = new Dictionary<string, object> {
-            ["density"] = a.Air.DensityKgM3,
-            ["speed_of_sound"] = a.Air.SpeedOfSoundMS,
-            ["temperature"] = a.Air.TemperatureK,
-            ["adiabatic_index"] = a.Air.AdiabaticIndex,
-          };
-          Aero.PartFlow f = a.Flow;
-          entry["flow"] = new Dictionary<string, object> {
-            ["velocity"] = V(f.Velocity),
-            ["angular_velocity"] = V(f.AngularVelocity),
-            ["exhaust"] = f.Exhaust,
-            ["chute"] = f.Chute,
-          };
-          entry["dynamic_pressure"] = a.DynamicPressurePa;
-          var local = new List<object>();
-          var world = new List<object>();
-          for (int i = 0; i < a.Forces.Count; i++) {
-            local.Add(new Dictionary<string, object> { ["point"] = V(a.Forces[i].Point), ["force"] = V(a.Forces[i].Force) });
-            world.Add(new Dictionary<string, object> { ["point"] = U(a.WorldPoints[i]), ["force"] = U(a.WorldForces[i]) });
-          }
-          entry["forces"] = local;
-          entry["world_forces"] = world;
-        }
-        parts.Add(entry);
-      }
-      return new Dictionary<string, object> {
-        ["vessel"] = v.persistentId,
-        ["atmospheres_ready"] = Aero.Atmospheres.Ready,
-        ["parts"] = parts,
-        ["models"] = models,
+    object HookTerrain(Dictionary<string, object> args) {
+      TerrainStats t = terrainStats;
+      var answer = new Dictionary<string, object> {
+        ["wanted"] = t.Wanted,
+        ["answered"] = t.Answered,
+        ["unanswerable"] = t.Unanswerable,
+        ["queued"] = terrainJobs.Count,
+        ["spread_over_frames"] = t.SpreadOverFrames,
+        ["samples"] = t.Samples,
+        ["last_ms"] = t.LastMs,
+        ["last_frames"] = t.LastFrames,
+        ["last_samples"] = t.LastSamples,
+        ["longest_frame_ms"] = t.LongestFrameMs,
+        ["scenery_sent"] = t.ScenerySent,
+        ["last_scenery"] = t.LastScenery,
+        ["below_terrain_sent"] = t.BelowTerrainSent,
       };
+      if (args.TryGetValue("body", out object b) && b != null) {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        CelestialBody body = FlightGlobals.Bodies[Convert.ToInt32(b, inv)];
+        double lat = Convert.ToDouble(args["lat"], inv), lon = Convert.ToDouble(args["lon"], inv);
+        double la = lat * Math.PI / 180.0, lo = lon * Math.PI / 180.0;
+        var dir = new Vector3d(Math.Cos(la) * Math.Cos(lo), Math.Cos(la) * Math.Sin(lo), Math.Sin(la));
+        answer["sampled_m"] = SurfaceRadius(body, dir) - body.Radius;
+        answer["stock_m"] = body.TerrainAltitude(lat, lon, true);
+        answer["highest_terrain_m"] = HighestTerrain(body);
+        answer["radius_max_m"] = body.pqsController != null ? body.pqsController.radiusMax - body.pqsController.radius : 0.0;
+      }
+      return answer;
     }
 
     // Every vessel KSP holds, whatever the server knows of it: the scene's
@@ -475,7 +430,7 @@ namespace Nova.Client {
               entry["position"] = Vec(position);
               entry["velocity"] = Vec(velocity);
             } else {
-              P.Kinematics k = Frames.Of(v);
+              P.Kinematics k = Frames.Drawn(v);
               entry["position"] = new List<object> { k.Position.X, k.Position.Y, k.Position.Z };
               entry["velocity"] = new List<object> { k.Velocity.X, k.Velocity.Y, k.Velocity.Z };
             }
@@ -670,7 +625,7 @@ namespace Nova.Client {
     // frame at or after each.
     readonly List<double> watches = new List<double>();
     readonly List<object> samples = new List<object>();
-    // Every change of the thrust applied to a part: part, UT, newtons.
+    // Every change of the thrust drawn on a part (the server's): part, UT, newtons.
     readonly List<object> thrustChanges = new List<object>();
     readonly Dictionary<uint, double> lastThrust = new Dictionary<uint, double>();
     // Every Separate directive carried out: what it said, whether the joint
@@ -774,7 +729,7 @@ namespace Nova.Client {
     readonly List<object> placed = new List<object>();
 
     static Dictionary<string, object> Sample(uint id, Vessel v) {
-      P.Kinematics k = Frames.Of(v);
+      P.Kinematics k = Frames.Drawn(v);
       double mass = 0;
       if (v.loaded) foreach (Part part in v.parts) mass += (part.mass + part.resourceMass) * 1000.0;
       return new Dictionary<string, object> {
@@ -799,7 +754,7 @@ namespace Nova.Client {
       double ut = Planetarium.GetUniversalTime();
 
       foreach (KeyValuePair<uint, NovaPartModule> kv in NovaPartModule.Loaded) {
-        double thrust = kv.Value.AppliedThrust;
+        double thrust = kv.Value.DrawnThrust;
         if (lastThrust.TryGetValue(kv.Key, out double before) ? before == thrust : thrust == 0.0) continue;
         lastThrust[kv.Key] = thrust;
         thrustChanges.Add(new Dictionary<string, object> { ["part"] = kv.Key, ["ut"] = ut, ["thrust"] = thrust, ["epoch"] = epoch });
@@ -923,7 +878,7 @@ namespace Nova.Client {
           ["exists"] = v != null && v.state != Vessel.State.DEAD,
         };
         if (v != null && v.state != Vessel.State.DEAD) {
-          P.Kinematics k = Frames.Of(v);
+          P.Kinematics k = Frames.Drawn(v);
           entry["ksp_id"] = v.persistentId;
           entry["ksp_object"] = v.GetInstanceID();
           entry["name"] = v.vesselName;
@@ -948,7 +903,7 @@ namespace Nova.Client {
           entry["control_point"] = controlStates.TryGetValue(lv.Id, out P.VesselControlState control) ? control.ControlPoint : 0;
           Part reference = v.GetReferenceTransformPart();
           entry["reference_part"] = reference != null ? reference.persistentId : 0;
-          double kspMass = 0, serverMass = 0, thrust = 0, applied = 0;
+          double kspMass = 0, serverMass = 0, thrust = 0;
           bool serverComplete = true;
           var parts = new List<object>();
           if (v.loaded) {
@@ -965,7 +920,6 @@ namespace Nova.Client {
               kspMass += mass;
               NovaPartModule nova = part.FindModuleImplementing<NovaPartModule>();
               if (output != null) thrust += output.Thrust;
-              if (nova != null) applied += nova.AppliedThrust;
               var modules = new List<object>();
               foreach (PartModule m in part.Modules) modules.Add(m.moduleName);
               parts.Add(new Dictionary<string, object> {
@@ -978,7 +932,7 @@ namespace Nova.Client {
                 ["server_mass"] = serverPart,
                 ["server_mass_rate"] = output != null && output.Mass != null ? output.Mass.Rate : 0.0,
                 ["thrust"] = output != null ? output.Thrust : 0.0,
-                ["applied_thrust"] = nova != null ? nova.AppliedThrust : 0.0,
+                ["drawn_thrust"] = nova != null ? nova.DrawnThrust : 0.0,
                 // Where the deploy animation is posed, 0..1; -1 if none.
                 ["deploy"] = nova != null ? nova.DeployPosed : -1.0,
                 // Attitude control's settings, as the server last sent them.
@@ -1001,7 +955,6 @@ namespace Nova.Client {
           entry["mass"] = kspMass;
           entry["server_mass"] = serverComplete ? serverMass : double.NaN;
           entry["thrust"] = thrust;
-          entry["applied_thrust"] = applied;
           entry["parts"] = parts;
         }
         list.Add(entry);

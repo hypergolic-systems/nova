@@ -117,7 +117,9 @@ namespace Nova.Client {
       // The control channel first: directives and PartUpdates that came
       // before the snapshots placed now.
       Drain();
-      if (!Active || realtime == null) return;
+      if (!Active) return;
+      TerrainUpdate();
+      if (realtime == null) return;
       bool flight = HighLogic.LoadedSceneIsFlight;
       if (flight) {
         RunDirectives();

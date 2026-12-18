@@ -29,6 +29,8 @@ namespace Nova.Client {
     // them the variants) come off the prefabs. For the harness, which
     // writes the attach nodes out for servers that run with no KSP.
     public static List<P.LoadedPart> Reported = new List<P.LoadedPart>();
+    // The launch sites as last reported (Terrain.cs sends their scenery).
+    public static List<P.LaunchSite> Sites = new List<P.LaunchSite>();
 
     public static P.ReportInstall Report() {
       var report = new P.ReportInstall();
@@ -38,13 +40,16 @@ namespace Nova.Client {
       }
       Reported = new List<P.LoadedPart>(report.Parts);
       Bodies(report);
-      report.LaunchSites.Add(new P.LaunchSite {
-        Name = "LaunchPad",
-        Body = (uint)FlightGlobals.GetHomeBodyIndex(),
-        Latitude = PadLatitude * Math.PI / 180.0,
-        Longitude = PadLongitude * Math.PI / 180.0,
-        Altitude = PadAltitude,
-      });
+      Sites = new List<P.LaunchSite> {
+        new P.LaunchSite {
+          Name = "LaunchPad",
+          Body = (uint)FlightGlobals.GetHomeBodyIndex(),
+          Latitude = PadLatitude * Math.PI / 180.0,
+          Longitude = PadLongitude * Math.PI / 180.0,
+          Altitude = PadAltitude,
+        },
+      };
+      report.LaunchSites.AddRange(Sites);
       return report;
     }
 
@@ -187,6 +192,10 @@ namespace Nova.Client {
           RotationPeriod = body.rotationPeriod,
           InitialRotation = body.initialRotation * Math.PI / 180.0,
           TidallyLocked = body.tidallyLocked,
+          // The surface (D33): the sea at the radius, and the ceiling of
+          // the ground (Terrain.cs).
+          Ocean = body.ocean,
+          HighestTerrainM = NovaClient.HighestTerrain(body),
           // No air: each body's atmosphere is Nova's (data/Bodies), never KSP's.
         };
         if (def.Parent >= 0) {

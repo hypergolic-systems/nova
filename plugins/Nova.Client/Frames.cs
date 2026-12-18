@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using P = Nova.Protocol.Control;
 using UnityEngine;
 
@@ -79,80 +78,22 @@ namespace Nova.Client {
     public static Quat RotationToInertial(Quaternion world) => (Quat.AboutZ(InverseRotAngle) * FromUnity(world)).Normalized();
     public static Quaternion RotationToWorld(Quat inertial) => ToUnity(Quat.AboutZ(-InverseRotAngle) * inertial);
 
-    // What the world frame itself is doing at `worldPosition`, seen from the
-    // inertial frame: its velocity there, in world axes.
-    static Vector3d FrameVelocity(CelestialBody body, Vector3d worldPosition) {
-      Vector3d v = Krakensbane.GetFrameVelocity();
-      if (body.inverseRotation) v += body.getRFrmVel(worldPosition);
-      return v;
-    }
-
-    // Centre of mass of a vessel's rigid bodies and its velocity in the
-    // world frame. False if it has none (unloaded, or packed before its
-    // parts have bodies).
-    public static bool CentreOfMass(Vessel vessel, out Vector3d centre, out Vector3d velocity) {
-      double mass = 0;
-      centre = Vector3d.zero;
-      velocity = Vector3d.zero;
-      if (vessel.loaded) {
-        List<Part> parts = vessel.parts;
-        for (int i = 0; i < parts.Count; i++) {
-          Rigidbody rb = parts[i].rb;
-          if (rb == null) continue;
-          mass += rb.mass;
-          // From the transform, not Rigidbody.worldCenterOfMass: a body that
-          // has just been moved by its transform still reports where it was.
-          centre += (Vector3d)parts[i].transform.TransformPoint(rb.centerOfMass) * rb.mass;
-          velocity += (Vector3d)rb.velocity * rb.mass;
-        }
-      }
-      if (mass <= 0) return false;
-      centre /= mass;
-      velocity /= mass;
-      return true;
-    }
-
-    // Kinematics of a vessel: position and attitude of its root part,
-    // velocity of its centre of mass, rotation rate of its root part.
-    //
-    // The velocity is the centre of mass's and not the root part's because a
-    // vessel is restored rigid: a stack under thrust rings, and at any one
-    // instant its root part can be moving a metre a second faster or slower
-    // than the vessel as a whole. Restoring every part at the root's
-    // velocity would change the vessel's momentum by that much.
-    //
-    // `afterFrameMotion`: the call is made at the end of a physics frame.
-    // Stock carries a fast vessel's velocity in the motion of the world
-    // frame itself (Krakensbane; "fast" is above 5 m/s), and applies one
-    // step of that motion to the world during the frame's FixedUpdates,
-    // ahead of the physics step that applies the rest. Read then, a
-    // vessel's position is already most of a step ahead of its velocity and
-    // of UT; that part is taken off again, so that what is reported is one
-    // state at one time.
-    public static P.Kinematics Of(Vessel vessel, bool afterFrameMotion = false) {
+    // Where KSP draws a vessel (for the test hooks): its root part's
+    // position and attitude, and the velocity of the orbit it was placed
+    // on, at KSP's UT. A puppet's spin is not KSP's to know: zero.
+    public static P.Kinematics Drawn(Vessel vessel) {
       CelestialBody body = vessel.mainBody;
       Part root = vessel.rootPart;
       Transform t = root != null ? root.transform : vessel.transform;
-      Vector3d position = t.position;
-      if (afterFrameMotion && vessel.loaded && !vessel.packed && !vessel.LandedOrSplashed)
-        position -= Krakensbane.GetFrameVelocity() * Time.fixedDeltaTime;
-      Vector3d velocity;
-      Vector3d spin = Vector3d.zero;
-      if (root != null && root.rb != null && !vessel.packed && CentreOfMass(vessel, out Vector3d centre, out Vector3d moving)) {
-        velocity = moving + FrameVelocity(body, centre);
-        spin = root.rb.angularVelocity;
-      } else {
-        // On rails: the orbit's velocity, or the ground's.
-        velocity = vessel.LandedOrSplashed ? body.getRFrmVel(position) : vessel.obt_velocity;
-      }
-      Vector3d inertialSpin = -DirectionToInertial(spin);
-      if (body.inverseRotation || vessel.packed && vessel.LandedOrSplashed) inertialSpin.z += SpinRate(body);
+      Vector3d velocity = Vector3d.zero;
+      if (vessel.orbit != null && vessel.orbit.referenceBody == body)
+        OrbitState(vessel.orbit, Planetarium.GetUniversalTime(), out Vector3d _, out velocity);
       return new P.Kinematics {
         Body = (uint)body.flightGlobalsIndex,
-        Position = Vec(DirectionToInertial(position - body.position)),
-        Velocity = Vec(DirectionToInertial(velocity)),
+        Position = Vec(DirectionToInertial((Vector3d)t.position - body.position)),
+        Velocity = Vec(velocity),
         Rotation = ToProto(RotationToInertial(t.rotation)),
-        AngularVelocity = Vec(inertialSpin),
+        AngularVelocity = Vec(Vector3d.zero),
         Situation = Situation(vessel.situation),
       };
     }
@@ -163,36 +104,6 @@ namespace Nova.Client {
     public static void OrbitState(Orbit orbit, double ut, out Vector3d position, out Vector3d velocity) {
       position = DirectionToInertial(orbit.getRelativePositionAtUT(ut).xzy);
       velocity = DirectionToInertial(orbit.getOrbitalVelocityAtUT(ut).xzy);
-    }
-
-    // The same thing for placing: world position, rotation, and the velocity
-    // and spin to give a rigid body there.
-    public struct Placement {
-      public CelestialBody Body;
-      public Vector3d Position;
-      public Quaternion Rotation;
-      // Of the centre of mass, in world axes, seen from the inertial frame.
-      public Vector3d InertialVelocity;
-      public Vector3d Spin;
-
-      // The velocity to give a rigid body whose centre of mass is at
-      // `centre`, when the vessel's is at `vesselCentre`.
-      public Vector3d VelocityAt(Vector3d centre, Vector3d vesselCentre) =>
-        InertialVelocity - FrameVelocity(Body, vesselCentre) + Vector3d.Cross(Spin, centre - vesselCentre);
-    }
-
-    public static Placement ToWorld(P.Kinematics k) {
-      CelestialBody body = FlightGlobals.Bodies[(int)k.Body];
-      Vector3d position = body.position + DirectionToWorld(Vec(k.Position));
-      Vector3d inertialSpin = Vec(k.AngularVelocity);
-      if (body.inverseRotation) inertialSpin.z -= SpinRate(body);
-      return new Placement {
-        Body = body,
-        Position = position,
-        Rotation = RotationToWorld(FromProto(k.Rotation)),
-        InertialVelocity = DirectionToWorld(Vec(k.Velocity)),
-        Spin = -DirectionToWorld(inertialSpin),
-      };
     }
 
     // ---- The protocol to a stock save node, at a UT that is not now ------

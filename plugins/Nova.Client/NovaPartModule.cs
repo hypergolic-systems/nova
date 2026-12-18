@@ -5,23 +5,22 @@ using P = Nova.Protocol.Control;
 
 namespace Nova.Client {
 
-  // The one module on a part Nova drives. It holds no gameplay state: what
-  // it shows and applies comes from the server's latest output for the part
+  // The one module on a part Nova drives. It holds no gameplay state and
+  // applies no force (the vessel is a puppet the server's physics moves,
+  // D31): what it shows comes from the server's latest output for the part
   // (NovaClient.Output), looked up by Part.persistentId, which is the
   // server's part id (decision D18).
   //
-  // - Mass: KSP asks every IPartMassModifier for the part's mass each
-  //   physics frame; the answer is the server's mass ramp at the current UT.
-  // - Thrust: the server's newtons, applied along the engine's thrust
-  //   transforms.
+  // - Mass: KSP asks every IPartMassModifier for the part's mass; the
+  //   answer is the server's mass ramp at the current UT (for stock's
+  //   displays only: nothing of KSP's moves a puppet).
+  // - Thrust: the server's newtons, as an engine's effects are drawn from.
   // - Attitude control (specs/design/control.md §4): the gimbal posed at
-  //   the server's deflection, each RCS nozzle's newtons, a reaction
-  //   wheel's torque. Applied as they are sent; nothing is worked out here.
+  //   the server's deflection.
   // - Control: a command part reports itself as a control source, which is
   //   what stock derives "controllable" from.
-  // - Aerodynamics (aero.md; Aero/AeroForces.cs): the server's model
-  //   evaluated at the part each physics step and its forces applied; a
-  //   parachute's canopy drawn from the server's share and state.
+  // - A panel's deploy animation and a parachute's canopy, drawn from the
+  //   server's ramps and state.
   //
   // The public fields are configuration, filled on the prefab from what the
   // server says of the part when the stock modules are taken off it
@@ -51,11 +50,6 @@ namespace Nova.Client {
     Animation semiAnim, fullAnim;
     Transform canopy;
 
-    // The part's aerodynamics, with its wing's stall between steps.
-    internal readonly Nova.Client.Aero.AeroForces Aerodynamics = new Nova.Client.Aero.AeroForces();
-
-    Transform[] thrustTransforms;
-    Transform[] rcsNozzles;
     Transform[] gimbalTransforms;
     Quaternion[] gimbalRest;
 
@@ -63,8 +57,9 @@ namespace Nova.Client {
     public static readonly Dictionary<uint, NovaPartModule> Loaded = new Dictionary<uint, NovaPartModule>();
     uint registeredId;
 
-    // Newtons applied in the last physics frame.
-    public double AppliedThrust { get; private set; }
+    // The server's newtons at the last frame drawn: what an engine's
+    // effects show.
+    public double DrawnThrust { get; private set; }
 
     public override void OnStart(StartState state) {
       if (!string.IsNullOrEmpty(deployAnimation)) {
@@ -80,9 +75,6 @@ namespace Nova.Client {
       fullAnim = Animator(fullAnimation);
       if (!HighLogic.LoadedSceneIsFlight) return;
       Register();
-      if (!string.IsNullOrEmpty(thrustTransformName)) thrustTransforms = part.FindModelTransforms(thrustTransformName);
-      // The same nozzles, in the same order, as were reported (Install).
-      rcsNozzles = Install.RcsNozzles(part, rcsTransformName);
       if (!string.IsNullOrEmpty(gimbalTransformName)) {
         gimbalTransforms = part.FindModelTransforms(gimbalTransformName);
         gimbalRest = new Quaternion[gimbalTransforms.Length];
@@ -140,7 +132,11 @@ namespace Nova.Client {
 
     void Update() {
       if (!HighLogic.LoadedSceneIsFlight || part == null) return;
+      Register();
+      if (command) part.isControlSource = Vessel.ControlLevel.FULL;
       P.PartOutput output = NovaClient.Output(part.persistentId);
+      DrawnThrust = output != null && IsNumber(output.Thrust) ? output.Thrust : 0.0;
+      PoseGimbal(output);
       DrawCanopy(output);
       if (deployAnim == null || output == null || output.Deploy == null) return;
       P.Ramp r = output.Deploy;
@@ -189,45 +185,6 @@ namespace Nova.Client {
       s.enabled = false;
     }
 
-    void FixedUpdate() {
-      if (!HighLogic.LoadedSceneIsFlight || part == null || part.vessel == null) return;
-      Register();
-      if (command) part.isControlSource = Vessel.ControlLevel.FULL;
-      AppliedThrust = 0;
-      P.PartOutput output = NovaClient.Output(part.persistentId);
-      // First the gimbal, so that the thrust below acts along the
-      // deflected thrust transforms.
-      PoseGimbal(output);
-      // The air's forces (aero.md AERO-2), before thrust; a canopy over its
-      // load limit breaks the part off (AERO-17), after which it is a
-      // vessel of its own until the server has the split.
-      Aerodynamics.Apply(part, output);
-      // A physicsless part (PhysicsSignificance = 1, as stock's RCS block
-      // is) has no rigid body of its own: stock's AddForceAtPosition and
-      // AddTorque act on the body it rides on (Part.RigidBodyPart), and a
-      // force at the point given, so it still turns and pushes the vessel.
-      if (output == null || part.packed || part.RigidBodyPart == null) return;
-      // KSP's force unit is the kilonewton (masses are tonnes).
-      if (thrustTransforms != null && thrustTransforms.Length > 0 && output.Thrust > 0.0) {
-        double each = output.Thrust / 1000.0 / thrustTransforms.Length;
-        for (int i = 0; i < thrustTransforms.Length; i++) {
-          Transform t = thrustTransforms[i];
-          part.AddForceAtPosition(-t.forward * (float)each, t.position);
-        }
-        AppliedThrust = output.Thrust;
-      }
-      // RCS: each nozzle's newtons, opposite its exhaust, at the nozzle.
-      double[] rcsThrust = output.RcsThrusts;
-      int n = Math.Min(rcsNozzles != null ? rcsNozzles.Length : 0, rcsThrust != null ? rcsThrust.Length : 0);
-      for (int i = 0; i < n; i++) {
-        double newtons = rcsThrust[i];
-        if (!(newtons > 0.0) || double.IsInfinity(newtons)) continue;
-        Transform t = rcsNozzles[i];
-        part.AddForceAtPosition(-Install.RcsExhaust(t, rcsUseZ) * (float)(newtons / 1000.0), t.position);
-      }
-      ApplyWheelTorque(output.WheelTorque);
-    }
-
     // The gimbal's deflection, posed on its transforms: x and y radians,
     // right-hand turns about the transform's own x (right) and y (up) axes
     // in protocol axes (as Install reported them), x first and y about the
@@ -246,21 +203,6 @@ namespace Nova.Client {
       Quaternion turn = Quaternion.AngleAxis(-x, Vector3.right) * Quaternion.AngleAxis(-y, Vector3.up);
       for (int i = 0; i < gimbalTransforms.Length; i++)
         if (gimbalTransforms[i] != null) gimbalTransforms[i].localRotation = gimbalRest[i] * turn;
-    }
-
-    // A reaction wheel's torque, N m in the root part's axes, protocol
-    // convention, onto this part's rigid body in kN m. Torque is an axial
-    // vector: across the reflection between the protocol's axes and
-    // Unity's it changes sign as well as swapping Y and Z, as an angular
-    // velocity does (Frames.Of): Unity's is -(x, z, y) in the root's axes,
-    // turned by the root's rotation into the world.
-    void ApplyWheelTorque(P.Vec3d torque) {
-      if (torque == null || !IsNumber(torque.X) || !IsNumber(torque.Y) || !IsNumber(torque.Z)) return;
-      if (torque.X == 0.0 && torque.Y == 0.0 && torque.Z == 0.0) return;
-      Part root = part.vessel.rootPart;
-      if (root == null) return;
-      var inRoot = new Vector3d(-torque.X, -torque.Z, -torque.Y) / 1000.0;
-      part.AddTorque(root.transform.rotation * (Vector3)inRoot);
     }
 
     static bool IsNumber(double x) => !double.IsNaN(x) && !double.IsInfinity(x);

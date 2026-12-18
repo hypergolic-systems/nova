@@ -363,13 +363,6 @@ client-proto:
 client-build config="Release": client-proto
     dotnet build plugins/Nova.Client/Nova.Client.csproj -c {{config}}
 
-# Check the client's C# ports of the server's air and of the aerodynamic
-# evaluator against the cases the Rust writes (plugins/Nova.AeroCases,
-# net8.0; `cargo test -p nova-server --test atmosphere_cases` and
-# `cargo test -p nova-aero --test cases` keep the files current).
-aero-cases:
-    dotnet run --project plugins/Nova.AeroCases -- server/nova-server/tests/atmosphere-cases.txt server/nova-aero/tests/cases.txt
-
 # Check the client's real-time channel and playout (plugins/Nova.Client/Viewer)
 # against a snapshot stream recorded from a real nova-server through a lossy
 # network, and against made-up streams for cuts and bad datagrams

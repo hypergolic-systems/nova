@@ -64,9 +64,6 @@ jobs:
       - name: Build plugins
         run: just plugins-build && just client-dragonglass-build
 
-      - name: Check the client's air and aerodynamic evaluator against the server's cases
-        run: just aero-cases
-
       - name: Check the client's real-time channel and playout against a recorded stream
         run: just viewer-cases
 

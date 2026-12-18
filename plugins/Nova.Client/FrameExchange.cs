@@ -213,7 +213,6 @@ namespace Nova.Client {
         stats.SeparationsExecuted++;
       }
       Regroup(original, directive.Results, directive.Id, directive.Vessel, note, "separate");
-      foreach (P.AeroModel model in directive.Aeroes) Aero.Models.Adopt(model, epoch);
       if (note != null) Log.Info("separation " + directive.Id + ": " + note + "; the server's identities were taken all the same");
     }
 
@@ -234,11 +233,7 @@ namespace Nova.Client {
       Regroup(original, directive.Results, directive.Id, directive.Vessel, null, "destroy_parts");
       bool survives = false;
       foreach (P.VesselIdentity identity in directive.Results) survives |= identity.Vessel == directive.Vessel;
-      if (!survives) {
-        live.Remove(directive.Vessel);
-        Aero.Models.Drop(directive.Vessel);
-      }
-      foreach (P.AeroModel model in directive.Aeroes) Aero.Models.Adopt(model, epoch);
+      if (!survives) live.Remove(directive.Vessel);
     }
 
     static int Depth(Part part) {
