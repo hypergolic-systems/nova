@@ -453,7 +453,8 @@ namespace Nova.ViewerCases {
     // snapshot; the receive thread hands on the snapshots alone, stamped
     // between the sending and the draining, and counts the garbage.
     // Packets carry the key and epoch, the newest sample first with at
-    // most the three before it; a new epoch forgets the samples.
+    // most the three before it; samples the server has passed are let go,
+    // and a new epoch forgets them all.
     public static string Socket() {
       using (var server = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
       using (var stranger = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)) {
@@ -495,6 +496,25 @@ namespace Nova.ViewerCases {
           if (last.SessionKey != key || last.Epoch != 4) return "a packet without the key or epoch";
           if (last.Samples.Count != Realtime.Repeat + 1) return F("{0} samples in a packet", last.Samples.Count);
           for (int i = 0; i < last.Samples.Count; i++) if (last.Samples[i].Tick != 105 - (ulong)i) return "samples not newest first, one a tick";
+          // Samples the server has applied are let go, a few kept; while it
+          // applies none, those 1000 ticks behind it.
+          Func<ulong, ulong, string> forget = (tick, applied) => {
+            Snapshot a = Snap(tick, 4, Moving(1, tick * Dt, 0));
+            a.LastInputTick = applied;
+            byte[] bytes;
+            using (var m = new MemoryStream()) { ProtoBuf.Serializer.Serialize(m, a); bytes = m.ToArray(); }
+            server.SendTo(bytes, from);
+            var drained = new List<Arrival>();
+            for (int i = 0; i < 200 && drained.Count == 0; i++) { Thread.Sleep(5); rt.Drain(drained); }
+            return drained.Count == 1 ? null : "a snapshot not received";
+          };
+          string f1 = forget(106, 104);
+          if (f1 != null) return f1;
+          if (rt.Sent.Count != 6) return F("{0} samples kept after the server applied tick 104", rt.Sent.Count);
+          string f2 = forget(1200, 0);
+          if (f2 != null) return f2;
+          if (rt.Sent.Count != 0) return F("{0} samples kept 1000 ticks on", rt.Sent.Count);
+          rt.Send(new ControlSample { Tick = 1300, Vessel = 1 });
           rt.Epoch = 5;
           if (rt.Sent.Count != 0) return "a new epoch kept the old samples";
         }

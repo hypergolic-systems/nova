@@ -107,12 +107,16 @@ namespace Nova.Client.Viewer {
 
     // The snapshots that arrived since the last call, each with its
     // arrival stamp, appended to `into`. Samples the server has passed are
-    // let go (a few kept).
+    // let go (a few kept, as the Rust twin keeps them).
     public void Drain(List<Arrival> into) {
       ulong applied = 0;
       while (inbox.TryDequeue(out Arrival a)) {
         into.Add(a);
-        if (a.Snapshot.Epoch == epoch && a.Snapshot.LastInputTick > applied) applied = a.Snapshot.LastInputTick;
+        if (a.Snapshot.Epoch != epoch) continue;
+        // What the server applied; and, while it applies nothing (no
+        // vessel flown), what is 20 s behind it, so the samples stay few.
+        ulong passed = Math.Max(a.Snapshot.LastInputTick, a.Snapshot.Tick > 1000 ? a.Snapshot.Tick - 1000 : 0);
+        if (passed > applied) applied = passed;
       }
       Forget(applied > 4 ? applied - 4 : 0);
     }
