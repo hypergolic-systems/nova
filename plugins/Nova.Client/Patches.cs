@@ -175,9 +175,13 @@ namespace Nova.Client {
   // I. Heat is the server's (AERO-18, D27). Stock's thermal model still
   //    runs on a puppet (FlightIntegrator works on a packed vessel too),
   //    from stock's own air and drag cubes.
-  //    33.  Part._CheckPartTemp: a part of the server's never overheats and
-  //         explodes on KSP's own: what becomes of a part is the server's
-  //         (DestroyParts). Stock's temperatures are left to its displays.
+  //    33.  Part._CheckPartTemp, _CheckPartPressure and _CheckPartG (stock's
+  //         Part.Update calls all three): a part of the server's never
+  //         explodes on KSP's own, from overheating, from stock's air
+  //         pressure, or from the g a puppet's placement seems to give it
+  //         (a snap of the playout reads as a huge acceleration): what
+  //         becomes of a part is the server's (DestroyParts). Stock's
+  //         temperatures are left to its displays.
   //
   // J. The clock is the server's (specs/architecture.md §6, D30).
   //    38.  FlightDriver.SetPause: the pause menu (Esc) and everything else
@@ -601,9 +605,21 @@ namespace Nova.Client {
     }
 
     // I. Heat is the server's.
+    static bool StockMayDestroy(Part p) => !InCharge || p == null || p.vessel == null || NovaClient.Instance.ServerIdOf(p.vessel) == 0;
+
     [HarmonyPatch(typeof(Part), nameof(Part._CheckPartTemp))]
     static class CheckPartTemp {
-      static bool Prefix(Part p) => !InCharge || p == null || p.vessel == null || NovaClient.Instance.ServerIdOf(p.vessel) == 0;
+      static bool Prefix(Part p) => StockMayDestroy(p);
+    }
+
+    [HarmonyPatch(typeof(Part), nameof(Part._CheckPartPressure))]
+    static class CheckPartPressure {
+      static bool Prefix(Part p) => StockMayDestroy(p);
+    }
+
+    [HarmonyPatch(typeof(Part), nameof(Part._CheckPartG))]
+    static class CheckPartG {
+      static bool Prefix(Part p) => StockMayDestroy(p);
     }
 
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ActivateNextStage))]

@@ -265,8 +265,8 @@ plugins/                # KSP mods (C#, .NET Framework 4.8)
   Nova.Client/          # the new mod: KSP as a client of nova-server. NovaClient.cs (lifecycle, messages,
                         #   scenes), FrameExchange.cs (PartUpdates, the active vessel, Separate and DestroyParts carried
                         #   out), Viewer/ (Puppet.cs: every vessel a packed puppet placed each frame by the frame rule, KSP's
-                        #   UT and warp display following the snapshots, input sent; Realtime, Playout, Prediction, Math:
-                        #   plain C#), Reconciler.cs (§7),
+                        #   UT and warp display following the snapshots, input sent; Realtime, Playout, Prediction, Math,
+                        #   TerrainGrid (a terrain patch's grid, heights along its up): plain C#), Reconciler.cs (§7),
                         #   Editor.cs (§9: structure reports, ids, launch; EditorHooks.cs works stock's editor for tests),
                         #   Materialiser.cs (definition -> stock VESSEL node), Frames.cs (frame conversions),
                         #   Install.cs (report of what KSP loaded, with attach nodes; prefab stripping), Patches.cs (all
@@ -279,7 +279,8 @@ plugins/                # KSP mods (C#, .NET Framework 4.8)
                         #   (each part's mesh assembly, for the server's aerodynamics), TestHooks.cs
   Nova.ViewerCases/     # net8.0 console: Viewer/ (Realtime.cs: the UDP channel, its receive thread and tagged input;
                         #   Playout.cs: the playout clock, Hermite poses, cuts, corrections, pauses; Prediction.cs: the
-                        #   response model stepped as Rapier steps a body, and where it gives way; Math.cs) against stream.bin,
+                        #   response model stepped as Rapier steps a body, and where it gives way; Math.cs; TerrainGrid.cs
+                        #   against made-up surfaces) against stream.bin,
                         #   recorded by tools/scripted-client/tests/prediction.rs (`just viewer-cases`, `just viewer-stream`)
   Nova.Client.Dragonglass/  # the mod's side of Dragonglass, installed only beside it: the NovaVesselPointer, NovaEditorState, NovaSpaceCentre,
                         #   NovaServer, NovaPartIcons (still pictures of parts, PartIconCapture.cs) and NovaPartPreview

@@ -1353,8 +1353,11 @@ message BodyDef {
   Orbit orbit = 11;  // about `parent`; `body` in it is ignored. Unset for the root.
   // The surface, until the server makes its own planets (D33): whether the
   // body has a sea (CelestialBody.ocean; its level is the radius), and how
-  // far its highest ground reaches above the radius, metres (its PQS
-  // radiusMax less its radius; 0 for a body with no terrain). The server
+  // far its highest ground reaches above the radius, metres, never below
+  // the true highest point: the larger of its PQS radiusMax less its radius
+  // and the sum, over its height mods, of each mod's own bound or, for a
+  // mod that states none, its greatest possible rise (0 for a body with no
+  // terrain). The server
   // asks for terrain only where a vessel could reach below that height.
   // Both are required: an install whose body table leaves either out is
   // refused.

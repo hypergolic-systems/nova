@@ -367,23 +367,30 @@ namespace Nova.Client {
         ["wanted"] = t.Wanted,
         ["answered"] = t.Answered,
         ["unanswerable"] = t.Unanswerable,
+        ["superseded"] = t.Superseded,
         ["queued"] = terrainJobs.Count,
         ["spread_over_frames"] = t.SpreadOverFrames,
         ["samples"] = t.Samples,
+        ["evaluations"] = t.Evaluations,
         ["last_ms"] = t.LastMs,
         ["last_frames"] = t.LastFrames,
         ["last_samples"] = t.LastSamples,
         ["longest_frame_ms"] = t.LongestFrameMs,
+        ["scenery_looks"] = t.SceneryLooks,
         ["scenery_sent"] = t.ScenerySent,
         ["last_scenery"] = t.LastScenery,
         ["below_terrain_sent"] = t.BelowTerrainSent,
       };
       if (args.TryGetValue("body", out object b) && b != null) {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
-        CelestialBody body = FlightGlobals.Bodies[Convert.ToInt32(b, inv)];
-        double lat = Convert.ToDouble(args["lat"], inv), lon = Convert.ToDouble(args["lon"], inv);
+        int index = Convert.ToInt32(b, inv);
+        if (FlightGlobals.Bodies == null || index < 0 || index >= FlightGlobals.Bodies.Count) throw new ArgumentException("no body " + index);
+        if (!args.TryGetValue("lat", out object latArg) || latArg == null || !args.TryGetValue("lon", out object lonArg) || lonArg == null)
+          throw new ArgumentException("body needs lat and lon (degrees)");
+        CelestialBody body = FlightGlobals.Bodies[index];
+        double lat = Convert.ToDouble(latArg, inv), lon = Convert.ToDouble(lonArg, inv);
         double la = lat * Math.PI / 180.0, lo = lon * Math.PI / 180.0;
-        var dir = new Vector3d(Math.Cos(la) * Math.Cos(lo), Math.Cos(la) * Math.Sin(lo), Math.Sin(la));
+        var dir = new Viewer.Vec3(Math.Cos(la) * Math.Cos(lo), Math.Cos(la) * Math.Sin(lo), Math.Sin(la));
         answer["sampled_m"] = SurfaceRadius(body, dir) - body.Radius;
         answer["stock_m"] = body.TerrainAltitude(lat, lon, true);
         answer["highest_terrain_m"] = HighestTerrain(body);

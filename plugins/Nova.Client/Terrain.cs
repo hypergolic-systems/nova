@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using Nova.Client.Viewer;
 using UnityEngine;
 using P = Nova.Protocol.Control;
+using R = Nova.Protocol.Realtime;
 
 namespace Nova.Client {
 
@@ -11,16 +13,23 @@ namespace Nova.Client {
   // .proto, "The ground"):
   //
   // - TerrainWanted is answered with a TerrainPatch: the body's PQS surface
-  //   height sampled on a grid tangent to the body at the disc's centre, at
-  //   the spacing asked. A request is sampled a share at a time, at most
-  //   SampleBudgetMs of each frame, and sent when whole; one that took more
-  //   than a frame says so in the log.
+  //   on the grid the request describes (Viewer/TerrainGrid.cs: tangent at
+  //   the disc's centre, each height along the grid's up). A request is
+  //   sampled a share at a time, at most SampleBudgetMs of each frame, and
+  //   sent when whole; one that took more than a frame says so in the log.
+  //   A queued request a newer one covers is dropped.
   // - Each launch site's static colliders (the pad, the runway, the
-  //   buildings: KSC's scenery, not the terrain) go as one Scenery mesh,
-  //   once per site per server, when KSP has built them.
-  // - BelowTerrain: a vessel of the server's that KSP draws wholly more than
-  //   BelowTerrainM under its PQS surface has gone through the ground; the
-  //   server destroys it (KSP is the backstop).
+  //   buildings: KSC's scenery, not the terrain) go as one Scenery mesh:
+  //   looked for once a second while a vessel or the camera is near the
+  //   site, taken once the pad's own collider is there and two looks running
+  //   find the same colliders in the same places; again on each flight scene
+  //   entered near it, and sent whenever the set differs from the last sent
+  //   (a later Scenery replaces the earlier one).
+  // - BelowTerrain: a vessel of the server's that the newest snapshot puts
+  //   wholly more than BelowTerrainM under its PQS surface, in two
+  //   snapshots running, has gone through the ground; the server destroys
+  //   it (KSP is the backstop). Judged from the server's own state at its
+  //   tick, never from what is drawn (extrapolated or predicted).
   //
   // The height is PQS.GetSurfaceHeight, the function stock's own terrain
   // altitude (CelestialBody.TerrainAltitude) and its quad builder use: the
@@ -38,13 +47,17 @@ namespace Nova.Client {
   public sealed partial class NovaClient {
     // The most of a frame spent sampling terrain, ms.
     const double SampleBudgetMs = 6.0;
-    // How far below the ground a vessel KSP draws must be to be reported, m.
+    // How far below the ground a vessel must be to be reported, m.
     const double BelowTerrainM = 2.0;
     // A vessel reported below the ground is not reported again sooner, s
     // (wall clock).
     const float BelowTerrainRepeatS = 1f;
     // Scenery is what lies within this of a launch site, m.
     const double SceneryRadiusM = 3000.0;
+    // Scenery is gathered while a vessel or the camera is within this of a
+    // launch site, m, at most once every SceneryEveryS (wall clock).
+    const double SceneryNearM = 10000.0;
+    const float SceneryEveryS = 1f;
     // KSP's layer for scenery colliders ("Local Scenery"); terrain quads
     // are on it too and are left out.
     const int SceneryLayer = 15;
@@ -53,23 +66,42 @@ namespace Nova.Client {
     sealed class TerrainJob {
       public P.TerrainWanted Wanted;
       public CelestialBody Body;
-      public Vector3d Origin, East, Back;
-      public int N;
+      public TerrainGrid Grid;
       public double[] Heights;
       public int Next;
+      public double Seed;
       public int Frames;
       public double Ms;
     }
-    readonly Queue<TerrainJob> terrainJobs = new Queue<TerrainJob>();
-    // Sites whose scenery the server has been sent, for this server.
-    readonly HashSet<string> scenerySent = new HashSet<string>();
-    // When each vessel was last reported below its ground.
+    readonly List<TerrainJob> terrainJobs = new List<TerrainJob>();
+
+    // The scenery last sent for each site, for this server.
+    readonly Dictionary<string, List<ColliderSummary>> scenerySent = new Dictionary<string, List<ColliderSummary>>();
+
+    // What one collider of a site's scenery came to: its counts and the
+    // centroid of its vertices, body-fixed. A site's scenery is the same as
+    // before when its colliders are, in whatever order Unity lists them.
+    struct ColliderSummary {
+      public int Vertices, Triangles;
+      public Vector3d Centroid;
+    }
+    // The flight scene the scenery was last gathered in, by site (a scene's
+    // FlightDriver), and when it was last looked for.
+    readonly Dictionary<string, int> sceneryGatheredIn = new Dictionary<string, int>();
+    float sceneryLookedAt = -1f;
+    // What each site's last look found, until two looks running agree.
+    readonly Dictionary<string, List<ColliderSummary>> sceneryLast = new Dictionary<string, List<ColliderSummary>>();
+
+    // When each vessel was last reported below its ground; the snapshot
+    // tick each was last judged below at; the newest tick judged.
     readonly Dictionary<uint, float> belowReported = new Dictionary<uint, float>();
+    readonly Dictionary<uint, ulong> belowAtTick = new Dictionary<uint, ulong>();
+    ulong belowJudgedTick;
 
     // For the test hooks.
     internal sealed class TerrainStats {
-      public int Wanted, Answered, Unanswerable, SpreadOverFrames, ScenerySent, BelowTerrainSent;
-      public long Samples;
+      public int Wanted, Answered, Unanswerable, Superseded, SpreadOverFrames, ScenerySent, SceneryLooks, BelowTerrainSent;
+      public long Samples, Evaluations;
       public double LastMs;
       public int LastFrames, LastSamples;
       public double LongestFrameMs;
@@ -81,7 +113,11 @@ namespace Nova.Client {
     void TerrainConnected() {
       terrainJobs.Clear();
       scenerySent.Clear();
+      sceneryGatheredIn.Clear();
+      sceneryLast.Clear();
       belowReported.Clear();
+      belowAtTick.Clear();
+      belowJudgedTick = 0;
     }
 
     void OnTerrainWanted(P.TerrainWanted w) {
@@ -92,39 +128,47 @@ namespace Nova.Client {
         Log.Warn("terrain request " + w.RequestId + " cannot be answered: body " + w.Body + ", radius " + w.RadiusM + " m, spacing " + w.SpacingM + " m");
         return;
       }
-      terrainJobs.Enqueue(job);
+      // A queued request whose disc this one holds is not sampled: the
+      // newer answer covers it.
+      int before = terrainJobs.Count;
+      terrainJobs.RemoveAll(old => old.Wanted.Body == w.Body && Holds(w, old.Wanted, job.Body.Radius));
+      terrainStats.Superseded += before - terrainJobs.Count;
+      terrainJobs.Add(job);
     }
 
-    // The grid for `w`: tangent at the disc's centre, +X east, +Y up, +Z
-    // the third axis (east × up, south), wide enough to hold the disc.
+    // Whether the disc `outer` asks for holds the disc of `inner` (along the
+    // surface, at the body's radius).
+    static bool Holds(P.TerrainWanted outer, P.TerrainWanted inner, double radius) {
+      Vector3d a = Frames.Vec(outer.CentreBodyFixed).normalized, b = Frames.Vec(inner.CentreBodyFixed).normalized;
+      double apart = radius * Math.Atan2(Vector3d.Cross(a, b).magnitude, Vector3d.Dot(a, b));
+      return apart + inner.RadiusM <= outer.RadiusM;
+    }
+
     static TerrainJob TerrainJobFor(P.TerrainWanted w) {
       if (FlightGlobals.Bodies == null || w.Body >= FlightGlobals.Bodies.Count || w.CentreBodyFixed == null) return null;
-      Vector3d c = Frames.Vec(w.CentreBodyFixed);
-      if (!(c.magnitude > 0.0) || !(w.SpacingM > 0.0) || !(w.RadiusM > 0.0) || double.IsInfinity(w.RadiusM) || double.IsInfinity(w.SpacingM)) return null;
-      Vector3d up = c.normalized;
-      Vector3d east = Vector3d.Cross(new Vector3d(0, 0, 1), up);
-      east = east.magnitude > 1e-9 ? east.normalized : new Vector3d(0, 1, 0);
-      Vector3d back = Vector3d.Cross(east, up);
-      double sides = Math.Ceiling(2.0 * w.RadiusM / w.SpacingM) + 1.0;
-      int n = (int)Math.Max(2.0, Math.Min(1025.0, sides));
-      double half = (n - 1) * w.SpacingM / 2.0;
+      Vec3 centre = V(Frames.Vec(w.CentreBodyFixed));
+      TerrainGrid grid = TerrainGrid.For(centre, w.RadiusM, w.SpacingM);
+      if (grid == null) return null;
+      CelestialBody body = FlightGlobals.Bodies[(int)w.Body];
+      double c = centre.Length;
       return new TerrainJob {
         Wanted = w,
-        Body = FlightGlobals.Bodies[(int)w.Body],
-        Origin = c - east * half - back * half,
-        East = east,
-        Back = back,
-        N = n,
-        Heights = new double[n * n],
+        Body = body,
+        Grid = grid,
+        Heights = new double[grid.Count],
+        Seed = SurfaceRadius(body, centre * (1.0 / c)) - c,
       };
     }
 
+    static Vec3 V(Vector3d v) => new Vec3(v.x, v.y, v.z);
+    static Vector3d D(Vec3 v) => new Vector3d(v.X, v.Y, v.Z);
+
     // The radius of the body's surface (PQS terrain, the sea floor under
-    // water) along a body-fixed direction, m from its centre.
-    static double SurfaceRadius(CelestialBody body, Vector3d bodyFixed) {
+    // water) along a body-fixed unit direction, m from its centre.
+    static double SurfaceRadius(CelestialBody body, Vec3 bodyFixed) {
       PQS pqs = body.pqsController;
       if (pqs == null) return body.Radius;
-      return pqs.GetSurfaceHeight(new Vector3d(bodyFixed.x, bodyFixed.z, bodyFixed.y).normalized);
+      return pqs.GetSurfaceHeight(new Vector3d(bodyFixed.X, bodyFixed.Z, bodyFixed.Y));
     }
 
     // Each frame: sample what is asked, within the budget, and send each
@@ -133,42 +177,44 @@ namespace Nova.Client {
       if (State != Link.Up || !HighLogic.LoadedSceneHasPlanetarium) return;
       var clock = Stopwatch.StartNew();
       while (terrainJobs.Count > 0) {
-        TerrainJob job = terrainJobs.Peek();
+        TerrainJob job = terrainJobs[0];
         job.Frames++;
         double startedAt = clock.Elapsed.TotalMilliseconds;
-        int total = job.N * job.N;
-        double s = job.Wanted.SpacingM;
+        CelestialBody body = job.Body;
+        Func<Vec3, double> surface = q => { terrainStats.Evaluations++; return SurfaceRadius(body, q); };
+        int total = job.Grid.Count;
         while (job.Next < total) {
-          int ix = job.Next % job.N, iz = job.Next / job.N;
-          Vector3d p = job.Origin + job.East * (ix * s) + job.Back * (iz * s);
-          job.Heights[job.Next] = SurfaceRadius(job.Body, p) - p.magnitude;
+          // Each sample from the one before (rows run east, so the seed is
+          // the neighbour's but at a row's start).
+          job.Seed = job.Heights[job.Next] = job.Grid.Height(job.Next, surface, job.Seed);
           job.Next++;
-          // The clock is read once every 64 samples.
-          if ((job.Next & 63) == 0 && clock.Elapsed.TotalMilliseconds > SampleBudgetMs) break;
+          // The clock is read once every 32 samples.
+          if ((job.Next & 31) == 0 && clock.Elapsed.TotalMilliseconds > SampleBudgetMs) break;
         }
         job.Ms += clock.Elapsed.TotalMilliseconds - startedAt;
         if (job.Next < total) break;
-        terrainJobs.Dequeue();
+        terrainJobs.RemoveAt(0);
         SendPatch(job);
       }
       double spent = clock.Elapsed.TotalMilliseconds;
       if (spent > terrainStats.LongestFrameMs) terrainStats.LongestFrameMs = spent;
       if (HighLogic.LoadedSceneIsFlight && FlightGlobals.ready) {
-        SendScenery();
+        LookForScenery();
         CheckBelowTerrain();
       }
     }
 
     void SendPatch(TerrainJob job) {
-      Vector3d up = Vector3d.Cross(job.Back, job.East);
+      TerrainGrid g = job.Grid;
+      Quat r = g.Rotation;
       var patch = new P.TerrainPatch {
         RequestId = job.Wanted.RequestId,
         Body = job.Wanted.Body,
-        Origin = Frames.Vec(job.Origin),
-        Rotation = Frames.ToProto(FromAxes(job.East, up, job.Back)),
-        Nx = (uint)job.N,
-        Nz = (uint)job.N,
-        SpacingM = job.Wanted.SpacingM,
+        Origin = Frames.Vec(D(g.Origin)),
+        Rotation = new P.Quatd { X = r.X, Y = r.Y, Z = r.Z, W = r.W },
+        Nx = (uint)g.N,
+        Nz = (uint)g.N,
+        SpacingM = g.Spacing,
       };
       patch.Heights = job.Heights;
       terrainStats.Answered++;
@@ -178,51 +224,52 @@ namespace Nova.Client {
       terrainStats.LastSamples = job.Heights.Length;
       if (job.Frames > 1) {
         terrainStats.SpreadOverFrames++;
-        Log.Info("terrain request " + job.Wanted.RequestId + ": " + job.Heights.Length + " samples (" + job.N + " a side, " +
-          job.Wanted.SpacingM.ToString("0.###") + " m) over " + job.Frames + " frames, " + job.Ms.ToString("0") + " ms of sampling");
+        Log.Info("terrain request " + job.Wanted.RequestId + ": " + job.Heights.Length + " samples (" + g.N + " a side, " +
+          g.Spacing.ToString("0.###") + " m) over " + job.Frames + " frames, " + job.Ms.ToString("0") + " ms of sampling");
       }
       Send("terrain_patch", new P.Command { TerrainPatch = patch });
     }
 
-    // The rotation whose columns are the given orthonormal axes.
-    static Frames.Quat FromAxes(Vector3d x, Vector3d y, Vector3d z) {
-      double m00 = x.x, m01 = y.x, m02 = z.x;
-      double m10 = x.y, m11 = y.y, m12 = z.y;
-      double m20 = x.z, m21 = y.z, m22 = z.z;
-      double trace = m00 + m11 + m22;
-      Frames.Quat q;
-      if (trace > 0) {
-        double s = Math.Sqrt(trace + 1.0) * 2;
-        q = new Frames.Quat((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s);
-      } else if (m00 > m11 && m00 > m22) {
-        double s = Math.Sqrt(1.0 + m00 - m11 - m22) * 2;
-        q = new Frames.Quat(0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s);
-      } else if (m11 > m22) {
-        double s = Math.Sqrt(1.0 + m11 - m00 - m22) * 2;
-        q = new Frames.Quat((m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s);
-      } else {
-        double s = Math.Sqrt(1.0 + m22 - m00 - m11) * 2;
-        q = new Frames.Quat((m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s);
-      }
-      return q.Normalized();
-    }
-
-    // A world point in the body's fixed axes, m from its centre.
+    // A world point in the body's fixed axes, m from its centre, as KSP
+    // draws the body this frame: the inverse of the frame rule puppets are
+    // placed by (Puppet.cs, PlaceAt), turned back by the meridian KSP draws
+    // the body at. (Stock's BodyFrame is set from UT and can be a frame
+    // apart from the body drawn: 4 m at the KSC.)
     static Vector3d BodyFixed(CelestialBody body, Vector3d world) =>
-      body.BodyFrame.WorldToLocal((world - body.position).xzy);
+      Frames.RotateZ(Frames.DirectionToInertial(world - body.position), -DrawnMeridian(body));
 
     // ---- Scenery -------------------------------------------------------------
 
-    // Each launch site the install reported, once its colliders are in the
-    // scene: every scenery collider within SceneryRadiusM of it.
-    void SendScenery() {
+    // Once a second, for each launch site the install reported that a
+    // vessel or the camera is near and whose scenery has not been gathered
+    // in this flight scene: gather it once the pad is there and two looks a
+    // second apart agree, and send it if it is not what the server was last
+    // sent.
+    void LookForScenery() {
+      float now = Time.realtimeSinceStartup;
+      if (sceneryLookedAt >= 0f && now - sceneryLookedAt < SceneryEveryS) return;
+      sceneryLookedAt = now;
+      int scene = FlightDriver.fetch != null ? FlightDriver.fetch.GetInstanceID() : 0;
       foreach (P.LaunchSite site in Install.Sites) {
-        if (scenerySent.Contains(site.Name) || site.Body >= FlightGlobals.Bodies.Count) continue;
+        if (sceneryGatheredIn.TryGetValue(site.Name, out int gathered) && gathered == scene) continue;
+        if (site.Body >= FlightGlobals.Bodies.Count) continue;
         CelestialBody body = FlightGlobals.Bodies[(int)site.Body];
         Vector3d at = body.GetWorldSurfacePosition(site.Latitude * 180.0 / Math.PI, site.Longitude * 180.0 / Math.PI, site.Altitude);
-        P.Scenery scenery = Scenery(body, site.Name, at);
+        if (!Near(at)) continue;
+        terrainStats.SceneryLooks++;
+        // The pad's own collider is the sign that KSP has built the site.
+        if (!PadBuilt(body, at)) continue;
+        var summary = new List<ColliderSummary>();
+        P.Scenery scenery = Scenery(site.Name, body, at, summary);
         if (scenery == null) continue;
-        scenerySent.Add(site.Name);
+        // KSP settles the site's objects onto the terrain for a while after
+        // the scene starts: what is sent is what two looks running agree on.
+        bool settled = sceneryLast.TryGetValue(site.Name, out List<ColliderSummary> last) && Same(last, summary);
+        sceneryLast[site.Name] = summary;
+        if (!settled) continue;
+        sceneryGatheredIn[site.Name] = scene;
+        if (scenerySent.TryGetValue(site.Name, out List<ColliderSummary> sent) && Same(sent, summary)) continue;
+        scenerySent[site.Name] = summary;
         terrainStats.ScenerySent++;
         terrainStats.LastScenery = site.Name + ": " + scenery.Vertices.Count + " vertices, " + scenery.Triangles.Length / 3 + " triangles";
         Log.Info("scenery for " + terrainStats.LastScenery);
@@ -230,16 +277,42 @@ namespace Nova.Client {
       }
     }
 
+    // Whether the active vessel or the camera is within SceneryNearM of a
+    // world point.
+    static bool Near(Vector3d at) {
+      Vessel v = FlightGlobals.ActiveVessel;
+      if (v != null && (v.GetWorldPos3D() - at).magnitude < SceneryNearM) return true;
+      Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+      return cam != null && ((Vector3d)cam.transform.position - at).magnitude < SceneryNearM;
+    }
+
+    static bool IsScenery(Collider c) =>
+      c != null && c.enabled && !c.isTrigger && c.gameObject.layer == SceneryLayer && c.gameObject.activeInHierarchy &&
+      c.GetComponentInParent<PQ>() == null && c.GetComponentInParent<Part>() == null;
+
+    // Whether a scenery collider stands under the site: a ray down through
+    // it, from 200 m above, meets one before the terrain.
+    static bool PadBuilt(CelestialBody body, Vector3d at) {
+      Vector3d up = (at - body.position).normalized;
+      RaycastHit[] hits = Physics.RaycastAll((Vector3)(at + up * 200.0), (Vector3)(-up), 400f, 1 << SceneryLayer);
+      foreach (RaycastHit h in hits) if (IsScenery(h.collider)) return true;
+      return false;
+    }
+
     // The scenery colliders near `at` (world) as one mesh in the body's
-    // fixed axes; null while KSP has built none there.
-    static P.Scenery Scenery(CelestialBody body, string site, Vector3d at) {
+    // fixed axes, and what each collider came to; null if there are none.
+    static P.Scenery Scenery(string site, CelestialBody body, Vector3d at, List<ColliderSummary> summary) {
       var vertices = new List<P.Vec3d>();
       var triangles = new List<uint>();
       foreach (Collider c in UnityEngine.Object.FindObjectsOfType<Collider>()) {
-        if (!c.enabled || c.isTrigger || c.gameObject.layer != SceneryLayer || !c.gameObject.activeInHierarchy) continue;
-        if (c.GetComponentInParent<PQ>() != null || c.GetComponentInParent<Part>() != null) continue;
+        if (!IsScenery(c)) continue;
         if (((Vector3d)c.bounds.center - at).magnitude - c.bounds.extents.magnitude > SceneryRadiusM) continue;
+        int firstVertex = vertices.Count, firstIndex = triangles.Count;
         AddCollider(body, c, vertices, triangles);
+        Vector3d sum = Vector3d.zero;
+        for (int i = firstVertex; i < vertices.Count; i++) sum += Frames.Vec(vertices[i]);
+        int n = vertices.Count - firstVertex;
+        if (n > 0) summary.Add(new ColliderSummary { Vertices = n, Triangles = (triangles.Count - firstIndex) / 3, Centroid = sum / n });
       }
       if (triangles.Count == 0) return null;
       var scenery = new P.Scenery { Site = site, Triangles = triangles.ToArray() };
@@ -247,68 +320,113 @@ namespace Nova.Client {
       return scenery;
     }
 
+    // Whether two gatherings of a site are the same colliders: the same
+    // counts, each centroid within SameSceneryM of one of the other's,
+    // whatever order Unity listed them in. The body's drawn rotation is a single-precision quaternion
+    // (about 1e-7 rad, 6 cm at Kerbin's radius), so the same collider
+    // gathered in another frame comes back up to about 7 cm off (measured).
+    const double SameSceneryM = 0.25;
+    static bool Same(List<ColliderSummary> a, List<ColliderSummary> b) {
+      if (a.Count != b.Count) return false;
+      var used = new bool[b.Count];
+      foreach (ColliderSummary x in a) {
+        int match = -1;
+        for (int j = 0; j < b.Count && match < 0; j++) {
+          ColliderSummary y = b[j];
+          if (!used[j] && x.Vertices == y.Vertices && x.Triangles == y.Triangles && (x.Centroid - y.Centroid).magnitude <= SameSceneryM) match = j;
+        }
+        if (match < 0) return false;
+        used[match] = true;
+      }
+      return true;
+    }
+
+    static readonly int[] BoxFaces = { 0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3 };
+
     static void AddCollider(CelestialBody body, Collider c, List<P.Vec3d> vertices, List<uint> triangles) {
       Transform t = c.transform;
       var mesh = c as MeshCollider;
       var box = c as BoxCollider;
+      uint first = (uint)vertices.Count;
       if (mesh != null && mesh.sharedMesh != null && mesh.sharedMesh.isReadable) {
-        Vector3[] v = mesh.sharedMesh.vertices;
-        int[] tris = mesh.sharedMesh.triangles;
-        uint first = (uint)vertices.Count;
-        foreach (Vector3 x in v) vertices.Add(Frames.Vec(BodyFixed(body, t.TransformPoint(x))));
-        foreach (int i in tris) triangles.Add(first + (uint)i);
-      } else if (box != null) {
-        uint first = (uint)vertices.Count;
-        Vector3 h = box.size * 0.5f;
-        for (int i = 0; i < 8; i++) {
-          var corner = new Vector3((i & 1) != 0 ? h.x : -h.x, (i & 2) != 0 ? h.y : -h.y, (i & 4) != 0 ? h.z : -h.z);
-          vertices.Add(Frames.Vec(BodyFixed(body, t.TransformPoint(box.center + corner))));
-        }
-        // Two triangles a face; the winding is not read (a static mesh).
-        int[] faces = { 0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3 };
-        foreach (int i in faces) triangles.Add(first + (uint)i);
-      } else {
-        // Spheres, capsules and the rest: their bounding box.
-        Bounds b = c.bounds;
-        uint first = (uint)vertices.Count;
-        for (int i = 0; i < 8; i++) {
-          var corner = new Vector3((i & 1) != 0 ? b.max.x : b.min.x, (i & 2) != 0 ? b.max.y : b.min.y, (i & 4) != 0 ? b.max.z : b.min.z);
-          vertices.Add(Frames.Vec(BodyFixed(body, corner)));
-        }
-        int[] faces = { 0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3 };
-        foreach (int i in faces) triangles.Add(first + (uint)i);
+        foreach (Vector3 x in mesh.sharedMesh.vertices) vertices.Add(Frames.Vec(BodyFixed(body, t.TransformPoint(x))));
+        foreach (int i in mesh.sharedMesh.triangles) triangles.Add(first + (uint)i);
+        return;
       }
+      // A box as its box; spheres, capsules and the rest as their bounds.
+      // Two triangles a face; the winding is not read (a static mesh).
+      for (int i = 0; i < 8; i++) {
+        Vector3d corner;
+        if (box != null) {
+          Vector3 h = box.size * 0.5f;
+          corner = t.TransformPoint(box.center + new Vector3((i & 1) != 0 ? h.x : -h.x, (i & 2) != 0 ? h.y : -h.y, (i & 4) != 0 ? h.z : -h.z));
+        } else {
+          Bounds b = c.bounds;
+          corner = new Vector3((i & 1) != 0 ? b.max.x : b.min.x, (i & 2) != 0 ? b.max.y : b.min.y, (i & 4) != 0 ? b.max.z : b.min.z);
+        }
+        vertices.Add(Frames.Vec(BodyFixed(body, corner)));
+      }
+      foreach (int i in BoxFaces) triangles.Add(first + (uint)i);
     }
 
     // ---- The backstop --------------------------------------------------------
 
-    // Every vessel of the server's KSP draws: wholly (its highest part)
-    // more than BelowTerrainM below the PQS surface is reported.
+    // Each new snapshot: every vessel of the server's in it, its parts where
+    // the snapshot puts them (the root's pose, each part's place on the
+    // rigid vessel as KSP holds it), against the PQS surface at the
+    // snapshot's UT. A vessel whose highest part is more than BelowTerrainM
+    // under it in this snapshot and the one judged before is reported.
     void CheckBelowTerrain() {
+      R.Snapshot snap = playout.Newest;
+      if (snap == null || snap.Tick == belowJudgedTick || snap.Epoch != epoch) return;
+      ulong previous = belowJudgedTick;
+      belowJudgedTick = snap.Tick;
       float now = Time.realtimeSinceStartup;
-      foreach (LiveVessel lv in live.Values) {
+      foreach (R.VesselMotion m in snap.Vessels) {
+        if (!live.TryGetValue(m.Vessel, out LiveVessel lv) || lv.Revision != m.StructureRevision) continue;
         Vessel v = lv.Vessel;
-        if (v == null || v.state == Vessel.State.DEAD || !v.loaded || v.parts.Count == 0) continue;
-        CelestialBody body = v.mainBody;
-        if (body == null || body.pqsController == null) continue;
-        double clearance = double.NegativeInfinity;
-        foreach (Part part in v.parts) {
-          clearance = Math.Max(clearance, Clearance(body, part.transform.position));
-          if (clearance > -BelowTerrainM) break;
+        if (v == null || v.state == Vessel.State.DEAD || !v.loaded || v.parts.Count == 0 || v.rootPart == null) continue;
+        if (m.Body >= FlightGlobals.Bodies.Count || m.Position == null || m.Rotation == null) continue;
+        CelestialBody body = FlightGlobals.Bodies[(int)m.Body];
+        if (body.pqsController == null) continue;
+        double clearance = HighestClearance(body, v, m, snap.Ut);
+        if (!(clearance < -BelowTerrainM)) {
+          belowAtTick.Remove(m.Vessel);
+          continue;
         }
-        if (clearance > -BelowTerrainM) continue;
-        if (belowReported.TryGetValue(lv.Id, out float at) && now - at < BelowTerrainRepeatS) continue;
+        bool before = belowAtTick.TryGetValue(m.Vessel, out ulong at) && at == previous;
+        belowAtTick[m.Vessel] = snap.Tick;
+        if (!before) continue;
+        if (belowReported.TryGetValue(lv.Id, out float last) && now - last < BelowTerrainRepeatS) continue;
         belowReported[lv.Id] = now;
         terrainStats.BelowTerrainSent++;
-        Log.Warn("vessel " + lv.Id + " (" + v.vesselName + ") is drawn " + (-clearance).ToString("0.0") + " m under the ground: reported");
+        Log.Warn("vessel " + lv.Id + " (" + v.vesselName + ") is " + (-clearance).ToString("0.0") + " m under the ground in two snapshots (tick " + snap.Tick + "): reported");
         Send("below_terrain", new P.Command { BelowTerrain = new P.BelowTerrain { Vessel = lv.Id } });
       }
     }
 
-    // How far a world point is above the body's PQS surface, m.
-    static double Clearance(CelestialBody body, Vector3d world) {
-      Vector3d p = BodyFixed(body, world);
-      return p.magnitude - SurfaceRadius(body, p);
+    // How far the vessel's highest part is above the PQS surface, m, with
+    // its root at the snapshot's pose `m` at `ut`. Each part's place on the
+    // vessel is taken from how KSP holds the part tree (rigid: the drawn
+    // offset from the root, in the root's axes).
+    static double HighestClearance(CelestialBody body, Vessel v, R.VesselMotion m, double ut) {
+      Transform root = v.rootPart.transform;
+      Frames.Quat drawn = Frames.RotationToInertial(root.rotation);
+      Quat back = new Quat(drawn.X, drawn.Y, drawn.Z, drawn.W).Conj;
+      Quat pose = new Quat(m.Rotation.X, m.Rotation.Y, m.Rotation.Z, m.Rotation.W).Normalized();
+      Vec3 position = new Vec3(m.Position.X, m.Position.Y, m.Position.Z);
+      double turn = -Frames.MeridianAngle(body, ut);
+      double best = double.NegativeInfinity;
+      foreach (Part part in v.parts) {
+        Vec3 offset = V(Frames.DirectionToInertial((Vector3d)part.transform.position - (Vector3d)root.position));
+        Vec3 inertial = position + pose.Rotate(back.Rotate(offset));
+        Vec3 fixedAxes = V(Frames.RotateZ(D(inertial), turn));
+        double r = fixedAxes.Length;
+        if (!(r > 0.0)) continue;
+        best = Math.Max(best, r - SurfaceRadius(body, fixedAxes * (1.0 / r)));
+        if (best > -BelowTerrainM) break;
+      }
+      return best;
     }
 
     // ---- The install ---------------------------------------------------------
@@ -318,8 +436,8 @@ namespace Nova.Client {
     // it, so it must not be below the true highest point. Stock's own
     // ceiling is PQS.radiusMax (its terrain colliders and warp limits read
     // it), the sum of its mods' own bounds; some mods that raise the ground
-    // state no bound (offsets, decals, flattened areas, Voronoi terrain),
-    // and theirs is added here, each at its most.
+    // state no bound (offsets, decals, flattened areas, Voronoi terrain,
+    // land classes), and theirs is added here, each at its most.
     public static double HighestTerrain(CelestialBody body) {
       PQS pqs = body.pqsController;
       if (pqs == null) return 0.0;
@@ -344,6 +462,13 @@ namespace Nova.Client {
         case PQSMod_MapDecalTangent m: return Math.Abs(m.heightMapDeformity) + Math.Abs(m.absoluteOffset);
         case PQSMod_FlattenArea m: return m.flattenTo;
         case PQSMod_FlattenAreaTangential m: return m.flattenTo;
+        case PQSLandControl m: {
+          // A land class alters the height by its delta (at most 1) times
+          // its alterRealHeight.
+          double most = 0.0;
+          if (m.landClasses != null) foreach (PQSLandControl.LandClass c in m.landClasses) if (c != null) most = Math.Max(most, Math.Abs(c.alterRealHeight));
+          return most;
+        }
         default: return 0.0;
       }
     }
