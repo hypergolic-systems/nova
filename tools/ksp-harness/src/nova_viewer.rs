@@ -139,15 +139,37 @@ fn pad(ctx: &mut Ctx) -> Result<()> {
     // solve), is allowed until that issue is closed.
     ctx.check(bounce < 2e-3 && creep < 0.05, format!("over {n} snapshots it never moves up or down faster than 2 mm/s ({bounce:.2e} m/s), nor against the ground faster than #223's rocking ({creep:.2e} m/s)"))?;
     ctx.check(drift < 0.01, format!("and does not creep: KSP draws its root, on average, where it stood a minute before, within a centimetre ({drift:.4} m)"))?;
-    let m = truth(ctx, id)?;
-    let (r, a) = (vec3(&m["position"]), vec3(&m["acceleration"]));
+    // Over two seconds the vessel's centre of mass gains the ground's
+    // turning and nothing more: what holds it up is its weight. (A single
+    // tick's acceleration of the root carries the rocking of #223.)
+    let com = |ctx: &mut Ctx| -> Result<(f64, [f64; 3], [f64; 3])> {
+        let s = nova(ctx, "snapshot", json!({}))?;
+        let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
+        let q = [f(&m["rotation"][0]), f(&m["rotation"][1]), f(&m["rotation"][2]), f(&m["rotation"][3])];
+        let c = crate::nova::quat_rotate(q, vec3(&s["response"]["centre_of_mass"]));
+        let (p, v, w) = (vec3(&m["position"]), vec3(&m["velocity"]), vec3(&m["angular_velocity"]));
+        let spin = [w[1] * c[2] - w[2] * c[1], w[2] * c[0] - w[0] * c[2], w[0] * c[1] - w[1] * c[0]];
+        Ok((f(&s["ut"]), [0, 1, 2].map(|i| p[i] + c[i]), [0, 1, 2].map(|i| v[i] + spin[i])))
+    };
+    let (t0, p0, v0) = com(ctx)?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (t1, p1, v1) = loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let c = com(ctx)?;
+        if c.0 >= t0 + 2.0 {
+            break c;
+        }
+        if Instant::now() > deadline {
+            bail!("the clock did not run two seconds");
+        }
+    };
     let w = 2.0 * std::f64::consts::PI / KERBIN_DAY;
-    // At rest on the turning ground its acceleration is the ground's,
-    // ω²r toward the axis: what holds it up is its weight, no more.
-    let centripetal = [-w * w * r[0], -w * w * r[1], 0.0];
+    let mid = [0, 1, 2].map(|i| (p0[i] + p1[i]) / 2.0);
+    let centripetal = [-w * w * mid[0], -w * w * mid[1], 0.0];
+    let a = [0, 1, 2].map(|i| (v1[i] - v0[i]) / (t1 - t0));
     let off = norm([a[0] - centripetal[0], a[1] - centripetal[1], a[2] - centripetal[2]]);
-    let g = KERBIN_MU / norm(r).powi(2);
-    ctx.check(off < 0.01 * g, format!("its acceleration is the ground's turning ({off:.2e} m/s² off it; gravity is {g:.2}): support equals weight"))?;
+    let g = KERBIN_MU / norm(mid).powi(2);
+    ctx.check(off < 0.01 * g, format!("its centre of mass gains over two seconds only the ground's turning ({off:.2e} m/s² off it; gravity is {g:.2}): support equals weight"))?;
 
     ctx.step("physics warp at 4x and back, asked as the player asks (SetWarp)");
     let before = f(&status(ctx)?["set_warps_sent"]);

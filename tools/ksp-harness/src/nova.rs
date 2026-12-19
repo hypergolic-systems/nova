@@ -390,7 +390,7 @@ pub(crate) fn in_physics(v: &Value) -> bool {
 /// #223). Returns it as `op=vessels` has it then.
 pub(crate) fn settled(ctx: &mut Ctx, id: u32) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut mean_over_a_second = |ctx: &mut Ctx| -> Result<(Value, Value)> {
+    let mean_over_a_second = |ctx: &mut Ctx| -> Result<(Value, Value)> {
         let mut readings = Vec::new();
         for _ in 0..5 {
             std::thread::sleep(Duration::from_millis(200));
@@ -1869,7 +1869,12 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     ctx.step("stage after the save point, then quickload: the structure differs, so the vessel is rebuilt");
     set_throttle(ctx, 0.0)?;
     command_ok(ctx, "stage", "stage", json!({}))?;
-    wait_vessels(ctx, "the separation", 20, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number())))?;
+    if let Err(e) = wait_vessels(ctx, "the separation", 20, |v| v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number()))) {
+        let s = status(ctx)?;
+        let keys = ["epoch", "desired_applied", "scene_loading", "separations_received", "separations_executed", "directives_waiting", "directives_applied", "flight_ready"];
+        let shown: Vec<String> = keys.iter().map(|k| format!("{k}={}", s[*k])).collect();
+        bail!("{e}\nthe mod: {}; separations: {}; KSP's vessels: {}", shown.join(" "), nova(ctx, "separations", json!({}))?, nova(ctx, "ksp_vessels", json!({}))?);
+    }
     let epoch = f(&status(ctx)?["epoch"]);
     let wall = Instant::now();
     command_ok(ctx, "quickload", "quickload", json!({}))?;
