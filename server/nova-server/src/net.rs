@@ -562,6 +562,148 @@ impl Relays {
     }
 }
 
+/// 128 random bits as hex: a server's token and instance. `RandomState` is
+/// seeded by the operating system.
+pub fn random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let word = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(std::process::id() as u64);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", word(), word())
+}
+
+/// What a [`serve_debug_only`] handler does with a request: answer it, or
+/// answer it and end the loop.
+pub enum DebugOnly {
+    Answer(dp::debug_response::Kind),
+    Stop(dp::debug_response::Kind),
+}
+
+/// The debug channel alone, for a process with no core loop of its own (a
+/// stopped replay, `nova-server replay --until`): the same listener,
+/// framing and connections as [`run`]'s. `Hello` is answered here (the
+/// protocol and `token` checked, `welcome` sent); every later request of a
+/// welcomed peer goes to `handler` with the peer's connection id, and its
+/// answer goes back under the request's id. Returns when the handler says
+/// [`DebugOnly::Stop`] (its answer sent first) or on SIGTERM / SIGINT, with
+/// the reason.
+pub async fn serve_debug_only<H>(listener: TcpListener, token: &str, welcome: dp::Welcome, mut handler: H) -> String
+where
+    H: FnMut(ConnId, dp::debug_request::Kind) -> DebugOnly,
+{
+    use dp::debug_response::Kind as Resp;
+    let (events_tx, mut events) = mpsc::channel::<Event>(4096);
+    let mut peers: HashMap<ConnId, (mpsc::Sender<Out>, bool)> = HashMap::new();
+    let mut tasks = Vec::new();
+    let mut next_conn: ConnId = 1;
+    let send = |peers: &mut HashMap<ConnId, (mpsc::Sender<Out>, bool)>, conn: ConnId, id: u32, kind: Resp| {
+        if let Some((tx, _)) = peers.get(&conn) {
+            if tx.try_send(Out::Bytes(framing::encode(&dp::DebugResponse { id, kind: Some(kind) }))).is_err() {
+                log::warn!(target: "debug", "connection {conn} is not reading; dropping it");
+                peers.remove(&conn);
+            }
+        }
+    };
+    let signal = async {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            match (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) {
+                (Ok(mut term), Ok(mut int)) => tokio::select! {
+                    _ = term.recv() => {}
+                    _ = int.recv() => {}
+                },
+                _ => std::future::pending().await,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    };
+    tokio::pin!(signal);
+    let reason = loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else { continue };
+                let id = next_conn;
+                next_conn += 1;
+                let (tx, rx) = mpsc::channel(OUT_QUEUE);
+                peers.insert(id, (tx, false));
+                tasks.push(tokio::spawn(debug_conn(id, stream, events_tx.clone(), rx)));
+            }
+            _ = &mut signal => break "signal".to_string(),
+            event = events.recv() => match event {
+                Some(Event::Input(Input::Debug(conn, req))) => {
+                    let Some(&(_, welcomed)) = peers.get(&conn) else { continue };
+                    let id = req.id;
+                    match (welcomed, req.kind) {
+                        (false, Some(dp::debug_request::Kind::Hello(hello))) => {
+                            let refusal = if hello.protocol != dp::PROTOCOL {
+                                Some(format!("nova-server speaks debug protocol {}, this peer speaks {}", dp::PROTOCOL, hello.protocol))
+                            } else if hello.token != token {
+                                Some("wrong token".to_string())
+                            } else {
+                                None
+                            };
+                            match refusal {
+                                Some(message) => {
+                                    log::warn!(target: "debug", "rejecting debug connection {conn}: {message}");
+                                    send(&mut peers, conn, id, Resp::Reject(dp::Reject { message }));
+                                    if let Some((tx, _)) = peers.remove(&conn) {
+                                        let _ = tx.try_send(Out::Close);
+                                    }
+                                }
+                                None => {
+                                    let client: String = hello.client.chars().take(200).collect();
+                                    log::info!(target: "debug", "debug peer {conn} connected: {client:?}");
+                                    if let Some(p) = peers.get_mut(&conn) {
+                                        p.1 = true;
+                                    }
+                                    send(&mut peers, conn, id, Resp::Welcome(welcome.clone()));
+                                }
+                            }
+                        }
+                        (false, _) => {
+                            send(&mut peers, conn, id, Resp::Reject(dp::Reject { message: "the first request must be Hello".into() }));
+                            if let Some((tx, _)) = peers.remove(&conn) {
+                                let _ = tx.try_send(Out::Close);
+                            }
+                        }
+                        (true, Some(dp::debug_request::Kind::Hello(_))) => {
+                            send(&mut peers, conn, id, Resp::Error("this connection has already said Hello".into()));
+                        }
+                        (true, None) => send(&mut peers, conn, id, Resp::Error("a request with nothing in it".into())),
+                        (true, Some(kind)) => match handler(conn, kind) {
+                            DebugOnly::Answer(answer) => send(&mut peers, conn, id, answer),
+                            DebugOnly::Stop(answer) => {
+                                send(&mut peers, conn, id, answer);
+                                break "stopped by a debug peer".to_string();
+                            }
+                        },
+                    }
+                }
+                Some(Event::Input(Input::DebugClosed(conn))) => {
+                    peers.remove(&conn);
+                }
+                Some(_) => {}
+                None => break "the debug channel's loop ended".to_string(),
+            }
+        }
+    };
+    // What was answered is written before the connections go.
+    for (_, (tx, _)) in peers.drain() {
+        let _ = tx.try_send(Out::Close);
+    }
+    drop(events);
+    for task in tasks {
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    }
+    reason
+}
+
 /// Serve until told to stop. Returns the reason. `meshes` is the library
 /// the model files KSP's mesh reports name are read through: the one the
 /// catalogue was built with ([`crate::catalog::Catalog::from_dirs_keeping`]),

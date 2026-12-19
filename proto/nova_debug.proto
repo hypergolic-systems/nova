@@ -37,7 +37,7 @@ import "nova_control.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 2;
+  PROTOCOL_VERSION_CURRENT = 3;
 }
 
 message DebugRequest {
@@ -118,8 +118,12 @@ message StatusReply {
   ClockReply clock = 7;
   uint32 topic_connections = 8;
   uint32 debug_connections = 9;
-  // The black box's journal being written (its path), empty when none is.
+  // The black box's journal being written (its path), empty when none is;
+  // in a replay (`nova-server replay --until`), the journal replayed.
   string journal = 10;
+  // A replay only: a command has been sent to it (control, op or topic),
+  // so what it holds is no longer the recorded run's.
+  bool off_record = 11;
 }
 
 message ClockReply {

@@ -5344,7 +5344,9 @@ impl Core {
         }
     }
 
-    fn debug_status(&self) -> dp::StatusReply {
+    /// What the debug channel's `Status` answers, from the core's side (a
+    /// replay's debug loop answers it from this too).
+    pub fn debug_status(&self) -> dp::StatusReply {
         dp::StatusReply {
             announcement: self.announcement.clone(),
             ksp_attached: self.control.is_some(),
@@ -5356,6 +5358,7 @@ impl Core {
             topic_connections: self.topic_conns.values().filter(|c| c.welcomed).count() as u32,
             debug_connections: self.debug_conns.values().filter(|c| c.welcomed).count() as u32,
             journal: self.journal_file.clone(),
+            off_record: false,
         }
     }
 
@@ -5678,6 +5681,12 @@ impl Core {
         // vessel's distance, on rails as off them (D22).
         self.proximity();
         self.solve_dirty();
+    }
+
+    /// The debug channel's `Inspect`, for a peer outside [`Core::handle`]
+    /// (a stopped replay): reads only, so it changes nothing that follows.
+    pub fn debug_inspect(&self, root: &str, id: u32) -> Result<String, String> {
+        self.inspect(root, id)
     }
 
     /// A part of the server's state as text (proto/nova_debug.proto,

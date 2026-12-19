@@ -234,6 +234,18 @@ server-test:
 dbg *args:
     cargo run -q -p nova-dbg -- "$@"
 
+# Replay a black-box journal (<data dir>/journal/*.nvj): `just replay <journal>
+# [--out DIR] [--until P] [--save-at P]`, P a tick or ut=<s>. A replay must
+# run on the binary that recorded the journal (it refuses any other), so this
+# runs the one already built (release if there is one, else debug) and never
+# `cargo run`, which would rebuild it.
+replay *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin=target/release/nova-server
+    [ -x "$bin" ] || bin=target/debug/nova-server
+    exec "$bin" replay "$@"
+
 # Run every Rust crate's tests. Building HiGHS needs cmake and libclang.
 rust-test:
     cargo test --workspace

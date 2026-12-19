@@ -107,8 +107,10 @@ impl Drop for FileSink {
     }
 }
 
-/// The SHA-256 of the running executable, and its path.
-fn executable() -> (Vec<u8>, String) {
+/// The SHA-256 of the running executable, and its path: what a journal's
+/// header is stamped with, and what a replay compares it with (an empty
+/// hash when the file cannot be read).
+pub fn executable() -> (Vec<u8>, String) {
     use sha2::{Digest, Sha256};
     let Ok(path) = std::env::current_exe() else {
         log::error!(target: "journal", "cannot find the server's executable: its journals carry no hash");

@@ -61,7 +61,23 @@ const DEV_REALTIME_PORT: u16 = 47604;
 const SERVER_JSON: &str = "server.json";
 
 #[derive(Parser, Debug)]
-#[command(name = "nova-server", about = "Nova's simulation server", version = nova_server::BUILD)]
+#[command(name = "nova-server", about = "Nova's simulation server", version = nova_server::BUILD, args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    args: Args,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Run a black-box journal again through this binary (the one that
+    /// recorded it): to its end, to a point for nova-dbg (--until), writing
+    /// saves at a point (--save-at).
+    Replay(nova_server::journal::cli::ReplayArgs),
+}
+
+#[derive(clap::Args, Debug)]
 struct Args {
     /// Run standalone: fixed ports, no token or Origin checks, never exits on
     /// its own.
@@ -161,19 +177,12 @@ enum Journal {
     Off,
 }
 
-/// 128 random bits as hex. `RandomState` is seeded by the operating system.
-fn random_hex() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let word = || {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(std::process::id() as u64);
-        h.finish()
-    };
-    format!("{:016x}{:016x}", word(), word())
-}
-
 fn main() -> ExitCode {
-    let args = Args::parse();
+    let cli = Cli::parse();
+    let args = match cli.command {
+        Some(Command::Replay(replay)) => return nova_server::journal::cli::run(replay),
+        None => cli.args,
+    };
     let start = Instant::now();
     let started = std::time::SystemTime::now();
 
@@ -234,8 +243,8 @@ fn main() -> ExitCode {
             _ => return ExitCode::from(2),
         };
 
-        let token = args.token.clone().unwrap_or_else(|| if args.dev { String::new() } else { random_hex() });
-        let instance = random_hex();
+        let token = args.token.clone().unwrap_or_else(|| if args.dev { String::new() } else { net::random_hex() });
+        let instance = net::random_hex();
         // What a client is told to connect to: the advertised host (an
         // address of this machine reachable from the client) and the ports
         // actually bound.

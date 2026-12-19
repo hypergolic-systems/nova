@@ -16,8 +16,11 @@ fn journals(server: &TestServer) -> Vec<String> {
     names
 }
 
-#[test]
-fn server_writes_a_journal() {
+/// A flight recorded by a real server: a new game, a launch at full
+/// throttle, a quicksave and, a second later, a quickload, then three
+/// seconds more. The server has stopped (its journals are whole) and
+/// `Status` was asked just before.
+fn record_a_flight() -> (TestServer, nova_proto::debug::StatusReply) {
     let mut server = TestServer::start(&[]);
     let mut c = server.client();
     c.new_game().unwrap();
@@ -27,7 +30,7 @@ fn server_writes_a_journal() {
     c.quicksave().unwrap();
     c.run_for(1.0).unwrap();
     c.quickload().unwrap();
-    c.run_for(1.0).unwrap();
+    c.run_for(3.0).unwrap();
 
     let status = server.debug().status().unwrap();
 
@@ -39,6 +42,21 @@ fn server_writes_a_journal() {
         .process
         .wait_exit(std::time::Duration::from_secs(10))
         .unwrap();
+    (server, status)
+}
+
+/// The quickload's journal of [`record_a_flight`].
+fn quickload_journal(server: &TestServer) -> std::path::PathBuf {
+    let name = journals(server)
+        .into_iter()
+        .find(|n| n.ends_with("-quickload.nvj"))
+        .expect("a quickload journal");
+    server.data_dir.join("journal").join(name)
+}
+
+#[test]
+fn server_writes_a_journal() {
+    let (server, status) = record_a_flight();
     let dir = server.data_dir.join("journal");
     let names = journals(&server);
     assert_eq!(names.len(), 2, "{names:?}");
@@ -85,4 +103,237 @@ fn no_journal_without_dev_commands() {
         !server.data_dir.join("journal").exists(),
         "no journal directory"
     );
+}
+
+// ---- nova-server replay -------------------------------------------------
+
+/// A scratch directory for a replay's output, removed when dropped.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(what: &str) -> Scratch {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "nova-replay-{what}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        Scratch(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `nova-server replay <journal> --out <out> <args>`, run to its exit.
+fn replay(journal: &std::path::Path, out: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
+        .arg("replay")
+        .arg(journal)
+        .arg("--out")
+        .arg(out)
+        .args(args)
+        .output()
+        .expect("run nova-server replay")
+}
+
+fn stderr(o: &std::process::Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// A journal's records written back as a journal file.
+fn write_records(path: &std::path::Path, records: &[pj::Record]) {
+    use prost::Message as _;
+    let mut bytes = Vec::new();
+    for r in records {
+        r.encode_length_delimited(&mut bytes).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The UT a replay of `journal` reaches with its first input, the load.
+fn load_ut(journal: &std::path::Path, data_dir: &std::path::Path) -> f64 {
+    let (records, _) = read_journal(&std::fs::read(journal).unwrap());
+    let mut replay = in_memory(records, data_dir);
+    replay.step().expect("the load");
+    replay.core().ut()
+}
+
+fn in_memory(records: Vec<pj::Record>, data_dir: &std::path::Path) -> nova_server::journal::Replay {
+    let Some(pj::record::Kind::Header(h)) = &records[0].kind else {
+        panic!("a header first")
+    };
+    let cfg = nova_server::journal::recorded_config(h.config.as_ref().unwrap(), data_dir.to_path_buf());
+    nova_server::journal::Replay::open(records, cfg).unwrap()
+}
+
+#[test]
+fn replay_runs_to_end() {
+    let (server, _) = record_a_flight();
+    let journal = quickload_journal(&server);
+    let recorded: Vec<String> = journals(&server);
+    let out = Scratch::new("end");
+    let o = replay(&journal, &out.0, &[]);
+    assert!(o.status.success(), "exit {:?}: {}", o.status.code(), stderr(&o));
+    assert_eq!(journals(&server), recorded, "nothing written to the recorded data directory");
+}
+
+#[test]
+fn replay_refuses_other_binary() {
+    let (server, _) = record_a_flight();
+    let journal = quickload_journal(&server);
+    let (mut records, _) = read_journal(&std::fs::read(&journal).unwrap());
+    let Some(pj::record::Kind::Header(h)) = &mut records[0].kind else {
+        panic!("a header first")
+    };
+    let recorded_path = h.executable_path.clone();
+    h.executable_sha256 = vec![0; 32];
+    let out = Scratch::new("other");
+    std::fs::create_dir_all(&out.0).unwrap();
+    let other = out.0.join("other.nvj");
+    write_records(&other, &records);
+    let o = replay(&other, &out.0.join("out"), &[]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(err.contains(&recorded_path), "names the recorded executable: {err}");
+    assert!(err.contains(&"0".repeat(64)), "names the journal's hash: {err}");
+}
+
+#[test]
+fn replay_of_truncated_journal() {
+    let (server, _) = record_a_flight();
+    let journal = quickload_journal(&server);
+    let bytes = std::fs::read(&journal).unwrap();
+    let (records, _) = read_journal(&bytes);
+    // Cut halfway into the last record.
+    let last = {
+        use prost::Message as _;
+        records.last().unwrap().encoded_len()
+    };
+    let out = Scratch::new("cut");
+    std::fs::create_dir_all(&out.0).unwrap();
+    let cut = out.0.join("cut.nvj");
+    std::fs::write(&cut, &bytes[..bytes.len() - last / 2]).unwrap();
+    let o = replay(&cut, &out.0.join("out"), &[]);
+    assert!(o.status.success(), "exit {:?}: {}", o.status.code(), stderr(&o));
+    assert!(stderr(&o).contains("cut off"), "the note: {}", stderr(&o));
+}
+
+#[test]
+fn save_at_matches_the_run() {
+    let (server, _) = record_a_flight();
+    let journal = quickload_journal(&server);
+    let scratch = Scratch::new("save-at");
+    let at = load_ut(&journal, &scratch.0.join("probe")) + 2.0;
+    let out = scratch.0.join("out");
+    let o = replay(&journal, &out, &["--save-at", &format!("ut={at}")]);
+    assert!(o.status.success(), "exit {:?}: {}", o.status.code(), stderr(&o));
+    let saves: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("at-") && p.extension().is_some_and(|x| x == "nvs"))
+        .collect();
+    assert_eq!(saves.len(), 1, "one save at the point: {saves:?}");
+    let saved = nova_server::save::decode(&std::fs::read(&saves[0]).unwrap()).unwrap();
+
+    // The same journal in memory, to the first input at or past the point.
+    let (records, _) = read_journal(&std::fs::read(&journal).unwrap());
+    let mut replay = in_memory(records, &scratch.0.join("memory"));
+    while replay.core().ut() < at {
+        replay.step().expect("the point is inside the journal");
+    }
+    let tick = replay.core().tick();
+    assert_eq!(saves[0].file_name().unwrap().to_string_lossy(), format!("at-{tick}.nvs"));
+    let world = replay.core().world();
+    assert!(!world.vessels.is_empty(), "a vessel in flight");
+    assert_eq!(saved.ut, world.ut);
+    assert_eq!(
+        saved.vessels.keys().collect::<Vec<_>>(),
+        world.vessels.keys().collect::<Vec<_>>()
+    );
+    for (id, v) in &world.vessels {
+        assert_eq!(saved.vessels[id].kinematics, v.kinematics, "vessel {id}");
+    }
+}
+
+#[test]
+fn until_serves_inspect_and_advance() {
+    use nova_proto::debug as dp;
+    use std::time::{Duration, Instant};
+
+    let (server, _) = record_a_flight();
+    let journal = quickload_journal(&server);
+    let scratch = Scratch::new("until");
+    let at = load_ut(&journal, &scratch.0.join("probe")) + 0.5;
+    let out = scratch.0.join("out");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
+        .arg("replay")
+        .arg(&journal)
+        .arg("--out")
+        .arg(&out)
+        .arg("--until")
+        .arg(format!("ut={at}"))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Found as nova-dbg finds a server: by <data dir>/server.json.
+    let announced = out.join("server.json");
+    let began = Instant::now();
+    let text = loop {
+        if let Ok(text) = std::fs::read_to_string(&announced) {
+            break text;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "no server.json");
+        assert!(child.try_wait().unwrap().is_none(), "the replay exited");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let s = &v["nova_server"];
+    let mut peer = nova_scripted_client::debug::DebugPeer::connect(
+        s["debug"].as_str().expect("a debug address"),
+        s["token"].as_str().expect("a token"),
+    )
+    .unwrap();
+
+    let world = peer.inspect("world", 0).unwrap().unwrap();
+    assert!(world.contains("vessels"), "{world}");
+    let status = peer.status().unwrap();
+    assert_eq!(status.journal, journal.display().to_string());
+    assert!(!status.off_record);
+    let ut0 = status.clock.unwrap().ut;
+    assert!(ut0 >= at, "stopped at the point: {ut0} < {at}");
+
+    let clock = peer.advance(1.0).unwrap().unwrap();
+    assert!(clock.ut >= ut0 + 1.0, "advance 1 moved UT {} -> {}", ut0, clock.ut);
+
+    let staged = peer.control(nova_proto::control::command::Op::Stage(Default::default())).unwrap();
+    assert!(staged.is_ok(), "{staged:?}");
+    assert!(peer.status().unwrap().off_record, "off the record once a command is sent");
+    let log = std::fs::read_to_string(out.join("off-record.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    let line: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert!(line["tick"].is_u64(), "{line}");
+
+    let after = peer.advance(1.0).unwrap().unwrap();
+    assert!(after.ut >= clock.ut, "advance still answers");
+
+    let stopped = peer.request(dp::debug_request::Kind::Stop(dp::Stop {}));
+    assert!(stopped.is_ok(), "{stopped:?}");
+    let began = Instant::now();
+    let code = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(began.elapsed() < Duration::from_secs(10), "stop ends the replay");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(code.success(), "exit {code:?}");
+    assert!(!announced.exists(), "server.json removed at the end");
 }

@@ -8,6 +8,8 @@ pub struct Replay {
     core: Core,
     /// The inputs not yet fed, the next last.
     inputs: Vec<pj::Input>,
+    /// The server time of the input fed last.
+    now: f64,
 }
 
 impl Replay {
@@ -33,7 +35,7 @@ impl Replay {
         }
         inputs.reverse();
         let core = Core::restore(cfg, &header)?;
-        Ok(Replay { core, inputs })
+        Ok(Replay { core, inputs, now: 0.0 })
     }
 
     /// Feed the next input to the core, and what it answered; `None` at the
@@ -41,6 +43,7 @@ impl Replay {
     pub fn step(&mut self) -> Option<Output> {
         let record = self.inputs.pop()?;
         let (now, input) = super::input_from_proto(&record).ok()?;
+        self.now = now;
         Some(self.core.handle(now, input))
     }
 
@@ -50,6 +53,12 @@ impl Replay {
 
     pub fn core_mut(&mut self) -> &mut Core {
         &mut self.core
+    }
+
+    /// The server time of the input fed last (0 before the first): the time
+    /// an input from outside the journal is given.
+    pub fn now(&self) -> f64 {
+        self.now
     }
 
     /// The inputs not yet fed.

@@ -4,7 +4,9 @@
 //! - [`input`]: the core's [`crate::core::Input`] to and from a journal record.
 //! - [`recorder`]: journals begun at each load and fed every input after it.
 //! - [`replay`]: a journal fed again through a restored core.
+//! - [`cli`]: `nova-server replay`, the replay as a command.
 
+pub mod cli;
 pub mod file;
 pub mod input;
 pub mod recorder;

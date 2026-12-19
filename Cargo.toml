@@ -48,6 +48,12 @@ opt-level = 3
 [profile.dev.package.parry3d-f64]
 opt-level = 3
 
+# The black box hashes the server's executable (about 300 MB in a debug
+# build) for each run's journals and each replay: unoptimised, that is ten
+# seconds.
+[profile.dev.package.sha2]
+opt-level = 3
+
 # Rapier and parry, forked: each change to them is its own commit on top of
 # the published copy, so it can be sent upstream.
 [patch.crates-io]
