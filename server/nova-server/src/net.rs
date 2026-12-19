@@ -985,8 +985,7 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
             let recorded = recorder.is_some().then(|| input.clone());
             let mut out = core.handle(now, input);
             if let (Some(r), Some(input)) = (recorder.as_mut(), recorded) {
-                r.after(now, &input, &out);
-                if out.journal.is_some() {
+                if r.after(now, &input, &mut out) {
                     if let Some(path) = r.sink.current() {
                         core.set_journal_file(&path.display().to_string());
                     }

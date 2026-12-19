@@ -131,10 +131,12 @@ impl Session {
         let kept = self.recorder.as_ref().map(|_| input.clone());
         let mut out = self.core.handle(self.now, input);
         if let (Some(r), Some(input)) = (self.recorder.as_mut(), kept) {
-            r.after(self.now, &input, &out);
-            if out.journal.is_some() {
+            let header = out.journal.clone();
+            if r.after(self.now, &input, &mut out) {
                 self.recorded.push(Vec::new());
             }
+            // Kept in the output for the tests that read it.
+            out.journal = header;
             if let Some(j) = self.recorded.last_mut() {
                 j.push(shown(&mut out));
             }

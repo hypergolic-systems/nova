@@ -54,28 +54,32 @@ impl<S: Sink> Recorder<S> {
     }
 
     /// After the core was given `input` at server time `now` and answered
-    /// `out`: a load (`out.journal`) begins a journal whose first record is
-    /// this input; any other input goes into the current journal, or
-    /// nowhere before the first load. A header that names no kind of load
+    /// `out`: a load (`out.journal`, taken: the header is moved to the sink,
+    /// never copied on the tick's thread) begins a journal whose first
+    /// record is this input; any other input goes into the current journal,
+    /// or nowhere before the first load. A header that names no kind of load
     /// is a bug: it is logged, and nothing is recorded until the next load.
-    pub fn after(&mut self, now: f64, input: &Input, out: &Output) {
-        if let Some(header) = &out.journal {
+    /// Whether a journal began.
+    pub fn after(&mut self, now: f64, input: &Input, out: &mut Output) -> bool {
+        let mut began = false;
+        if let Some(mut header) = out.journal.take() {
             if !matches!(pj::LoadKind::try_from(header.kind), Ok(k) if k != pj::LoadKind::Unspecified) {
                 log::error!(target: "journal", "a load began a journal of no known kind ({}); nothing is recorded until the next load", header.kind);
                 self.begun = false;
-                return;
+                return false;
             }
-            let mut header = header.clone();
             if let Some((sha, path)) = &self.exe {
                 header.executable_sha256 = sha.clone();
                 header.executable_path = path.clone();
             }
             self.sink.begin(header);
             self.begun = true;
+            began = true;
         }
         if self.begun {
             self.sink.input(super::input_to_proto(now, input));
         }
+        began
     }
 }
 
@@ -90,20 +94,20 @@ mod tests {
     #[test]
     fn a_header_of_no_kind_records_nothing() {
         let mut r = Recorder::new(MemorySink::default(), vec![1], "exe".into());
-        r.after(0.0, &Input::Tick, &loaded(pj::LoadKind::NewGame));
-        r.after(1.0, &Input::Tick, &Output::default());
-        r.after(2.0, &Input::Tick, &loaded(pj::LoadKind::Unspecified));
-        r.after(3.0, &Input::Tick, &Output::default());
+        r.after(0.0, &Input::Tick, &mut loaded(pj::LoadKind::NewGame));
+        r.after(1.0, &Input::Tick, &mut Output::default());
+        r.after(2.0, &Input::Tick, &mut loaded(pj::LoadKind::Unspecified));
+        r.after(3.0, &Input::Tick, &mut Output::default());
         assert_eq!(r.sink.journals.len(), 1, "no journal of no kind");
         assert_eq!(r.sink.journals[0].len(), 3, "the header and the two inputs before the refused load");
-        r.after(4.0, &Input::Tick, &loaded(pj::LoadKind::Quickload));
+        r.after(4.0, &Input::Tick, &mut loaded(pj::LoadKind::Quickload));
         assert_eq!(r.sink.journals.len(), 2, "the next load records again");
     }
 
     #[test]
     fn a_sink_stamped_recorder_leaves_the_executable() {
         let mut r = Recorder::stamped_by_sink(MemorySink::default());
-        r.after(0.0, &Input::Tick, &loaded(pj::LoadKind::NewGame));
+        r.after(0.0, &Input::Tick, &mut loaded(pj::LoadKind::NewGame));
         let Some(pj::record::Kind::Header(h)) = &r.sink.journals[0][0].kind else { panic!("a header first") };
         assert!(h.executable_sha256.is_empty() && h.executable_path.is_empty());
     }

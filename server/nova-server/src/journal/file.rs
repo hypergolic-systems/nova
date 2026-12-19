@@ -33,7 +33,7 @@ enum Msg {
 
 /// A [`Sink`] writing each journal to its own file in a directory, from a
 /// writer thread. The executable's hash and path, which the recorder leaves
-/// to it, are filled in there (the hash read once, before the first header).
+/// to it, are filled in there (the hash read once, as the thread starts).
 pub struct FileSink {
     dir: PathBuf,
     run: String,
@@ -109,25 +109,32 @@ impl Drop for FileSink {
 
 /// The SHA-256 of the running executable, and its path: what a journal's
 /// header is stamped with, and what a replay compares it with (an empty
-/// hash when the file cannot be read).
+/// hash when the file cannot be read). On Linux the bytes are read through
+/// `/proc/self/exe`, which is the file the process runs even when the
+/// path has since been replaced by a rebuild; elsewhere from the path.
 pub fn executable() -> (Vec<u8>, String) {
     use sha2::{Digest, Sha256};
-    let Ok(path) = std::env::current_exe() else {
-        log::error!(target: "journal", "cannot find the server's executable: its journals carry no hash");
-        return (Vec::new(), String::new());
+    let path = std::env::current_exe();
+    let read_from: Result<PathBuf, String> = if cfg!(target_os = "linux") {
+        Ok(PathBuf::from("/proc/self/exe"))
+    } else {
+        path.as_ref().map(Clone::clone).map_err(|e| e.to_string())
     };
-    let hash = match std::fs::read(&path) {
+    let shown = path.as_ref().map_or_else(|_| String::new(), |p| p.display().to_string());
+    let hash = match read_from.and_then(|p| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))) {
         Ok(bytes) => Sha256::digest(&bytes).to_vec(),
         Err(e) => {
-            log::error!(target: "journal", "cannot read the server's executable {}: {e}; its journals carry no hash", path.display());
+            log::error!(target: "journal", "cannot read the server's executable {shown} ({e}): its journals carry no hash");
             Vec::new()
         }
     };
-    (hash, path.display().to_string())
+    (hash, shown)
 }
 
 fn write_loop(rx: mpsc::Receiver<Msg>) {
-    let mut exe: Option<(Vec<u8>, String)> = None;
+    // Read as the sink starts, while the file is the one this process runs
+    // (and on this thread, not the tick's).
+    let (sha, exe_path) = executable();
     let mut file: Option<(PathBuf, std::io::BufWriter<std::fs::File>)> = None;
     let mut last_flush = Instant::now();
     let mut buf = Vec::new();
@@ -141,7 +148,6 @@ fn write_loop(rx: mpsc::Receiver<Msg>) {
         match msg {
             Some(Msg::Begin(path, mut header)) => {
                 flush(&mut file);
-                let (sha, exe_path) = exe.get_or_insert_with(executable);
                 header.executable_sha256 = sha.clone();
                 header.executable_path = exe_path.clone();
                 file = open(&path);
@@ -473,11 +479,11 @@ mod tests {
         let Some(pj::record::Kind::Header(h)) = &records[0].kind else {
             panic!("a header first")
         };
-        assert_eq!(
-            h.executable_sha256.len(),
-            32,
-            "the writer stamps the executable's SHA-256"
-        );
+        {
+            use sha2::{Digest, Sha256};
+            let own = Sha256::digest(std::fs::read(std::env::current_exe().unwrap()).unwrap()).to_vec();
+            assert_eq!(h.executable_sha256, own, "the writer stamps the executable's SHA-256");
+        }
         assert_eq!(
             h.executable_path,
             std::env::current_exe().unwrap().display().to_string()
