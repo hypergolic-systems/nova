@@ -204,7 +204,9 @@ namespace Nova.Client {
   // J. The clock is the server's (specs/architecture.md §6, D30).
   //    38.  FlightDriver.SetPause: the pause menu (Esc) and everything else
   //         that pauses the flight. The server is asked to stop or run its
-  //         clock (SetPaused); stock pauses as before, so its menu shows.
+  //         clock (SetPaused); stock pauses as before, so its menu shows,
+  //         and resumes as before: its setting the shown warp again, which
+  //         restores Time.timeScale, is let through 39 as the server's rate.
   //         While paused the viewer sends and draws nothing, and restarts
   //         its clocks when the game resumes (Viewer/Puppet.cs).
   //    39.  TimeWarp.setRate (private): every change of stock's warp rate
@@ -223,6 +225,18 @@ namespace Nova.Client {
   //         calls are the player's.
   //    41.  UITimeWarpController.ClickTimewarp0-7 and TimeWarp
   //         btnSetHighRate/btnSetLowRate, prefix and postfix: the player's.
+  //    43.  ApplicationLauncher.Show, in flight where Nova's UI is installed
+  //         (NovaClient.NovaUiPresent): stock's app launcher stays hidden.
+  //         Stock hides it at every change of scene and shows it again as
+  //         the next scene is ready, and after its dialogs; the rest of
+  //         stock's flight chrome is switched off once (FlightChrome.cs).
+  //    44.  Vessel.AddPhysicsHoldLock (private): stock locks every ship
+  //         control ("physicsHold") when the active vessel is loaded on the
+  //         pad, until its physics starts, and lifts it only as the vessel
+  //         unpacks (GoOffRails). A puppet never unpacks, so the throttle,
+  //         staging and the SAS and RCS keys would stay locked for the whole
+  //         flight. The physics is the server's, and what the player's input
+  //         does before it holds the vessel is the server's to decide.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -413,8 +427,25 @@ namespace Nova.Client {
     // J. The clock is the server's.
     [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.SetPause))]
     static class SetPause {
-      static void Prefix(bool pauseState) {
-        if (InCharge && FlightDriver.Pause != pauseState) NovaClient.Instance.AskPaused(pauseState);
+      // Stock resumes by setting its warp again at the index it shows
+      // (TimeWarp.SetRate), which is what sets Time.timeScale back from the
+      // pause's 0. The index shown is the server's rate (FollowWarp), so that
+      // one call is the viewer showing it, and goes through: refused, as
+      // stock's own changes are (39), KSP would run no physics frame again
+      // and stock's per-frame work (a part's mass from the server's ramp)
+      // would stop.
+      static void Prefix(bool pauseState, out bool __state) {
+        __state = false;
+        if (!InCharge) return;
+        if (FlightDriver.Pause != pauseState) NovaClient.Instance.AskPaused(pauseState);
+        if (!pauseState && NovaClient.Instance.WarpCaller == Viewer.WarpSource.Stock) {
+          NovaClient.Instance.WarpCaller = Viewer.WarpSource.Follow;
+          __state = true;
+        }
+      }
+
+      static void Postfix(bool __state) {
+        if (__state && NovaClient.Instance != null) NovaClient.Instance.WarpCaller = Viewer.WarpSource.Stock;
       }
     }
 
@@ -515,6 +546,16 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(StageManager), nameof(StageManager.ShowHideStageStack))]
     static class ShowHideStageStack {
       static bool Prefix() => !(InCharge && (HighLogic.LoadedSceneIsEditor || HighLogic.LoadedSceneIsFlight && NovaClient.NovaUiPresent));
+    }
+
+    [HarmonyPatch(typeof(ApplicationLauncher), nameof(ApplicationLauncher.Show))]
+    static class AppLauncherShow {
+      static bool Prefix() => !(InCharge && HighLogic.LoadedSceneIsFlight && NovaClient.NovaUiPresent);
+    }
+
+    [HarmonyPatch(typeof(Vessel), "AddPhysicsHoldLock")]
+    static class PhysicsHoldLock {
+      static bool Prefix() => !InCharge;
     }
 
     [HarmonyPatch(typeof(EditorLogic), "RestoreState")]

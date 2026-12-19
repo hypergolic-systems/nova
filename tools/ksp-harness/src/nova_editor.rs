@@ -1184,8 +1184,13 @@ fn files(ctx: &mut Ctx) -> Result<()> {
     ctx.step("launch the reopened craft from Nova's toolbar and fly it");
     let id = launch_from(ctx, true)?;
     let stager = nova(ctx, "stock_stager_shown", json!({}))?;
-    let nova_ui = nova(ctx, "editor_toolbar", json!({}))?["nova_ui"] == true;
+    let toolbar = nova(ctx, "editor_toolbar", json!({}))?;
+    let nova_ui = toolbar["nova_ui"] == true;
+    let locks = toolbar["locks"].as_str().unwrap_or("").to_string();
+    ctx.check(!locks.split(", ").any(|l| l == "physicsHold"), format!("stock's hold on the controls until its physics starts is not set: the server's physics holds the vessel ({locks})"))?;
     ctx.check(stager == !nova_ui, format!("stock's staging stack in flight is {} (Nova's UI {})", if nova_ui { "hidden: Nova's UI draws the vessel's staging" } else { "shown" }, if nova_ui { "installed" } else { "not installed" }))?;
+    let chrome = nova(ctx, "stock_flight_ui_shown", json!({}))?;
+    ctx.check(chrome == !nova_ui, format!("stock's navball, time and top frames, gauges, portraits and app launcher in flight are {}", if nova_ui { "hidden: Nova's UI draws its own" } else { "shown" }))?;
     let vessels = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&vessels, id)?.clone();
     let flown = v["parts"].as_array().cloned().unwrap_or_default();

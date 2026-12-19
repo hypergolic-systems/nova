@@ -376,9 +376,17 @@ namespace Nova.Client {
       Send("quickload", new P.Command { Quickload = new P.Quickload() },
         r => { if (r.Status != P.Status.StatusOk) Tell("Quickload failed: " + r.Message); });
 
+    // The pause menu's revert. Stock counts on reloading the flight scene to
+    // close its menu and unpause; the server's revert reconciles the scene
+    // KSP has, so the menu is closed here as stock closes it (PauseMenu.Close,
+    // which unpauses: Patches.cs 38 asks the server too). Left open, the game
+    // stays paused, with the vessel drawn where it was rebuilt.
     public void RevertToLaunch() =>
       Send("revert_to_launch", new P.Command { RevertToLaunch = new P.RevertToLaunch() },
-        r => { if (r.Status != P.Status.StatusOk) Tell("Cannot revert: " + r.Message); });
+        r => {
+          if (r.Status != P.Status.StatusOk) Tell("Cannot revert: " + r.Message);
+          else if (PauseMenu.exists && PauseMenu.isOpen) PauseMenu.Close();
+        });
 
     public void RevertToEditor() => Send("revert_to_editor", new P.Command { RevertToEditor = new P.RevertToEditor() });
 
@@ -573,9 +581,13 @@ namespace Nova.Client {
       sceneLoading = false;
       enteringGame = false;
       if (Active) ViewerSceneReady();
-      // Staging is drawn by Nova's UI in flight, where it is installed
-      // (NovaUiPresent, EditorActions.cs).
-      if (Active && scene == GameScenes.FLIGHT && NovaUiPresent) HideStockStaging();
+      // Staging and the rest of the flight chrome are drawn by Nova's UI in
+      // flight, where it is installed (NovaUiPresent, EditorActions.cs;
+      // FlightChrome.cs).
+      if (Active && scene == GameScenes.FLIGHT && NovaUiPresent) {
+        HideStockStaging();
+        HideStockFlightUi();
+      }
     }
 
     // Bring KSP in line with the desired world: change scene if it is for
@@ -724,6 +736,7 @@ namespace Nova.Client {
       Converge();
       SyncEditor();
       PollEditorState();
+      KeepStockFlightUiHidden();
       Pointer.Watch(this);
     }
   }

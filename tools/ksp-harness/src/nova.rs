@@ -1959,6 +1959,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     check_mass(ctx, &v, wet_mass(), "after the revert")?;
     ctx.check(f(&v["thrust"]) == 0.0 && f(&v["drawn_thrust"]) == 0.0, "no thrust")?;
     let d = ctx.driver.status()?;
+    ctx.check(d["paused"] == false && f(&d["time_scale"]) > 0.0, format!("the pause menu the revert was chosen from is closed, and the game runs (time scale {})", d["time_scale"]))?;
     ctx.check(d["vessel"]["throttle"] == 0.0, "throttle back at zero")?;
     ctx.check(f(&d["ut"]) < t0, format!("UT is back before the launch ({:.2})", f(&d["ut"])))?;
     let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;

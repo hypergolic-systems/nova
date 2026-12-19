@@ -132,7 +132,9 @@ namespace Nova.Client {
         }
         // The stock entry points, to prove the patches route them.
         case "stock_quicksave": QuickSaveLoad.QuickSave(); return true;
-        case "stock_revert": FlightDriver.RevertToLaunch(); return true;
+        // The pause menu's revert as the player reaches it: the menu opened
+        // (which pauses), then its button's own call.
+        case "stock_revert": PauseMenu.Display(); FlightDriver.RevertToLaunch(); return true;
         case "stock_save": return GamePersistence.SaveGame("persistent", HighLogic.SaveFolder, SaveMode.OVERWRITE);
         // Stock's way into the editor, which RequestScene then answers.
         case "stock_editor": EditorDriver.StartEditor(EditorFacility.VAB); return true;
@@ -252,6 +254,8 @@ namespace Nova.Client {
           var anchor = stages == null ? null : HarmonyLib.AccessTools.Field(typeof(StageManager), "mainListAnchor")?.GetValue(stages) as Component;
           return anchor != null && anchor.gameObject.activeInHierarchy;
         }
+        // The rest of stock's flight chrome Nova's UI replaces (FlightChrome.cs).
+        case "stock_flight_ui_shown": return StockFlightUiShown();
         // Stock's revert to the editor (the pause menu's button).
         case "stock_revert_to_editor": FlightDriver.RevertToPrelaunch(EditorFacility.VAB); return true;
         case "failure_dialog": return failureShown;
