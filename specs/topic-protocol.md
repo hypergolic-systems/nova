@@ -664,7 +664,7 @@ Conventions adopted in the schema:
 
 The UI is developed against the real protocol with no KSP: `nova-server --dev` serves it, and the scripted client stands in for KSP (a demonstration flight on a loop: launch, first-stage burn to burn-out, staging, upper-stage burn, coast, revert to launch; or, for the editor, a craft built in the editor scene). A page in a browser is given the server's address with `?nova=ws://127.0.0.1:47601/topics` (§2), and `?scene=editor` for the editor. `just ui-dev-server` and `just ui-dev-editor [craft]` start the pieces.
 
-The scripted client takes `pause`, `resume` and `warp <n>` as lines on a loopback port and sends them to the server as `SetPaused` and `SetWarp`; which `just ui-dev-server` opens at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
+The scripted client takes `pause`, `resume` and `warp <n>` as lines on a loopback port and sends them to the server as `SetPaused` and `SetWarp`; `just ui-dev-server` opens that port at 127.0.0.1:47602: `echo "warp 10" | nc 127.0.0.1 47602`.
 
 ## 12. Open questions
 
