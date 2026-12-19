@@ -82,6 +82,16 @@ namespace Nova.Client {
   //         kilopascal of atmosphere, and every puppet is on rails. What
   //         becomes of a vessel is the server's to decide (it destroys one
   //         that reaches the ground too fast).
+  //    42.  OrbitDriver.updateFromParameters, for a loaded vessel in
+  //         flight while Nova is in charge (a puppet, or the piece a
+  //         decouple just made of one): stock would place it from its orbit
+  //         at KSP's UT, and removes a vessel whose orbit gives NaN there.
+  //         A decouple on a packed puppet makes the new piece's orbit from
+  //         the parent's, which for a climb straight up is all but radial
+  //         (eccentricity ~0.995): stock's solver gave NaN and the piece
+  //         vanished from KSP ("had a NaN Orbit and was removed"). A puppet
+  //         is placed from the stream (Puppet.cs, PlaceAt); its orbit
+  //         follows from that.
   //    18-19. SpaceTracking.OnVesselDeleteConfirm / OnRecoverConfirm: the
   //         tracking station's Terminate and Recover, once the player has
   //         confirmed. They become the Terminate and Recover commands; the
@@ -384,6 +394,12 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(Vessel), nameof(Vessel.CheckKill))]
     static class CheckKill {
       static bool Prefix(Vessel __instance) => !(InCharge && NovaClient.Instance.Knows(__instance));
+    }
+
+    [HarmonyPatch(typeof(OrbitDriver), "updateFromParameters", new[] { typeof(bool) })]
+    static class PuppetOrbitPlacement {
+      static bool Prefix(OrbitDriver __instance) =>
+        !(InCharge && HighLogic.LoadedSceneIsFlight && __instance.vessel != null && __instance.vessel.loaded);
     }
 
     // J. The clock is the server's.
