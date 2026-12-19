@@ -26,6 +26,9 @@
 //! - [`save`]: the world to and from `.nvs`.
 //! - [`topics`]: topic-channel payloads and per-connection subscriptions.
 //! - [`core`]: the two protocols.
+//! - [`journal`]: the black box: journals of the core's inputs from each
+//!   load on, and their replay (`nova-server replay`); [`trace`]: the
+//!   replay's tracer.
 //! - [`net`], [`logging`]: sockets, process lifecycle, the log file.
 
 pub mod aero;
