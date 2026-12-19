@@ -193,6 +193,9 @@ message Carried {
   repeated RosterState launch_roster = 46;
   repeated LastPayloads last_payloads = 47;
   nova.topics.AeroCondition aero_condition = 48;
+  // The world itself (save bytes), for a start that keeps it: a game
+  // entered with no save to resume, or with one that could not be read.
+  optional bytes world = 49;
 }
 
 message TopicConnection {

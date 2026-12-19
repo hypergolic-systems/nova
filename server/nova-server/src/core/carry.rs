@@ -21,7 +21,9 @@
 //! - `in_game`, `launch_snapshot`, `prelaunch_snapshot`, `launch_terrain`,
 //!   `prelaunch_history`, `saved`, `craft_files`, `launch_draft`,
 //!   `launch_setup`, `launch_roster`, `last_payloads`, `aero_condition`;
-//! - of `world`, its `terrain`, which a load merges into the new world's.
+//! - of `world`, its `terrain`, which a load merges into the new world's;
+//!   and the whole world (`Carried.world`) for a start that keeps it: a
+//!   game entered with no save to resume, or one that could not be read.
 //!
 //! Not carried:
 //! - `cfg`: the header's `config`; `catalog`: its `catalog`; `bodies`: from
@@ -138,6 +140,8 @@ impl Core {
             launch_roster: self.launch_roster.iter().map(|(name, alive, available)| pj::RosterState { name: name.clone(), alive: *alive, available: *available }).collect(),
             last_payloads: self.last_payloads.iter().map(|(launcher, payloads)| pj::LastPayloads { launcher: launcher.clone(), payloads: payloads.clone() }).collect(),
             aero_condition: Some(self.aero_condition.clone()),
+            // Only a start that keeps the world carries it (`begin_journal`).
+            world: None,
         }
     }
 
@@ -156,6 +160,11 @@ impl Core {
         };
         self.epoch = c.epoch;
         self.run = c.run;
+        if let Some(bytes) = &c.world {
+            let mut world = save::decode_with(&self.catalog, bytes).map_err(|e| format!("the world carried: {e}"))?;
+            world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
+            self.world = world;
+        }
         self.world.terrain = terrain_from_proto(&c.terrain)?;
         self.launch_terrain = terrain_from_proto(&c.launch_terrain)?;
         self.scenery = c

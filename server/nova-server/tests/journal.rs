@@ -264,3 +264,64 @@ fn journal_off_builds_no_header() {
     s.command(cp::command::Op::NewGame(cp::NewGame::default()));
     assert!(s.outs.iter().all(|o| o.journal.is_none()), "no load built a header");
 }
+
+/// The clock runs at the main menu (a control client is connected): ticks
+/// before any game, so that the world entered is not the one a fresh core
+/// holds.
+fn idle_at_menu(s: &mut Session) {
+    report_geometry(s);
+    for _ in 0..25 {
+        s.now += common::session::STEP;
+        s.feed(nova_server::core::Input::Tick);
+    }
+}
+
+/// A game entered with no persistent save to resume starts fresh, as a new
+/// game: a journal begins (NEW_GAME, nothing read). A file left in the
+/// replay's own directory changes nothing.
+#[test]
+fn fresh_entry_replays() {
+    let journals = record_and_replay("journal-fresh-entry", builtin, |s| {
+        idle_at_menu(s);
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+        launch_dart(s);
+        tick_for(s, 1.0);
+        stage(s);
+        throttle(s, 1.0);
+        tick_for(s, 2.0);
+        assert_flying(s);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame]);
+    assert!(matches!(&journals[0][0].kind, Some(pj::record::Kind::Header(h)) if h.save.is_empty()), "nothing was read");
+    // Replayed where a persistent save is waiting, the entry is still fresh.
+    let Some(pj::record::Kind::Header(header)) = &journals[0][0].kind else { unreachable!() };
+    let dir = data_dir("journal-fresh-entry-planted");
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    let mut other = Session::new("journal-fresh-entry-other", builtin());
+    launch_dart(&mut other);
+    other.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    std::fs::copy(other.core.data_dir().join("saves/quicksave.nvs"), dir.join("saves/persistent.nvs")).unwrap();
+    let mut replay = Replay::open(journals[0].clone(), recorded_config(header.config.as_ref().unwrap(), dir)).unwrap();
+    replay.step();
+    assert!(replay.core().world().vessels.is_empty(), "the entry did not resume the file in the replay's directory");
+}
+
+/// A corrupt persistent save: the game starts fresh with a notice, and the
+/// journal (RESUME) carries the bytes that could not be read, so that the
+/// replay gives the notice too.
+#[test]
+fn corrupt_persistent_replays() {
+    let journals = record_and_replay("journal-corrupt-persistent", builtin, |s| {
+        idle_at_menu(s);
+        let saves = s.core.data_dir().join("saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(saves.join("persistent.nvs"), b"\xff\xffnot a save").unwrap();
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+        let noticed = s.outs.last().unwrap().control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Notice(_))));
+        assert!(noticed, "the player is told the save could not be loaded");
+        launch_dart(s);
+        tick_for(s, 1.0);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::Resume]);
+    assert!(matches!(&journals[0][0].kind, Some(pj::record::Kind::Header(h)) if h.save == b"\xff\xffnot a save"), "the bytes read");
+}

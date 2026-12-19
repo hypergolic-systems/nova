@@ -890,9 +890,18 @@ pub struct Core {
     editor_aero: Option<EditorAeroOf>,
 
     out: Output,
-    /// The save a restored core's first input loads ([`Core::restore`]),
-    /// read in place of the file.
-    held_save: Option<Vec<u8>>,
+    /// What a restored core's first input, the load, reads in place of the
+    /// file ([`Core::restore`]).
+    held_save: Option<HeldSave>,
+}
+
+/// What a restored core's load reads in place of the file: the bytes the
+/// recorded load read, no file at all, or a file that could not be read.
+#[derive(Debug)]
+enum HeldSave {
+    Bytes(Vec<u8>),
+    Absent,
+    Unreadable,
 }
 
 #[derive(Debug, Default)]
@@ -1030,14 +1039,25 @@ impl Core {
         }
         let carried = header.carried.as_ref().ok_or("the header carries no state")?;
         core.apply_carried(carried)?;
-        core.held_save = (!header.save.is_empty()).then(|| header.save.clone());
+        // What the load reads: the bytes it read, or no file at all (a game
+        // entered with nothing to resume). A revert reads its snapshot.
+        use crate::journal::pj::LoadKind;
+        core.held_save = match header.kind() {
+            // A resume that read nothing found a file it could not read.
+            LoadKind::Resume if header.save.is_empty() => Some(HeldSave::Unreadable),
+            LoadKind::Resume | LoadKind::Load | LoadKind::Quickload => Some(HeldSave::Bytes(header.save.clone())),
+            LoadKind::NewGame => Some(HeldSave::Absent),
+            LoadKind::RevertLaunch | LoadKind::RevertEditor | LoadKind::Unspecified => None,
+        };
         Ok(core)
     }
 
     /// Start a journal at this load ([`Output::journal`]), when recording:
     /// the state the load does not reset, as it is before the load, and the
-    /// bytes it read.
-    fn begin_journal(&mut self, kind: crate::journal::pj::LoadKind, save: Vec<u8>) {
+    /// bytes it read. `keeps_world`: the start keeps the world it has (a
+    /// game entered with no save to resume, or with one that could not be
+    /// read), which is carried too.
+    fn begin_journal(&mut self, kind: crate::journal::pj::LoadKind, save: Vec<u8>, keeps_world: bool) {
         // A restored core's save is for its first input, this load, alone
         // (a revert or a new game reads none).
         self.held_save = None;
@@ -1053,19 +1073,19 @@ impl Core {
             config: Some(crate::journal::config_to_proto(c)),
             save,
             catalog: Some(self.catalog.sources()),
-            carried: Some(self.carry()),
+            carried: Some(crate::journal::pj::Carried { world: keeps_world.then(|| save::encode(&self.world)), ..self.carry() }),
         });
     }
 
-    /// The save at `path`, decoded on the catalogue, and its bytes; a
-    /// restored core's held save in place of the file, once.
-    fn read_save(&mut self, path: &std::path::Path) -> Result<(World, Vec<u8>), save::SaveError> {
-        let bytes = match self.held_save.take() {
-            Some(bytes) => bytes,
-            None => std::fs::read(path).map_err(save::SaveError::Io)?,
-        };
-        let world = save::decode_with(&self.catalog, &bytes)?;
-        Ok((world, bytes))
+    /// The bytes of the save at `path`; a restored core's held save in place
+    /// of the file, once.
+    fn read_save(&mut self, path: &std::path::Path) -> Result<Vec<u8>, save::SaveError> {
+        match self.held_save.take() {
+            Some(HeldSave::Bytes(bytes)) => Ok(bytes),
+            Some(HeldSave::Absent) => Err(save::SaveError::Io(std::io::Error::from(std::io::ErrorKind::NotFound))),
+            Some(HeldSave::Unreadable) => Err(save::SaveError::Io(std::io::Error::other("the recorded load could not read it"))),
+            None => std::fs::read(path).map_err(save::SaveError::Io),
+        }
     }
 
     /// The bodies KSP reported, with Nova's air, made the server's: the
@@ -2240,11 +2260,11 @@ impl Core {
             return Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _");
         }
         let path = self.save_path(name);
-        match self.read_save(&path) {
+        match self.read_save(&path).and_then(|bytes| Ok((save::decode_with(&self.catalog, &bytes)?, bytes))) {
             Ok((world, bytes)) => {
                 log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
                 let kind = if name == QUICKSAVE { crate::journal::pj::LoadKind::Quickload } else { crate::journal::pj::LoadKind::Load };
-                self.begin_journal(kind, bytes);
+                self.begin_journal(kind, bytes, false);
                 self.replace_world(world);
                 if name != PERSISTENT {
                     self.save_persistent();
@@ -2280,7 +2300,7 @@ impl Core {
         };
         match save::decode_with(&self.catalog, &bytes) {
             Ok(mut world) => {
-                self.begin_journal(kind, bytes);
+                self.begin_journal(kind, bytes, false);
                 if let Some(scene) = scene {
                     world.scene = scene;
                 }
@@ -2332,17 +2352,22 @@ impl Core {
         // on this server resumes the single persistent save if it exists, or
         // starts fresh (issue #137 tracks proper named saves).
         let mut corrupt_persistent = false;
+        // Entering with nothing resumed still begins a journal (the world it
+        // keeps carried): as a new game when there is no save, as a resume
+        // of the bytes that could not be read when it is corrupt.
+        let mut fresh_start = None;
         if !self.in_game && self.world.scene == Scene::MainMenu && scene != Scene::MainMenu {
             if let Some(why) = self.refusal() {
                 return Outcome::new(cp::Status::Refused, why);
             }
             let path = self.save_path(PERSISTENT);
-            match self.read_save(&path) {
-                Ok((mut world, bytes)) => {
+            let read = self.read_save(&path).map(|bytes| (save::decode_with(&self.catalog, &bytes), bytes));
+            match read {
+                Ok((Ok(mut world), bytes)) => {
                     if scene == Scene::Flight && !world.vessels.contains_key(&world.active_vessel) {
                         return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
                     }
-                    self.begin_journal(crate::journal::pj::LoadKind::Resume, bytes);
+                    self.begin_journal(crate::journal::pj::LoadKind::Resume, bytes, false);
                     log::info!(
                         target: "save",
                         "resumed {} (UT {:.3}, {} vessels)",
@@ -2356,15 +2381,27 @@ impl Core {
                     self.replace_world(world);
                     return Outcome::ok();
                 }
-                Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    fresh_start = Some((crate::journal::pj::LoadKind::NewGame, Vec::new()));
+                }
                 Err(e) => {
                     log::error!(target: "save", "could not load {}: {e}; starting a fresh game", path.display());
                     corrupt_persistent = true;
+                    // Nothing read: a replay finds it unreadable too.
+                    fresh_start = Some((crate::journal::pj::LoadKind::Resume, Vec::new()));
+                }
+                Ok((Err(e), bytes)) => {
+                    log::error!(target: "save", "could not load {}: {e}; starting a fresh game", path.display());
+                    corrupt_persistent = true;
+                    fresh_start = Some((crate::journal::pj::LoadKind::Resume, bytes));
                 }
             }
         }
         if scene == Scene::Flight && !self.world.vessels.contains_key(&self.world.active_vessel) {
             return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
+        }
+        if let Some((kind, bytes)) = fresh_start {
+            self.begin_journal(kind, bytes, true);
         }
         let entering = !self.in_game && scene != Scene::MainMenu;
         if entering {
@@ -3517,7 +3554,7 @@ impl Core {
                 Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
             }
             Op::NewGame(g) => {
-                self.begin_journal(crate::journal::pj::LoadKind::NewGame, Vec::new());
+                self.begin_journal(crate::journal::pj::LoadKind::NewGame, Vec::new(), false);
                 self.launch_snapshot = None;
                 self.prelaunch_snapshot = None;
                 let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
