@@ -1297,6 +1297,56 @@ fn keep_apart_pairs_are_empty_two_seconds_after_a_split() {
     assert_eq!(rig.core.physics().kept_apart_pairs(), 0);
 }
 
+/// Design §5.5, architecture §8: a quicksave made while a split's pieces
+/// are still kept apart (their hulls overlapped in the whole), then
+/// quickloaded, keeps them apart as the unsaved game does: the pieces'
+/// motion after the load is the unsaved run's, bit for bit, where pieces
+/// rebuilt without their pairs would collide at once and push apart.
+#[test]
+fn a_quickload_soon_after_a_split_keeps_its_pieces_apart() {
+    let staged = |name: &str| {
+        let (mut rig, v) = Rig::craft_in_orbit(name, "stack-overlap", [0.0; 3]);
+        let (_, out) = rig.command_out(cp::command::Op::Stage(cp::Stage {}));
+        let new = separates(&out).pop().expect("a Separate").result[1].vessel;
+        for _ in 0..2 {
+            rig.tick();
+        }
+        assert!(rig.core.physics().kept_apart_pairs() > 0, "still kept apart");
+        (rig, [v, new])
+    };
+    let both = |rig: &mut Rig, pieces: [u32; 2]| -> Vec<Vec<u64>> {
+        (0..100)
+            .map(|_| {
+                rig.tick();
+                pieces.iter().flat_map(|&id| {
+                    let k = rig.kinematics(id);
+                    k.position.into_iter().chain(k.velocity).chain(k.rotation).chain(k.angular_velocity).map(f64::to_bits).collect::<Vec<u64>>()
+                })
+                .collect()
+            })
+            .collect()
+    };
+    let (mut never, pieces) = staged("apart-load-never");
+    let unsaved = both(&mut never, pieces);
+    let (mut rig, pieces) = staged("apart-load");
+    let pairs = rig.core.physics().kept_apart_pairs();
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    rig.tick();
+    assert_eq!(rig.core.physics().kept_apart_pairs(), pairs, "the pairs kept apart are kept apart again");
+    // The tick just taken is the unsaved run's first.
+    let loaded: Vec<Vec<u64>> = std::iter::once({
+        pieces.iter().flat_map(|&id| {
+            let k = rig.kinematics(id);
+            k.position.into_iter().chain(k.velocity).chain(k.rotation).chain(k.angular_velocity).map(f64::to_bits).collect::<Vec<u64>>()
+        })
+        .collect()
+    })
+    .chain(both(&mut rig, pieces).into_iter().take(99))
+    .collect();
+    assert_eq!(loaded.iter().zip(&unsaved).position(|(a, b)| a != b), None, "the loaded run is the run that was never saved");
+}
+
 /// Design §5.5: a lower stage still pushing after it is dropped (a solid
 /// motor burns on: ENG-9) runs into the upper stage, which it pushes: it
 /// does not pass through it.

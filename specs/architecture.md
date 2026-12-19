@@ -399,7 +399,7 @@ That last row removes the old mod's behaviour of keeping every vessel's part obj
 
 ## 8. Saves
 
-A save is the server's state, the kinematic state of every vessel in its physics included: it asks nothing of KSP and is immediate. The player (or autosave) asks for one, from KSP or from the UI; the server writes the save atomically (temp file, then rename) and answers whoever asked.
+A save is the server's state, the kinematic state of every vessel in its physics included (with what its body carries from step to step, and the collider pairs of a split's pieces still kept from colliding, §5.5), so that a load goes on as the saved game would: it asks nothing of KSP and is immediate. The player (or autosave) asks for one, from KSP or from the UI; the server writes the save atomically (temp file, then rename) and answers whoever asked.
 
 The persistence schema stays `proto/nova.proto`. The no-backwards-compatibility rule stays.
 

@@ -141,6 +141,9 @@ pub struct Physics {
     /// not held: lifted out of it, if they are in it, when they are next
     /// held ([`Physics::lift_out_of_scenery`]).
     lift_on_entry: BTreeSet<VesselId>,
+    /// The world was replaced ([`Physics::clear`]): the pairs it keeps
+    /// apart are kept apart again once its vessels are held.
+    restore_apart: bool,
 }
 
 /// What a held vessel's next step starts from (design §5.4, the response
@@ -528,6 +531,7 @@ impl Physics {
             // first step of each new body is (design §5.5).
             self.cut.insert(id);
         }
+        self.mirror_kept_apart(world);
     }
 
     /// How many collider pairs of split pieces are kept apart now, over
@@ -569,6 +573,7 @@ impl Physics {
         self.cut.clear();
         self.touching.clear();
         self.lift_on_entry.clear();
+        self.restore_apart = true;
         for (_, h) in std::mem::take(&mut self.held) {
             if let Some(w) = self.worlds.get_mut(&h.body) {
                 w.remove_vessel(h.handle);
@@ -959,7 +964,44 @@ impl Physics {
             self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings, untouched: 0 });
         }
         self.evict(world, bodies, keep, regions);
+        if std::mem::take(&mut self.restore_apart) {
+            self.restore_kept_apart(world);
+        }
+        self.mirror_kept_apart(world);
         out
+    }
+
+    /// The pairs a replaced world keeps apart (a load: design §5.5), on the
+    /// bodies its vessels were built again with from their parts.
+    fn restore_kept_apart(&mut self, world: &World) {
+        for k in &world.kept_apart {
+            let (Some(a), Some(b)) = (self.held.get(&k.vessels.0), self.held.get(&k.vessels.1)) else { continue };
+            if a.body != b.body {
+                continue;
+            }
+            let (ha, hb) = (a.handle, b.handle);
+            if let Some(w) = self.worlds.get_mut(&a.body) {
+                w.restore_kept_pair(nova_physics::KeptPair { vessels: (ha, hb), colliders: k.colliders, depth: k.depth_m, steps_left: k.steps_left });
+            }
+        }
+    }
+
+    /// The pairs kept apart, into the world's mirror (what a save keeps).
+    fn mirror_kept_apart(&self, world: &mut World) {
+        let id: BTreeMap<(u32, VesselHandle), VesselId> = self.held.iter().map(|(id, h)| ((h.body, h.handle), *id)).collect();
+        world.kept_apart = self
+            .worlds
+            .iter()
+            .flat_map(|(&body, w)| w.kept_pairs().into_iter().map(move |p| (body, p)))
+            .filter_map(|(body, p)| {
+                Some(world::KeptApart {
+                    vessels: (*id.get(&(body, p.vessels.0))?, *id.get(&(body, p.vessels.1))?),
+                    colliders: p.colliders,
+                    depth_m: p.depth,
+                    steps_left: p.steps_left,
+                })
+            })
+            .collect();
     }
 
     /// Let go now of every quad no vessel needs, by the rule each physics
@@ -1244,6 +1286,7 @@ impl Physics {
                 });
             }
         }
+        self.mirror_kept_apart(world);
         stepped
     }
 }

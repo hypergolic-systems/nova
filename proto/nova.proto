@@ -90,6 +90,23 @@ message SaveFile {
   // quad once, so that a vessel on the ground stands on it at once after a
   // load.
   repeated GroundQuad terrain = 13;
+  // nova-server: the collider pairs of a split's pieces kept from
+  // colliding (design §5.5), so that a load within the 2 s they last
+  // keeps them apart as the unsaved game would.
+  repeated KeptApart kept_apart = 14;
+}
+
+// A collider pair of two vessels kept apart after a split: each collider by
+// its place among the colliders of its vessel's rigid body (built from the
+// vessel's parts in part order), the shallowest the pair has overlapped
+// (m), and the physics steps left before it ends.
+message KeptApart {
+  uint32 vessel_a = 1;
+  uint32 vessel_b = 2;
+  uint32 collider_a = 3;
+  uint32 collider_b = 4;
+  double depth_m = 5;
+  uint64 steps_left = 6;
 }
 
 // One quad of a body's ground as KSP sent it (nova_control.proto,

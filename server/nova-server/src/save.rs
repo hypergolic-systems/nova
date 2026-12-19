@@ -360,6 +360,18 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
                 triangles: q.triangles.iter().flatten().copied().collect(),
             })
             .collect(),
+        kept_apart: world
+            .kept_apart
+            .iter()
+            .map(|k| pb::KeptApart {
+                vessel_a: k.vessels.0,
+                vessel_b: k.vessels.1,
+                collider_a: k.colliders.0,
+                collider_b: k.colliders.1,
+                depth_m: k.depth_m,
+                steps_left: k.steps_left,
+            })
+            .collect(),
         crew: crew_to_proto(world),
         science_archive: Some(pb::ScienceArchive {
             records: world
@@ -852,6 +864,20 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
             triangles: g.triangles.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
         };
         world.terrain.insert((g.body, key), std::sync::Arc::new(quad));
+    }
+    // The pairs kept apart: one naming a vessel or collider the physics
+    // lacks is ignored there. Coincident shapes overlap without limit (an
+    // infinite depth).
+    for k in &file.kept_apart {
+        if !(k.depth_m > 0.0) {
+            return invalid(format!("a pair kept apart of vessels {} and {} overlaps by {} m", k.vessel_a, k.vessel_b, k.depth_m));
+        }
+        world.kept_apart.push(crate::world::KeptApart {
+            vessels: (k.vessel_a, k.vessel_b),
+            colliders: (k.collider_a, k.collider_b),
+            depth_m: k.depth_m,
+            steps_left: k.steps_left.min((nova_physics::KEEP_APART_S / crate::physics::STEP_S).ceil() as u64),
+        });
     }
     let mut part_ids = BTreeSet::new();
     let mut unclassified = Vec::new();

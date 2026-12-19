@@ -250,6 +250,46 @@ impl World {
         out.into_iter().map(|(v, u)| (VesselHandle(v), u)).collect()
     }
 
+    /// Every collider pair kept apart now, by what outlasts a rebuild of
+    /// the two vessels' bodies from the same parts (a save and a load):
+    /// each collider by its place among its body's colliders, which a body
+    /// built from the same parts has in the same order. In key order.
+    pub fn kept_pairs(&self) -> Vec<KeptPair> {
+        let place = |v: u32, c: (u32, u32)| -> Option<u32> {
+            let body = self.vessels.get(&v)?.body;
+            let c = ColliderHandle::from_raw_parts(c.0, c.1);
+            self.rapier.bodies[body].colliders().iter().position(|&x| x == c).map(|i| i as u32)
+        };
+        self.apart
+            .iter()
+            .filter_map(|(key, p)| {
+                Some(KeptPair {
+                    vessels: (VesselHandle(p.vessels.0), VesselHandle(p.vessels.1)),
+                    colliders: (place(p.vessels.0, key.0)?, place(p.vessels.1, key.1)?),
+                    depth: p.depth,
+                    steps_left: p.until.saturating_sub(self.steps),
+                })
+            })
+            .collect()
+    }
+
+    /// Keep apart again a pair [`World::kept_pairs`] gave, on bodies built
+    /// again from the same parts: as it was, its depth and its end the
+    /// same. A pair naming a vessel or a collider this world lacks, or a
+    /// vessel with itself, is ignored.
+    pub fn restore_kept_pair(&mut self, p: KeptPair) {
+        if p.vessels.0 == p.vessels.1 || p.steps_left == 0 || !(p.depth > 0.0) {
+            return;
+        }
+        let collider = |v: VesselHandle, i: u32| -> Option<ColliderHandle> {
+            let body = self.vessels.get(&v.0)?.body;
+            self.rapier.bodies[body].colliders().get(i as usize).copied()
+        };
+        let (Some(x), Some(y)) = (collider(p.vessels.0, p.colliders.0), collider(p.vessels.1, p.colliders.1)) else { return };
+        let (key, vessels) = if raw(x) < raw(y) { ((raw(x), raw(y)), (p.vessels.0 .0, p.vessels.1 .0)) } else { ((raw(y), raw(x)), (p.vessels.1 .0, p.vessels.0 .0)) };
+        self.apart.insert(key, Apart { vessels, depth: p.depth, until: self.steps + p.steps_left });
+    }
+
     /// How many collider pairs are kept apart now.
     pub fn kept_apart_pairs(&self) -> usize {
         self.apart.len()
@@ -931,6 +971,18 @@ struct Apart {
     vessels: (u32, u32),
     depth: f64,
     until: u64,
+}
+
+/// A collider pair kept apart (design §5.5), as [`World::kept_pairs`]
+/// gives it: the two vessels, each collider's place among its body's
+/// colliders, the shallowest the pair has overlapped since the split, m,
+/// and the steps left before it ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeptPair {
+    pub vessels: (VesselHandle, VesselHandle),
+    pub colliders: (u32, u32),
+    pub depth: f64,
+    pub steps_left: u64,
 }
 
 /// The longest a pair of a split's pieces is kept apart, s.

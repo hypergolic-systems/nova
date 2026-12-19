@@ -1472,6 +1472,23 @@ pub struct World {
     /// vessel needs them and saved with the world, so that a vessel on the
     /// ground is on it again at once after a load.
     pub terrain: BTreeMap<(u32, crate::ground::QuadKey), std::sync::Arc<crate::ground::TerrainQuad>>,
+    /// The collider pairs of a split's pieces kept from colliding (design
+    /// §5.5: their hulls overlapped in the whole), as the physics has them
+    /// after its last step or split; saved, so that a load within the 2 s
+    /// they last keeps them apart as the unsaved game would.
+    pub kept_apart: Vec<KeptApart>,
+}
+
+/// A collider pair of two vessels kept apart after a split (design §5.5;
+/// `nova_physics::KeptPair`): each collider by its place among its
+/// vessel's body's colliders, the shallowest the pair has overlapped, m,
+/// and the physics steps left before it ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeptApart {
+    pub vessels: (VesselId, VesselId),
+    pub colliders: (u32, u32),
+    pub depth_m: f64,
+    pub steps_left: u64,
 }
 
 impl World {
@@ -1490,6 +1507,7 @@ impl World {
             kerbal_mass_kg: 0.0,
             clock_anchor: (0.0, 0),
             terrain: BTreeMap::new(),
+            kept_apart: Vec::new(),
         }
     }
 
