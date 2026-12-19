@@ -60,8 +60,68 @@ message ServerConfig {
   string log_path = 8;
 }
 
-// What the catalogue was built from.
+// What the catalogue was built from (catalog::Catalog::sources), in the
+// order it was built: replay builds it again through the same functions
+// (Catalog::from_sources_journal), reading no file.
 message CatalogSources {
+  // Where the definitions were read from, for messages.
+  string origin = 1;
+  // Nova's definition files, as read.
+  repeated SourceText definitions = 2;
+  // Whether KSP's PART configs were read at all (none: `configs` unset in
+  // the catalogue, which is not the same as none found).
+  bool has_configs = 3;
+  repeated ConfigText configs = 4;
+  // What could not be read (a directory), ahead of the definitions' own
+  // problems.
+  repeated string unreadable = 5;
+  // Each defined part's FIXED shape as its PART config assembled from the
+  // .mu files, as built (the models themselves are not recorded).
+  repeated ConfigShape config_shapes = 6;
+  // KSP's reports the catalogue took, in order.
+  repeated CatalogChange changes = 7;
+}
+
+message SourceText {
+  string path = 1;
+  string text = 2;
+}
+
+// A PART config file: its path below GameData and its bytes.
+message ConfigText {
+  string path = 1;
+  bytes bytes = 2;
+}
+
+// Triangles in a part's axes (nova_aero::geometry::PartShape).
+message Shape {
+  repeated double vertices = 1;  // x,y,z triples
+  repeated uint32 indices = 2;   // three indices a triangle
+}
+
+message ConfigShape {
+  string part = 1;
+  // Unset: the config assembled to no shape.
+  Shape shape = 2;
+  // What could not be placed.
+  repeated string warnings = 3;
+  repeated Shape colliders = 4;
+}
+
+message CatalogChange {
+  oneof kind {
+    InstallTaken install = 1;
+    // A geometry report the catalogue took (not refused), meshes answered
+    // to SendMeshes included.
+    nova.control.ReportPartGeometry geometry = 2;
+  }
+}
+
+// KSP's install report the catalogue took, and the body indices its launch
+// sites were checked against.
+message InstallTaken {
+  nova.control.ReportInstall report = 1;
+  repeated uint32 bodies = 2;
 }
 
 // The core's state that a load does not reset.

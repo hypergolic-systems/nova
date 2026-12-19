@@ -814,10 +814,6 @@ pub struct Core {
     preview: Option<crate::preview::Preview>,
     /// The document `preview` is of.
     preview_of: Option<DocOf>,
-    /// The meshes asked of KSP with `SendMeshes` since its install report,
-    /// by part, state and placement: each is asked for once
-    /// (`op_report_part_geometry`).
-    asked_meshes: BTreeSet<(String, crate::meshes::ShapeKey, u32)>,
     /// What the open document was when it was last saved to a craft file
     /// or opened from one, and which file: what "unsaved" is measured
     /// against. `None`: nothing was saved or opened since the document
@@ -975,7 +971,6 @@ impl Core {
             history: craft::History::default(),
             preview: None,
             preview_of: None,
-            asked_meshes: BTreeSet::new(),
             saved: None,
             unsaved_at: std::cell::Cell::new(None),
             craft_files: Vec::new(),
@@ -4553,7 +4548,7 @@ impl Core {
             Err(why) => return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec![format!("KSP's body table is not usable: {why}")]),
         };
         let indices = bodies.iter().map(|b| b.id.0).collect();
-        if let Err(problems) = self.catalog.accept_report(&report.parts, &report.launch_sites, &indices) {
+        if let Err(problems) = self.catalog.accept_install(&report, &indices) {
             let what = if self.catalog.problems().is_empty() {
                 "KSP's report is not usable".to_string()
             } else {
@@ -4618,7 +4613,6 @@ impl Core {
         self.bodies = nova_sim::Ephemeris::new(bodies);
         self.comms.reconfigure_ground(&self.catalog, &self.bodies);
         self.install_failure = None;
-        self.asked_meshes.clear();
         // Snapshots to revert to were built on the old bodies.
         self.launch_snapshot = None;
         self.prelaunch_snapshot = None;
@@ -4629,121 +4623,20 @@ impl Core {
     }
 
     /// What KSP's models say of the parts the server named in its answer
-    /// to the install report: where each solar panel faces and how long a
-    /// panel or antenna takes to unfold (`parts`), and each simulated
-    /// part's meshes per state (`meshes`; Decisions 2, 12, 19, 20). Parts of
-    /// the world and of the editor's document take the new definitions up at
-    /// once.
-    ///
-    /// The meshes reach the core resolved to triangles where `net.rs` could
-    /// read their files. A part whose meshes are all triangles takes FAR's
-    /// choice of them as its shape in that state. One with a placement still
-    /// a file reference keeps its shape, and one `SendMeshes` asks KSP for
-    /// every such placement of the report; a placement asked for once and
-    /// sent as a reference again, or answered with no triangles, is no mesh
-    /// (dropped, and logged), never asked for again. A part over the
-    /// triangle limit is left with no shape in that state, with a warning
-    /// naming its title, and the rest is taken. A report that is not sound
-    /// (a value that is not a number, an index out of range, a matrix that
-    /// is not one, a state the part does not have, a part and state twice)
-    /// is refused whole, naming the part by title, with nothing taken.
+    /// to the install report, taken by the catalogue
+    /// ([`Catalog::take_geometry`], which says what is taken and what
+    /// refused). Parts of the world and of the editor's document take the
+    /// new definitions up at once, and the meshes the catalogue could not
+    /// take from the report are asked of KSP with `SendMeshes`.
     fn op_report_part_geometry(&mut self, report: &cp::ReportPartGeometry) -> Outcome {
-        use crate::meshes::{MeshSource, MeshesRefused, ShapeKey};
-        // Checked first: a refused command changes nothing.
-        for g in &report.parts {
-            let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-            if axis.iter().any(|x| !x.is_finite()) || !(g.deploy_seconds.is_finite() && g.deploy_seconds >= 0.0) {
-                return Outcome::new(cp::Status::InvalidArgument, format!("the geometry of {} is not a number", g.name));
-            }
-        }
-        let mut shapes = 0;
-        let mut wanted = Vec::new();
+        let taken = match self.catalog.take_geometry(report) {
+            Ok(taken) => taken,
+            Err(why) => return Outcome::new(cp::Status::InvalidArgument, why),
+        };
         if !report.meshes.is_empty() {
-            let mut next = self.catalog.clone();
-            let mut asked = self.asked_meshes.clone();
-            let mut changed = BTreeSet::new();
-            let mut seen = BTreeSet::new();
-            for pm in &report.meshes {
-                // A part the server does not simulate has no shape to take.
-                let Some(def) = next.part(&pm.name).cloned() else { continue };
-                let title = &def.title;
-                let refuse = |e: &str| Outcome::new(cp::Status::InvalidArgument, format!("the meshes of {title}: {e}"));
-                let Some(key) = crate::meshes::shape_key(pm.state) else {
-                    return refuse(&format!("shape state {} is not one", pm.state));
-                };
-                let deployable = crate::meshes::deploy_animation(&def).is_some();
-                if deployable == (key == ShapeKey::Fixed) {
-                    return refuse(&format!("a {key:?} shape, which it does not have"));
-                }
-                if !seen.insert((pm.name.clone(), key)) {
-                    return refuse(&format!("its {key:?} shape twice in one report"));
-                }
-                let placements = match crate::meshes::from_proto(pm) {
-                    Ok((_, placements)) => placements,
-                    Err(MeshesRefused::Malformed(e)) => return refuse(&e),
-                    Err(MeshesRefused::OverLimit(e)) => {
-                        log::warn!(target: "install", "the meshes of {title}: {e}; it has no {key:?} shape");
-                        let _ = next.set_part_meshes(&pm.name, key, &[]);
-                        changed.insert(pm.name.clone());
-                        continue;
-                    }
-                };
-                let mut given = Vec::new();
-                let mut ask = Vec::new();
-                for (i, p) in (0u32..).zip(placements) {
-                    match &p.source {
-                        MeshSource::Triangles(shape) => {
-                            if shape.is_empty() {
-                                log::info!(target: "install", "KSP has no triangles for {title}'s mesh {:?} ({key:?})", p.object);
-                            }
-                            given.push(p);
-                        }
-                        MeshSource::File { model, .. } if asked.contains(&(pm.name.clone(), key, i)) => {
-                            log::warn!(target: "install", "KSP did not send {title}'s mesh {:?} of {model}.mu ({key:?}): left out", p.object);
-                        }
-                        MeshSource::File { .. } => ask.push(i),
-                    }
-                }
-                if !ask.is_empty() {
-                    let state = crate::meshes::shape_state(key) as i32;
-                    for mesh in ask {
-                        asked.insert((pm.name.clone(), key, mesh));
-                        wanted.push(cp::MeshWanted { part: pm.name.clone(), state, mesh });
-                    }
-                    continue;
-                }
-                let resolved = match given.iter().map(crate::meshes::resolve_given).collect::<Result<Vec<_>, _>>() {
-                    Ok(r) => r,
-                    Err(e) => return refuse(&e),
-                };
-                if let Err(e) = next.set_part_meshes(&pm.name, key, &resolved) {
-                    log::warn!(target: "install", "the meshes of {e}; it has no {key:?} shape");
-                    let _ = next.set_part_meshes(&pm.name, key, &[]);
-                }
-                changed.insert(pm.name.clone());
-                shapes += 1;
-            }
-            self.catalog = next;
             self.physics.forget_shapes();
-            self.asked_meshes = asked;
             // A shape changes nothing the resources simulate.
-            self.redefine(&changed, false);
-        }
-        let mut taken = 0;
-        let mut actuated = BTreeSet::new();
-        for g in &report.parts {
-            match actuator_geometry(g) {
-                Some(a) => {
-                    if self.catalog.set_actuator_geometry(&g.name, a) {
-                        actuated.insert(g.name.clone());
-                    }
-                }
-                None => log::warn!(target: "install", "the actuator geometry of {} is not a number: ignored", g.name),
-            }
-            let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-            if self.catalog.set_solar_geometry(&g.name, axis, g.deploy_seconds) {
-                taken += 1;
-            }
+            self.redefine(&taken.changed, false);
         }
         if !report.parts.is_empty() {
             // Parts hold their definition: the deployable ones and those
@@ -4754,25 +4647,26 @@ impl Core {
                 .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
                 .map(|d| d.name.clone())
                 .collect();
-            redefined.append(&mut actuated);
+            redefined.extend(taken.actuated);
             self.redefine(&redefined, true);
             self.comms.invalidate();
         }
         // A report of meshes only describes no part's geometry: said only
         // for one that does.
         if !report.parts.is_empty() {
-            log::info!(target: "install", "KSP described {taken} deployable part(s) of {}", report.parts.len());
+            log::info!(target: "install", "KSP described {} deployable part(s) of {}", taken.deployable, report.parts.len());
         }
         if !report.meshes.is_empty() {
             log::info!(
                 target: "install",
-                "KSP described the meshes of {} part state(s): {shapes} taken, {} mesh(es) asked for",
+                "KSP described the meshes of {} part state(s): {} taken, {} mesh(es) asked for",
                 report.meshes.len(),
-                wanted.len()
+                taken.shapes,
+                taken.wanted.len()
             );
         }
-        if !wanted.is_empty() {
-            self.send_control(cp::server_to_client::Kind::SendMeshes(cp::SendMeshes { wanted }));
+        if !taken.wanted.is_empty() {
+            self.send_control(cp::server_to_client::Kind::SendMeshes(cp::SendMeshes { wanted: taken.wanted }));
         }
         Outcome::ok()
     }
@@ -6354,23 +6248,3 @@ impl Core {
     }
 }
 
-/// The actuator geometry of one part's report; `None` when a number in it
-/// is not finite (the report's actuators are then ignored for that part).
-fn actuator_geometry(g: &cp::PartGeometry) -> Option<crate::catalog::ActuatorGeometry> {
-    use crate::catalog::{ActuatorGeometry, GimbalGeometry, Nozzle};
-    let v = |v: &cp::Vec3d| [v.x, v.y, v.z];
-    let nozzle = |n: &cp::Nozzle| Nozzle { position: n.position.as_ref().map_or([0.0; 3], v), direction: n.direction.as_ref().map_or([0.0; 3], v) };
-    let finite = |n: &Nozzle| n.position.iter().chain(&n.direction).all(|x| x.is_finite());
-    let rcs_nozzles: Vec<Nozzle> = g.rcs_nozzles.iter().map(nozzle).collect();
-    let thrusts: Vec<Nozzle> = g.thrusts.iter().map(nozzle).collect();
-    let gimbal = g.has_gimbal.then(|| GimbalGeometry {
-        pivot: g.gimbal_pivot.as_ref().map_or([0.0; 3], v),
-        x: g.gimbal_x.as_ref().map_or([0.0; 3], v),
-        y: g.gimbal_y.as_ref().map_or([0.0; 3], v),
-    });
-    let control_rotation = g.has_control.then(|| g.control_rotation.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w]));
-    let ok = rcs_nozzles.iter().chain(&thrusts).all(finite)
-        && gimbal.iter().all(|b| b.pivot.iter().chain(&b.x).chain(&b.y).all(|x| x.is_finite()))
-        && control_rotation.iter().all(|q| q.iter().all(|x| x.is_finite()));
-    ok.then_some(ActuatorGeometry { rcs_nozzles, thrusts, gimbal, control_rotation })
-}

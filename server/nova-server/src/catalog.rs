@@ -43,6 +43,7 @@ use nova_proto::save as pb;
 use crate::meshes::{MeshLibrary, Resolved, ShapeKey};
 
 use crate::defs::{self, NodeSet, SourceFile};
+use crate::journal::pj;
 
 /// Standard gravity used to turn specific impulse into mass flow, m/s².
 pub const G0: f64 = 9.80665;
@@ -938,6 +939,43 @@ struct ConfigPart {
     title: String,
 }
 
+/// Each defined part's `Fixed` shape as its `PART` config assembles, what
+/// was wrong with it, and its colliders ([`config_shapes`]).
+type ConfigShapes = BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>, Arc<Vec<PartShape>>)>;
+
+/// The meshes asked of KSP with `SendMeshes` since its install report, by
+/// part, state and placement: one asked for again is no mesh.
+type AskedMeshes = BTreeSet<(String, ShapeKey, u32)>;
+
+/// What a catalogue was built from, in order (the black box's journal,
+/// [`Catalog::sources`]). Shared, not copied, by a clone: the core clones
+/// the catalogue for every geometry report.
+#[derive(Clone, Default)]
+struct Sources {
+    definitions: Arc<Vec<SourceFile>>,
+    /// KSP's `PART` config files, path and bytes; `None`: none were read.
+    configs: Option<Arc<Vec<(String, Vec<u8>)>>>,
+    /// The directories that could not be read ([`Catalog::from_dirs_keeping`]).
+    unreadable: Vec<String>,
+    /// [`Catalog::config_shapes`] as built, before any report replaced one.
+    config_shapes: Arc<ConfigShapes>,
+    /// KSP's reports taken, in order.
+    changes: Vec<Arc<pj::CatalogChange>>,
+}
+
+/// Said in outline: a catalogue's own fields say what came of its sources.
+impl std::fmt::Debug for Sources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sources")
+            .field("definitions", &self.definitions.len())
+            .field("configs", &self.configs.as_ref().map(|c| c.len()))
+            .field("unreadable", &self.unreadable)
+            .field("config_shapes", &self.config_shapes.len())
+            .field("changes", &self.changes.len())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     /// The editor's tree of parts: the categories, in the order declared.
@@ -965,7 +1003,7 @@ pub struct Catalog {
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
     /// Each defined part's `Fixed` shape as its `PART` config assembles
     /// ([`crate::meshes::assemble_from_config`]), and what was wrong with it.
-    config_shapes: BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>, Arc<Vec<PartShape>>)>,
+    config_shapes: ConfigShapes,
     /// The shapes KSP reported, by part and state ([`Self::set_part_meshes`]);
     /// an empty one: KSP has no mesh for the part in that state.
     reported_shapes: BTreeMap<String, BTreeMap<ShapeKey, Arc<PartShape>>>,
@@ -988,6 +1026,10 @@ pub struct Catalog {
     not_in_use: usize,
     /// Where it was read from, for messages.
     origin: String,
+    /// The meshes asked of KSP since its install report.
+    asked_meshes: AskedMeshes,
+    /// What it was built from.
+    sources: Sources,
 }
 
 impl Catalog {
@@ -1168,12 +1210,18 @@ impl Catalog {
     /// [`Self::problems`]. Launch sites are the fixture's until KSP reports
     /// its own.
     pub fn from_sources(configs: Option<&[ksp_cfg::File]>, definitions: &[SourceFile], origin: &str) -> Catalog {
-        Catalog::from_sources_with(configs, definitions, origin, &mut MeshLibrary::new(None))
+        Catalog::from_sources_with(configs, definitions, origin, |files, defs| config_shapes(files, defs, &mut MeshLibrary::new(None)))
     }
 
-    /// [`Self::from_sources`], each defined part's shape assembled from its
-    /// `PART` config with the models in `library`.
-    fn from_sources_with(configs: Option<&[ksp_cfg::File]>, definitions: &[SourceFile], origin: &str, library: &mut MeshLibrary) -> Catalog {
+    /// [`Self::from_sources`], each defined part's `Fixed` shape from
+    /// `shapes`: assembled from its `PART` config with the models in a
+    /// library, or as a journal recorded them.
+    fn from_sources_with(
+        configs: Option<&[ksp_cfg::File]>,
+        definitions: &[SourceFile],
+        origin: &str,
+        shapes: impl FnOnce(&[ksp_cfg::File], &[PartDef]) -> ConfigShapes,
+    ) -> Catalog {
         let read = defs::read(definitions);
         let mut c = Catalog {
             definitions: read.parts,
@@ -1193,8 +1241,15 @@ impl Catalog {
         }
         c.configs = configs.map(config_parts);
         if let Some(files) = configs {
-            c.config_shapes = config_shapes(files, &c.definitions, library);
+            c.config_shapes = shapes(files, &c.definitions);
         }
+        c.sources = Sources {
+            definitions: Arc::new(definitions.to_vec()),
+            configs: configs.map(|files| Arc::new(files.iter().map(|f| (f.path.clone(), f.bytes.clone())).collect())),
+            unreadable: Vec::new(),
+            config_shapes: Arc::new(c.config_shapes.clone()),
+            changes: Vec::new(),
+        };
         c.sites = fixture_sites();
         c.rebuild();
         c
@@ -1235,10 +1290,16 @@ impl Catalog {
         // The models are read from the same GameData; with none, there are
         // no configs to assemble them from either.
         let mut library = MeshLibrary::new(gamedata);
-        let mut c = Catalog::from_sources_with(configs.as_deref(), &sources, &origin, &mut library);
-        unreadable.append(&mut c.problems);
-        c.problems = unreadable;
+        let mut c = Catalog::from_sources_with(configs.as_deref(), &sources, &origin, |files, defs| config_shapes(files, defs, &mut library));
+        c.unreadable(unreadable);
         (c, library)
+    }
+
+    /// What could not be read, ahead of what is wrong with what was.
+    fn unreadable(&mut self, mut unreadable: Vec<String>) {
+        self.sources.unreadable = unreadable.clone();
+        unreadable.append(&mut self.problems);
+        self.problems = unreadable;
     }
 
     /// The catalogue of the fixture compiled into the server
@@ -1379,6 +1440,16 @@ impl Catalog {
         sites: &[cp::LaunchSite],
         bodies: &BTreeSet<u32>,
     ) -> Result<(), Vec<String>> {
+        let report = cp::ReportInstall { parts: loaded.to_vec(), bodies: vec![], launch_sites: sites.to_vec() };
+        self.accept_install(&report, bodies)
+    }
+
+    /// [`Self::accept_report`] of KSP's whole install report, its launch
+    /// sites checked against `bodies` (the indices of the bodies the core
+    /// takes from it). Taken, it is kept with the catalogue's sources and
+    /// the meshes asked for since the last one are forgotten.
+    pub fn accept_install(&mut self, report: &cp::ReportInstall, bodies: &BTreeSet<u32>) -> Result<(), Vec<String>> {
+        let (loaded, sites) = (&report.parts, &report.launch_sites);
         let mut wrong = self.problems.clone();
         let mut reported: BTreeMap<String, NodeSet> = BTreeMap::new();
         for l in loaded {
@@ -1412,8 +1483,232 @@ impl Catalog {
         self.reported = Some(reported);
         self.sites = new_sites;
         self.rebuild();
+        self.asked_meshes.clear();
+        self.sources.changes.push(Arc::new(pj::CatalogChange {
+            kind: Some(pj::catalog_change::Kind::Install(pj::InstallTaken { report: Some(report.clone()), bodies: bodies.iter().copied().collect() })),
+        }));
         Ok(())
     }
+
+    /// Take what KSP's models say of the parts the server named in its
+    /// answer to the install report (`ReportPartGeometry`): where each solar
+    /// panel faces and how long a panel or antenna takes to unfold
+    /// (`parts`), what its actuators are, and each simulated part's meshes
+    /// per state (`meshes`; Decisions 2, 12, 19, 20).
+    ///
+    /// The meshes reach the core resolved to triangles where `net.rs` could
+    /// read their files. A part whose meshes are all triangles takes FAR's
+    /// choice of them as its shape in that state. One with a placement still
+    /// a file reference keeps its shape, and is asked for
+    /// ([`GeometryTaken::wanted`], which the core sends as `SendMeshes`); a
+    /// placement asked for once and sent as a reference again, or answered
+    /// with no triangles, is no mesh (dropped, and logged), never asked for
+    /// again. A part over the triangle limit is left with no shape in that
+    /// state, with a warning naming its title, and the rest is taken. A
+    /// report that is not sound (a value that is not a number, an index out
+    /// of range, a matrix that is not one, a state the part does not have, a
+    /// part and state twice) is refused whole (`Err`, the message naming the
+    /// part by title), with nothing taken. Taken, it is kept with the
+    /// catalogue's sources.
+    pub fn take_geometry(&mut self, report: &cp::ReportPartGeometry) -> Result<GeometryTaken, String> {
+        use crate::meshes::{MeshSource, MeshesRefused};
+        // Checked first: a refused report changes nothing.
+        for g in &report.parts {
+            let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+            if axis.iter().any(|x| !x.is_finite()) || !(g.deploy_seconds.is_finite() && g.deploy_seconds >= 0.0) {
+                return Err(format!("the geometry of {} is not a number", g.name));
+            }
+        }
+        let mut next = self.clone();
+        let mut taken = GeometryTaken::default();
+        let mut seen = BTreeSet::new();
+        for pm in &report.meshes {
+            // A part the server does not simulate has no shape to take.
+            let Some(def) = next.part(&pm.name).cloned() else { continue };
+            let title = &def.title;
+            let refuse = |e: &str| format!("the meshes of {title}: {e}");
+            let Some(key) = crate::meshes::shape_key(pm.state) else {
+                return Err(refuse(&format!("shape state {} is not one", pm.state)));
+            };
+            let deployable = crate::meshes::deploy_animation(&def).is_some();
+            if deployable == (key == ShapeKey::Fixed) {
+                return Err(refuse(&format!("a {key:?} shape, which it does not have")));
+            }
+            if !seen.insert((pm.name.clone(), key)) {
+                return Err(refuse(&format!("its {key:?} shape twice in one report")));
+            }
+            let placements = match crate::meshes::from_proto(pm) {
+                Ok((_, placements)) => placements,
+                Err(MeshesRefused::Malformed(e)) => return Err(refuse(&e)),
+                Err(MeshesRefused::OverLimit(e)) => {
+                    log::warn!(target: "install", "the meshes of {title}: {e}; it has no {key:?} shape");
+                    let _ = next.set_part_meshes(&pm.name, key, &[]);
+                    taken.changed.insert(pm.name.clone());
+                    continue;
+                }
+            };
+            let mut given = Vec::new();
+            let mut ask = Vec::new();
+            for (i, p) in (0u32..).zip(placements) {
+                match &p.source {
+                    MeshSource::Triangles(shape) => {
+                        if shape.is_empty() {
+                            log::info!(target: "install", "KSP has no triangles for {title}'s mesh {:?} ({key:?})", p.object);
+                        }
+                        given.push(p);
+                    }
+                    MeshSource::File { model, .. } if next.asked_meshes.contains(&(pm.name.clone(), key, i)) => {
+                        log::warn!(target: "install", "KSP did not send {title}'s mesh {:?} of {model}.mu ({key:?}): left out", p.object);
+                    }
+                    MeshSource::File { .. } => ask.push(i),
+                }
+            }
+            if !ask.is_empty() {
+                let state = crate::meshes::shape_state(key) as i32;
+                for mesh in ask {
+                    next.asked_meshes.insert((pm.name.clone(), key, mesh));
+                    taken.wanted.push(cp::MeshWanted { part: pm.name.clone(), state, mesh });
+                }
+                continue;
+            }
+            let resolved = given.iter().map(crate::meshes::resolve_given).collect::<Result<Vec<_>, _>>().map_err(|e| refuse(&e))?;
+            if let Err(e) = next.set_part_meshes(&pm.name, key, &resolved) {
+                log::warn!(target: "install", "the meshes of {e}; it has no {key:?} shape");
+                let _ = next.set_part_meshes(&pm.name, key, &[]);
+            }
+            taken.changed.insert(pm.name.clone());
+            taken.shapes += 1;
+        }
+        for g in &report.parts {
+            match actuator_geometry(g) {
+                Some(a) => {
+                    if next.set_actuator_geometry(&g.name, a) {
+                        taken.actuated.insert(g.name.clone());
+                    }
+                }
+                None => log::warn!(target: "install", "the actuator geometry of {} is not a number: ignored", g.name),
+            }
+            let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+            if next.set_solar_geometry(&g.name, axis, g.deploy_seconds) {
+                taken.deployable += 1;
+            }
+        }
+        next.sources.changes.push(Arc::new(pj::CatalogChange { kind: Some(pj::catalog_change::Kind::Geometry(report.clone())) }));
+        *self = next;
+        Ok(taken)
+    }
+
+    /// What the catalogue was built from, in order: the definition files,
+    /// KSP's `PART` configs, the shapes those assembled to, and each of
+    /// KSP's reports it took. [`Self::from_sources_journal`] builds the same
+    /// catalogue from them.
+    pub fn sources(&self) -> pj::CatalogSources {
+        let s = &self.sources;
+        let shape = |p: &PartShape| pj::Shape {
+            vertices: p.vertices.iter().flatten().copied().collect(),
+            indices: p.triangles.iter().flatten().copied().collect(),
+        };
+        pj::CatalogSources {
+            origin: self.origin.clone(),
+            definitions: s.definitions.iter().map(|f| pj::SourceText { path: f.path.clone(), text: f.text.clone() }).collect(),
+            has_configs: s.configs.is_some(),
+            configs: s.configs.iter().flat_map(|c| c.iter()).map(|(path, bytes)| pj::ConfigText { path: path.clone(), bytes: bytes.clone() }).collect(),
+            unreadable: s.unreadable.clone(),
+            config_shapes: s
+                .config_shapes
+                .iter()
+                .map(|(part, (fixed, warnings, colliders))| pj::ConfigShape {
+                    part: part.clone(),
+                    shape: fixed.as_deref().map(shape),
+                    warnings: warnings.clone(),
+                    colliders: colliders.iter().map(shape).collect(),
+                })
+                .collect(),
+            changes: s.changes.iter().map(|c| pj::CatalogChange::clone(c)).collect(),
+        }
+    }
+
+    /// The catalogue built from what [`Self::sources`] gave: through
+    /// [`Self::from_sources`]'s construction with the recorded shapes, then
+    /// each recorded report taken again ([`Self::accept_install`],
+    /// [`Self::take_geometry`]) in order. Reads no file. `Err` for sources
+    /// that are not sound or a report that is not taken again.
+    pub fn from_sources_journal(s: &pj::CatalogSources) -> Result<Catalog, String> {
+        let shape = |p: &pj::Shape| -> Result<PartShape, String> {
+            let (vertices, rest) = p.vertices.as_chunks::<3>();
+            let (triangles, left) = p.indices.as_chunks::<3>();
+            if !rest.is_empty() || !left.is_empty() {
+                return Err("a shape's vertices or indices do not come in threes".to_string());
+            }
+            if triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
+                return Err("a shape's index is out of range".to_string());
+            }
+            Ok(PartShape { vertices: vertices.to_vec(), triangles: triangles.to_vec() })
+        };
+        let mut shapes = ConfigShapes::new();
+        for c in &s.config_shapes {
+            let fixed = c.shape.as_ref().map(shape).transpose()?.map(Arc::new);
+            let colliders = c.colliders.iter().map(shape).collect::<Result<Vec<_>, _>>()?;
+            shapes.insert(c.part.clone(), (fixed, c.warnings.clone(), Arc::new(colliders)));
+        }
+        let configs: Option<Vec<ksp_cfg::File>> = s.has_configs.then(|| {
+            s.configs.iter().map(|c| ksp_cfg::File { path: c.path.clone(), bytes: c.bytes.clone(), parsed: ksp_cfg::parse_bytes(&c.bytes) }).collect()
+        });
+        let definitions: Vec<SourceFile> = s.definitions.iter().map(|d| SourceFile { path: d.path.clone(), text: d.text.clone() }).collect();
+        let mut c = Catalog::from_sources_with(configs.as_deref(), &definitions, &s.origin, |_, _| shapes);
+        if !s.unreadable.is_empty() {
+            c.unreadable(s.unreadable.clone());
+        }
+        for (i, change) in s.changes.iter().enumerate() {
+            match &change.kind {
+                Some(pj::catalog_change::Kind::Install(taken)) => {
+                    let report = taken.report.clone().unwrap_or_default();
+                    let bodies = taken.bodies.iter().copied().collect();
+                    c.accept_install(&report, &bodies).map_err(|wrong| format!("change {i}, KSP's install report, is not taken again: {}", wrong.join("; ")))?;
+                }
+                Some(pj::catalog_change::Kind::Geometry(report)) => {
+                    c.take_geometry(report).map_err(|why| format!("change {i}, a geometry report, is not taken again: {why}"))?;
+                }
+                None => return Err(format!("change {i} is empty")),
+            }
+        }
+        Ok(c)
+    }
+}
+
+/// What the catalogue took of a geometry report ([`Catalog::take_geometry`]).
+#[derive(Clone, Debug, Default)]
+pub struct GeometryTaken {
+    /// The parts whose meshes changed in some state.
+    pub changed: BTreeSet<String>,
+    /// How many part states took a shape.
+    pub shapes: usize,
+    /// The meshes to ask KSP for (`SendMeshes`).
+    pub wanted: Vec<cp::MeshWanted>,
+    /// The parts whose actuators KSP described.
+    pub actuated: BTreeSet<String>,
+    /// How many deployable parts KSP described.
+    pub deployable: usize,
+}
+
+/// What KSP's report says of a part's actuators, in part axes; `None` for
+/// one with a value that is not a number.
+fn actuator_geometry(g: &cp::PartGeometry) -> Option<ActuatorGeometry> {
+    let v = |v: &cp::Vec3d| [v.x, v.y, v.z];
+    let nozzle = |n: &cp::Nozzle| Nozzle { position: n.position.as_ref().map_or([0.0; 3], v), direction: n.direction.as_ref().map_or([0.0; 3], v) };
+    let finite = |n: &Nozzle| n.position.iter().chain(&n.direction).all(|x| x.is_finite());
+    let rcs_nozzles: Vec<Nozzle> = g.rcs_nozzles.iter().map(nozzle).collect();
+    let thrusts: Vec<Nozzle> = g.thrusts.iter().map(nozzle).collect();
+    let gimbal = g.has_gimbal.then(|| GimbalGeometry {
+        pivot: g.gimbal_pivot.as_ref().map_or([0.0; 3], v),
+        x: g.gimbal_x.as_ref().map_or([0.0; 3], v),
+        y: g.gimbal_y.as_ref().map_or([0.0; 3], v),
+    });
+    let control_rotation = g.has_control.then(|| g.control_rotation.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x, q.y, q.z, q.w]));
+    let ok = rcs_nozzles.iter().chain(&thrusts).all(finite)
+        && gimbal.iter().all(|b| b.pivot.iter().chain(&b.x).chain(&b.y).all(|x| x.is_finite()))
+        && control_rotation.iter().all(|q| q.iter().all(|x| x.is_finite()));
+    ok.then_some(ActuatorGeometry { rcs_nozzles, thrusts, gimbal, control_rotation })
 }
 
 /// Name and title of every `PART` in KSP's config files. Titles are
@@ -1452,7 +1747,7 @@ fn config_parts(files: &[ksp_cfg::File]) -> BTreeMap<String, ConfigPart> {
 /// file and the part), and its colliders ([`crate::meshes::colliders`]).
 /// A procedural part (one with a `[shape]`) is left out: its shape is its
 /// dimensions'.
-fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut MeshLibrary) -> BTreeMap<String, (Option<Arc<PartShape>>, Vec<String>, Arc<Vec<PartShape>>)> {
+fn config_shapes(files: &[ksp_cfg::File], definitions: &[PartDef], library: &mut MeshLibrary) -> ConfigShapes {
     // The first config of each name, as `config_parts` takes it.
     let mut nodes: BTreeMap<String, (&ksp_cfg::File, &ksp_cfg::Node)> = BTreeMap::new();
     for f in files {
