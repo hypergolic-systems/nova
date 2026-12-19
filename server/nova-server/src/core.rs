@@ -2201,7 +2201,7 @@ impl Core {
             .filter(|id| self.world.vessels.get(id).is_some_and(|v| !self.aero.is_current(v)))
             .collect();
         if !stale.is_empty() {
-            self.aero.build_now(self.sims.pool(), &self.world, &stale, ut);
+            self.build_models(&stale, "reconcile");
         }
         let mut reconcile = cp::Reconcile {
             epoch: self.epoch,
@@ -3160,7 +3160,83 @@ impl Core {
         if due.is_empty() {
             return;
         }
-        self.aero.build_now(self.sims.pool(), &self.world, &due, ut);
+        self.build_models(&due, "changed");
+    }
+
+    /// Build the models of `vessels` ([`AeroModels::build_now`]), and log
+    /// each: why (`new` for a vessel that had none, else `why`), its key
+    /// and its part count.
+    fn build_models(&mut self, vessels: &[VesselId], why: &'static str) {
+        let ut = self.world.ut;
+        let had: Vec<bool> = match self.trace {
+            Some(_) => vessels.iter().map(|id| self.aero.get(*id).is_some()).collect(),
+            None => Vec::new(),
+        };
+        let built = self.aero.build_now(self.sims.pool(), &self.world, vessels, ut);
+        if self.trace.is_none() {
+            return;
+        }
+        for id in built {
+            if !self.tracing(Subsystem::Aero, Some(id)) {
+                continue;
+            }
+            let (Some(v), Some((model, serial))) = (self.world.vessels.get(&id), self.aero.get(id)) else { continue };
+            let reason = if vessels.iter().position(|x| *x == id).is_some_and(|i| had.get(i) == Some(&true)) { why } else { "new" };
+            let key = crate::aero::aero_key(v);
+            let (parts, kept) = (model.parts.len(), self.aero.was_kept(id));
+            self.trace(Subsystem::Aero, Some(id), "build", || {
+                let states: Vec<serde_json::Value> = key.states.iter().map(|(p, k)| serde_json::json!({ "part": p, "state": format!("{k:?}") })).collect();
+                serde_json::json!({ "reason": reason, "key": { "revision": key.revision, "states": states }, "parts": parts, "serial": serial, "kept": kept })
+            });
+        }
+    }
+
+    /// The physics and aero logs of a step: each vessel described, then
+    /// the joints it broke and the parts it destroyed.
+    fn trace_step(&mut self, stepped: &crate::physics::Stepped) {
+        if self.trace.is_none() {
+            return;
+        }
+        for (id, d) in &stepped.details {
+            self.trace(Subsystem::Physics, Some(*id), "step", || step_json(d));
+            if let Some(parts) = &d.air {
+                self.trace(Subsystem::Aero, Some(*id), "eval", || {
+                    let parts: Vec<serde_json::Value> = parts
+                        .iter()
+                        .map(|p| {
+                            serde_json::json!({
+                                "part": p.part, "mach": p.mach, "alpha_deg": p.alpha_deg, "sideslip_deg": p.sideslip_deg, "q_pa": p.q_pa,
+                                "force": p.wrench.force, "moment": p.wrench.moment,
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({ "step": d.step, "parts": parts })
+                });
+            }
+        }
+        for (vessel, parts) in &stepped.broken {
+            if !self.tracing(Subsystem::Physics, Some(*vessel)) {
+                continue;
+            }
+            let joints = self.physics.joints(*vessel);
+            for part in parts {
+                let Some((_, load, strength)) = joints.iter().find(|(p, _, _)| p == part) else { continue };
+                let (load, strength) = (*load, *strength);
+                self.trace(Subsystem::Physics, Some(*vessel), "break", || {
+                    let mut j = joint_json(*part, &load, &strength);
+                    j["held_force"] = strength.held.0.into();
+                    j["held_torque"] = strength.held.1.into();
+                    j
+                });
+            }
+        }
+        for (vessel, parts) in &stepped.crashed {
+            for part in parts {
+                let speed = stepped.impact_speeds.get(part).copied();
+                let tolerance = self.world.vessels.get(vessel).and_then(|v| v.parts.iter().find(|p| p.id == *part)).and_then(|p| p.def()).map(|d| d.structure.crash_tolerance_m_s);
+                self.trace(Subsystem::Physics, Some(*vessel), "crash", || serde_json::json!({ "part": part, "speed_m_s": speed, "tolerance_m_s": tolerance }));
+            }
+        }
     }
 
     /// The player's attitude input spends stored commands (command.md
@@ -3334,7 +3410,13 @@ impl Core {
         let ut = self.world.ut;
         self.advance_to(to);
         self.propagate();
-        let stepped = self.physics.step(&mut self.world, &self.bodies, &self.aero, ut);
+        // The vessels the replay's trace describes; none in a live server.
+        let detail: BTreeSet<VesselId> = match self.trace {
+            Some(_) => held.iter().copied().filter(|id| self.tracing(Subsystem::Physics, Some(*id)) || self.tracing(Subsystem::Aero, Some(*id))).collect(),
+            None => BTreeSet::new(),
+        };
+        let stepped = self.physics.step(&mut self.world, &self.bodies, &self.aero, ut, &detail);
+        self.trace_step(&stepped);
         self.gauges_now = stepped.gauges.clone();
         for id in &stepped.situation {
             self.pending.summary.insert(*id);
@@ -5148,8 +5230,7 @@ impl Core {
     /// before is kept), so that each flies on its own shape from the step
     /// after the split.
     fn models_now(&mut self, vessels: &[VesselId]) {
-        let ut = self.world.ut;
-        self.aero.build_now(self.sims.pool(), &self.world, vessels, ut);
+        self.build_models(vessels, "split");
     }
 
     /// What the step just taken broke, destroyed or tore off, carried out
@@ -6593,6 +6674,43 @@ fn patch_json(p: &trajectory::Patch) -> serde_json::Value {
     };
     let end = if p.end.is_finite() { serde_json::json!(p.end) } else { serde_json::Value::Null };
     serde_json::json!({ "body": p.orbit.body, "start_ut": p.start, "end_ut": end, "end": end_kind, "orbit": orbit_json(&p.orbit) })
+}
+
+/// A joint's load in a step against its strength, for the trace.
+fn joint_json(part: PartId, l: &nova_physics::JointLoad, s: &nova_physics::JointStrength) -> serde_json::Value {
+    serde_json::json!({
+        "part": part, "axial_n": l.axial_n, "shear_n": l.shear_n, "bending_n_m": l.bending_n_m, "torsion_n_m": l.torsion_n_m,
+        "force_limit_n": s.force_n, "torque_limit_n_m": s.torque_n_m,
+    })
+}
+
+/// A physics step of one vessel, for the trace: its motion after the
+/// step, its mass, its forces by source (world axes, moments about the
+/// centre of mass at the step's start), its contacts and its joints.
+fn step_json(d: &crate::physics::StepDetail) -> serde_json::Value {
+    let v = |x: nova_physics::V3| [x.x, x.y, x.z];
+    let w = |w: &crate::physics::Wrench| serde_json::json!({ "force": w.force, "moment": w.moment });
+    let r = d.state.rotation;
+    let contacts: Vec<serde_json::Value> = d
+        .contacts
+        .iter()
+        .map(|(part, c)| serde_json::json!({ "part": part, "point": v(c.point), "normal": v(c.normal), "depth_m": c.depth_m, "impulse_n_s": c.impulse_n_s }))
+        .collect();
+    let joints: Vec<serde_json::Value> = d.joints.iter().map(|(p, l, s)| joint_json(*p, l, s)).collect();
+    serde_json::json!({
+        "step": d.step,
+        "cut": d.cut,
+        "position": v(d.state.position),
+        "rotation": [r.x, r.y, r.z, r.w],
+        "velocity": v(d.state.velocity),
+        "spin": v(d.state.angular_velocity),
+        "mass_kg": d.mass_kg,
+        "com": d.com,
+        "com_velocity": d.com_velocity,
+        "forces": { "gravity": w(&d.gravity), "thrust": w(&d.thrust), "aero": w(&d.aero), "contact": w(&d.contact) },
+        "contacts": contacts,
+        "joints": joints,
+    })
 }
 
 /// A vessel's state for the trace.

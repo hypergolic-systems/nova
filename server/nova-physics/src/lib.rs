@@ -177,6 +177,48 @@ pub struct VesselReport {
     /// outside the vessel was faster than their crash tolerance. Each part
     /// is reported once.
     pub crashed: Vec<usize>,
+    /// The speed each part of `crashed` struck at, m/s, in its order.
+    pub impact_speeds: Vec<f64>,
+    /// Gravity's force on the vessel over the step, N: the field at its
+    /// centre of mass (eased in on the ground) times its mass, with
+    /// velocity Verlet's half-kick (the second half of the last step's
+    /// gravity taken from this one's) as the force that makes it.
+    pub gravity_force: V3,
+    /// What the step's contacts did to the vessel: its change of momentum
+    /// beyond gravity's and the loads', over the step (N), and its change
+    /// of angular momentum about the centre of mass beyond the loads',
+    /// with the step's starting inertia (N·m; this takes in the gyroscopic
+    /// term Rapier integrates too). Zero in a step it touched nothing in.
+    /// So `(gravity_force + Σ loads + contact_force) / mass` is the change
+    /// of its centre of mass's velocity over the step, `dt`.
+    pub contact_force: V3,
+    pub contact_torque: V3,
+}
+
+/// One contact point of a pair Rapier solved in the last step, on a
+/// vessel's part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactPoint {
+    pub part: usize,
+    /// World.
+    pub point: V3,
+    /// Into the part.
+    pub normal: V3,
+    /// How deep the shapes overlap, m; negative: apart (within Rapier's
+    /// prediction distance).
+    pub depth_m: f64,
+    /// The normal impulse Rapier applied at the point over the step, N·s.
+    pub impulse_n_s: f64,
+}
+
+/// A joint's strength, and its load smoothed over `BREAK_TAU_S` as shares
+/// of it (force, torque): it breaks above 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointStrength {
+    pub part: usize,
+    pub force_n: f64,
+    pub torque_n_m: f64,
+    pub held: (f64, f64),
 }
 
 /// What a joint carries as a share of its strength, smoothed over

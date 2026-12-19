@@ -114,6 +114,78 @@ pub struct Stepped {
     /// Every joint's gauge after the step (design §5.6), by the part on
     /// the child's side: force and torque, shares of its strength.
     pub gauges: BTreeMap<PartId, (f32, f32)>,
+    /// The speed each part of `crashed` struck at, m/s.
+    pub impact_speeds: BTreeMap<PartId, f64>,
+    /// What the step did to each vessel it was asked to describe (the
+    /// replay's trace), in id order.
+    pub details: Vec<(VesselId, StepDetail)>,
+}
+
+/// A force and a moment about the vessel's centre of mass at the step's
+/// start, world axes (body-centred): N and N·m.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wrench {
+    pub force: [f64; 3],
+    pub moment: [f64; 3],
+}
+
+impl Wrench {
+    fn add(&mut self, com: V3, at: V3, force: V3, torque: V3) {
+        self.force = arr(v3(self.force) + force);
+        self.moment = arr(v3(self.moment) + (at - com).cross(force) + torque);
+    }
+}
+
+/// One step of one vessel as the physics took it (the replay's trace;
+/// built only for a vessel asked for): its motion after it, its mass in
+/// it, what moved it by source, what it touched and what its joints bore.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepDetail {
+    /// The step's number in its body's physics world.
+    pub step: u64,
+    /// The motion is cut over the step (a new body, an impact).
+    pub cut: bool,
+    /// The root's motion after the step.
+    pub state: RigidState,
+    pub mass_kg: f64,
+    /// The centre of mass and its velocity after the step.
+    pub com: [f64; 3],
+    pub com_velocity: [f64; 3],
+    /// Gravity (with velocity Verlet's half-kick), the actuators' loads
+    /// (engines, RCS, wheels), the air, and what the contacts did
+    /// ([`nova_physics::VesselReport::contact_force`]).
+    pub gravity: Wrench,
+    pub thrust: Wrench,
+    pub aero: Wrench,
+    pub contact: Wrench,
+    pub contacts: Vec<(PartId, nova_physics::ContactPoint)>,
+    pub joints: Vec<(PartId, nova_physics::JointLoad, nova_physics::JointStrength)>,
+    /// Each part the air acted on, in part order; `None` with no model of
+    /// the vessel or no air.
+    pub air: Option<Vec<PartAir>>,
+}
+
+/// The air on one part in a step: the flow at its origin, in its own axes
+/// (KSP's: +Y along its stack, +Z its belly), and the force and moment its
+/// model gave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartAir {
+    pub part: PartId,
+    pub mach: f64,
+    /// FAR's angle of attack and sideslip, degrees: the flow's turn
+    /// toward +Z and +X from +Y.
+    pub alpha_deg: f64,
+    pub sideslip_deg: f64,
+    pub q_pa: f64,
+    pub wrench: Wrench,
+}
+
+/// The flow [`air_loads`] evaluated each part in, kept when asked for.
+struct AirSeen {
+    air: nova_aero::eval::Air,
+    /// Each part's index and its origin's velocity through the air, part
+    /// axes.
+    flows: Vec<(usize, [f64; 3])>,
 }
 
 /// The physics of every vessel the core holds in it.
@@ -364,6 +436,15 @@ impl Physics {
         w.joint_loads(h.handle).into_iter().filter_map(|l| Some((*h.parts.get(l.part)?, l))).collect()
     }
 
+    /// Each joint's load in the last step, unsmoothed, with its strength
+    /// and its load smoothed for breaking: by the part on the child's
+    /// side, in part order. Empty for a vessel not held.
+    pub fn joints(&self, vessel: VesselId) -> Vec<(PartId, nova_physics::JointLoad, nova_physics::JointStrength)> {
+        let Some(h) = self.held.get(&vessel) else { return Vec::new() };
+        let Some(w) = self.worlds.get(&h.body) else { return Vec::new() };
+        joints_of(w, h)
+    }
+
     /// A held vessel's mass, kg, as its body has it.
     pub fn mass(&self, vessel: VesselId) -> Option<f64> {
         let h = self.held.get(&vessel)?;
@@ -416,7 +497,7 @@ impl Physics {
             let mut wings = h.wings.clone();
             let mut force = V3::ZERO;
             let mut torque = V3::ZERO;
-            for l in air_loads(model, b, v, state, com, spin, ut, &mut wings) {
+            for l in air_loads(model, b, v, state, com, spin, ut, &mut wings, None) {
                 force += l.force;
                 torque += (l.at - com).cross(l.force) + l.torque;
             }
@@ -1172,8 +1253,9 @@ impl Physics {
     /// One step of [`STEP_S`] from `ut`: the planets turned to `ut`, every
     /// vessel held moved by its forces (worked out from the world as it is
     /// now: the allocation applied, the solver's thrust, each part's
-    /// mass), and its kinematics and situation written back.
-    pub fn step(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, models: &AeroModels, ut: f64) -> Stepped {
+    /// mass), and its kinematics and situation written back. Each vessel
+    /// of `detail` held is described in [`Stepped::details`].
+    pub fn step(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, models: &AeroModels, ut: f64, detail: &BTreeSet<VesselId>) -> Stepped {
         let mut stepped = Stepped::default();
         self.cut.clear();
         self.touching.clear();
@@ -1198,6 +1280,9 @@ impl Physics {
             let (turn, spin) = planet(b, ut);
             w.set_planet_rotation(turn, spin);
             let mut inputs = Vec::new();
+            // The vessels described: the forces by source, about the
+            // centre of mass at the step's start, and the air's flow.
+            let mut described: BTreeMap<VesselHandle, (Wrench, Wrench, Option<AirSeen>, Vec<(usize, Wrench)>)> = BTreeMap::new();
             for (id, h) in self.held.iter_mut().filter(|(_, h)| h.body == body) {
                 let Some(v) = world.vessels.get(id) else { continue };
                 let masses = masses(v, ut, kerbal_kg);
@@ -1217,8 +1302,33 @@ impl Physics {
                     }
                     loads.push(PartLoad { part, force: state.rotation * v3(l.force), at: to_world(l.at), torque: state.rotation * v3(l.torque) });
                 }
+                let actuators = loads.len();
+                let mut seen = detail.contains(id).then(|| AirSeen { air: crate::aero::air(None, 0.0), flows: Vec::new() });
+                let mut modelled = false;
                 if let Some((model, _)) = models.get(*id).filter(|(m, _)| crate::aero::model_is_of(m, v)) {
-                    loads.extend(air_loads(model, b, v, &state, com, spin, ut, &mut h.wings));
+                    modelled = true;
+                    loads.extend(air_loads(model, b, v, &state, com, spin, ut, &mut h.wings, seen.as_mut()));
+                }
+                if detail.contains(id) {
+                    let (mut thrust, mut aero) = (Wrench::default(), Wrench::default());
+                    let mut parts: Vec<(usize, Wrench)> = Vec::new();
+                    for (k, l) in loads.iter().enumerate() {
+                        if k < actuators {
+                            thrust.add(com, l.at, l.force, l.torque);
+                        } else {
+                            aero.add(com, l.at, l.force, l.torque);
+                            match parts.last_mut() {
+                                Some((i, w)) if *i == l.part => w.add(com, l.at, l.force, l.torque),
+                                _ => {
+                                    let mut w = Wrench::default();
+                                    w.add(com, l.at, l.force, l.torque);
+                                    parts.push((l.part, w));
+                                }
+                            }
+                        }
+                    }
+                    let seen = seen.filter(|s| modelled && !s.flows.is_empty());
+                    described.insert(h.handle, (thrust, aero, seen, parts));
                 }
                 inputs.push(VesselInput { handle: h.handle, loads, gravity: gravity(b.mu, com) });
             }
@@ -1243,6 +1353,50 @@ impl Physics {
                 }
                 if !r.crashed.is_empty() {
                     stepped.crashed.push((id, ids(&r.crashed)));
+                    for (i, speed) in r.crashed.iter().zip(&r.impact_speeds) {
+                        if let Some(&part) = h.parts.get(*i) {
+                            stepped.impact_speeds.insert(part, *speed);
+                        }
+                    }
+                }
+                if let Some((thrust, aero, seen, parts)) = described.remove(&r.handle) {
+                    let state = w.state(h.handle);
+                    let air = seen.map(|seen| {
+                        let a = seen.air;
+                        seen.flows
+                            .iter()
+                            .filter_map(|&(i, velocity)| {
+                                let wrench = parts.iter().find(|(p, _)| *p == i).map_or(Wrench::default(), |(_, w)| *w);
+                                let speed = v3(velocity).length();
+                                Some(PartAir {
+                                    part: *h.parts.get(i)?,
+                                    mach: speed / a.speed_of_sound_m_s,
+                                    alpha_deg: velocity[2].atan2(velocity[1]).to_degrees(),
+                                    sideslip_deg: velocity[0].atan2(velocity[1]).to_degrees(),
+                                    q_pa: 0.5 * a.density_kg_m3 * speed * speed,
+                                    wrench,
+                                })
+                            })
+                            .collect()
+                    });
+                    stepped.details.push((
+                        id,
+                        StepDetail {
+                            step: w.steps(),
+                            cut: r.cut,
+                            state,
+                            mass_kg: w.mass(h.handle),
+                            com: arr(w.centre_of_mass(h.handle)),
+                            com_velocity: arr(w.centre_of_mass_velocity(h.handle)),
+                            gravity: Wrench { force: arr(r.gravity_force), moment: [0.0; 3] },
+                            thrust,
+                            aero,
+                            contact: Wrench { force: arr(r.contact_force), moment: arr(r.contact_torque) },
+                            contacts: w.contacts(h.handle).into_iter().filter_map(|c| Some((*h.parts.get(c.part)?, c))).collect(),
+                            joints: joints_of(w, h),
+                            air,
+                        },
+                    ));
                 }
             }
             let touching: BTreeMap<VesselHandle, bool> = report.vessels.iter().map(|r| (r.handle, !r.touching.is_empty())).collect();
@@ -1294,6 +1448,13 @@ impl Physics {
         self.mirror_kept_apart(world);
         stepped
     }
+}
+
+/// `h`'s joints in `w`: each one's load in the last step with its
+/// strength, by part id.
+fn joints_of(w: &nova_physics::World, h: &Held) -> Vec<(PartId, nova_physics::JointLoad, nova_physics::JointStrength)> {
+    let strengths: BTreeMap<usize, nova_physics::JointStrength> = w.joint_strengths(h.handle).into_iter().map(|s| (s.part, s)).collect();
+    w.joint_loads(h.handle).into_iter().filter_map(|l| Some((*h.parts.get(l.part)?, l, *strengths.get(&l.part)?))).collect()
 }
 
 type Terrain = BTreeMap<(u32, crate::ground::QuadKey), std::sync::Arc<crate::ground::TerrainQuad>>;
@@ -1499,10 +1660,23 @@ fn situation(bodies: &nova_sim::Ephemeris, b: &nova_sim::Body, was: Situation, t
 /// its thrust fraction (AERO-7) and each canopy's share its ramp now
 /// (AERO-16). `wings` keeps each wing's stall from step to step.
 #[allow(clippy::too_many_arguments)]
-fn air_loads(model: &Model, b: &nova_sim::Body, v: &Vessel, state: &RigidState, com: V3, spin: V3, ut: f64, wings: &mut BTreeMap<u32, WingState>) -> Vec<PartLoad> {
+fn air_loads(
+    model: &Model,
+    b: &nova_sim::Body,
+    v: &Vessel,
+    state: &RigidState,
+    com: V3,
+    spin: V3,
+    ut: f64,
+    wings: &mut BTreeMap<u32, WingState>,
+    mut seen: Option<&mut AirSeen>,
+) -> Vec<PartLoad> {
     let air = crate::aero::air(b.atmosphere.as_ref(), com.length() - b.radius);
     if !(air.density_kg_m3 > 0.0) {
         return Vec::new();
+    }
+    if let Some(s) = seen.as_deref_mut() {
+        s.air = air;
     }
     let flow = vessel_flow(state, com, spin);
     let mut out = Vec::new();
@@ -1518,6 +1692,9 @@ fn air_loads(model: &Model, b: &nova_sim::Body, v: &Vessel, state: &RigidState, 
             chute: p.chute_share(ut).map_or(0.0, |l| l.at(ut, 1.0).clamp(0.0, 1.0)),
             alone: false,
         };
+        if let Some(s) = seen.as_deref_mut() {
+            s.flows.push((i, f.velocity));
+        }
         let state_of = if part.wing.is_some() { wings.entry(part.id).or_default() } else { &mut no_wing };
         for a in evaluate_part(part, &air, &f, model.reference_length_m, state_of, false) {
             // Model axes (the root's, KSP's) to the root's protocol axes,

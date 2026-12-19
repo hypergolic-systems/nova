@@ -137,6 +137,7 @@ impl World {
             last_gravity: None,
             prev_gravity: None,
             verlet_dv: V3::ZERO,
+            gravity_force: V3::ZERO,
             loads_out: Vec::new(),
         };
         self.vessels.insert(id, vessel);
@@ -600,6 +601,7 @@ impl World {
             v.prev_gravity = v.last_gravity.take();
             v.gravity = V3::ZERO;
             v.verlet_dv = V3::ZERO;
+            v.gravity_force = V3::ZERO;
             v.before = Before {
                 linvel: b.linvel(),
                 angvel: b.angvel(),
@@ -638,6 +640,7 @@ impl World {
                 force += dv * m / dt;
                 v.verlet_dv = dv;
             }
+            v.gravity_force = force;
             for l in input.loads.iter().filter(|l| l.part < v.parts.len()) {
                 b.add_force_at_point(l.force, l.at, true);
                 b.add_torque(l.torque, true);
@@ -745,6 +748,20 @@ impl World {
             let jump_v = (b.linvel() - v.before.linvel - v.before.dv).length();
             let jump_w = (b.angvel() - v.before.angvel - v.before.dw).length();
             let cut = v.fresh || jump_v > CUT_DV_M_S || jump_w > CUT_DW_RAD_S;
+            // What the step's contacts did to the body: its change of
+            // motion beyond what the known forces make (Rapier keeps the
+            // normal impulses it applied, not the friction).
+            let (contact_force, contact_torque) = if v.parts.iter().any(|p| !p.solved.is_empty()) {
+                let rot = v.before.pose.rotation;
+                let inertia = b.mass_properties().local_mprops.reconstruct_inertia_matrix();
+                let dw = b.angvel() - v.before.angvel - v.before.dw;
+                (
+                    (b.linvel() - v.before.linvel - v.before.dv) * (b.mass() / dt),
+                    rot * (inertia * (rot.inverse() * dw)) / dt,
+                )
+            } else {
+                (V3::ZERO, V3::ZERO)
+            };
 
             // The joints' loads over the step.
             let motion = Motion {
@@ -771,7 +788,7 @@ impl World {
 
             // Gauges and breakage: no joint breaks while gravity eases in.
             let settled = v.gravity_scale(dt) >= 1.0;
-            let (mut gauges, mut over, mut crashed) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut gauges, mut over, mut crashed, mut impact_speeds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for l in &v.loads_out {
                 let p = &mut v.parts[l.part];
                 let Some(j) = &p.joint else { continue };
@@ -806,6 +823,7 @@ impl World {
                 if !p.crashed && speed > p.spec.crash_tolerance_m_s {
                     p.crashed = true;
                     crashed.push(i);
+                    impact_speeds.push(speed);
                 }
             }
 
@@ -824,6 +842,10 @@ impl World {
                 joints: gauges,
                 broken,
                 crashed,
+                impact_speeds,
+                gravity_force: v.gravity_force,
+                contact_force,
+                contact_torque,
             });
         }
         report
@@ -862,6 +884,7 @@ impl World {
                 let (vessel, part) = ((data >> 32) as u32, data as u32 as usize);
                 for m in pair.manifolds() {
                     for pt in &m.points {
+                        let (depth, impulse) = (-pt.dist, pt.data.impulse);
                         let (local, normal) = if first {
                             (pt.local_p1, -m.data.normal)
                         } else {
@@ -876,6 +899,8 @@ impl World {
                             },
                             other: other(them),
                             touching: pt.dist <= TOUCH_M,
+                            depth,
+                            impulse,
                         });
                     }
                 }
@@ -890,6 +915,48 @@ impl World {
         self.vessels
             .get(&h.0)
             .map_or_else(Vec::new, |v| v.loads_out.clone())
+    }
+
+    /// Every contact point of the pairs Rapier solved for the vessel in
+    /// the last step, as it left them; empty for a handle not in this
+    /// world.
+    pub fn contacts(&self, h: VesselHandle) -> Vec<ContactPoint> {
+        if !self.vessels.contains_key(&h.0) {
+            return Vec::new();
+        }
+        self.touches()
+            .into_iter()
+            .filter(|t| t.vessel == h.0)
+            .map(|t| ContactPoint {
+                part: t.part,
+                point: t.contact.point,
+                normal: t.contact.normal,
+                depth_m: t.depth,
+                impulse_n_s: t.impulse,
+            })
+            .collect()
+    }
+
+    /// Every joint's strength (one per part with a joint, in part order)
+    /// and its load smoothed for breaking, as shares of it; empty for a
+    /// handle not in this world.
+    pub fn joint_strengths(&self, h: VesselHandle) -> Vec<JointStrength> {
+        let Some(v) = self.vessels.get(&h.0) else {
+            return Vec::new();
+        };
+        v.parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let j = p.joint.as_ref()?;
+                Some(JointStrength {
+                    part: i,
+                    force_n: j.f_break,
+                    torque_n_m: j.t_break,
+                    held: p.held,
+                })
+            })
+            .collect()
     }
 
     fn vessel(&self, h: VesselHandle) -> &Vessel {
@@ -998,6 +1065,10 @@ struct Touch {
     contact: Contact,
     other: Other,
     touching: bool,
+    /// How deep the shapes overlap, m (negative: apart), and the normal
+    /// impulse Rapier applied at the point over the step, N·s.
+    depth: f64,
+    impulse: f64,
 }
 
 /// What a part touches.

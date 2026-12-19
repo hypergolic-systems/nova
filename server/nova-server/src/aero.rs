@@ -535,6 +535,8 @@ struct Built {
     ut: f64,
     serial: u64,
     model: Arc<Model>,
+    /// Taken from the models kept by what they were built from, not built.
+    kept: bool,
 }
 
 /// The aerodynamic model of every materialised vessel (AERO-3, AERO-4),
@@ -703,7 +705,7 @@ impl AeroModels {
         let mut models = Vec::with_capacity(shapes.len());
         for (((shape, keys), input), found) in shapes.iter().zip(inputs).zip(found) {
             if let Some(model) = found {
-                models.push(model);
+                models.push((model, true));
                 continue;
             }
             let (model, made) = built.next().expect("a build for every vessel not kept");
@@ -718,12 +720,12 @@ impl AeroModels {
             }
             let model = Arc::new(model);
             self.keep(shape, input, model.clone());
-            models.push(model);
+            models.push((model, false));
         }
         let mut out = Vec::with_capacity(heads.len());
-        for ((id, key), model) in heads.into_iter().zip(models) {
+        for ((id, key), (model, kept)) in heads.into_iter().zip(models) {
             self.serial += 1;
-            self.built.insert(id, Built { key, ut, serial: self.serial, model });
+            self.built.insert(id, Built { key, ut, serial: self.serial, model, kept });
             out.push(id);
         }
         out
@@ -750,6 +752,12 @@ impl AeroModels {
     /// this server process.
     pub fn get(&self, v: VesselId) -> Option<(&Arc<Model>, u64)> {
         self.built.get(&v).map(|b| (&b.model, b.serial))
+    }
+
+    /// Whether `v`'s model was taken from those kept by what they were
+    /// built from rather than built; `None` with no model.
+    pub fn was_kept(&self, v: VesselId) -> Option<bool> {
+        self.built.get(&v).map(|b| b.kept)
     }
 
     /// Whether `v`'s model is of its shape as it is now: built, and from

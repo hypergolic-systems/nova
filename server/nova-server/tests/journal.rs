@@ -329,6 +329,7 @@ fn corrupt_persistent_replays() {
 // ---- The replay's tracer ------------------------------------------------
 
 use nova_server::trace::{to_json_line, Subsystem, TraceRecord, Tracer};
+use std::collections::BTreeMap;
 
 /// Run `script` on a journaled session on one worker: its journals.
 fn record(name: &str, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
@@ -456,4 +457,150 @@ fn trace_is_the_same_on_any_workers() {
         assert!(!one.is_empty(), "journal {j} traced something");
         assert_eq!(one, lines(4), "journal {j}");
     }
+}
+
+/// A field of a trace record as three numbers.
+fn vec3(v: &serde_json::Value) -> [f64; 3] {
+    let a = v.as_array().unwrap_or_else(|| panic!("not a vector: {v}"));
+    assert_eq!(a.len(), 3, "{v}");
+    [0, 1, 2].map(|i| a[i].as_f64().unwrap_or_else(|| panic!("not a number: {v}")))
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// The dart's ascent of [`ascent`], 12 s from its staging, replayed with
+/// `subsystems` traced: its records.
+fn traced_ascent(name: &str, subsystems: &[Subsystem]) -> Vec<TraceRecord> {
+    let journals = record(name, |s| {
+        ascent(s, 12.0);
+        assert_flying(s);
+    });
+    assert_eq!(journals.len(), 1);
+    let tracer = Tracer::new(subsystems.iter().copied().collect(), None);
+    let (_, trace, _) = replay_traced(&format!("{name}-replay"), &journals[0], 1, Some(tracer));
+    trace
+}
+
+/// Black box design, physics log: a step's forces by source, over the
+/// vessel's mass, are its centre of mass's change of velocity over the
+/// step (0.02 s). Rapier does not keep the friction it applied, so the
+/// contact force is what the step's contacts did to the body beyond the
+/// other sources: the relation's content is in the steps that touch
+/// nothing, where the contact force is none and gravity (with velocity
+/// Verlet's half-step), thrust and air alone make the change.
+#[test]
+fn physics_trace_balances() {
+    let trace = traced_ascent("trace-balance", &[Subsystem::Physics]);
+    let steps: Vec<&TraceRecord> = trace.iter().filter(|r| r.subsystem == Subsystem::Physics && r.kind == "step").collect();
+    assert!(!steps.is_empty(), "the physics traced its steps");
+    let (mut checked, mut free, mut touching) = (0, 0, 0);
+    for pair in steps.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.vessel != b.vessel || b.data["step"].as_u64() != a.data["step"].as_u64().map(|s| s + 1) || b.data["cut"] == true {
+            continue;
+        }
+        let mass = b.data["mass_kg"].as_f64().expect("the mass");
+        assert!(mass > 0.0);
+        let forces = &b.data["forces"];
+        let mut total = [0.0; 3];
+        for source in ["gravity", "thrust", "aero", "contact"] {
+            let f = vec3(&forces[source]["force"]);
+            vec3(&forces[source]["moment"]);
+            for k in 0..3 {
+                total[k] += f[k];
+            }
+        }
+        let (va, vb) = (vec3(&a.data["com_velocity"]), vec3(&b.data["com_velocity"]));
+        let accel = [0, 1, 2].map(|k| (vb[k] - va[k]) / 0.02);
+        let pushed = total.map(|f| f / mass);
+        let miss = norm([0, 1, 2].map(|k| pushed[k] - accel[k]));
+        let scale = norm(accel).max(norm(pushed));
+        assert!(miss <= 1e-6 * scale, "tick {}: forces over mass {pushed:?}, change of velocity over the step {accel:?}", b.tick);
+        checked += 1;
+        let contact = vec3(&forces["contact"]["force"]);
+        if b.data["contacts"].as_array().unwrap().is_empty() {
+            assert_eq!(contact, [0.0; 3], "tick {}: no contact, no contact force", b.tick);
+            free += 1;
+        } else {
+            touching += 1;
+        }
+    }
+    assert!(free > 100, "steps in free flight: {free} of {checked}");
+    assert!(touching > 0, "steps on the pad: {touching} of {checked}");
+    // Thrust and air acted in the ascent.
+    assert!(steps.iter().any(|r| norm(vec3(&r.data["forces"]["thrust"]["force"])) > 0.0));
+    assert!(steps.iter().any(|r| norm(vec3(&r.data["forces"]["aero"]["force"])) > 0.0));
+    // Every joint's load is against its limit.
+    for r in &steps {
+        for j in r.data["joints"].as_array().unwrap() {
+            assert!(j["force_limit_n"].as_f64().unwrap() > 0.0 && j["torque_limit_n_m"].as_f64().unwrap() > 0.0, "{j}");
+            assert!(j["axial_n"].is_f64() && j["shear_n"].is_f64() && j["bending_n_m"].is_f64() && j["torsion_n_m"].is_f64(), "{j}");
+        }
+    }
+}
+
+/// Black box design, aero log: each step's per-part air forces sum to the
+/// air force the physics applied in it; the model it was built from is
+/// logged.
+#[test]
+fn aero_trace_force_is_the_physics_aero_force() {
+    let trace = traced_ascent("trace-aero", &[Subsystem::Physics, Subsystem::Aero]);
+    let builds: Vec<&TraceRecord> = trace.iter().filter(|r| r.subsystem == Subsystem::Aero && r.kind == "build").collect();
+    assert!(!builds.is_empty(), "the dart's model was built");
+    for b in &builds {
+        assert!(b.data["parts"].as_u64().unwrap() > 0 && b.data["reason"].is_string() && b.data["key"]["revision"].is_u64(), "{}", to_json_line(b));
+    }
+    let steps: BTreeMap<(Option<u32>, u64), &TraceRecord> =
+        trace.iter().filter(|r| r.kind == "step").map(|r| ((r.vessel, r.data["step"].as_u64().unwrap()), r)).collect();
+    let mut checked = 0;
+    for e in trace.iter().filter(|r| r.subsystem == Subsystem::Aero && r.kind == "eval") {
+        let step = steps[&(e.vessel, e.data["step"].as_u64().unwrap())];
+        assert_eq!(step.tick, e.tick);
+        let parts = e.data["parts"].as_array().unwrap();
+        let mut sum = [0.0; 3];
+        for p in parts {
+            for (k, f) in vec3(&p["force"]).into_iter().enumerate() {
+                sum[k] += f;
+            }
+            vec3(&p["moment"]);
+            for field in ["mach", "alpha_deg", "sideslip_deg", "q_pa"] {
+                assert!(p[field].as_f64().is_some_and(f64::is_finite), "{field} in {p}");
+            }
+        }
+        let total = vec3(&step.data["forces"]["aero"]["force"]);
+        let miss = norm([0, 1, 2].map(|k| sum[k] - total[k]));
+        assert!(miss <= 1e-9 * norm(total), "tick {}: parts {sum:?}, step {total:?}", e.tick);
+        if norm(total) > 0.0 {
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "steps with air on the dart: {checked}");
+}
+
+/// Black box design, physics log: a joint the physics breaks is logged
+/// with its load and limit at the tick of the `Separate` directive.
+#[test]
+fn break_is_traced() {
+    let journals = record("trace-break", |s| {
+        ascent(s, 3.0);
+        assert_flying(s);
+        let v = s.core.world().active_vessel;
+        let fin = s.core.world().vessels[&v].parts.iter().find(|p| p.name == "fixtureFin").expect("a fin of the dart").id;
+        s.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part: fin, factor: 1e-6 }));
+        tick_for(s, 0.5);
+    });
+    assert_eq!(journals.len(), 1);
+    let tracer = Tracer::new([Subsystem::Physics].into(), None);
+    let (outs, trace, ticks) = replay_traced("trace-break-replay", &journals[0], 1, Some(tracer));
+    let breaks: Vec<&TraceRecord> = trace.iter().filter(|r| r.kind == "break").collect();
+    assert_eq!(breaks.len(), 1, "one joint broke: {breaks:?}");
+    let r = breaks[0];
+    let directive = outs.iter().position(|o| o.contains("Separate(Separate {")).expect("a Separate directive");
+    assert_eq!(r.tick, ticks[directive], "at the tick of the directive");
+    assert!(r.data["part"].is_u64());
+    let limit = r.data["force_limit_n"].as_f64().unwrap();
+    assert!(limit > 0.0 && r.data["torque_limit_n_m"].as_f64().unwrap() > 0.0, "{}", to_json_line(r));
+    assert!(r.data["held_force"].as_f64().unwrap().max(r.data["held_torque"].as_f64().unwrap()) > 1.0, "over its strength: {}", to_json_line(r));
 }

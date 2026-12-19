@@ -83,7 +83,8 @@ fn config(name: &str, journal: bool) -> Config {
     Config {
         data_dir: data_dir(name),
         dev: false,
-        dev_commands: false,
+        // A running server journals only with development commands on.
+        dev_commands: journal,
         token: "t".into(),
         build: "b".into(),
         instance: "i".into(),

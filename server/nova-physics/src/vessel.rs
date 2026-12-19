@@ -124,6 +124,9 @@ pub(crate) struct Vessel {
     /// The velocity velocity Verlet added at the step's start: an
     /// acceleration of all mass alike, like gravity.
     pub verlet_dv: V3,
+    /// Gravity's force in this step with velocity Verlet's half-kick
+    /// (`World::step`), N: what the step's known forces start from.
+    pub gravity_force: V3,
     /// Every joint's load in the last step.
     pub loads_out: Vec<crate::JointLoad>,
 }
