@@ -1635,6 +1635,70 @@ fn vessel_waits_for_ground() {
     assert!(hi - lo < 0.01 && lo > 120.0, "it stands on its ground: {lo} to {hi} m");
 }
 
+/// Every triangle of each quad again, degenerate: repeated (the same
+/// triangle twice, so each of its edges is shared by three or four
+/// triangles), wound the other way, with a repeated index (no area), and
+/// on a vertex that coincides with one of its own (no area, two vertices
+/// at one place).
+fn degenerate(mut quads: cp::TerrainQuads) -> cp::TerrainQuads {
+    for q in &mut quads.quads {
+        let good: Vec<[u32; 3]> = q.triangles.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let first = good[0][0];
+        let twin = q.vertices.len() as u32;
+        q.vertices.push(q.vertices[first as usize]);
+        for [a, b, c] in good {
+            q.triangles.extend([a, b, c, a, c, b, a, a, b]);
+            if a == first {
+                q.triangles.extend([twin, b, c, a, twin, b]);
+            }
+        }
+    }
+    quads
+}
+
+/// Ground whose quads carry degenerate triangles among their good ones
+/// (zero area, repeated, coincident vertices, edges shared by three
+/// triangles), as a peer could send: taken without a panic, and a vessel
+/// standing on it stands on the good triangles, every state finite,
+/// exactly where it stands on the same quads without them.
+#[test]
+fn a_vessel_stands_on_degenerate_ground() {
+    let stand = |name: &str, spoil: bool| -> Vec<f64> {
+        let mut rig = Rig::new(name);
+        rig.answer_terrain = false;
+        let place = cp::SurfacePlace { site: String::new(), body: KERBIN, latitude: 0.2, longitude: 1.0, altitude: 120.0 };
+        let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+        rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        let body = kerbin(&rig.core);
+        let mut answered = 0;
+        let mut heights = Vec::new();
+        for i in 0..300 {
+            rig.tick();
+            for w in rig.wanted[answered..].to_vec() {
+                let quads = flat_quads(&w, rig.core.bodies(), 120.0);
+                let r = rig.send_quads(if spoil { degenerate(quads) } else { quads });
+                assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+            }
+            answered = rig.wanted.len();
+            let k = rig.kinematics(v);
+            assert!(k.position.iter().chain(&k.velocity).chain(&k.rotation).chain(&k.angular_velocity).all(|x| x.is_finite()), "finite at tick {i}: {k:?}");
+            if i >= 150 {
+                assert!(rig.core.physics().holds(v), "in the physics");
+                assert!(rig.core.world().vessels[&v].landed());
+                heights.push(norm(k.position) - body.radius);
+            }
+        }
+        heights
+    };
+    let clean = stand("degenerate-clean", false);
+    let spoilt = stand("degenerate", true);
+    let range = |h: &[f64]| h.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+    let ((clo, chi), (slo, shi)) = (range(&clean), range(&spoilt));
+    println!("on clean quads {clo:.4} to {chi:.4} m; with degenerate triangles {slo:.4} to {shi:.4} m");
+    assert!(shi - slo < 0.01 && slo > 120.0, "it stands on its ground: {slo} to {shi} m");
+    assert!((slo - clo).abs() < 0.002 && (shi - chi).abs() < 0.002, "where it stands without them");
+}
+
 /// KSP's scenery for the launch pad: a 10 m square slab, 2 m thick, its top
 /// at the site's altitude. It replaces the server's stand-in pad, and is
 /// not ground.
