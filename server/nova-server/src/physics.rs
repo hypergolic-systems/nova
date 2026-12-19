@@ -41,6 +41,13 @@ const LIFT_REACH_M: f64 = 100.0;
 /// A vessel launched onto a pad stands this far above it, metres: its
 /// lowest collider point, not its root's height from attach nodes.
 const PAD_CLEARANCE_M: f64 = 0.001;
+/// A vessel on the ground found deeper than this in scenery that has just
+/// arrived (architecture §5.10) is lifted out of it by its penetration;
+/// one less deep is resting on it and is left exactly as it is. A body at
+/// rest sits about Rapier's allowed linear error (1 mm) into what it
+/// stands on, so this is well clear of rest and well short of what a
+/// building or a pad standing above the terrain puts a vessel into.
+const SCENERY_PENETRATION_M: f64 = 0.005;
 
 /// A vessel in the physics.
 struct Held {
@@ -130,6 +137,10 @@ pub struct Physics {
     cut: BTreeSet<VesselId>,
     /// The vessels that touched anything at the end of the last step.
     touching: BTreeSet<VesselId>,
+    /// Vessels on the ground near scenery that arrived while they were
+    /// not held: lifted out of it, if they are in it, when they are next
+    /// held ([`Physics::lift_out_of_scenery`]).
+    lift_on_entry: BTreeSet<VesselId>,
 }
 
 /// What a held vessel's next step starts from (design §5.4, the response
@@ -557,6 +568,7 @@ impl Physics {
         self.shapes.clear();
         self.cut.clear();
         self.touching.clear();
+        self.lift_on_entry.clear();
         for (_, h) in std::mem::take(&mut self.held) {
             if let Some(w) = self.worlds.get_mut(&h.body) {
                 w.remove_vessel(h.handle);
@@ -806,6 +818,7 @@ impl Physics {
             self.forget(id);
         }
         self.shapes.retain(|id, _| world.vessels.contains_key(id));
+        self.lift_on_entry.retain(|id| world.vessels.get(id).is_some_and(|v| v.landed()));
         let was_waiting = std::mem::take(&mut self.waiting);
         let ut = world.ut;
         let kerbal_kg = world.kerbal_mass_kg;
@@ -883,8 +896,14 @@ impl Physics {
             let mut moved = v.on_rails();
             let stand = v.placed && landed;
             if stand {
-                if let Some(lift) = self.ground_lift(b, &state, &parts, ut) {
-                    state.position += lift;
+                if let Some((up, n)) = self.ground_lift(b, &state, &parts, ut) {
+                    state.position += up * n;
+                    moved = true;
+                }
+            } else if !wait && self.lift_on_entry.remove(id) && landed {
+                if let Some((up, n)) = self.ground_lift(b, &state, &parts, ut).filter(|&(_, n)| n - PAD_CLEARANCE_M > SCENERY_PENETRATION_M) {
+                    log::info!(target: "physics", "vessel {id} ({}) is {:.3} m into scenery that came after it: lifted out", v.name, n - PAD_CLEARANCE_M);
+                    state.position += up * n;
                     moved = true;
                 }
             }
@@ -1041,7 +1060,7 @@ impl Physics {
     /// down from the craft's own top over that point, so that a roof over
     /// it is never taken for its ground. `None` with no ground under any
     /// point, or no collider.
-    fn ground_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<V3> {
+    fn ground_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<(V3, f64)> {
         let (turn, _) = planet(b, ut);
         let w = self.worlds.get(&b.id.0)?;
         let back = turn.inverse();
@@ -1067,7 +1086,40 @@ impl Physics {
             let lift = ground + PAD_CLEARANCE_M - height;
             need = Some(need.map_or(lift, |n: f64| n.max(lift)));
         }
-        need.map(|n| turn * (up * n))
+        need.map(|n| (turn * up, n))
+    }
+
+    /// Scenery has just come (architecture §5.10, D33) where `vessel` is on
+    /// the ground: a vessel that is in it deeper than
+    /// [`SCENERY_PENETRATION_M`] (a landed vessel loaded before the scenery
+    /// came, resting on the terrain or the stand-in pad under where the
+    /// scenery stands) is lifted straight up out of it by its penetration,
+    /// keeping its velocity and attitude, and its body is made again there;
+    /// one resting on it, or clear of it, is left exactly as it is. A
+    /// vessel not held now is checked when it is next held. The rule is
+    /// the launch's ([`Physics::ground_lift`]), taken only upward.
+    pub fn lift_out_of_scenery(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, vessel: VesselId) {
+        let Some(h) = self.held.get(&vessel) else {
+            self.lift_on_entry.insert(vessel);
+            return;
+        };
+        let (body, handle) = (h.body, h.handle);
+        let ut = world.ut;
+        let kerbal_kg = world.kerbal_mass_kg;
+        let Some(v) = world.vessels.get_mut(&vessel) else { return };
+        let Some(b) = crate::trajectory::body(bodies, body) else { return };
+        let Some(parts) = part_specs(v, ut, kerbal_kg) else { return };
+        let Some(w) = self.worlds.get(&body) else { return };
+        let state = w.state(handle);
+        let Some((up, n)) = self.ground_lift(b, &state, &parts, ut) else { return };
+        if !(n - PAD_CLEARANCE_M > SCENERY_PENETRATION_M) {
+            return;
+        }
+        log::info!(target: "physics", "vessel {vessel} ({}) is {:.3} m into scenery that came after it: lifted out", v.name, n - PAD_CLEARANCE_M);
+        let lifted = RigidState { position: state.position + up * n, ..state };
+        v.kinematics = kinematics_of(body, &lifted, v.kinematics.situation);
+        v.carried = None;
+        self.forget(vessel);
     }
 
     /// One step of [`STEP_S`] from `ut`: the planets turned to `ut`, every

@@ -1644,6 +1644,91 @@ fn a_vessel_stands_on_its_pads_scenery_when_it_comes() {
     assert!((before - hi - 0.3).abs() < 0.01, "on the scenery, 30 cm lower: {} m", before - hi);
 }
 
+/// The dart placed landed on the launch pad (not before its launch: as
+/// one landed back on it, or on the runway, would be), let settle on the
+/// server's stand-in pad, quicksaved, and loaded by a new server, which has
+/// only the stand-in pad (scenery is not saved). Its height from the
+/// body's centre at rest before the save, and the loaded rig after
+/// `ticks` ticks on the stand-in (KSP's scenery not yet come; with none,
+/// not yet in the physics).
+fn landed_on_the_pad_loaded_fresh(name: &str, ticks: usize) -> (Rig, u32, f64) {
+    let dir = data_dir(name);
+    let mut rig = Rig::open(dir.clone(), nova_server::catalog::Catalog::builtin().clone());
+    let place = cp::SurfacePlace { site: "LaunchPad".into(), body: KERBIN, latitude: 0.0, longitude: 0.0, altitude: 0.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    for _ in 0..200 {
+        rig.tick();
+    }
+    assert!(rig.core.physics().holds(v));
+    assert_eq!(rig.kinematics(v).situation, nova_server::world::Situation::Landed);
+    let rest = norm(rig.kinematics(v).position);
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    drop(rig);
+    let mut rig = Rig::open(dir, nova_server::catalog::Catalog::builtin().clone());
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    for _ in 0..ticks {
+        rig.tick();
+        assert!((norm(rig.kinematics(v).position) - rest).abs() < 0.002, "loaded where it stood, on the stand-in pad");
+    }
+    assert_eq!(rig.kinematics(v).situation, nova_server::world::Situation::Landed);
+    (rig, v, rest)
+}
+
+/// The fastest the vessel moves over the ground, and its heights, over
+/// `ticks` ticks.
+fn over_the_ground(rig: &mut Rig, v: u32, ticks: usize) -> (f64, Vec<f64>) {
+    let body = kerbin(&rig.core);
+    let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&body));
+    let (mut fastest, mut heights) = (0.0f64, Vec::new());
+    for _ in 0..ticks {
+        rig.tick();
+        let k = rig.kinematics(v);
+        let p = nova_physics::V3::from_array(k.position);
+        fastest = fastest.max((nova_physics::V3::from_array(k.velocity) - spin.cross(p)).length());
+        heights.push(norm(k.position));
+    }
+    (fastest, heights)
+}
+
+/// Architecture §5.10, D33: KSP's scenery comes 2 to 3 s after a load,
+/// and scenery is not saved, so a landed vessel loaded into a new server
+/// stands on the stand-in pad until it comes. Here the scenery's top is
+/// 30 cm above the stand-in's: the vessel is inside it when it comes, and
+/// is lifted out by its penetration, not pushed out by the contact solve
+/// (which would throw it); it ends resting on the scenery.
+#[test]
+fn a_landed_vessel_loaded_before_its_scenery_is_lifted_out_of_it() {
+    // In the physics when the scenery comes, and not yet in it.
+    for (name, ticks) in [("scenery-load-in", 100), ("scenery-load-in-first", 0)] {
+        let (mut rig, v, rest) = landed_on_the_pad_loaded_fresh(name, ticks);
+        ksp_pad_scenery_at(&mut rig, 0.3);
+        let (fastest, heights) = over_the_ground(&mut rig, v, 250);
+        let (lo, hi) = heights[100..].iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+        println!("{name}: rested at {rest:.4} m; on the scenery {lo:.4} to {hi:.4} m; fastest over the ground {fastest:.4} m/s");
+        // Set down from the lift's 1 mm clearance it settles at centimetres
+        // a second; the contact solve pushing it out of 30 cm throws it at
+        // 0.6 m/s, and harder the deeper it is.
+        assert!(fastest < 0.1, "no hard push out of the scenery: {fastest} m/s");
+        assert!(hi - lo < 0.01, "it rests on the scenery: {lo} to {hi}");
+        assert!((hi - rest - 0.3).abs() < 0.01, "on the scenery, 30 cm higher: {} m", hi - rest);
+        assert!(rig.core.world().vessels[&v].landed());
+    }
+}
+
+/// The same with the scenery's top where the stand-in's was: the vessel
+/// rests on it as it rested on the stand-in, and is not moved.
+#[test]
+fn a_landed_vessel_resting_where_its_scenery_comes_is_not_moved() {
+    let (mut rig, v, rest) = landed_on_the_pad_loaded_fresh("scenery-load-on", 100);
+    ksp_pad_scenery_at(&mut rig, 0.0);
+    let (fastest, heights) = over_the_ground(&mut rig, v, 200);
+    let (lo, hi) = heights.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    println!("rested at {rest:.4} m; with the scenery {lo:.4} to {hi:.4} m; fastest over the ground {fastest:.4} m/s");
+    assert!(fastest < 0.05, "not moved: {fastest} m/s");
+    assert!((lo - rest).abs() < 0.002 && (hi - rest).abs() < 0.002, "where it rested: {lo} to {hi} against {rest}");
+}
+
 /// A launch site's scenery from KSP is not the ground: it replaces the
 /// server's stand-in pad, and a launch waits for its pad's patch.
 #[test]

@@ -5087,30 +5087,43 @@ impl Core {
     }
 
     /// A site's scenery replaced what stood for it (the stand-in pad, or
-    /// older scenery): a vessel standing at the site before its launch is
+    /// older scenery). A vessel standing at the site before its launch is
     /// stood on the new by its colliders, as a launch is (architecture
-    /// §5.10), not let fall onto it or pushed out of it. The first launch
-    /// of a session meets this: KSP sends the pad's scenery a few seconds
-    /// into the flight.
+    /// §5.10), not let fall onto it or pushed out of it: the first launch
+    /// of a session meets this, KSP sending the pad's scenery a few seconds
+    /// into the flight. Any other vessel on the ground within the
+    /// scenery's reach (a landed vessel loaded into a server that has only
+    /// the stand-in pads, since scenery is not saved) is lifted out of the
+    /// scenery only if it is in it, by its penetration
+    /// ([`crate::physics::Physics::lift_out_of_scenery`]); one resting on it
+    /// or clear of it is not moved.
     fn stand_again_on(&mut self, site: &crate::catalog::LaunchSite) {
         let Some(b) = crate::trajectory::body(&self.bodies, site.body).cloned() else { return };
         let (lat, lon) = (site.latitude, site.longitude);
         let site_up = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
         let back = nova_physics::Q::from_rotation_z(world::meridian(&b, self.world.ut)).inverse();
-        let mut again = Vec::new();
+        let (mut again, mut lift) = (Vec::new(), Vec::new());
         for v in self.world.vessels.values_mut() {
-            if v.kinematics.body != site.body || v.kinematics.situation != Situation::Prelaunch || v.on_rails() {
+            if v.kinematics.body != site.body || !v.landed() || v.on_rails() {
                 continue;
             }
             let fixed = back * nova_physics::V3::from_array(v.kinematics.position);
-            if fixed.normalize_or_zero().angle_between(site_up) * b.radius < SCENERY_REACH_M {
+            if fixed.normalize_or_zero().angle_between(site_up) * b.radius >= SCENERY_REACH_M {
+                continue;
+            }
+            if v.kinematics.situation == Situation::Prelaunch {
                 v.placed = true;
                 v.carried = None;
                 again.push(v.id);
+            } else {
+                lift.push(v.id);
             }
         }
         for id in again {
             self.physics.forget(id);
+        }
+        for id in lift {
+            self.physics.lift_out_of_scenery(&mut self.world, &self.bodies, id);
         }
     }
 
