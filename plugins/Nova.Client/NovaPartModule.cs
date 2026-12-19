@@ -33,6 +33,8 @@ namespace Nova.Client {
     public bool rcsUseZ;
     // An engine's gimbal: the model transform it swings.
     public string gimbalTransformName = "";
+    // Its range, degrees each way (0: none).
+    public float gimbalRangeDeg;
     // A docking port's control transform; empty: the part itself is the
     // control reference.
     public string controlTransformName = "";

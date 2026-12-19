@@ -4578,6 +4578,7 @@ impl Core {
                 }),
                 rcs_transform: p.rcs.as_ref().map(|r| r.thruster_transform.clone()).unwrap_or_default(),
                 gimbal_transform: p.engine.as_ref().and_then(|e| e.gimbal.as_ref()).map(|g| g.transform.clone()).unwrap_or_default(),
+                gimbal_range_deg: p.engine.as_ref().and_then(|e| e.gimbal.as_ref()).map_or(0.0, |g| g.range_deg),
                 antenna_deploy_animation: p
                     .antenna
                     .as_ref()
@@ -5444,6 +5445,7 @@ impl Core {
                     _ => [0.0; 3],
                 };
                 velocities.insert(*id, (k.body, k.velocity));
+                let (air_density, mach) = trajectory::body(&self.bodies, k.body).map_or((0.0, 0.0), |b| crate::aero::ambient(b, &k));
                 vessels.push(rp::VesselMotion {
                     vessel: *id,
                     structure_revision: v.revision,
@@ -5454,6 +5456,8 @@ impl Core {
                     rotation: Some(rp::Quatd { x: k.rotation[0], y: k.rotation[1], z: k.rotation[2], w: k.rotation[3] }),
                     angular_velocity: Some(rp_vec3f(k.angular_velocity)),
                     cut,
+                    air_density: air_density as f32,
+                    mach: mach as f32,
                 });
             }
         }

@@ -130,6 +130,13 @@ message VesselMotion {
   // split, a contact impulse past the threshold): the viewer does not
   // interpolate across it.
   bool cut = 9;
+  // The air the vessel flies through, at the root part's origin, from the
+  // server's own atmosphere (aero::air; 0 above it or on a body with none):
+  // its density, kg/m³, and the vessel's Mach number through it. For
+  // effects only (an engine's plume opens as the air thins): KSP's own air
+  // is not kept for a puppet and is never read for anything.
+  float air_density = 10;
+  float mach = 11;
 }
 
 // How the flown vessel answers its controls in the next tick (architecture

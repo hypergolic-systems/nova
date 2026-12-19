@@ -65,7 +65,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 36;
+  PROTOCOL_VERSION_CURRENT = 37;
 }
 
 // ---------------------------------------------------------------------------
@@ -1210,6 +1210,9 @@ message SimulatedPart {
   string rcs_transform = 6;
   // Engines with a gimbal: the model transform KSP swings (empty when none).
   string gimbal_transform = 7;
+  // Its range, degrees each way (0 when none): for effects that follow the
+  // gimbal as a share of its range (Waterfall's gimbal controller).
+  double gimbal_range_deg = 10;
   // Every simulated part has one: report its mesh assembly
   // (ReportPartGeometry.meshes).
   ShapeRequest shape = 8;

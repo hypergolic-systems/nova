@@ -381,8 +381,15 @@ viewer-stream:
     cargo test -p nova-scripted-client --test prediction
     cp tmp/viewer-cases/stream.bin plugins/Nova.ViewerCases/stream.bin
 
-# Build the KSP plugins that run without Dragonglass: Nova.Client and the test driver.
-plugins-build config="Release": (client-build config) (test-driver-build config)
+# Build the KSP plugins that run without Dragonglass: Nova.Client, its
+# Waterfall bridge and the test driver.
+plugins-build config="Release": (client-build config) (client-waterfall-build config) (test-driver-build config)
+
+# Nova.Client's Waterfall bridge (plugins/Nova.Client.Waterfall): Waterfall's
+# engine, RCS, gimbal and air controllers fed from the server on the parts
+# Nova draws. Waterfall is required (specs/architecture.md §5.12).
+client-waterfall-build config="Release": (client-build config) waterfall-build
+    dotnet build plugins/Nova.Client.Waterfall/Nova.Client.Waterfall.csproj -c {{config}}
 
 # Nova's topics on Dragonglass's in-game telemetry and the parts browser's
 # pictures (plugins/Nova.Client.Dragonglass): needs $DRAGONGLASS_PATH with a
@@ -397,7 +404,7 @@ client-dragonglass-build config="Release": _dragonglass-check client-build
 # plus built build123d parts from parts/build/), and Data/: Nova's definition
 # files, from data/); where Dragonglass is, Nova.Client.Dragonglass.dll and the
 # UI too.
-client-install ksp_path: client-build parts-build
+client-install ksp_path: client-build client-waterfall-build parts-build
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --release -p nova-server
@@ -421,6 +428,15 @@ client-install ksp_path: client-build parts-build
     rm -rf "$ksp/GameData/Nova"
     mkdir -p "$ksp/GameData/Nova/bin" "$ksp/GameData/Nova/Parts"
     cp plugins/Nova.Client/build/Nova.Client.dll plugins/Nova.Client/build/0Harmony.dll "$ksp/GameData/Nova/"
+    cp plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$ksp/GameData/Nova/"
+    # Waterfall is required. A player's install has it from CKAN with an
+    # effects pack (WaterfallRestock); an install without it (the harness's
+    # stock clones) is given the submodule's build, with no effects pack.
+    if [ ! -d "$ksp/GameData/Waterfall" ]; then
+        cp -R external/waterfall/GameData/Waterfall "$ksp/GameData/Waterfall"
+        cp external/waterfall/Source/Waterfall/bin/Release/net4.8/Waterfall.dll "$ksp/GameData/Waterfall/Plugins/"
+        echo "Waterfall was not installed: added the submodule's build (GameData/Waterfall), with no effects pack"
+    fi
     # KSP loads a folder's assemblies in name order and logs an error for one
     # whose reference is not loaded yet; the library has to sort first.
     cp plugins/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
@@ -463,7 +479,7 @@ client-install ksp_path: client-build parts-build
 # nova-data/laptop/token (made once, then reused).
 #
 # Build Nova.Client, its Dragonglass bridge, parts and the UI into the laptop's GameData/Nova, attaching to this box
-laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui-build parts-build
+laptop gamedata="game-laptop/GameData": client-build client-waterfall-build client-dragonglass-build ui-build parts-build
     #!/usr/bin/env bash
     set -euo pipefail
     gd="{{gamedata}}"
@@ -492,6 +508,8 @@ laptop gamedata="game-laptop/GameData": client-build client-dragonglass-build ui
     put plugins/Nova.Client/build/protobuf-net.dll "$nova/0protobuf-net.dll"
     put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
+    put plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/Nova.Client.Waterfall.dll"
+    [ -d "$gd/Waterfall" ] || echo "warning: Waterfall is not installed on the laptop: Nova will refuse to start. Install WaterfallRestock with CKAN (it brings Waterfall)." >&2
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
         put "ui/apps/nova/dist/$f" "$nova/UI/${f#./}"
     done

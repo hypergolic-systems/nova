@@ -200,12 +200,30 @@ namespace Nova.Client {
     // wrong, or what KSP reported could not be used. Nova does not take
     // charge, and says why.
     bool refused;
-    void Refuse(string why) {
+    // What the player is told to do about a refusal; null: correct the
+    // definition files the message names.
+    string refusalFix;
+    void Refuse(string why, string fix = null) {
       if (State == Link.Failed) return;
       State = Link.Failed;
       refused = true;
+      refusalFix = fix;
       Failure = why;
       Log.Error("Nova cannot run on this install: " + why);
+    }
+
+    // Waterfall is required (specs/architecture.md §5.12): every engine
+    // and thruster is drawn by it, fed from the server's output by
+    // Nova.Client.Waterfall. Null when both are loaded.
+    static string MissingWaterfall() {
+      bool waterfall = false, bridge = false;
+      foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies) {
+        if (a.name == "Waterfall") waterfall = true;
+        if (a.name == "Nova.Client.Waterfall") bridge = true;
+      }
+      if (!waterfall) return "Waterfall is not installed. Nova draws every engine and thruster with it.";
+      if (!bridge) return "Nova.Client.Waterfall.dll is missing from GameData/Nova: Nova's engines and thrusters cannot be drawn.";
+      return null;
     }
 
     void ShowFailure() {
@@ -218,6 +236,7 @@ namespace Nova.Client {
       string correct = attach != null
         ? "Correct the definition files it names on the machine nova-server runs on (" + attach.Control + ", from " + attach.Source + "), restart that server, and restart KSP."
         : "Correct the definition files it names (GameData/Nova/Data) and restart KSP.";
+      if (refusalFix != null) correct = refusalFix;
       string text = refused
         ? "Nova cannot run on this install:\n\n" + Failure + "\n\nNo Nova game can be started. " + correct + "\n" + ServerLog()
         : "Nova's simulation server is not available:\n\n" + Failure + "\n\nThe game cannot continue. Restart KSP and load your save.\n" + ServerLog();
@@ -453,6 +472,11 @@ namespace Nova.Client {
       if (installReported || State != Link.Up || HighLogic.LoadedScene != GameScenes.MAINMENU) return;
       if (!PartLoader.Instance.IsReady() || FlightGlobals.Bodies == null || FlightGlobals.Bodies.Count == 0) return;
       installReported = true;
+      string missing = MissingWaterfall();
+      if (missing != null) {
+        Refuse(missing, "Install Waterfall and an effects pack for your parts (WaterfallRestock with ReStock), and Nova whole, then restart KSP.");
+        return;
+      }
       P.ReportInstall report;
       try {
         report = Install.Report();

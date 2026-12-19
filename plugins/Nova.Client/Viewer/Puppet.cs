@@ -50,6 +50,15 @@ namespace Nova.Client {
   public sealed partial class NovaClient {
     Realtime realtime;
     readonly Playout playout = new Playout();
+
+    // The newest snapshot's motion of vessel `id` on this timeline, or null
+    // (for effects: Effects.Air).
+    internal R.VesselMotion NewestMotion(uint id) {
+      R.Snapshot s = playout.Newest;
+      if (s == null || s.Epoch != epoch) return null;
+      foreach (R.VesselMotion m in s.Vessels) if (m.Vessel == id) return m;
+      return null;
+    }
     Prediction prediction;
     readonly List<Arrival> arrivals = new List<Arrival>();
     readonly List<uint> drawnIds = new List<uint>();

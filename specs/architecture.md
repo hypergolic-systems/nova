@@ -70,6 +70,7 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | D34 | Joints are loaded and break by the rigid vessel's model: each tick the server works out every joint's force and moment from the motion of the parts beyond it and the known forces on them, splits the vessel's contact load among its touching parts by least complementary energy, and breaks a joint whose smoothed load passes its strength (KJR's rule, from each part's strength in its definition). A part that meets something faster than its crash tolerance is destroyed. Joint stress is shown to the player (§5.9). | Decided (2026-12-17) |
 | D35 | Nova's physics engine is its own, evolved from the Rapier fork into an engine for spacecraft: it keeps what Nova's vessels need and is specialised where they differ from the general case (one rigid body per vessel, contacts of a vessel's hulls against its body's ground, scenery, the sea and other vessels, a body's rotating ground as a frame of its own, planet-scale f64 positions, gravity per body, joint loads worked out beside the motion), and drops general machinery Nova does not use. It changes by replacing pieces behind `nova-physics`'s interface, each held to the same invariants (rest, loads, splits, determinism) as what it replaces. | Decided (2026-12-18) |
 | D36 | The client predicts the flown vessel with the server's own physics code, built as a native library and called from KSP's Mono, so prediction and the server's step are one source and agree bit for bit for the same inputs (§5.11). | Decided (2026-12-18) |
+| D37 | Engines and thrusters are drawn by Waterfall, which Nova requires (with an effects pack for the parts installed, WaterfallRestock with ReStock); stock's own engine effects are not driven. Waterfall's controllers that read stock's engine, RCS and gimbal modules or KSP's air are Nova's on every part Nova draws, fed from the server's output and its air (§5.12). | Decided (2026-12-18) |
 
 ## 3. Ownership
 
@@ -324,7 +325,18 @@ KSP draws the server's world and simulates nothing (D31).
 - **Playout.** Snapshots are stamped as they arrive, on a receive thread. A playout clock in server time runs behind the newest snapshot by one snapshot interval plus the 99th percentile of their lateness over the last 3 s, plus 1 ms; it trims its rate by up to 2 % (gain 2 per second) to keep that delay, and snaps past 250 ms. At physics warp the server runs more ticks a second, so server time passes at the warp rate times real time and the clock runs at that pace; a change of warp restarts its statistics as a pause does. Position is a Hermite curve through the snapshots' positions and velocities, attitude a Hermite curve in rotation vectors through their attitudes and spins; across a `cut` nothing is interpolated. A late snapshot is made up by extrapolation, for at most 0.5 s; when it arrives, only what was drawn is corrected, decaying with a 60 ms half-life.
 - **Prediction** of the flown vessel. From the newest snapshot the client integrates the vessel's rotation (Euler's equations, the gyroscopic term included, stepped as the server's physics steps them: `proto/nova_realtime.proto`, `ResponseModel`) and translation with its response model (§5.1) and its own gravity, over the inputs it has sent after the last tick the server applied, to the present plus its lead, and draws that. While the response model says the vessel is in contact with anything or an actuator's supply limits it, and while SAS is on and a sample crosses zero on a rotation axis against the model's controls (SAS leaves an axis alone while it has input and steadies it when it has none, which no derivative follows), it is drawn from the playout instead. Corrections decay with a 60 ms half-life.
 - **KSP's UT** is set to the render UT each frame, so the bodies, the map view and the navball follow the server's clock. The orbit KSP shows for a puppet is the server's (D16).
-- **What stays in KSP**: parts' effects drawn from the server's state (plumes from the throttle, deploy animations, parachutes), the editor, ghosts, the map view, input, and the reports of the install, the parts' geometry and the ground.
+- **What stays in KSP**: parts' effects drawn from the server's state (plumes and sounds by Waterfall, §5.12; deploy animations, parachutes), the editor, ghosts, the map view, input, and the reports of the install, the parts' geometry and the ground.
+
+### 5.12 Effects
+
+Engines and thrusters are drawn by Waterfall (D37). Nova keeps Waterfall's part module when it takes a part over, and on every part it draws (one with Nova's module) the controllers Waterfall would feed from stock's modules or KSP's air are Nova's, made from the same config nodes so effects packs load unchanged (`plugins/Nova.Client.Waterfall`):
+
+- throttle, thrust, engine on and engine events (ignition, flameout) from the engine's share of full thrust (`PartOutput.thrust_fraction`); an engine is on while it makes thrust;
+- RCS from each nozzle's throttle (`PartOutput.rcs_throttles`, nozzles in the order of `Install.RcsNozzles`);
+- gimbal from the server's deflection as a share of the engine's range (`SimulatedPart.gimbal_range_deg`);
+- air density and Mach from the server's air at the vessel (`VesselMotion.air_density`, `mach`, each tick), never KSP's.
+
+Nova.Client loads without Waterfall and refuses to run, saying so, when Waterfall or the bridge is missing.
 
 ## 6. Time
 

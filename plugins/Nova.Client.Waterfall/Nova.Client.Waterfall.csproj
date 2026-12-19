@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The one place Nova.Client meets Waterfall (specs/architecture.md §5.12):
+    Waterfall's controllers that read stock's engine, RCS and gimbal modules
+    and KSP's air are replaced, on the parts Nova draws, by controllers fed
+    from the server's output (Nova.Client's Effects). A separate assembly, so
+    that Nova.Client loads without Waterfall and can say that Waterfall is
+    missing (NovaClient.MissingWaterfall) instead of failing to load.
+    Builds against Waterfall.dll from the external/waterfall submodule
+    (`just waterfall-build`), Nova.Client.dll and its Harmony from
+    plugins/Nova.Client/build.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Nova.Client.Waterfall</RootNamespace>
+    <AssemblyName>Nova.Client.Waterfall</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <OutputPath>build/</OutputPath>
+    <DebugType>portable</DebugType>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <KspStubs>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'stubs'))</KspStubs>
+    <WaterfallBuild>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'external', 'waterfall', 'Source', 'Waterfall', 'bin', 'Release', 'net4.8'))</WaterfallBuild>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp"><HintPath>$(KspStubs)/Assembly-CSharp.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(KspStubs)/UnityEngine.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(KspStubs)/UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System"><HintPath>$(KspStubs)/System.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System.Core"><HintPath>$(KspStubs)/System.Core.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="mscorlib"><HintPath>$(KspStubs)/mscorlib.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Waterfall"><HintPath>$(WaterfallBuild)/Waterfall.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Nova.Client"><HintPath>../Nova.Client/build/Nova.Client.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>../Nova.Client/build/0Harmony.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+</Project>

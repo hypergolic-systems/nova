@@ -11,6 +11,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nova.Client", "plugins\Nova
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nova.TestDriver", "plugins\Nova.TestDriver\Nova.TestDriver.csproj", "{1830FBD1-9D87-42C7-AC82-50254A4E655D}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "plugins", "plugins", "{1E5A3030-FF6D-482A-8CEF-FD269FA2A02D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nova.Client.Waterfall", "plugins\Nova.Client.Waterfall\Nova.Client.Waterfall.csproj", "{1501F101-6342-4861-A77C-E56C142795A9}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -36,5 +40,12 @@ Global
 		{1830FBD1-9D87-42C7-AC82-50254A4E655D}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{1830FBD1-9D87-42C7-AC82-50254A4E655D}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{1830FBD1-9D87-42C7-AC82-50254A4E655D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1501F101-6342-4861-A77C-E56C142795A9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1501F101-6342-4861-A77C-E56C142795A9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1501F101-6342-4861-A77C-E56C142795A9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1501F101-6342-4861-A77C-E56C142795A9}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{1501F101-6342-4861-A77C-E56C142795A9} = {1E5A3030-FF6D-482A-8CEF-FD269FA2A02D}
 	EndGlobalSection
 EndGlobal

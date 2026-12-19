@@ -360,6 +360,9 @@ namespace Nova.Client {
     // answered with ReportPartGeometry once the parts are taken over.
     public static readonly List<List<P.PartMeshes>> Meshes = new List<List<P.PartMeshes>>();
 
+    // Waterfall's part module, which the takeover leaves on a part.
+    public const string WaterfallModule = "ModuleWaterfallFX";
+
     public static void TakeOver(IEnumerable<P.SimulatedPart> parts) {
       Geometry.Clear();
       Meshes.Clear();
@@ -457,7 +460,13 @@ namespace Nova.Client {
           Log.Error("could not describe the meshes of " + info.name + ": " + e);
         }
 
-        for (int i = prefab.Modules.Count - 1; i >= 0; i--) prefab.RemoveModule(prefab.Modules[i]);
+        // Every stock module comes off but Waterfall's: its effects are
+        // how an engine or a thruster is drawn, and Nova.Client.Waterfall
+        // feeds them from the server's output instead of stock's modules.
+        for (int i = prefab.Modules.Count - 1; i >= 0; i--) {
+          if (prefab.Modules[i].moduleName == WaterfallModule) continue;
+          prefab.RemoveModule(prefab.Modules[i]);
+        }
         prefab.Resources.Clear();
         prefab.SimulationResources?.Clear();
 
@@ -468,6 +477,7 @@ namespace Nova.Client {
         nova.rcsTransformName = simulated.RcsTransform ?? "";
         nova.rcsUseZ = rcsUseZ;
         nova.gimbalTransformName = simulated.GimbalTransform ?? "";
+        nova.gimbalRangeDeg = (float)simulated.GimbalRangeDeg;
         nova.controlTransformName = controlTransform;
         nova.command = simulated.Command;
         nova.deployAnimation = clip;

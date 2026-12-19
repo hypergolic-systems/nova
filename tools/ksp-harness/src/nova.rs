@@ -492,10 +492,16 @@ fn check_mass(ctx: &mut Ctx, v: &Value, expected: f64, what: &str) -> Result<()>
 }
 
 /// Stock behaviour is off: one Nova module per part, no stock resources.
+/// Waterfall's module stays where an effects pack put one (architecture
+/// §5.12); nothing else of stock's or another mod's does.
 fn check_stock_off(ctx: &mut Ctx, v: &Value) -> Result<()> {
     let parts = v["parts"].as_array().cloned().unwrap_or_default();
-    let clean = parts.iter().all(|p| p["modules"] == json!(["NovaPartModule"]) && p["resources"] == 0 && p["state"] != "ACTIVE");
-    ctx.check(clean, "every part has the Nova module and nothing else: no stock module, no stock resource, never activated by stock staging")
+    let only_nova = |p: &Value| {
+        let modules: Vec<&str> = p["modules"].as_array().map(|a| a.iter().filter_map(|m| m.as_str()).collect()).unwrap_or_default();
+        modules.iter().filter(|m| **m == "NovaPartModule").count() == 1 && modules.iter().all(|m| *m == "NovaPartModule" || *m == "ModuleWaterfallFX")
+    };
+    let clean = parts.iter().all(|p| only_nova(p) && p["resources"] == 0 && p["state"] != "ACTIVE");
+    ctx.check(clean, "every part has the Nova module and nothing else but Waterfall's: no stock module, no stock resource, never activated by stock staging")
 }
 
 pub(crate) fn set_throttle(ctx: &mut Ctx, value: f64) -> Result<()> {
@@ -874,6 +880,20 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     ui.subscribe(tp::TopicKind::VesselTanks, id)?;
     ui.sync()?;
 
+    ctx.step("Waterfall's controllers on the engine are Nova's, fed from the server");
+    eval_numbers(ctx, &waterfall_module(booster_engine))?;
+    // Its Start, a frame later, loads the controllers: read once it has.
+    let mut idle = waterfall_values(ctx, booster_engine);
+    for _ in 0..50 {
+        if idle.is_ok() {
+            break;
+        }
+        idle = waterfall_values(ctx, booster_engine);
+    }
+    let idle = idle?;
+    ctx.check(idle.nova, format!("every controller Waterfall made on a part Nova draws is Nova's ({})", idle.kinds))?;
+    ctx.check(idle.throttle == 0.0 && idle.thrust == 0.0 && idle.on == 0.0, format!("before ignition the engine draws as off ({idle:?})"))?;
+
     ctx.step("throttle up and stage: the Stage command, not stock staging");
     let t0 = ignite(ctx, &mut ui, id, booster_tank)?;
     let rp1 = ui.tank(id, booster_tank, 0).and_then(|s| s.amount.clone()).ok_or_else(|| anyhow!("no RP-1 tank"))?;
@@ -904,6 +924,13 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("mid-burn: mass follows the server's ramp between its messages");
     let mid = sample_at(ctx, t0 + 10.0)?;
+    let lit = waterfall_values(ctx, booster_engine)?;
+    ctx.check(lit.throttle == 1.0 && lit.thrust == 1.0 && lit.on == 1.0, format!("Waterfall draws the engine at the server's full thrust ({lit:?})"))?;
+    // The controllers update once a frame, from the newest snapshot then;
+    // the read here may be a snapshot later.
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.01 * b.abs() + 1e-4;
+    ctx.check(lit.density > 0.0 && lit.density < idle.density && near(lit.air, lit.density.powf(lit.exponent)), format!("its air is the server's, thinner as it climbs ({:.4} kg/m³ from {:.4} on the pad; the controller {:.4})", lit.density, idle.density, lit.air))?;
+    ctx.check(lit.mach > 0.0 && near(lit.mach, lit.served_mach), format!("its Mach number is the server's ({:.3}; the controller {:.3})", lit.served_mach, lit.mach))?;
     let expected = wet_mass() - flow * (f(&mid["ut"]) - t0);
     ctx.check((f(&mid["server_mass"]) - expected).abs() < 0.5, format!("10 s in, the server's mass is {:.2} kg; the analytic value is {expected:.2}", f(&mid["server_mass"])))?;
     // Stock refreshes a puppet's mass from the server's ramp once a
@@ -2077,6 +2104,75 @@ pub(crate) fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 pub(crate) fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let p = quat_mul(quat_mul(q, [v[0], v[1], v[2], 0.0]), quat_conj(q));
     [p[0], p[1], p[2]]
+}
+
+/// C# that gives part `id` of the flown vessel Waterfall's module with one
+/// controller of each kind Nova replaces and no effects, as an effects pack
+/// would (the harness's installs have none). The module is added bare and
+/// handed its config, which an effects pack's module takes from the part's
+/// prefab: its own Start loads the controllers, as on any part.
+fn waterfall_module(id: u32) -> String {
+    format!(
+        r#"var p = FlightGlobals.ActiveVessel.parts.Find(x => x.persistentId == {id}u);
+var n = new ConfigNode("MODULE");
+n.AddValue("name", "ModuleWaterfallFX");
+n.AddValue("moduleID", "novaHarness");
+foreach (var k in new [] {{ "THROTTLECONTROLLER:throttle", "THRUSTCONTROLLER:thrust", "ENGINEONOFFCONTROLLER:on", "ATMOSPHEREDENSITYCONTROLLER:air", "MACHCONTROLLER:mach" }}) {{
+  var c = n.AddNode(k.Split(':')[0]);
+  c.AddValue("name", k.Split(':')[1]);
+}}
+var w = (Waterfall.ModuleWaterfallFX)p.AddModule("ModuleWaterfallFX", true);
+w.moduleID = "novaHarness";
+typeof(Waterfall.ModuleWaterfallFX).GetField("config", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(w, n);
+new double[] {{ 1 }}"#
+    )
+}
+
+/// What Waterfall's controllers on part `id` read, with what Nova serves.
+#[derive(Debug)]
+struct WaterfallValues {
+    throttle: f64,
+    thrust: f64,
+    on: f64,
+    air: f64,
+    mach: f64,
+    density: f64,
+    served_mach: f64,
+    exponent: f64,
+    nova: bool,
+    kinds: String,
+}
+
+fn waterfall_values(ctx: &mut Ctx, id: u32) -> Result<WaterfallValues> {
+    let module = format!(
+        r#"((Waterfall.ModuleWaterfallFX)FlightGlobals.ActiveVessel.parts.Find(x => x.persistentId == {id}u).Modules.GetModule<Waterfall.ModuleWaterfallFX>())"#
+    );
+    let get = |name: &str| format!(r#"(double){module}.FindController("{name}").Get()[0]"#);
+    let code = format!(
+        r#"float d, m; Nova.Client.Effects.Air(FlightGlobals.ActiveVessel, out d, out m);
+new double[] {{ {}, {}, {}, {}, {}, d, m, Waterfall.Settings.AtmosphereDensityExponent, {module}.Controllers.TrueForAll(c => c.GetType().Name.StartsWith("Nova")) ? 1 : 0, {module}.Controllers.Count }}"#,
+        get("throttle"),
+        get("thrust"),
+        get("on"),
+        get("air"),
+        get("mach")
+    );
+    let n = eval_numbers(ctx, &code)?;
+    if n.len() != 10 {
+        bail!("the Waterfall controllers could not be read: {n:?}");
+    }
+    Ok(WaterfallValues {
+        throttle: n[0],
+        thrust: n[1],
+        on: n[2],
+        air: n[3],
+        mach: n[4],
+        density: n[5],
+        served_mach: n[6],
+        exponent: n[7],
+        nova: n[8] == 1.0 && n[9] == 5.0,
+        kinds: format!("{} controllers", n[9]),
+    })
 }
 
 /// A C# expression evaluated in KSP (`nova op=eval`), as numbers.

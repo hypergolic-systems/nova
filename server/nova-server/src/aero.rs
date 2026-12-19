@@ -58,6 +58,21 @@ pub fn air_velocity(body: &nova_sim::Body, k: &crate::world::Kinematics) -> [f64
     [k.velocity[0] + omega * p[1], k.velocity[1] - omega * p[0], k.velocity[2]]
 }
 
+/// The air at `k`'s position and the Mach number of its motion through
+/// it: (density kg/m³, Mach), both 0 above the atmosphere or on a body with
+/// none. For the viewer's effects (`VesselMotion.air_density`, `mach`).
+pub fn ambient(body: &nova_sim::Body, k: &crate::world::Kinematics) -> (f64, f64) {
+    let p = k.position;
+    let air = air(body.atmosphere.as_ref(), (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius);
+    let density = if air.density_kg_m3.is_finite() && air.density_kg_m3 > 0.0 { air.density_kg_m3 } else { 0.0 };
+    if density == 0.0 || !(air.speed_of_sound_m_s > 0.0) {
+        return (density, 0.0);
+    }
+    let w = air_velocity(body, k);
+    let mach = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt() / air.speed_of_sound_m_s;
+    (density, if mach.is_finite() { mach } else { 0.0 })
+}
+
 /// Whether `model` is of `v`'s parts, in its order: a vessel whose model is
 /// of other parts (a break-up not yet rebuilt) is not flown on it here.
 pub fn model_is_of(model: &Model, v: &Vessel) -> bool {
@@ -903,6 +918,38 @@ pub fn editor_analysis(doc: &CraftDoc, catalog: &Catalog, bodies: &nova_sim::Eph
 mod tests {
     use super::*;
     use nova_aero::build::build;
+
+    /// The air a viewer is told of is the server's own at the vessel, and
+    /// the Mach number is the vessel's speed through that air (which turns
+    /// with the body) over its speed of sound; above the atmosphere both are
+    /// 0.
+    #[test]
+    fn the_ambient_air_is_the_servers_and_mach_is_against_the_turning_air() {
+        let bodies = nova_sim::fixtures::kerbol_bodies();
+        let kerbin = bodies.iter().find(|b| b.atmosphere.is_some()).expect("a body with air");
+        let depth = kerbin.atmosphere.as_ref().unwrap().depth_m;
+        let at = |altitude: f64, velocity: [f64; 3]| crate::world::Kinematics {
+            body: kerbin.id.0,
+            position: [kerbin.radius + altitude, 0.0, 0.0],
+            velocity,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angular_velocity: [0.0; 3],
+            situation: crate::world::Situation::Flying,
+        };
+        for altitude in [0.0, 1000.0, 0.5 * depth] {
+            // Still against the ground: no speed through the air.
+            let turning = [0.0, crate::world::spin(kerbin) * (kerbin.radius + altitude), 0.0];
+            let (density, mach) = ambient(kerbin, &at(altitude, turning));
+            let air = air(kerbin.atmosphere.as_ref(), altitude);
+            assert_eq!(density, air.density_kg_m3, "the server's air at {altitude} m");
+            assert!(density > 0.0 && mach.abs() < 1e-9, "at rest in the air at {altitude} m: Mach {mach}");
+            // Straight up at its speed of sound: Mach 1.
+            let up = [turning[0] + air.speed_of_sound_m_s, turning[1], 0.0];
+            let (_, mach) = ambient(kerbin, &at(altitude, up));
+            assert!((mach - 1.0).abs() < 1e-9, "Mach {mach} at {altitude} m");
+        }
+        assert_eq!(ambient(kerbin, &at(depth + 1.0, [0.0, 2000.0, 0.0])), (0.0, 0.0), "above the air");
+    }
 
     /// A vessel of one part with no shape, `id` its part's id: as many
     /// distinct build inputs as ids, each built at once.
