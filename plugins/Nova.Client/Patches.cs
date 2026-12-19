@@ -91,7 +91,15 @@ namespace Nova.Client {
   //         (eccentricity ~0.995): stock's solver gave NaN and the piece
   //         vanished from KSP ("had a NaN Orbit and was removed"). A puppet
   //         is placed from the stream (Puppet.cs, PlaceAt); its orbit
-  //         follows from that.
+  //         follows from that. Only for a vessel of the server's (as 16
+  //         and 17): a loaded vessel Nova does not know (one stock or a
+  //         mod spawned) is still placed by stock. A new piece of a
+  //         decouple is known before stock's next orbit update reaches it:
+  //         the directive adopts it in the same call that decouples it
+  //         (FrameExchange.Separate, Regroup), and stock calls this only
+  //         from OrbitDriver.Start, UpdateOrbit and scene or vessel
+  //         switches, all later. A puppet before its first snapshot stands
+  //         where the Reconcile put it.
   //    18-19. SpaceTracking.OnVesselDeleteConfirm / OnRecoverConfirm: the
   //         tracking station's Terminate and Recover, once the player has
   //         confirmed. They become the Terminate and Recover commands; the
@@ -399,7 +407,7 @@ namespace Nova.Client {
     [HarmonyPatch(typeof(OrbitDriver), "updateFromParameters", new[] { typeof(bool) })]
     static class PuppetOrbitPlacement {
       static bool Prefix(OrbitDriver __instance) =>
-        !(InCharge && HighLogic.LoadedSceneIsFlight && __instance.vessel != null && __instance.vessel.loaded);
+        !(InCharge && HighLogic.LoadedSceneIsFlight && __instance.vessel != null && __instance.vessel.loaded && NovaClient.Instance.Knows(__instance.vessel));
     }
 
     // J. The clock is the server's.
