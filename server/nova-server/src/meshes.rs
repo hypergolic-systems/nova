@@ -294,6 +294,13 @@ fn place(p: &Placement, source: &PartShape) -> Result<Resolved, String> {
         MeshSource::File { model, .. } => format!("{model}.mu: object {:?}: {e}", p.object),
         MeshSource::Triangles(_) => format!("object {:?}: {e}", p.object),
     })?;
+    // KSP makes every mesh collider convex, and PhysX collides with its
+    // hull: a collider that is a wall open at its ends (stock's tanks and
+    // the Mk1 pod) is the solid it bounds, not a shell the air floods
+    // (AERO-3).
+    if p.kind == MeshKind::MeshCollider {
+        shape = shape.convex_hull();
+    }
     Ok(Resolved { kind: p.kind, layer: p.layer, trigger: p.trigger, shape })
 }
 

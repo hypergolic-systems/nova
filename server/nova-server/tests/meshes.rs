@@ -133,7 +133,17 @@ fn a_model_node_places_its_model() {
     // The fin under the panel, at its MODEL node's transform.
     expect(fin.objects[0].mesh.as_ref().unwrap(), &|p| panel_in_part(fin_in_panel(p)), &resolved[3].shape);
     let ksp_mu::ColliderShape::Mesh(collider) = &fin.objects[0].colliders[0].shape else { panic!("the fin's collider is a mesh") };
-    expect(collider, &|p| panel_in_part(fin_in_panel(p)), &resolved[4].shape);
+    // The collider is placed there too and taken as its convex hull (KSP
+    // makes every mesh collider convex): each of the hull's vertices is a
+    // placed vertex of the collider, and the two span the same box.
+    let placed: Vec<V3> = collider.vertices.iter().map(|a| panel_in_part(fin_in_panel(v(*a)))).collect();
+    let hull = &resolved[4].shape;
+    for b in &hull.vertices {
+        assert!(placed.iter().any(|a| close3(*a, *b, 1e-6)), "{b:?} is no vertex of the collider");
+    }
+    let placed_shape = PartShape { vertices: placed, triangles: collider.triangles.clone() };
+    let ((lo, hi), (hlo, hhi)) = (placed_shape.bounds().unwrap(), hull.bounds().unwrap());
+    assert!(close3(lo, hlo, 1e-6) && close3(hi, hhi, 1e-6), "{lo:?}..{hi:?} against {hlo:?}..{hhi:?}");
     // The box collider, scaled with the part.
     let ksp_mu::ColliderShape::Box { center, size } = radiator.objects[0].colliders[0].shape else { panic!("a box") };
     let (lo, hi) = resolved[1].shape.bounds().unwrap();
@@ -758,5 +768,181 @@ fn a_parachute_s_canopy_is_not_its_shape() {
     let (lo, hi) = c.shape("fixtureChute", ShapeKey::Fixed).expect("the pack's shape").bounds().unwrap();
     for i in 0..3 {
         assert!(lo[i] > -canopy_radius / 2.0 && hi[i] < canopy_radius / 2.0, "{lo:?}..{hi:?} holds no canopy");
+    }
+}
+
+/// The largest cross-section of `shape` across Y, voxelised alone on a
+/// controlled vessel's budget, over the disc its Y-wise bounds span.
+fn fill_of_disc(shape: &PartShape) -> f64 {
+    use nova_aero::voxel::{exposure, voxelise, VoxelPart};
+    let grid = voxelise(&[VoxelPart { index: 0, pose: nova_aero::geometry::Pose::IDENTITY, shape }], 250_000);
+    let s = nova_aero::sections::sections(&grid, &exposure(&grid, 1), 1);
+    let (lo, hi) = shape.bounds().unwrap();
+    let r = ((hi[0] - lo[0]).max(hi[2] - lo[2])) / 2.0;
+    s.max_area_m2 / (std::f64::consts::PI * r * r)
+}
+
+/// AERO-3: a mesh collider is the convex solid it bounds, as KSP (which
+/// makes every one convex) and PhysX take it. A twelve-sided wall with no
+/// end caps, given as a collider, voxelises solid: its section fills the
+/// twelve-gon inscribed in its disc (0.955 of it), not a shell the air
+/// floods through its open ends.
+#[test]
+fn an_open_mesh_collider_is_the_solid_it_bounds() {
+    let (r, len, sides) = (0.625f64, 1.875, 12usize);
+    let mut wall = PartShape::default();
+    let at = |k: usize, y: f64| {
+        let a = 2.0 * std::f64::consts::PI * (k % sides) as f64 / sides as f64;
+        [r * a.cos(), y, r * a.sin()]
+    };
+    for k in 0..sides {
+        let v = wall.vertices.len() as u32;
+        wall.vertices.extend([at(k, 0.0), at(k + 1, 0.0), at(k + 1, len), at(k, len)]);
+        wall.triangles.extend([[v, v + 2, v + 1], [v, v + 3, v + 2]]);
+    }
+    let placement = Placement {
+        kind: MeshKind::MeshCollider,
+        source: MeshSource::Triangles(wall.clone()),
+        to_part: nova_aero::geometry::Affine::IDENTITY,
+        layer: 0,
+        trigger: false,
+        object: "wall".into(),
+    };
+    let collider = nova_server::meshes::resolve_given(&placement).unwrap();
+    let twelve_gon = 0.5 * sides as f64 * (2.0 * std::f64::consts::PI / sides as f64).sin() / std::f64::consts::PI;
+    let fill = fill_of_disc(&collider.shape);
+    assert!((fill - twelve_gon).abs() < 0.03, "collider fills {fill} of its disc, against {twelve_gon}");
+    // A renderer is taken as it is: the open wall is a shell.
+    let shell = nova_server::meshes::resolve_given(&Placement { kind: MeshKind::Renderer, ..placement }).unwrap();
+    assert!(fill_of_disc(&shell.shape) < 0.2);
+}
+
+/// AERO-3: stock's parts whose shape is a mesh collider open at its ends
+/// (the Mk1 pod, the S3-3600 and S3-7200 tanks) fill their disc as their
+/// renderers do.
+#[test]
+fn stock_open_colliders_fill_their_disc_as_their_renderers_do() {
+    let Some(gamedata) = stock_gamedata() else { return };
+    let mut library = MeshLibrary::new(Some(&gamedata));
+    for (dir, file) in [
+        ("Squad/Parts/Command/mk1pod_v2", "mk1Pod_v2.cfg"),
+        ("Squad/Parts/FuelTank/Size3Tanks", "medium.cfg"),
+        ("Squad/Parts/FuelTank/Size3Tanks", "large.cfg"),
+    ] {
+        let text = std::fs::read_to_string(gamedata.join(dir).join(file)).unwrap();
+        let part = ksp_cfg::parse(&text).root.node("PART").unwrap().clone();
+        let (placements, _) = assemble_from_config(&part, dir, &library.models_in(dir), &mut library, None);
+        let resolved = resolve_all(&mut library, &placements);
+        let shape = choose(&resolved).unwrap();
+        let mut renderers = PartShape::default();
+        for r in resolved.iter().filter(|r| r.kind == MeshKind::Renderer) {
+            renderers.append(&r.shape, &nova_aero::geometry::Affine::IDENTITY).unwrap();
+        }
+        let (ours, theirs) = (fill_of_disc(&shape), fill_of_disc(&renderers));
+        println!("{file}: the shape fills {ours} of its disc, the renderers {theirs}");
+        assert!(ours >= 0.9 * theirs && ours > 0.5, "{file}: {ours} against the renderers' {theirs}");
+    }
+}
+
+/// A stock part's shape by name, from its config in a real install.
+fn stock_part(files: &[ksp_cfg::File], library: &mut MeshLibrary, name: &str) -> PartShape {
+    for f in files.iter().filter(|f| !f.path.contains("zDeprecated")) {
+        for node in f.parsed.root.nodes_named("PART") {
+            if node.get("name").map(str::trim) == Some(name) {
+                let dir = f.path.rsplit_once('/').map_or("", |(d, _)| d);
+                let (placements, _) = assemble_from_config(node, dir, &library.models_in(dir), library, None);
+                return choose(&resolve_all(library, &placements)).unwrap();
+            }
+        }
+    }
+    panic!("no part {name}");
+}
+
+/// FAR's base critical Mach by fineness (study §3.6), restated.
+fn far_table(fr: f64) -> f64 {
+    if fr <= 1.5 {
+        0.285
+    } else if fr <= 3.0 {
+        0.33 * fr - 0.21
+    } else if fr <= 4.0 {
+        0.07 * fr + 0.57
+    } else if fr <= 6.0 {
+        0.025 * fr + 0.75
+    } else if fr <= 10.0 {
+        0.00625 * fr + 0.8625
+    } else {
+        0.925
+    }
+}
+
+/// AERO-1: the stock part that fairs a step is the fix, and costs nothing;
+/// a blunt top is a mistake, and costs. Stock's nose cones on their tanks
+/// and its fairing adapters (narrow end forward, under a long cone) begin
+/// their drag rise at FAR's table value for their fineness; a flat-topped
+/// tank and a probe core sitting on one well before it, an unfaired step to
+/// twice the size and the FL-A5 (a turn of about 60°) before it. Stacked top to bottom by their meshes' bounds, on a
+/// controlled vessel's budget.
+#[test]
+fn stock_nose_cones_and_adapters_are_forgiven_and_blunt_tops_are_not() {
+    use nova_aero::geometry::{revolve, Pose};
+    use nova_aero::sections::{critical_mach, sections};
+    use nova_aero::voxel::{exposure, voxelise, VoxelPart};
+    let Some(gamedata) = stock_gamedata() else { return };
+    let files = ksp_cfg::read_gamedata(&gamedata).unwrap();
+    let mut library = MeshLibrary::new(Some(&gamedata));
+    let of_table = |names: &[&str], library: &mut MeshLibrary| {
+        let mut placed: Vec<(PartShape, Pose)> = Vec::new();
+        let mut top = 0.0;
+        for n in names {
+            let shape = match n.strip_prefix("cone:") {
+                // A cone four diameters long, `r` at its base.
+                Some(r) => {
+                    let r: f64 = r.parse().unwrap();
+                    revolve(&[(r, 0.0), (0.0, 8.0 * r)], 48)
+                }
+                None => stock_part(&files, library, n),
+            };
+            let (lo, hi) = shape.bounds().unwrap();
+            placed.push((shape, Pose { position: [0.0, top - hi[1], 0.0], ..Pose::IDENTITY }));
+            top -= hi[1] - lo[1];
+        }
+        let parts: Vec<VoxelPart> = placed.iter().enumerate().map(|(index, (shape, pose))| VoxelPart { index, pose: *pose, shape }).collect();
+        let grid = voxelise(&parts, 250_000);
+        let s = sections(&grid, &exposure(&grid, parts.len()), 1);
+        let fr = s.length_m / (2.0 * (s.max_area_m2 / std::f64::consts::PI).sqrt());
+        critical_mach(&s, true) / far_table(fr)
+    };
+    let forgiven: [&[&str]; 10] = [
+        &["noseCone", "fuelTank", "fuelTank"],
+        &["pointyNoseConeA", "fuelTank", "fuelTank"],
+        &["pointyNoseConeB", "fuelTank", "fuelTank"],
+        &["standardNoseCone", "miniFuelTank", "miniFuelTank", "miniFuelTank"],
+        &["avionicsNoseCone", "miniFuelTank", "miniFuelTank", "miniFuelTank"],
+        &["rocketNoseCone_v3", "Rockomax32_BW"],
+        &["rocketNoseConeSize3", "Size3LargeTank"],
+        &["cone:0.625", "fuelTank", "adapterSize2-Size1", "Rockomax32_BW"],
+        &["cone:0.625", "fuelTank", "adapterSize2-Size1Slant", "Rockomax32_BW"],
+        &["cone:0.3125", "miniFuelTank", "miniFuelTank", "adapterSmallMiniTall", "fuelTank", "fuelTank"],
+    ];
+    for names in forgiven {
+        let r = of_table(names, &mut library);
+        println!("{names:?}: {r} of FAR's table");
+        assert!(r >= 0.999, "{names:?}: {r}");
+    }
+    // A flat top or a probe core on a tank: a whole face. An unfaired step
+    // to twice the size, or the FL-A5 (a turn of about 60° in 0.16 m): three
+    // quarters of one.
+    let blunt: [(&[&str], f64); 6] = [
+        (&["fuelTank", "fuelTank"], 0.8),
+        (&["probeCoreOcto2_v2", "fuelTank", "fuelTank"], 0.8),
+        (&["probeCoreOcto_v2", "fuelTank", "fuelTank"], 0.8),
+        (&["probeCoreHex_v2", "fuelTank", "fuelTank"], 0.8),
+        (&["cone:0.625", "fuelTank", "Rockomax32_BW"], 0.92),
+        (&["cone:0.3125", "miniFuelTank", "miniFuelTank", "adapterSmallMiniShort", "fuelTank", "fuelTank"], 0.92),
+    ];
+    for (names, most) in blunt {
+        let r = of_table(names, &mut library);
+        println!("{names:?}: {r} of FAR's table");
+        assert!(r <= most, "{names:?}: {r}");
     }
 }
