@@ -357,9 +357,8 @@ prediction in Rust for tests.
   builds the same quads by the same rule (the quad's place on the body's
   cube-sphere at that level, vertex heights from the PQS), so the answer does
   not depend on where the camera is. Where stock has built a finest-level
-  quad, the client sends stock's own stored vertices, single precision about
-  the quad (owner, 2026-12-18): the ground the server collides with is what
-  is drawn there, at the price of depending on what the camera has built
+  quad, the client sends its vertices where stock draws them (owner,
+  2026-12-18): the ground the server collides with is what is drawn there, at the price of depending on what the camera has built
   (stock's storage differs from the exact quad by 0.5 mm to 6.5 cm from
   build to build). The server keeps the first version of a quad it
   receives and does not ask again when stock rebuilds it. The server keeps

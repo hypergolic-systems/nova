@@ -445,7 +445,7 @@ namespace Nova.Client {
     // vertex where stock's quad origin (PQ.positionPlanet) puts it.
     object HookTerrainQuads() {
       int compared = 0, placeExact = 0, matrixExact = 0;
-      double shape = 0.0, absolute = 0.0, radial = 0.0;
+      double shape = 0.0, absolute = 0.0, radial = 0.0, drawnAbsolute = 0.0, drawnRadial = 0.0;
       var keys = new List<object>();
       foreach (PQ q in UnityEngine.Object.FindObjectsOfType<PQ>()) {
         PQS pqs = q.sphereRoot;
@@ -463,6 +463,14 @@ namespace Nova.Client {
         compared++;
         if (place == q.positionPlanePosition) placeExact++;
         if (matrix == q.quadMatrix) matrixExact++;
+        CelestialBody body = null;
+        foreach (CelestialBody cb in FlightGlobals.Bodies) if (cb.pqsController == pqs) body = cb;
+        Vector3d[] drawn = body != null ? StockQuads.Drawn(body, q) : null;
+        if (drawn != null)
+          for (int k = 0; k < mine.Length && k < drawn.Length; k++) {
+            drawnAbsolute = Math.Max(drawnAbsolute, (mine[k] - drawn[k]).magnitude);
+            drawnRadial = Math.Max(drawnRadial, Math.Abs(mine[k].magnitude - drawn[k].magnitude));
+          }
         for (int k = 0; k < mine.Length && k < q.verts.Length; k++) {
           Vector3d theirs = (Vector3d)q.verts[k] - (Vector3d)q.verts[0];
           shape = Math.Max(shape, ((mine[k] - mine[0]) - theirs).magnitude);
@@ -479,6 +487,9 @@ namespace Nova.Client {
         ["shape_m"] = shape,
         ["absolute_m"] = absolute,
         ["radial_m"] = radial,
+        // The exact quad against where stock draws it (StockQuads.Drawn).
+        ["drawn_absolute_m"] = drawnAbsolute,
+        ["drawn_radial_m"] = drawnRadial,
         ["some"] = keys,
       };
     }

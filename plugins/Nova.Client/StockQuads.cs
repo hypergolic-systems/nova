@@ -31,11 +31,11 @@ namespace Nova.Client {
   // quad's own origin: a quad built here is stock's to that precision
   // (0.5 mm to 6.5 cm on Kerbin's radius, varying from build to build;
   // TestHooks's terrain_quads measures it against the quads stock has
-  // built). Where stock has built a quad, what is sent is stock's own
-  // stored vertices instead (owner, 2026-12-18; #227): the ground the
-  // server collides with is then what is drawn there, at the price of
-  // depending on what the camera has built. The server keeps the first
-  // version of a quad it is sent and does not ask again.
+  // built). Where stock has built a quad, what is sent is where stock
+  // draws its stored vertices instead (owner, 2026-12-18; #227; Drawn):
+  // the ground the server collides with is then what is drawn there, at
+  // the price of depending on what the camera has built. The server keeps
+  // the first version of a quad it is sent and does not ask again.
   //
   // Body-fixed axes are the protocol's: the PQS's own with Y and Z swapped.
   public static class StockQuads {
@@ -197,6 +197,26 @@ namespace Nova.Client {
       return q;
     }
 
+    // Where stock draws a built quad's vertices, in the body-fixed frame
+    // its puppets are placed in (CelestialBody.BodyFrame, double, which
+    // Puppet.PlaceAt places by): each stored vertex through the quad's own
+    // transform into the world (single precision, near the floating
+    // origin), then from the body's centre into that frame. The quad's
+    // transform sits at its stored origin rounded to single precision
+    // about the planet, and the planet is drawn at a single-precision
+    // rotation: so neither positionPlanet + verts nor the exact quad is
+    // what is drawn against a puppet; this is. Null if a vertex is not a
+    // number.
+    public static Vector3d[] Drawn(CelestialBody body, PQ q) {
+      var vertices = new Vector3d[q.verts.Length];
+      Transform t = q.transform;
+      for (int k = 0; k < vertices.Length; k++) {
+        vertices[k] = body.GetRelSurfacePosition((Vector3d)t.TransformPoint(q.verts[k]));
+        if (!QuadLattice.Finite(V(vertices[k]))) return null;
+      }
+      return vertices;
+    }
+
     // A quad's cell on its face at its own level.
     static bool Cell(PQ q, out uint x, out uint y) {
       Vector3d ax = q.quadRoot.planeRotation * Vector3d.right, az = q.quadRoot.planeRotation * Vector3d.forward;
@@ -223,14 +243,8 @@ namespace Nova.Client {
       if (pqs == null) { why = body.bodyName + " has no terrain"; return null; }
       Vector3d[] vertices = null;
       PQ stock = BuiltQuad(pqs, key);
-      if (stock != null) {
-        vertices = new Vector3d[stock.verts.Length];
-        for (int k = 0; k < vertices.Length; k++) {
-          vertices[k] = stock.positionPlanet + (Vector3d)stock.verts[k];
-          if (!QuadLattice.Finite(V(vertices[k]))) { vertices = null; break; }
-        }
-        built = vertices != null;
-      }
+      if (stock != null) vertices = Drawn(body, stock);
+      built = vertices != null;
       if (vertices == null) vertices = VerticesOf(pqs, key, out why);
       if (vertices == null) return null;
       var quad = new P.TerrainQuad { Key = new P.QuadKey { Face = key.Face, Level = key.Level, X = key.X, Y = key.Y } };
