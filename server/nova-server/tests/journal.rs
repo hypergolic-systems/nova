@@ -518,6 +518,8 @@ fn trace_is_the_same_on_any_workers() {
             continue;
         }
         stretches += 1;
+        // Several stretches of one advance: each at its own end.
+        assert_eq!(r.ut, r.data["to_ut"].as_f64().unwrap(), "a record's UT is the end of its stretch: {}", to_json_line(r));
         let dt = r.data["interval_s"].as_f64().unwrap();
         for s in r.data["stores"].as_array().unwrap().iter().filter(|s| !["vent", "heat_vent"].contains(&s["kind"].as_str().unwrap())) {
             let (l0, l1) = (s["level"].as_f64().unwrap(), s["level_end"].as_f64().unwrap());
@@ -584,6 +586,7 @@ fn resources_trace_conserves() {
         assert_eq!(r.group, r.vessel, "a group is its one vessel: {}", to_json_line(r));
         let (from, to, dt) = (d["from_ut"].as_f64().unwrap(), d["to_ut"].as_f64().unwrap(), d["interval_s"].as_f64().unwrap());
         assert!(to > from && dt == to - from, "{}", to_json_line(r));
+        assert_eq!(r.ut, to, "a record's UT is the end of its stretch: {}", to_json_line(r));
         assert!(!d["bounded_by"].as_array().unwrap().is_empty(), "what ended the stretch: {}", to_json_line(r));
         assert!(d["problem"]["variables"].as_u64().unwrap() > 0 && d["problem"]["constraints"].as_u64().unwrap() > 0);
         assert!(d["shortages"].is_array() && d["shortages_by_class"].is_array());

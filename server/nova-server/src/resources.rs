@@ -2281,7 +2281,9 @@ impl GroupSim {
         if let Some((periods, period)) = s.skipped {
             data["skipped"] = json!({ "periods": periods, "period_s": period });
         }
-        TraceRecord { subsystem: Subsystem::Resources, tick: 0, ut: s.to, vessel: Some(self.vessel), group: Some(self.vessel), kind: "advance", data }
+        // The group is the task's to say (`Sims::advance_groups`): a group
+        // does not hold its own id.
+        TraceRecord { subsystem: Subsystem::Resources, tick: 0, ut: s.to, vessel: Some(self.vessel), group: None, kind: "advance", data }
     }
 }
 
@@ -2578,6 +2580,7 @@ impl Sims {
         // use of its simulation and of its vessel in the world. A group
         // whose vessel is gone is left for the next `sync` to drop.
         struct Task<'a> {
+            id: GroupId,
             group: &'a mut GroupSim,
             vessel: &'a mut Vessel,
             /// The group's own trace records, while tracing.
@@ -2595,7 +2598,7 @@ impl Sims {
             .groups
             .iter_mut()
             .filter(|(id, _)| ids.contains(id))
-            .filter_map(|(_, group)| vessels.remove(&group.vessel).map(|vessel| Task { group, vessel, trace: tracing.then(Vec::new) }))
+            .filter_map(|(id, group)| vessels.remove(&group.vessel).map(|vessel| Task { id: *id, group, vessel, trace: tracing.then(Vec::new) }))
             .collect();
         // Groups with events to process go to the workers, if there are at
         // least two and enough work between them to be worth the hand-over;
@@ -2628,7 +2631,19 @@ impl Sims {
         };
         // Each group's trace, in group-id order (the order of the tasks),
         // as the outcomes are merged: the same on any number of workers.
-        let traced: Vec<Vec<TraceRecord>> = tasks.iter_mut().filter_map(|t| t.trace.take()).collect();
+        // Each record names the group it was made in.
+        let traced: Vec<Vec<TraceRecord>> = tasks
+            .iter_mut()
+            .filter_map(|t| {
+                let id = t.id;
+                t.trace.take().map(|mut records| {
+                    for r in &mut records {
+                        r.group = Some(id.0);
+                    }
+                    records
+                })
+            })
+            .collect();
         drop(tasks);
         if let Some(all) = self.traced.as_mut() {
             all.extend(traced.into_iter().flatten());

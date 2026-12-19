@@ -661,8 +661,10 @@ impl Physics {
         // timeline steps the same whatever the old one did: Rapier's state
         // (its handles, its broad phase) is the history of what was put in
         // it and taken out (a journal's replay starts from this).
-        if let Err(why) = self.build_ground(bodies, scenery) {
-            log::error!(target: "physics", "the ground could not be built again: {why}");
+        // What cannot be built is left out, never the old timeline's
+        // worlds kept (with their vessels in them).
+        for why in self.build_ground(bodies, scenery) {
+            log::error!(target: "physics", "a piece of the ground could not be built again: {why}; it is left out");
         }
     }
 
@@ -1560,7 +1562,10 @@ impl Physics {
         p.builds = c.builds;
         p.shapes = c.shapes.iter().map(|s| (s.vessel, Shape { revision: s.revision, bound_m: s.bound_m, thrust_n: s.thrust_n })).collect();
         p.lift_on_entry = c.lift_on_entry.iter().copied().collect();
-        p.build_ground(bodies, scenery)?;
+        // Left out as the live load left it out (`Physics::clear`).
+        for why in p.build_ground(bodies, scenery) {
+            log::error!(target: "physics", "a piece of the ground carried could not be built: {why}; it is left out");
+        }
         Ok(p)
     }
 
@@ -1569,7 +1574,11 @@ impl Physics {
     /// given: what a load leaves, the same however the ground came
     /// (Rapier's state is its history). `scenery` is the core's record of
     /// each site's scenery from KSP.
-    fn build_ground(&mut self, bodies: &nova_sim::Ephemeris, scenery: &BTreeMap<String, crate::scenery_cache::SceneryRecord>) -> Result<(), String> {
+    /// Every item is built that can be; what cannot is left out and said
+    /// (the answer). The worlds are always replaced: nothing of the ones
+    /// before is kept.
+    fn build_ground(&mut self, bodies: &nova_sim::Ephemeris, scenery: &BTreeMap<String, crate::scenery_cache::SceneryRecord>) -> Vec<String> {
+        let mut problems = Vec::new();
         enum Item<'a> {
             Quad(&'a crate::ground::TerrainQuad),
             Pad(&'a crate::ground::Pad),
@@ -1584,7 +1593,7 @@ impl Physics {
                 Some(pad) => items.push((*id, *body, Item::Pad(pad))),
                 None => match scenery.get(site).filter(|r| r.body == *body) {
                     Some(r) => items.push((*id, *body, Item::Scenery(r))),
-                    None => return Err(format!("the scenery of {site} held has no record")),
+                    None => problems.push(format!("the scenery of {site} held has no record")),
                 },
             }
         }
@@ -1599,14 +1608,14 @@ impl Physics {
                     w.add_terrain(id, vertices, triangles);
                 }
                 Item::Pad(pad) => w.add_scenery(id, pad.vertices.clone(), pad.triangles.clone()),
-                Item::Scenery(r) => {
-                    let (vertices, triangles) = crate::ground::check_scenery(&r.vertices, &r.triangles).map_err(|e| format!("the scenery of {}: {e:?}", r.site))?;
-                    w.add_scenery(id, vertices, triangles);
-                }
+                Item::Scenery(r) => match crate::ground::check_scenery(&r.vertices, &r.triangles) {
+                    Ok((vertices, triangles)) => w.add_scenery(id, vertices, triangles),
+                    Err(e) => problems.push(format!("the scenery of {}: {e:?}", r.site)),
+                },
             }
         }
         self.worlds = worlds;
-        Ok(())
+        problems
     }
 }
 
@@ -1769,6 +1778,30 @@ mod tests {
                 assert!((p.x - centre).abs() <= 0.25 + 1e-9 && p.y.abs() <= 0.25 + 1e-9 && p.z.abs() <= 0.25 + 1e-9, "{p:?}");
             }
         }
+    }
+
+    /// A load's rebuild of the ground that meets an item it cannot build
+    /// (here, scenery held with no record of it) leaves nothing of the old
+    /// timeline in the physics: every world is new, with the rest of the
+    /// ground in it.
+    #[test]
+    fn a_ground_item_that_cannot_be_built_leaves_no_old_world() {
+        let mut p = Physics::default();
+        p.world(1).step(&[]);
+        p.world(2).step(&[]);
+        assert!(p.worlds.values().all(|w| w.steps() == 1), "the old timeline's worlds have stepped");
+        let id = p.ground.next_ground_id();
+        p.ground.scenery.insert((1, "Nowhere".into()), (id, None));
+        let pad = crate::ground::Pad {
+            stands_for: crate::ground::Disc { body: 2, centre: V3::new(600_000.0, 0.0, 0.0), radius_m: 50.0 },
+            vertices: vec![V3::new(600_000.0, -50.0, -50.0), V3::new(600_000.0, 50.0, -50.0), V3::new(600_000.0, 0.0, 50.0)],
+            triangles: vec![[0, 1, 2]],
+        };
+        let id = p.ground.next_ground_id();
+        p.ground.scenery.insert((2, "Pad".into()), (id, Some(pad)));
+        p.clear(&nova_sim::Ephemeris::new(Vec::new()), &BTreeMap::new());
+        assert!(p.worlds.values().all(|w| w.steps() == 0), "no world of the old timeline is left");
+        assert!(p.worlds.contains_key(&2), "the pad that could be built is");
     }
 
     /// A vessel standing on the ground that loses its contact for a step

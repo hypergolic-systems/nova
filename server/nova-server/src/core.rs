@@ -1244,14 +1244,14 @@ impl Core {
     }
 
     /// The `resources` records the groups made on the workers, already in
-    /// group-id order, stamped with the tick and UT and filtered as the
-    /// tracer asks.
+    /// group-id order, stamped with the tick and filtered as the tracer
+    /// asks. Each keeps its own UT: the end of the stretch it is about,
+    /// which an advance in the background need not share with the world.
     fn take_resource_trace(&mut self) {
         let Some(t) = self.trace.as_mut() else { return };
         for mut r in self.sims.take_traced() {
             if t.wants(r.subsystem, r.vessel) {
                 r.tick = self.clock.tick;
-                r.ut = self.world.ut;
                 t.push(r);
             }
         }
