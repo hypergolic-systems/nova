@@ -6,6 +6,8 @@
 //! - [`debug`]: `proto/nova_debug.proto`, a development tool <-> server.
 //! - [`realtime`]: `proto/nova_realtime.proto`, KSP client <-> server over
 //!   UDP (snapshots and input).
+//! - [`journal`]: `proto/nova_journal.proto`, the black box's journal of
+//!   the server's inputs (nova-server alone writes and reads it).
 //!
 //! With the `json` feature every generated type is also `Serialize` and
 //! `Deserialize` in protobuf's JSON mapping (pbjson), keeping the `.proto`
@@ -62,6 +64,15 @@ pub mod realtime {
     include!(concat!(env!("OUT_DIR"), "/nova.realtime.rs"));
     #[cfg(feature = "json")]
     include!(concat!(env!("OUT_DIR"), "/nova.realtime.serde.rs"));
+}
+
+/// The black box's journal: a header and the core's inputs. Not a peer
+/// protocol, so it has no version.
+#[allow(clippy::all)] // generated
+pub mod journal {
+    include!(concat!(env!("OUT_DIR"), "/nova.journal.rs"));
+    #[cfg(feature = "json")]
+    include!(concat!(env!("OUT_DIR"), "/nova.journal.serde.rs"));
 }
 
 pub mod framing;

@@ -187,7 +187,7 @@ pub struct Config {
     pub log_path: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Input {
     ControlOpened(ConnId),
     Control(ConnId, cp::ClientToServer),

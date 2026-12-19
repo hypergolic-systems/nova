@@ -1,0 +1,93 @@
+// The black box's journal (docs/superpowers/specs/2026-12-19-black-box-design.md):
+// a file of length-delimited Records, a Header first, then every input the
+// server's core was given from the load on. Written and read by nova-server
+// alone (development commands only); not a peer protocol, so it has no
+// version: a journal is replayed by the executable that wrote it.
+syntax = "proto3";
+
+package nova.journal;
+
+import "nova.proto";
+import "nova_control.proto";
+import "nova_topics.proto";
+import "nova_debug.proto";
+import "nova_realtime.proto";
+
+message Record {
+  oneof kind {
+    Header header = 1;
+    Input input = 2;
+  }
+}
+
+// What a journal starts from: the server that wrote it, the load that began
+// it, and the state just before that load.
+message Header {
+  // SHA-256 of the server executable that wrote the journal; replay refuses
+  // a journal whose hash is not its own.
+  bytes executable_sha256 = 1;
+  string executable_path = 2;
+  string build = 3;  // nova_server::BUILD
+  LoadKind kind = 4;
+  ServerConfig config = 5;
+  // The bytes the load read (the save file), never a path. Empty for a load
+  // that reads none.
+  bytes save = 6;
+  CatalogSources catalog = 7;
+  Carried carried = 8;
+}
+
+// What began a journal. Each is also the kind in the file's name.
+enum LoadKind {
+  LOAD_KIND_UNSPECIFIED = 0;
+  NEW_GAME = 1;       // new-game
+  RESUME = 2;         // resume: `persistent` on entering a game scene
+  LOAD = 3;           // load
+  QUICKLOAD = 4;      // quickload
+  REVERT_LAUNCH = 5;  // revert-launch
+  REVERT_EDITOR = 6;  // revert-editor
+}
+
+// The server's configuration (core::Config), every field.
+message ServerConfig {
+  string data_dir = 1;
+  bool dev = 2;
+  bool dev_commands = 3;
+  string token = 4;
+  string build = 5;
+  string instance = 6;
+  string topics_url = 7;
+  string log_path = 8;
+}
+
+// What the catalogue was built from.
+message CatalogSources {
+}
+
+// The core's state that a load does not reset.
+message Carried {
+}
+
+message Empty {
+}
+
+// One input to the core (core::Input) and the server's time it was given at.
+message Input {
+  // The server's monotonic time, seconds.
+  double now = 1;
+  // The connection it came on; 0 for tick and realtime.
+  uint64 conn = 2;
+  oneof kind {
+    Empty control_opened = 3;
+    nova.control.ClientToServer control = 4;
+    Empty control_closed = 5;
+    Empty topic_opened = 6;
+    nova.topics.ClientMessage topic = 7;
+    Empty topic_closed = 8;
+    Empty debug_opened = 9;
+    nova.debug.DebugRequest debug = 10;
+    Empty debug_closed = 11;
+    Empty tick = 12;
+    nova.realtime.ClientPacket realtime = 13;
+  }
+}

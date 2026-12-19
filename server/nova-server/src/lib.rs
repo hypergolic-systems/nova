@@ -44,6 +44,7 @@ pub mod meshes;
 pub mod net;
 pub mod orbit;
 pub mod ground;
+pub mod journal;
 pub mod physics;
 pub mod pool;
 pub mod preview;
