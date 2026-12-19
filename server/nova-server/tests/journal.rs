@@ -325,3 +325,135 @@ fn corrupt_persistent_replays() {
     assert_eq!(kinds(&journals), [pj::LoadKind::Resume]);
     assert!(matches!(&journals[0][0].kind, Some(pj::record::Kind::Header(h)) if h.save == b"\xff\xffnot a save"), "the bytes read");
 }
+
+// ---- The replay's tracer ------------------------------------------------
+
+use nova_server::trace::{to_json_line, Subsystem, TraceRecord, Tracer};
+
+/// Run `script` on a journaled session on one worker: its journals.
+fn record(name: &str, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
+    let mut s = Session::new_journaled(name, builtin(), 1);
+    script(&mut s);
+    std::mem::take(&mut s.recorder.as_mut().unwrap().sink.journals)
+}
+
+/// A journal replayed on `workers` with `tracer`: each output as
+/// [`shown`] gives it with its trace taken out, the trace records, and
+/// for each output the core's tick after it.
+fn replay_traced(name: &str, records: &[pj::Record], workers: usize, tracer: Option<Tracer>) -> (Vec<String>, Vec<TraceRecord>, Vec<u64>) {
+    let Some(pj::record::Kind::Header(header)) = &records[0].kind else { panic!("no header") };
+    let cfg = recorded_config(header.config.as_ref().unwrap(), data_dir(name));
+    let mut replay = Replay::open(records.to_vec(), cfg).unwrap();
+    replay.core_mut().set_sim_workers(workers);
+    replay.core_mut().set_tracer(tracer);
+    let (mut shown_outs, mut trace, mut ticks) = (Vec::new(), Vec::new(), Vec::new());
+    while let Some(mut out) = replay.step() {
+        trace.extend(std::mem::take(&mut out.trace));
+        shown_outs.push(shown(&mut out));
+        ticks.push(replay.core().tick());
+    }
+    (shown_outs, trace, ticks)
+}
+
+fn every_subsystem() -> Tracer {
+    Tracer::new(Subsystem::ALL.into_iter().collect(), None)
+}
+
+/// The quickload in flight of [`quickload_in_flight_replays`], recorded.
+fn quickload_in_flight(s: &mut Session) {
+    ascent(s, 3.0);
+    s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    throttle(s, 0.6);
+    tick_for(s, 3.0);
+    s.command(cp::command::Op::Quickload(cp::Quickload {}));
+    throttle(s, 1.0);
+    tick_for(s, 10.0);
+}
+
+/// Black box design, Tests: a replay with every subsystem traced gives the
+/// outputs one with none gives.
+#[test]
+fn tracing_changes_nothing() {
+    let journals = record("trace-unchanged", quickload_in_flight);
+    for (j, records) in journals.iter().enumerate() {
+        let (plain, none, _) = replay_traced(&format!("trace-unchanged-plain-{j}"), records, 1, None);
+        let (traced, trace, _) = replay_traced(&format!("trace-unchanged-traced-{j}"), records, 1, Some(every_subsystem()));
+        assert!(none.is_empty(), "no tracer, no records");
+        assert!(!trace.is_empty(), "journal {j}: the traced replay made records");
+        assert_eq!(plain.len(), traced.len());
+        for (i, (a, b)) in plain.iter().zip(&traced).enumerate() {
+            assert!(a == b, "journal {j}, output {i} differs when traced");
+        }
+    }
+}
+
+/// The two-stage fixture launched, its booster fired, then its decoupler.
+fn staged_decoupler(s: &mut Session) {
+    new_game(s);
+    report_geometry(s);
+    s.command(cp::command::Op::Launch(cp::Launch { craft: "two-stage".into(), ..Default::default() }));
+    tick_for(s, 1.0);
+    stage(s);
+    throttle(s, 1.0);
+    tick_for(s, 2.0);
+    stage(s);
+    tick_for(s, 1.0);
+}
+
+#[test]
+fn structure_trace_names_the_separation() {
+    let journals = record("trace-separation", staged_decoupler);
+    assert_eq!(journals.len(), 1);
+    let records = &journals[0];
+    let structure = Tracer::new([Subsystem::Structure].into(), None);
+    let (outs, trace, ticks) = replay_traced("trace-separation-replay", records, 1, Some(structure));
+    assert!(trace.iter().all(|r| r.subsystem == Subsystem::Structure), "only what was asked for");
+    let separations: Vec<&TraceRecord> = trace.iter().filter(|r| r.kind == "separate").collect();
+    assert_eq!(separations.len(), 1, "one separation: {separations:?}");
+    let r = separations[0];
+    // The decoupler: the part the new piece is rooted at (its joint to its
+    // parent is the one cut, the fixture saying nothing of its nodes).
+    let directive = outs.iter().position(|o| o.contains("Separate(Separate {")).expect("a Separate directive");
+    assert_eq!(r.tick, ticks[directive], "stamped with the tick of the output carrying the directive");
+    let Some(pj::record::Kind::Header(header)) = &records[0].kind else { unreachable!() };
+    let mut replay = Replay::open(records.clone(), recorded_config(header.config.as_ref().unwrap(), data_dir("trace-separation-world"))).unwrap();
+    while replay.step().is_some() {}
+    let decoupler = replay
+        .core()
+        .world()
+        .vessels
+        .values()
+        .flat_map(|v| v.parts.iter())
+        .find(|p| p.name == "decoupler")
+        .expect("the decoupler")
+        .id;
+    assert_eq!(r.data["part"], decoupler, "{}", to_json_line(r));
+    assert_eq!(r.data["reason"], "staged");
+    let pieces = r.data["pieces"].as_array().expect("the pieces");
+    assert_eq!(pieces.len(), 2);
+    assert!(pieces[1]["parts"].as_array().unwrap().iter().any(|p| *p == decoupler), "the new piece holds the decoupler");
+    // And the directive is summarised.
+    assert!(trace.iter().any(|d| d.kind == "directive" && d.data["directive"] == "separate" && d.tick == r.tick));
+}
+
+/// Black box design: trace files are the same bytes on any number of
+/// workers.
+#[test]
+fn trace_is_the_same_on_any_workers() {
+    let journals = record("trace-workers", |s| {
+        staged_decoupler(s);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+        tick_for(s, 1.0);
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        tick_for(s, 2.0);
+    });
+    for (j, records) in journals.iter().enumerate() {
+        let lines = |workers: usize| -> Vec<String> {
+            let (_, trace, _) = replay_traced(&format!("trace-workers-{j}-{workers}"), records, workers, Some(every_subsystem()));
+            trace.iter().map(to_json_line).collect()
+        };
+        let one = lines(1);
+        assert!(!one.is_empty(), "journal {j} traced something");
+        assert_eq!(one, lines(4), "journal {j}");
+    }
+}

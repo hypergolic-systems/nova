@@ -55,6 +55,7 @@ pub mod science;
 pub mod shape;
 pub mod staging;
 pub mod topics;
+pub mod trace;
 pub mod trajectory;
 pub mod world;
 

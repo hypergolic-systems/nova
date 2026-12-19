@@ -20,9 +20,18 @@
 //!   core sends it, also while `advance` feeds the journal. `stop` ends the
 //!   process.
 //!
+//! - `--trace <subsystem,...>` writes what those subsystems compute
+//!   (`physics`, `attitude`, `aero`, `resources`, `trajectory`,
+//!   `structure`) to `<out>/<subsystem>.jsonl`, one JSON object a line
+//!   (`crate::trace`), narrowed to `--vessel N` (repeatable) and to the
+//!   inputs from `--from` (the tracer set once it is reached) to `--to` (the
+//!   input that reaches it the last traced). Off-record inputs are traced
+//!   too.
+//!
 //! A point is a tick (`123`) or a UT (`ut=4567.8`), reached by the first
 //! input after which the core's tick or UT is at or past it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -35,6 +44,7 @@ use crate::core::{Core, Input, Output};
 use nova_proto::topics as tp;
 use crate::net::{DebugOnly, DebugOnlyHandler};
 use crate::topics::ConnId;
+use crate::trace::{Subsystem, Tracer};
 
 /// The executable's hash differs from the journal's.
 const EXIT_OTHER_BINARY: u8 = 2;
@@ -104,6 +114,40 @@ pub struct ReplayArgs {
     /// core). Results are the same for any number.
     #[arg(long, default_value_t = 0)]
     pub sim_threads: usize,
+    /// Trace these subsystems (comma-separated: physics, attitude, aero,
+    /// resources, trajectory, structure) to <out>/<subsystem>.jsonl.
+    #[arg(long, value_delimiter = ',')]
+    pub trace: Vec<Subsystem>,
+    /// Trace only records about this vessel (repeatable), and those about
+    /// none.
+    #[arg(long, requires = "trace")]
+    pub vessel: Vec<u32>,
+    /// Start tracing here (a tick, or ut=<seconds>); default: the start.
+    #[arg(long, requires = "trace")]
+    pub from: Option<At>,
+    /// Stop tracing here (a tick, or ut=<seconds>); default: the end.
+    #[arg(long, requires = "trace")]
+    pub to: Option<At>,
+}
+
+/// Where tracing is in a replay.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum TraceState {
+    /// Waiting for `--from`.
+    Before,
+    On,
+    /// Past `--to`.
+    Done,
+}
+
+/// The replay's trace: what it asks for, and a file per subsystem.
+struct Traced {
+    subsystems: BTreeSet<Subsystem>,
+    vessels: Option<BTreeSet<u32>>,
+    from: Option<At>,
+    to: Option<At>,
+    state: TraceState,
+    files: BTreeMap<Subsystem, (PathBuf, std::io::BufWriter<std::fs::File>, u64)>,
 }
 
 /// Run `nova-server replay`.
@@ -162,6 +206,34 @@ pub fn run(args: ReplayArgs) -> ExitCode {
     }
     // An earlier replay's leftovers into this directory are not this one's.
     let _ = std::fs::remove_file(out.join(OFF_RECORD));
+    for s in Subsystem::ALL {
+        let _ = std::fs::remove_file(out.join(format!("{}.jsonl", s.name())));
+    }
+    let traced = if args.trace.is_empty() {
+        None
+    } else {
+        let mut files = BTreeMap::new();
+        for &s in &args.trace {
+            let path = out.join(format!("{}.jsonl", s.name()));
+            match std::fs::File::create(&path) {
+                Ok(f) => {
+                    files.insert(s, (path, std::io::BufWriter::new(f), 0));
+                }
+                Err(e) => {
+                    eprintln!("nova-server replay: cannot make {}: {e}", path.display());
+                    return ExitCode::from(EXIT_FAILED);
+                }
+            }
+        }
+        Some(Traced {
+            subsystems: args.trace.iter().copied().collect(),
+            vessels: (!args.vessel.is_empty()).then(|| args.vessel.iter().copied().collect()),
+            from: args.from,
+            to: args.to,
+            state: TraceState::Before,
+            files,
+        })
+    };
 
     let cfg = recorded_config(config, out.clone());
     let mut replay = match Replay::open(records, cfg) {
@@ -174,7 +246,7 @@ pub fn run(args: ReplayArgs) -> ExitCode {
     replay.core_mut().set_sim_workers(args.sim_threads);
     log::info!(target: "journal", "replaying {} ({} inputs) into {}", args.journal.display(), replay.remaining(), out.display());
 
-    let mut run = Run { replay, out, save_at: args.save_at, fed: 0, token: config.token.clone() };
+    let mut run = Run { replay, out, save_at: args.save_at, fed: 0, token: config.token.clone(), traced };
     let ended = loop {
         if let Some(until) = args.until {
             if run.fed > 0 && until.reached(run.replay.core()) {
@@ -192,6 +264,17 @@ pub fn run(args: ReplayArgs) -> ExitCode {
         }
         if let Some(at) = run.save_at {
             eprintln!("nova-server replay: the journal ends before {at}: no save written");
+        }
+    }
+    run.flush_trace();
+    if let Some(t) = &run.traced {
+        if t.state == TraceState::Before {
+            if let Some(from) = t.from {
+                eprintln!("nova-server replay: the replay did not reach {from}: nothing traced");
+            }
+        }
+        for (path, _, n) in t.files.values() {
+            eprintln!("nova-server replay: {n} trace records in {}", path.display());
         }
     }
     match args.until {
@@ -218,14 +301,29 @@ struct Run {
     fed: u64,
     /// The recorded server's token, which the core's debug channel asks for.
     token: String,
+    /// `--trace`.
+    traced: Option<Traced>,
 }
 
 impl Run {
     /// Feed the journal's next input, and what the core answered; `None` at
     /// the journal's end.
     fn step(&mut self) -> Option<Output> {
-        let out = self.replay.step()?;
+        if let Some(t) = self.traced.as_mut().filter(|t| t.state == TraceState::Before) {
+            if t.from.is_none_or(|from| from.reached(self.replay.core())) {
+                t.state = TraceState::On;
+                self.replay.core_mut().set_tracer(Some(Tracer::new(t.subsystems.clone(), t.vessels.clone())));
+            }
+        }
+        let mut out = self.replay.step()?;
         self.fed += 1;
+        self.write_trace(&mut out);
+        if let Some(t) = self.traced.as_mut().filter(|t| t.state == TraceState::On) {
+            if t.to.is_some_and(|to| to.reached(self.replay.core())) {
+                t.state = TraceState::Done;
+                self.replay.core_mut().set_tracer(None);
+            }
+        }
         if let Some(at) = self.save_at.filter(|at| at.reached(self.replay.core())) {
             self.save_at = None;
             let core = self.replay.core();
@@ -236,6 +334,29 @@ impl Run {
             }
         }
         Some(out)
+    }
+
+    /// Write `out`'s trace records to their subsystems' files.
+    fn write_trace(&mut self, out: &mut Output) {
+        let records = std::mem::take(&mut out.trace);
+        let Some(t) = self.traced.as_mut() else { return };
+        for r in &records {
+            let Some((path, file, n)) = t.files.get_mut(&r.subsystem) else { continue };
+            if let Err(e) = writeln!(file, "{}", crate::trace::to_json_line(r)) {
+                eprintln!("nova-server replay: cannot write {}: {e}", path.display());
+            }
+            *n += 1;
+        }
+    }
+
+    fn flush_trace(&mut self) {
+        if let Some(t) = self.traced.as_mut() {
+            for (path, file, _) in t.files.values_mut() {
+                if let Err(e) = file.flush() {
+                    eprintln!("nova-server replay: cannot write {}: {e}", path.display());
+                }
+            }
+        }
     }
 
     fn where_now(&self, what: &str) -> String {
@@ -399,7 +520,9 @@ impl DebugOnlyHandler for Stopped<'_> {
             }
             _ => return,
         };
-        let out = self.run.replay.core_mut().handle(now, input);
+        let mut out = self.run.replay.core_mut().handle(now, input);
+        self.run.write_trace(&mut out);
+        self.run.flush_trace();
         self.take_topics(out);
     }
 
@@ -479,6 +602,7 @@ impl Stopped<'_> {
                             }
                         }
                     }
+                    self.run.flush_trace();
                     Resp::Clock(self.clock())
                 }
             }
@@ -519,8 +643,10 @@ impl Stopped<'_> {
                 self.debug_conns.push((peer, c));
                 let hello = dp::Hello { protocol: dp::PROTOCOL, token: self.run.token.clone(), client: "nova-server replay".into() };
                 let core = self.run.replay.core_mut();
-                let opened = core.handle(now, Input::DebugOpened(c));
-                let welcomed = core.handle(now, Input::Debug(c, dp::DebugRequest { id: 0, kind: Some(dp::debug_request::Kind::Hello(hello)) }));
+                let mut opened = core.handle(now, Input::DebugOpened(c));
+                let mut welcomed = core.handle(now, Input::Debug(c, dp::DebugRequest { id: 0, kind: Some(dp::debug_request::Kind::Hello(hello)) }));
+                self.run.write_trace(&mut opened);
+                self.run.write_trace(&mut welcomed);
                 self.take_topics(opened);
                 self.take_topics(welcomed);
                 c
@@ -530,6 +656,8 @@ impl Stopped<'_> {
         self.next_request += 1;
         self.log_off_record("control", format!("{:?}", cmd.op));
         let mut out = self.run.replay.core_mut().handle(now, Input::Debug(conn, dp::DebugRequest { id, kind: Some(dp::debug_request::Kind::Control(cmd)) }));
+        self.run.write_trace(&mut out);
+        self.run.flush_trace();
         let answer = std::mem::take(&mut out.debug)
             .into_iter()
             .find(|(c, r)| *c == conn && r.id == id)

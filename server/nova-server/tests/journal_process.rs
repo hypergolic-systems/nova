@@ -418,3 +418,46 @@ fn until_serves_inspect_and_advance() {
     assert!(code.success(), "exit {code:?}");
     assert!(!announced.exists(), "server.json removed at the end");
 }
+
+/// The lines of a trace file, each parsed.
+fn trace_lines(path: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}")))
+        .collect()
+}
+
+/// `--trace` writes a file per subsystem asked for, every line with the
+/// keys of the trace format; `--vessel` narrows it, and a `--from` the
+/// replay never reaches traces nothing.
+#[test]
+fn replay_traces_to_files() {
+    let (server, _) = record_a_flight();
+    let journal = quickload_journal(&server);
+    let out = Scratch::new("trace");
+    let o = replay(&journal, &out.0, &["--trace", "structure,trajectory"]);
+    assert!(o.status.success(), "exit {:?}: {}", o.status.code(), stderr(&o));
+    assert!(!out.0.join("physics.jsonl").exists(), "only the subsystems asked for");
+    let structure = trace_lines(&out.0.join("structure.jsonl"));
+    let trajectory = trace_lines(&out.0.join("trajectory.jsonl"));
+    assert!(structure.iter().any(|r| r["kind"] == "directive" && r["directive"] == "reconcile"), "the quickload's desired world");
+    for r in structure.iter().chain(&trajectory) {
+        for key in ["tick", "ut", "vessel", "group", "kind"] {
+            assert!(r.get(key).is_some(), "{key} in {r}");
+        }
+        assert!(r["tick"].is_u64() && r["ut"].is_f64() && r["kind"].is_string(), "{r}");
+    }
+
+    let narrowed = Scratch::new("trace-vessel");
+    let o = replay(&journal, &narrowed.0, &["--trace", "structure", "--vessel", "999999"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let lines = trace_lines(&narrowed.0.join("structure.jsonl"));
+    assert!(lines.iter().all(|r| r["vessel"].is_null()), "only records about no vessel: {lines:?}");
+
+    let late = Scratch::new("trace-late");
+    let o = replay(&journal, &late.0, &["--trace", "structure", "--from", "ut=1e12"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(trace_lines(&late.0.join("structure.jsonl")).is_empty(), "nothing before --from");
+    assert!(stderr(&o).contains("nothing traced"), "{}", stderr(&o));
+}

@@ -33,6 +33,7 @@ use crate::crew;
 use crate::preview;
 use crate::craft::{self, CraftDoc};
 use crate::orbit;
+use crate::trace::{Subsystem, TraceRecord, Tracer};
 use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
 
 /// What a journal carries of the core across a load, and back.
@@ -239,6 +240,9 @@ pub struct Output {
     /// journal starts with this header (all but the executable's hash and
     /// path, which the recorder fills), its first input this one.
     pub journal: Option<crate::journal::pj::Header>,
+    /// What the tracer recorded in this input ([`Core::set_tracer`]),
+    /// oldest first; empty without one.
+    pub trace: Vec<crate::trace::TraceRecord>,
 }
 
 /// Who asked for something whose answer may come later.
@@ -895,6 +899,9 @@ pub struct Core {
     /// What a restored core's first input, the load, reads in place of the
     /// file ([`Core::restore`]).
     held_save: Option<HeldSave>,
+    /// The replay's tracer (`nova-server replay --trace`): absent in a live
+    /// server. Write-only: nothing the core does reads it.
+    trace: Option<Box<Tracer>>,
 }
 
 /// What a restored core's load reads in place of the file: the bytes the
@@ -998,6 +1005,7 @@ impl Core {
             history: craft::History::default(),
             preview: None,
             preview_of: None,
+            trace: None,
             saved: None,
             unsaved_at: std::cell::Cell::new(None),
             craft_files: Vec::new(),
@@ -1184,6 +1192,56 @@ impl Core {
         self.sims.set_workers(workers);
     }
 
+    /// Trace what the subsystems compute from the next input on (`None`:
+    /// stop). Records come out in [`Output::trace`]; what the core does is
+    /// the same with a tracer or without.
+    pub fn set_tracer(&mut self, t: Option<Tracer>) {
+        self.trace = t.map(Box::new);
+    }
+
+    /// Whether the tracer wants records of `s` about `vessel`: for a record
+    /// whose making costs something beyond its value.
+    fn tracing(&self, s: Subsystem, vessel: Option<u32>) -> bool {
+        self.trace.as_ref().is_some_and(|t| t.wants(s, vessel))
+    }
+
+    /// A record of `s`, stamped with the tick and UT, if the tracer wants
+    /// it: `data` is built only then.
+    fn trace(&mut self, s: Subsystem, vessel: Option<u32>, kind: &'static str, data: impl FnOnce() -> serde_json::Value) {
+        let Some(t) = self.trace.as_mut() else { return };
+        if !t.wants(s, vessel) {
+            return;
+        }
+        let data = data();
+        t.push(TraceRecord { subsystem: s, tick: self.clock.tick, ut: self.world.ut, vessel, group: None, kind, data });
+    }
+
+    /// A `patch` record (and an `impact` record for one that ends at the
+    /// surface) for each patch of `id`'s trajectory not among `before`:
+    /// the patches made since.
+    fn trace_patches(&mut self, id: VesselId, before: &[trajectory::Patch]) {
+        if !self.tracing(Subsystem::Trajectory, Some(id)) {
+            return;
+        }
+        let Some(v) = self.world.vessels.get(&id) else { return };
+        let new: Vec<trajectory::Patch> = v.trajectory.patches.iter().filter(|p| !before.contains(p)).copied().collect();
+        for p in new {
+            self.trace(Subsystem::Trajectory, Some(id), "patch", || patch_json(&p));
+            if p.end_kind == PatchEnd::Impact {
+                self.trace(Subsystem::Trajectory, Some(id), "impact", || serde_json::json!({ "predicted": true, "body": p.orbit.body, "at_ut": p.end }));
+            }
+        }
+    }
+
+    /// The patches of `id`'s trajectory, where the tracer wants them: what
+    /// [`Core::trace_patches`] compares with.
+    fn patches_before(&self, id: VesselId) -> Vec<trajectory::Patch> {
+        if !self.tracing(Subsystem::Trajectory, Some(id)) {
+            return Vec::new();
+        }
+        self.world.vessels.get(&id).map(|v| v.trajectory.patches.clone()).unwrap_or_default()
+    }
+
     pub fn sim_workers(&self) -> usize {
         self.sims.workers()
     }
@@ -1207,7 +1265,7 @@ impl Core {
     /// crash (VES-1, CREW-5), with its `DestroyParts` directive.
     #[doc(hidden)]
     pub fn destroy_parts_for_test(&mut self, vessel: VesselId, parts: &[PartId]) {
-        self.destroy_parts(vessel, parts);
+        self.destroy_parts(vessel, parts, "test");
     }
 
     /// The real-time channel's UDP port, which Welcome tells the client
@@ -1332,6 +1390,9 @@ impl Core {
         self.control_sent += sent;
         for s in &mut self.out.realtime {
             s.control_messages = self.control_sent;
+        }
+        if let Some(t) = self.trace.as_mut() {
+            self.out.trace = t.take();
         }
         std::mem::take(&mut self.out)
     }
@@ -1973,8 +2034,49 @@ impl Core {
 
     fn send_control(&mut self, kind: cp::server_to_client::Kind) {
         if let Some(conn) = self.control {
+            self.trace_directive(&kind);
             self.out.control.push((conn, s2c(kind)));
         }
+    }
+
+    /// A `directive` record for a structure directive or a desired world
+    /// being sent, summarised by vessel and part counts.
+    fn trace_directive(&mut self, kind: &cp::server_to_client::Kind) {
+        use cp::server_to_client::Kind as K;
+        if !self.tracing(Subsystem::Structure, None) {
+            return;
+        }
+        let pieces = |result: &[cp::VesselIdentity]| -> Vec<serde_json::Value> {
+            result.iter().map(|r| serde_json::json!({ "vessel": r.vessel, "parts": r.parts.len() })).collect()
+        };
+        let (vessel, data) = match kind {
+            K::Separate(s) => (Some(s.vessel), serde_json::json!({ "directive": "separate", "id": s.id, "part": s.part, "pieces": pieces(&s.result) })),
+            K::DestroyParts(d) => {
+                (Some(d.vessel), serde_json::json!({ "directive": "destroy_parts", "id": d.id, "parts": d.parts.len(), "pieces": pieces(&d.result) }))
+            }
+            K::Reconcile(r) => {
+                let materialised: Vec<serde_json::Value> = r
+                    .vessels
+                    .iter()
+                    .map(|v| serde_json::json!({ "vessel": v.vessel, "parts": v.definition.as_ref().map_or(0, |d| d.structure.as_ref().map_or(0, |s| s.parts.len())) }))
+                    .collect();
+                let ghosts: Vec<serde_json::Value> = r.ghosts.iter().map(|g| serde_json::json!({ "vessel": g.vessel, "parts": g.part_count })).collect();
+                (
+                    None,
+                    serde_json::json!({
+                        "directive": "reconcile",
+                        "epoch": r.epoch,
+                        "active_vessel": r.active_vessel,
+                        "fresh_scene": r.fresh_scene,
+                        "last_separation": r.last_separation,
+                        "materialised": materialised,
+                        "ghosts": ghosts,
+                    }),
+                )
+            }
+            _ => return,
+        };
+        self.trace(Subsystem::Structure, vessel, "directive", || data);
     }
 
     /// The vessels to materialise when the flight scene is entered: the
@@ -2030,6 +2132,10 @@ impl Core {
                 v.set_orbit(&self.bodies, o, ut);
                 self.pending.orbit.insert(id);
                 self.pending.summary.insert(id);
+                self.trace(Subsystem::Trajectory, Some(id), "rails_on", || {
+                    serde_json::json!({ "on": "orbit", "state": state_json(k.body, position, velocity, k.situation), "orbit": orbit_json(&o) })
+                });
+                self.trace_patches(id, &[]);
                 return;
             }
             log::warn!(target: "orbit", "vessel {id} has no orbit where it was left (body {}, {:?}, {:?}); it is held there", k.body, k.position, k.velocity);
@@ -2037,8 +2143,12 @@ impl Core {
         if v.set_surface(&self.bodies, ut).is_none() {
             log::warn!(target: "orbit", "vessel {id} is at body {}, which is not known", v.kinematics.body);
         }
+        let k = v.kinematics;
         self.pending.orbit.insert(id);
         self.pending.summary.insert(id);
+        self.trace(Subsystem::Trajectory, Some(id), "rails_on", || {
+            serde_json::json!({ "on": "surface", "state": state_json(k.body, k.position, k.velocity, k.situation) })
+        });
     }
 
     /// Tell the control client the scene (if it changed, or `force`) and the
@@ -2194,6 +2304,12 @@ impl Core {
         for v in self.world.vessels.values_mut() {
             if let Some(o) = v.orbit {
                 v.trajectory = trajectory::Trajectory::new(&self.bodies, o, ut);
+            }
+        }
+        if self.trace.is_some() {
+            let ids: Vec<VesselId> = self.world.vessels.values().filter(|v| v.orbit.is_some()).map(|v| v.id).collect();
+            for id in ids {
+                self.trace_patches(id, &[]);
             }
         }
         self.reset_bubble();
@@ -2510,6 +2626,10 @@ impl Core {
             _ => BTreeMap::new(),
         };
         let chosen = world::choose_active(&self.world, &pieces, &nearby);
+        self.trace(Subsystem::Structure, Some(ended), "active", || {
+            let nearby: Vec<serde_json::Value> = nearby.iter().map(|(v, d)| serde_json::json!({ "vessel": v, "distance_m": d })).collect();
+            serde_json::json!({ "ended": ended, "how": how, "chosen": chosen, "pieces": pieces, "nearby": nearby })
+        });
         self.world.active_vessel = chosen;
         self.pending.session = true;
         match self.world.vessels.get(&chosen) {
@@ -2699,6 +2819,7 @@ impl Core {
             }
             log::info!(target: "control", "DEV: placed {} (vessel {id}, craft {}) on rails: {:?}", v.name, place.craft, v.kinematics.situation);
         }
+        self.trace_patches(id, &[]);
         if place.activate {
             self.world.active_vessel = id;
             self.pending.session = true;
@@ -3189,6 +3310,9 @@ impl Core {
         }
         self.hold_for_ground(&synced.waiting.iter().copied().collect());
         for id in synced.entered {
+            if let Some(k) = self.world.vessels.get(&id).map(|v| v.kinematics) {
+                self.trace(Subsystem::Trajectory, Some(id), "rails_off", || serde_json::json!({ "state": state_json(k.body, k.position, k.velocity, k.situation) }));
+            }
             self.osculating.remove(&id);
             self.pending.orbit.insert(id);
             self.pending.summary.insert(id);
@@ -3309,6 +3433,8 @@ impl Core {
         let ids: Vec<VesselId> = self.world.vessels.values().filter(|v| v.orbit.is_some()).map(|v| v.id).collect();
         let mut crashed = Vec::new();
         for id in ids {
+            let before = self.patches_before(id);
+            let mut crossings = Vec::new();
             let Some(v) = self.world.vessels.get_mut(&id) else { continue };
             let known = v.trajectory.patches.len();
             let last = v.trajectory.patches.last().map(|p| (p.end, p.end_kind));
@@ -3319,6 +3445,7 @@ impl Core {
             for h in happened {
                 match h {
                     Advanced::Crossed { ut: at, orbit, kind } => {
+                        crossings.push((v.kinematics.body, at, orbit, kind));
                         let name = trajectory::body(&self.bodies, orbit.body).map_or("?", |b| b.name.as_str());
                         log::info!(
                             target: "orbit",
@@ -3345,6 +3472,24 @@ impl Core {
                         crashed.push((id, at));
                     }
                 }
+            }
+            if self.trace.is_some() {
+                for (from, at, orbit, kind) in crossings {
+                    self.trace(Subsystem::Trajectory, Some(id), "soi", || {
+                        serde_json::json!({
+                            "from": from,
+                            "to": orbit.body,
+                            "at_ut": at,
+                            "how": if matches!(kind, PatchEnd::Encounter { .. }) { "encounter" } else { "escape" },
+                            "orbit": orbit_json(&orbit),
+                        })
+                    });
+                }
+                for (_, at) in crashed.iter().filter(|(c, _)| *c == id) {
+                    let at = *at;
+                    self.trace(Subsystem::Trajectory, Some(id), "impact", || serde_json::json!({ "predicted": false, "at_ut": at }));
+                }
+                self.trace_patches(id, &before);
             }
         }
         for (id, at) in crashed {
@@ -3399,13 +3544,16 @@ impl Core {
         if enter.is_empty() && leave.is_empty() {
             return;
         }
+        let active = active.id;
         for (id, d) in &leave {
             log::info!(target: "control", "vessel {id} is {d:.0} m from the active vessel: out of physics range, on rails from here");
             self.bubble.remove(id);
+            self.trace(Subsystem::Structure, Some(*id), "dematerialise", || serde_json::json!({ "active": active, "distance_m": d }));
         }
         for (id, d) in &enter {
             log::info!(target: "control", "vessel {id} is {d:.0} m from the active vessel: in physics range, to be materialised");
             self.bubble.insert(*id);
+            self.trace(Subsystem::Structure, Some(*id), "materialise", || serde_json::json!({ "active": active, "distance_m": d }));
         }
         self.send_desired_world(false);
     }
@@ -4928,6 +5076,15 @@ impl Core {
         self.last_separation = self.last_separation.wrapping_add(1).max(1);
         let id = self.last_separation;
         log::info!(target: "control", "separation {id} ({reason:?}): vessel {vessel} at part {part}; the piece is vessel {new}");
+        self.trace(Subsystem::Structure, Some(vessel), "separate", || {
+            serde_json::json!({
+                "reason": if broke { "broke" } else { "staged" },
+                "part": part,
+                "impulse": impulse,
+                "new_vessel": new,
+                "pieces": pieces_json(&result),
+            })
+        });
         self.models_now(&[vessel, new]);
         if self.control.is_some() && self.world.scene == Scene::Flight {
             let impulse = if broke { 0.0 } else { impulse };
@@ -4940,7 +5097,7 @@ impl Core {
     /// vessel of its own, and the client is told the result
     /// (`DestroyParts`). The active vessel ending, the server chooses the
     /// next.
-    fn destroy_parts(&mut self, vessel: VesselId, parts: &[PartId]) {
+    fn destroy_parts(&mut self, vessel: VesselId, parts: &[PartId], why: &'static str) {
         let Some(v) = self.world.vessels.get(&vessel) else { return };
         let before = v.part_ids();
         let names: Vec<String> = parts.iter().filter_map(|p| v.part(*p)).map(|p| p.def().map_or(p.name.clone(), |d| d.title.clone())).collect();
@@ -4955,6 +5112,15 @@ impl Core {
         log::info!(target: "physics", "vessel {vessel}: {} destroyed; {} piece(s) came off{}", names.join(", "), broke.new.len(), if broke.survives { "" } else { "; the vessel has ended" });
         self.physics.split(&mut self.world, vessel, &broke.new, 0.0);
         let result = self.after_split(vessel, &before, &broke.new, true);
+        self.trace(Subsystem::Structure, Some(vessel), "destroy", || {
+            serde_json::json!({
+                "why": why,
+                "parts": parts,
+                "names": names,
+                "survives": broke.survives,
+                "pieces": pieces_json(&result),
+            })
+        });
         if !broke.survives {
             self.physics.forget(vessel);
             self.forget_vessel(vessel, tp::AbsentReason::Destroyed, 0);
@@ -4992,7 +5158,7 @@ impl Core {
     /// out in air too fast for its canopy (AERO-17).
     fn carry_out_breakage(&mut self, stepped: &crate::physics::Stepped) {
         for (vessel, parts) in &stepped.crashed {
-            self.destroy_parts(*vessel, parts);
+            self.destroy_parts(*vessel, parts, "crashed");
         }
         for (_, parts) in &stepped.broken {
             for part in parts {
@@ -5210,7 +5376,7 @@ impl Core {
         }
         let parts = v.part_ids();
         log::warn!(target: "physics", "vessel {vessel} ({}) is below its ground: destroyed", v.name);
-        self.destroy_parts(vessel, &parts);
+        self.destroy_parts(vessel, &parts, "below the ground");
         Outcome::ok()
     }
 
@@ -6394,3 +6560,42 @@ impl Core {
     }
 }
 
+
+/// The pieces of a split as trace records give them: each vessel and its
+/// parts, root first.
+fn pieces_json(result: &[cp::VesselIdentity]) -> serde_json::Value {
+    result.iter().map(|r| serde_json::json!({ "vessel": r.vessel, "root": r.root_part, "parts": r.parts })).collect()
+}
+
+fn orbit_json(o: &Orbit) -> serde_json::Value {
+    let e = &o.elements;
+    serde_json::json!({
+        "body": o.body,
+        "semi_major_axis_m": e.semi_major_axis,
+        "eccentricity": e.eccentricity,
+        "inclination_rad": e.inclination,
+        "lan_rad": e.lan,
+        "arg_periapsis_rad": e.arg_periapsis,
+        "mean_anomaly_at_epoch_rad": e.mean_anomaly_at_epoch,
+        "epoch": e.epoch,
+    })
+}
+
+/// A trajectory patch for the trace: its body, elements, start and end
+/// (null for none) and what ends it.
+fn patch_json(p: &trajectory::Patch) -> serde_json::Value {
+    let end_kind = match p.end_kind {
+        PatchEnd::Final => "final".to_string(),
+        PatchEnd::Escape { to } => format!("escape to {to}"),
+        PatchEnd::Encounter { to } => format!("encounter with {to}"),
+        PatchEnd::Impact => "impact".to_string(),
+        PatchEnd::Horizon => "horizon".to_string(),
+    };
+    let end = if p.end.is_finite() { serde_json::json!(p.end) } else { serde_json::Value::Null };
+    serde_json::json!({ "body": p.orbit.body, "start_ut": p.start, "end_ut": end, "end": end_kind, "orbit": orbit_json(&p.orbit) })
+}
+
+/// A vessel's state for the trace.
+fn state_json(body: u32, position: [f64; 3], velocity: [f64; 3], situation: Situation) -> serde_json::Value {
+    serde_json::json!({ "body": body, "position_m": position, "velocity_m_s": velocity, "situation": format!("{situation:?}") })
+}
