@@ -5,10 +5,12 @@
 //! - [`recorder`]: journals begun at each load and fed every input after it.
 //! - [`replay`]: a journal fed again through a restored core.
 
+pub mod file;
 pub mod input;
 pub mod recorder;
 pub mod replay;
 
+pub use file::{read_journal, FileSink};
 pub use input::{input_from_proto, input_to_proto, kind_name};
 pub use nova_proto::journal as pj;
 pub use recorder::{MemorySink, Recorder, Sink};

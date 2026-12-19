@@ -850,6 +850,8 @@ pub struct Core {
     debug_conns: BTreeMap<ConnId, DebugConn>,
     /// The server's announcement (`set_announcement`), for Status.
     announcement: String,
+    /// The journal being written (`set_journal_file`), for Status.
+    journal_file: String,
     /// What the control client called itself in its Hello.
     control_client: String,
     /// A debug peer runs the clock at this rate (`Run`): only while no KSP
@@ -1002,6 +1004,7 @@ impl Core {
             last_separation: 0,
             debug_conns: BTreeMap::new(),
             announcement: String::new(),
+            journal_file: String::new(),
             control_client: String::new(),
             run: None,
             last_directive: 0,
@@ -1230,6 +1233,12 @@ impl Core {
     /// peer's Status repeats.
     pub fn set_announcement(&mut self, announcement: String) {
         self.announcement = announcement;
+    }
+
+    /// The journal the network layer is writing, which a debug peer's
+    /// Status names.
+    pub fn set_journal_file(&mut self, path: &str) {
+        self.journal_file = path.to_string();
     }
 
     /// Ticks run so far: server time is this times [`TICK_STEP`].
@@ -5346,6 +5355,7 @@ impl Core {
             clock: Some(self.clock_reply()),
             topic_connections: self.topic_conns.values().filter(|c| c.welcomed).count() as u32,
             debug_connections: self.debug_conns.values().filter(|c| c.welcomed).count() as u32,
+            journal: self.journal_file.clone(),
         }
     }
 

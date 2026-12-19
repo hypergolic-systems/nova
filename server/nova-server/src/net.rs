@@ -26,6 +26,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::core::{Core, Input, Output};
+use crate::journal::{FileSink, Recorder};
 use crate::ksp_log::KspLogFile;
 use crate::meshes::{resolve_report, MeshLibrary};
 use crate::topics::ConnId;
@@ -564,8 +565,10 @@ impl Relays {
 /// Serve until told to stop. Returns the reason. `meshes` is the library
 /// the model files KSP's mesh reports name are read through: the one the
 /// catalogue was built with ([`crate::catalog::Catalog::from_dirs_keeping`]),
-/// so that a model is parsed once in the server's life.
-pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes: MeshLibrary, start: Instant) -> String {
+/// so that a model is parsed once in the server's life. `recorder`, where
+/// the server records (development commands, `Config.journal`), is given
+/// every input the core is, after it (the black box's journals).
+pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes: MeshLibrary, start: Instant, mut recorder: Option<Recorder<FileSink>>) -> String {
     let (events_tx, mut events) = mpsc::channel::<Event>(4096);
     let mut router = Router { control: HashMap::new(), topics: HashMap::new(), debug: HashMap::new() };
     let mut relays = Relays::default();
@@ -786,7 +789,17 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
                 }
                 _ => {}
             }
-            let mut out = core.handle(start.elapsed().as_secs_f64(), input);
+            let now = start.elapsed().as_secs_f64();
+            let recorded = recorder.is_some().then(|| input.clone());
+            let mut out = core.handle(now, input);
+            if let (Some(r), Some(input)) = (recorder.as_mut(), recorded) {
+                r.after(now, &input, &out);
+                if out.journal.is_some() {
+                    if let Some(path) = r.sink.current() {
+                        core.set_journal_file(&path.display().to_string());
+                    }
+                }
+            }
             // Scenery KSP sent that the server did not have: into the cache
             // (architecture §5.10), outside the core.
             for r in std::mem::take(&mut out.scenery) {

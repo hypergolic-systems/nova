@@ -149,6 +149,16 @@ struct Args {
     /// number.
     #[arg(long, default_value_t = 0, env = "NOVA_SIM_THREADS")]
     sim_threads: usize,
+    /// Record the black box's journals in <data-dir>/journal (only ever with
+    /// development commands): every input from each load on.
+    #[arg(long, value_enum, default_value_t = Journal::On)]
+    journal: Journal,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Journal {
+    On,
+    Off,
 }
 
 /// 128 random bits as hex. `RandomState` is seeded by the operating system.
@@ -165,6 +175,7 @@ fn random_hex() -> String {
 fn main() -> ExitCode {
     let args = Args::parse();
     let start = Instant::now();
+    let started = std::time::SystemTime::now();
 
     let log_path = args.log_file.clone().unwrap_or_else(|| args.data_dir.join("nova-server.log"));
     let log_path = std::path::absolute(&log_path).unwrap_or(log_path);
@@ -319,6 +330,16 @@ fn main() -> ExitCode {
             }
             (catalog, meshes)
         };
+        // The black box (development commands only): this run's journals,
+        // and the previous run's kept beside them.
+        let journal = dev_commands && args.journal == Journal::On;
+        let recorder = journal.then(|| {
+            let dir = args.data_dir.join("journal");
+            let run = nova_server::journal::file::run_name(started, std::process::id());
+            nova_server::journal::file::prune(&dir, &run);
+            log::info!(target: "journal", "recording journals of run {run} in {}", dir.display());
+            nova_server::journal::Recorder::stamped_by_sink(nova_server::journal::FileSink::start(dir, run))
+        });
         let mut core = Core::with_catalog(
             Config {
                 data_dir: args.data_dir.clone(),
@@ -329,7 +350,7 @@ fn main() -> ExitCode {
                 instance,
                 topics_url,
                 log_path: log_path.display().to_string(),
-                journal: false,
+                journal,
             },
             catalog,
         );
@@ -349,7 +370,7 @@ fn main() -> ExitCode {
             fast_clock: args.fast_clock,
             lockstep: args.lockstep,
         };
-        let reason = net::run(core, listeners, opts, meshes, start).await;
+        let reason = net::run(core, listeners, opts, meshes, start, recorder).await;
         log::info!(target: "server", "stopping: {reason}");
         if let Some(path) = &args.announce_file {
             let _ = std::fs::remove_file(path);

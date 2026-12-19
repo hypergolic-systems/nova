@@ -47,6 +47,8 @@
 //! - `aero`: models kept by what they were built from; a rebuild is the
 //!   same bits (the spec's choice).
 //! - `held_save`: a restored core's, consumed by its first input.
+//! - `journal_file`: the network layer's (`set_journal_file`), named on
+//!   Status only; a replay records no journal.
 
 use std::collections::BTreeMap;
 

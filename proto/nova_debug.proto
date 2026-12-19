@@ -118,6 +118,8 @@ message StatusReply {
   ClockReply clock = 7;
   uint32 topic_connections = 8;
   uint32 debug_connections = 9;
+  // The black box's journal being written (its path), empty when none is.
+  string journal = 10;
 }
 
 message ClockReply {
