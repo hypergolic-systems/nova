@@ -24,6 +24,15 @@
 //! - of `world`, its `terrain`, which a load merges into the new world's;
 //!   and the whole world (`Carried.world`) for a start that keeps it: a
 //!   game entered with no save to resume, or one that could not be read.
+//! - not a field but the data directory's craft files (`Carried.crafts`,
+//!   [`Core::craft_files_carried`]): what `OpenCraft` and the craft list
+//!   read after the load. They are read here, in the core, which already
+//!   reads and writes that directory in the same calls (`read_craft_files`,
+//!   `op_save_craft`), so the set is exactly what the core's own writes
+//!   left at the load; read later on the journal's writer thread it could
+//!   hold a file saved after the load. Replay writes them into its own data
+//!   directory, with their modification times, before its first input
+//!   (`journal::replay`).
 //!
 //! Not carried:
 //! - `cfg`: the header's `config`; `catalog`: its `catalog`; `bodies`: from
@@ -144,7 +153,33 @@ impl Core {
             aero_condition: Some(self.aero_condition.clone()),
             // Only a start that keeps the world carries it (`begin_journal`).
             world: None,
+            // Read where the journal begins (`begin_journal`).
+            crafts: Vec::new(),
         }
+    }
+
+    /// The craft files in the data directory, in name order, with their
+    /// bytes and modification times (see the module). A file that cannot
+    /// be read is logged and left out, as the craft list leaves it out.
+    pub(super) fn craft_files_carried(&self) -> Vec<pj::CraftFileCarried> {
+        let mut files: Vec<std::path::PathBuf> = match std::fs::read_dir(self.craft_dir()) {
+            Ok(dir) => dir.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "nvc")).collect(),
+            Err(_) => Vec::new(),
+        };
+        files.sort();
+        files
+            .into_iter()
+            .filter_map(|path| {
+                let file = path.file_name()?.to_string_lossy().into_owned();
+                let bytes = std::fs::read(&path).map_err(|e| log::warn!(target: "journal", "{} cannot be read ({e}); the journal does not carry it", path.display())).ok()?;
+                let modified_unix_ns = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
+                Some(pj::CraftFileCarried { file, bytes, modified_unix_ns })
+            })
+            .collect()
     }
 
     /// Give a core (made on the header's catalogue and bodies) the state a

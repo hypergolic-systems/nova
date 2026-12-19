@@ -1084,7 +1084,7 @@ impl Core {
             config: Some(crate::journal::config_to_proto(c)),
             save,
             catalog: Some(self.catalog.sources()),
-            carried: Some(crate::journal::pj::Carried { world: keeps_world.then(|| save::encode(&self.world)), ..self.carry() }),
+            carried: Some(crate::journal::pj::Carried { world: keeps_world.then(|| save::encode(&self.world)), crafts: self.craft_files_carried(), ..self.carry() }),
         });
     }
 

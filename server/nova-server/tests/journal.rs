@@ -192,6 +192,39 @@ fn resume_replays() {
     assert_eq!(kinds(&journals), [pj::LoadKind::Resume]);
 }
 
+/// A craft file saved before the load is opened after it: the journal
+/// carries the craft files, and the replay, in a data directory that
+/// started empty, opens the same craft.
+#[test]
+fn craft_file_from_before_the_load_replays() {
+    let mut earlier = Session::new("journal-craft-file-earlier", builtin());
+    report_geometry(&mut earlier);
+    session::build(&mut earlier, "Doc", &[("probeCore", None), ("boosterTank", Some(0)), ("boosterEngine", Some(1))]);
+    assert_eq!(earlier.status(cp::command::Op::SaveCraft(cp::SaveCraft { name: "Doc".into() })), cp::Status::Ok);
+    launch_dart(&mut earlier);
+    earlier.tick_to(1.0);
+    earlier.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+    let persistent = std::fs::read(earlier.core.data_dir().join("saves/persistent.nvs")).expect("the persistent save");
+    let craft = std::fs::read(earlier.core.data_dir().join("crafts/Doc.nvc")).expect("the craft file");
+    let journals = record_and_replay("journal-craft-file", builtin, |s| {
+        report_geometry(s);
+        let dir = s.core.data_dir().to_path_buf();
+        std::fs::create_dir_all(dir.join("saves")).unwrap();
+        std::fs::create_dir_all(dir.join("crafts")).unwrap();
+        std::fs::write(dir.join("saves/persistent.nvs"), &persistent).unwrap();
+        std::fs::write(dir.join("crafts/Doc.nvc"), &craft).unwrap();
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+        assert_eq!(s.status(cp::command::Op::OpenCraft(cp::OpenCraft { name: "Doc".into() })), cp::Status::Ok);
+        s.command(cp::command::Op::Launch(cp::Launch::default()));
+        tick_for(s, 1.0);
+        throttle(s, 1.0);
+        stage(s);
+        tick_for(s, 3.0);
+        assert_flying(s);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::Resume]);
+}
+
 #[test]
 fn revert_launch_replays() {
     let journals = record_and_replay("journal-revert-launch", builtin, |s| {
@@ -278,7 +311,8 @@ fn idle_at_menu(s: &mut Session) {
 
 /// A game entered with no persistent save to resume starts fresh, as a new
 /// game: a journal begins (NEW_GAME, nothing read). A file left in the
-/// replay's own directory changes nothing.
+/// replay's own directory changes nothing: a replay empties its saves, and a
+/// core restored over one does not read it.
 #[test]
 fn fresh_entry_replays() {
     let journals = record_and_replay("journal-fresh-entry", builtin, |s| {
@@ -301,9 +335,15 @@ fn fresh_entry_replays() {
     launch_dart(&mut other);
     other.command(cp::command::Op::Quicksave(cp::Quicksave {}));
     std::fs::copy(other.core.data_dir().join("saves/quicksave.nvs"), dir.join("saves/persistent.nvs")).unwrap();
-    let mut replay = Replay::open(journals[0].clone(), recorded_config(header.config.as_ref().unwrap(), dir)).unwrap();
-    replay.step();
-    assert!(replay.core().world().vessels.is_empty(), "the entry did not resume the file in the replay's directory");
+    let cfg = recorded_config(header.config.as_ref().unwrap(), dir.clone());
+    let mut core = nova_server::core::Core::restore(cfg.clone(), header).unwrap();
+    let Some(pj::record::Kind::Input(first)) = &journals[0][1].kind else { unreachable!() };
+    let (now, input) = nova_server::journal::input_from_proto(first).unwrap();
+    core.handle(now, input);
+    assert!(core.world().vessels.is_empty(), "the entry did not resume the file in the core's directory");
+    let replay = Replay::open(journals[0].clone(), cfg).unwrap();
+    assert!(!dir.join("saves/persistent.nvs").exists(), "the replay emptied its saves");
+    drop(replay);
 }
 
 /// A corrupt persistent save: the game starts fresh with a notice, and the

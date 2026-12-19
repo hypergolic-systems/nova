@@ -196,6 +196,16 @@ message Carried {
   // The world itself (save bytes), for a start that keeps it: a game
   // entered with no save to resume, or with one that could not be read.
   optional bytes world = 49;
+  // The craft files (`<data dir>/crafts/*.nvc`) as they were at the load:
+  // a replay writes them into its own data directory before its first
+  // input, so a craft saved before the load opens the same.
+  repeated CraftFileCarried crafts = 50;
+}
+
+message CraftFileCarried {
+  string file = 1;             // the file's name in crafts/, `<stem>.nvc`
+  bytes bytes = 2;
+  int64 modified_unix_ns = 3;  // its modification time
 }
 
 message TopicConnection {

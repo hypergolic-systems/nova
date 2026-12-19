@@ -6,7 +6,10 @@
 //!   mid-record (a server killed while writing) replays to its last whole
 //!   record, with a note.
 //! - It runs in a data directory of its own, `--out` (default
-//!   `tmp/replay-<journal's stem>/`), never the recorded one.
+//!   `tmp/replay-<journal's stem>/`), never the recorded one. What an
+//!   earlier replay left there (saves, craft files, saves at a point,
+//!   traces, the off-record log) is removed first, and the craft files the
+//!   journal carries are written there.
 //! - `--save-at <point>` writes the world there as `<out>/at-<tick>.nvs`,
 //!   and the replay goes on.
 //! - `--until <point>` stops there and serves the debug channel for
@@ -208,6 +211,16 @@ pub fn run(args: ReplayArgs) -> ExitCode {
     let _ = std::fs::remove_file(out.join(OFF_RECORD));
     for s in Subsystem::ALL {
         let _ = std::fs::remove_file(out.join(format!("{}.jsonl", s.name())));
+    }
+    // Its saves at a point; its saves and craft files are emptied by
+    // `Replay::open`.
+    if let Ok(dir) = std::fs::read_dir(&out) {
+        for e in dir.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("at-") && name.ends_with(".nvs") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
     let traced = if args.trace.is_empty() {
         None

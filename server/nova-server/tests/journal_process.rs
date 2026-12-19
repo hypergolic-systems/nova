@@ -224,6 +224,59 @@ fn replay_of_truncated_journal() {
     assert!(stderr(&o).contains("cut off"), "the note: {}", stderr(&o));
 }
 
+/// What a replay leaves in `out` that depends on the run: its saves at a
+/// point and its traces, by name.
+fn replay_artifacts(out: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "nvs" || x == "jsonl"))
+        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+        .collect();
+    files.sort();
+    files
+}
+
+/// A second replay into the same `--out` gives what the first gave: the
+/// first one's saves do not reach it. The journal has a quickload refused
+/// for want of a quicksave, then the quicksave; a replay that found the
+/// first replay's quicksave would load it.
+#[test]
+fn replay_twice_into_one_out() {
+    use nova_proto::control as cp;
+    let mut server = TestServer::start(&[]);
+    let mut c = server.client();
+    c.new_game().unwrap();
+    c.launch("two-stage").unwrap();
+    c.throttle = 1.0;
+    c.run_for(1.0).unwrap();
+    let refused = c.command(cp::command::Op::Quickload(cp::Quickload {})).unwrap();
+    assert_ne!(refused.status, cp::Status::Ok as i32, "no quicksave yet");
+    c.run_for(1.0).unwrap();
+    c.quicksave().unwrap();
+    c.run_for(1.0).unwrap();
+    drop(c);
+    server.process.close_stdin();
+    server.process.wait_exit(std::time::Duration::from_secs(10)).unwrap();
+    let names = journals(&server);
+    assert_eq!(names.len(), 1, "one journal, the new game's: {names:?}");
+    let journal = server.data_dir.join("journal").join(&names[0]);
+
+    let out = Scratch::new("twice");
+    let at = format!("ut={}", load_ut(&journal, &out.0.join("memory")) + 2.5);
+    let args = ["--trace", "structure,trajectory", "--save-at", at.as_str()];
+    let first = replay(&journal, &out.0.join("out"), &args);
+    assert!(first.status.success(), "exit {:?}: {}", first.status.code(), stderr(&first));
+    let once = replay_artifacts(&out.0.join("out"));
+    assert!(once.iter().any(|(n, _)| n.ends_with(".nvs")), "a save at the point: {:?}", once.iter().map(|f| &f.0).collect::<Vec<_>>());
+    assert!(out.0.join("out/saves/quicksave.nvs").exists(), "the replay's own quicksave");
+    let second = replay(&journal, &out.0.join("out"), &args);
+    assert!(second.status.success(), "exit {:?}: {}", second.status.code(), stderr(&second));
+    let twice = replay_artifacts(&out.0.join("out"));
+    assert_eq!(once.iter().map(|f| &f.0).collect::<Vec<_>>(), twice.iter().map(|f| &f.0).collect::<Vec<_>>());
+    assert!(once == twice, "the second replay gives what the first gave");
+}
+
 #[test]
 fn save_at_matches_the_run() {
     let (server, _) = record_a_flight();
