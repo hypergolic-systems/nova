@@ -22,12 +22,33 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "nova-placement",
-        about: "every frame of an ascent, through floating-origin shifts, physics warp included, stock has the puppet's root within a centimetre of the server's pose it was placed from (design §8)",
+        about: "every frame of an ascent, through floating-origin shifts, physics warp included, stock has the puppet's root within 2 mm of the server's pose it was placed from, beyond a constant of the read-back (design §8)",
         run: placement,
     },
 ];
 
 const KERBIN_MU: f64 = 3.5316e12;
+/// How far KSP may draw a vessel standing on the pad to have crept, m.
+/// What it draws follows the server's own creep (checked on its own, from
+/// the snapshots, against the same centimetre), which in some sessions is
+/// #223's rocking walking the stack a few millimetres (8.4 mm in one run
+/// of Task 16; 0.1 mm, drawn 0.0 mm, in the final fix's). The drawing adds
+/// nothing measurable to it: the samples scatter by 0.1 mm about their
+/// means.
+const DRAWN_DRIFT_M: f64 = 0.01;
+/// The read-back of a puppet's root differs from the server's pose by a
+/// constant: at rest on the pad, and through an ascent to 35 km and 98
+/// floating-origin shifts, 9.1 to 9.7 mm due east, which is one fixed
+/// angle of longitude (1.5e-8 rad) at the root's radius. It is the same
+/// in every frame (the ascent's read-back less the pad's is at most 0.5
+/// mm), so it is not the frame rule's: a fixed offset between the
+/// meridian the puppet is placed by and the one stock's GetLongitude reads
+/// it back by (#249). The frame rule is judged on what is left
+/// ([`PLACEMENT_M`]); the constant is bounded on its own.
+const READ_BACK_CONSTANT_M: f64 = 0.02;
+/// The frame rule's own error: the read-back less its constant, m
+/// (measured 0.5 mm at worst over 1498 frames).
+const PLACEMENT_M: f64 = 0.002;
 /// Kerbin's sidereal day, s: its spin, in which a vessel at rest moves.
 const KERBIN_DAY: f64 = 21_549.425;
 
@@ -58,15 +79,37 @@ fn against_ground(m: &Value) -> (f64, f64) {
     (radial, norm([v[0] - ground[0], v[1] - ground[1], v[2] - ground[2]]))
 }
 
-/// Watch the vessel stand for `secs` of game time: the largest bounce
-/// (radial speed of its root) and speed against the ground the server's
-/// snapshots show, and how far KSP draws it to have crept: between where
-/// its root stood on average over the first and the last few seconds
-/// (the rocking of #223 averages out of that).
-fn stand(ctx: &mut Ctx, id: u32, secs: f64) -> Result<(f64, f64, f64, usize)> {
+/// How a vessel stood, watched for a while ([`stand`]).
+struct Stood {
+    /// The largest radial speed of its root, m/s (a bounce).
+    bounce: f64,
+    /// The largest speed of its root against the ground, m/s (#223's
+    /// rocking, or a creep).
+    rocking: f64,
+    /// How far KSP draws it to have crept: between where its root was
+    /// drawn on average over the first and over the last few seconds, m.
+    drawn: f64,
+    /// The same of the server's own root positions (its snapshots, turned
+    /// back with the ground to the first one's UT), m: the creep itself,
+    /// with nothing of the drawing in it.
+    truth: f64,
+    /// The farthest one drawn sample is from its window's mean, m: how
+    /// much the sampled rocking and the drawing scatter a mean of samples.
+    scatter: f64,
+    /// Snapshots read.
+    n: usize,
+}
+
+/// Watch the vessel stand for `secs` of game time: its bounce and speed
+/// against the ground from the server's snapshots, and how far it crept
+/// between the first and the last few seconds, as KSP draws it and as the
+/// server has it (the rocking of #223 averages out of both).
+fn stand(ctx: &mut Ctx, id: u32, secs: f64) -> Result<Stood> {
     let t0 = f(&status(ctx)?["ut"]);
     let (mut bounce, mut rocking, mut n) = (0.0f64, 0.0f64, 0);
     let mut drawn: Vec<(f64, Value)> = Vec::new();
+    let mut server: Vec<(f64, [f64; 3])> = Vec::new();
+    let w = 2.0 * std::f64::consts::PI / KERBIN_DAY;
     let deadline = Instant::now() + Duration::from_secs((secs * 2.0) as u64 + 60);
     loop {
         ctx.ksp.check_alive()?;
@@ -75,6 +118,10 @@ fn stand(ctx: &mut Ctx, id: u32, secs: f64) -> Result<(f64, f64, f64, usize)> {
         bounce = bounce.max(radial.abs());
         rocking = rocking.max(against);
         let ut = f(&m["ut"]);
+        // Turned back about the body's axis to t0: where it stood on the
+        // ground, in one frame.
+        let (p, a) = (vec3(&m["position"]), -w * (ut - t0));
+        server.push((ut, [a.cos() * p[0] - a.sin() * p[1], a.sin() * p[0] + a.cos() * p[1], p[2]]));
         drawn.push((ut, vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone()));
         n += 1;
         if ut >= t0 + secs {
@@ -86,15 +133,38 @@ fn stand(ctx: &mut Ctx, id: u32, secs: f64) -> Result<(f64, f64, f64, usize)> {
         std::thread::sleep(Duration::from_millis(200));
     }
     let window = (secs / 6.0).min(5.0);
-    let mean = |from: f64, to: f64| -> Value {
-        let picked: Vec<&Value> = drawn.iter().filter(|(t, _)| *t >= from && *t <= to).map(|(_, v)| v).collect();
+    let last = drawn.last().map_or(t0, |d| d.0);
+    let picked = |from: f64, to: f64| -> Vec<&Value> { drawn.iter().filter(|(t, _)| *t >= from && *t <= to).map(|(_, v)| v).collect() };
+    let mean = |picked: &[&Value]| -> Value {
         let k = picked.len().max(1) as f64;
         let avg = |key: &str| picked.iter().map(|v| f(&v[key])).sum::<f64>() / k;
         json!({"latitude": avg("latitude"), "longitude": avg("longitude"), "altitude": avg("altitude")})
     };
-    let last = drawn.last().map_or(t0, |d| d.0);
-    let crept = surface_distance(&mean(t0, t0 + window), &mean(last - window, last));
-    Ok((bounce, rocking, crept, n))
+    let (first, end) = (picked(t0, t0 + window), picked(last - window, last));
+    let (m0, m1) = (mean(&first), mean(&end));
+    let scatter = first.iter().map(|v| surface_distance(v, &m0)).chain(end.iter().map(|v| surface_distance(v, &m1))).fold(0.0f64, f64::max);
+    let server_mean = |from: f64, to: f64| -> [f64; 3] {
+        let picked: Vec<[f64; 3]> = server.iter().filter(|(t, _)| *t >= from && *t <= to).map(|(_, p)| *p).collect();
+        let k = picked.len().max(1) as f64;
+        [0, 1, 2].map(|i| picked.iter().map(|p| p[i]).sum::<f64>() / k)
+    };
+    let (s0, s1) = (server_mean(t0, t0 + window), server_mean(last - window, last));
+    Ok(Stood { bounce, rocking, drawn: surface_distance(&m0, &m1), truth: norm([s1[0] - s0[0], s1[1] - s0[1], s1[2] - s0[2]]), scatter, n })
+}
+
+fn stood_metrics(ctx: &mut Ctx, what: &str, st: &Stood) {
+    ctx.metric(&format!("{what}_bounce_m_s"), format!("{:.2e}", st.bounce));
+    ctx.metric(&format!("{what}_rocking_m_s"), format!("{:.2e}", st.rocking));
+    ctx.metric(&format!("{what}_creep_m"), format!("{:.4}", st.truth));
+    ctx.metric(&format!("{what}_drawn_drift_m"), format!("{:.4}", st.drawn));
+    ctx.metric(&format!("{what}_drawn_scatter_m"), format!("{:.4}", st.scatter));
+}
+
+/// It did not creep: the server's own root, on average, within a
+/// centimetre of where it stood (Review Focus 1), and KSP draws it so.
+fn still(ctx: &mut Ctx, st: &Stood, what: &str) -> Result<()> {
+    ctx.check(st.truth < 0.01, format!("{what}: in the server's physics within a centimetre ({:.4} m)", st.truth))?;
+    ctx.check(st.drawn < DRAWN_DRIFT_M, format!("{what}: as KSP draws it within {DRAWN_DRIFT_M} m ({:.4} m; samples scattered {:.4} m about their means)", st.drawn, st.scatter))
 }
 
 /// The player's warp, as stock's warp keys set it (Patches.cs 40): physics
@@ -131,14 +201,12 @@ fn pad(ctx: &mut Ctx) -> Result<()> {
     ctx.check(m["response"]["contact"] == true, "the server's physics has it touching")?;
 
     ctx.step("a minute at rest: support equals weight, no creep, no bounce (Review Focus 1)");
-    let (bounce, creep, drift, n) = stand(ctx, id, 60.0)?;
-    ctx.metric("pad_rest_bounce_m_s", format!("{bounce:.2e}"));
-    ctx.metric("pad_rest_creep_m_s", format!("{creep:.2e}"));
-    ctx.metric("pad_rest_drift_m", format!("{drift:.4}"));
+    let st = stand(ctx, id, 60.0)?;
+    stood_metrics(ctx, "pad_rest", &st);
     // A rocking of cm/s at the root, 8 m up the stack (#223, the contact
     // solve), is allowed until that issue is closed.
-    ctx.check(bounce < 2e-3 && creep < 0.05, format!("over {n} snapshots it never moves up or down faster than 2 mm/s ({bounce:.2e} m/s), nor against the ground faster than #223's rocking ({creep:.2e} m/s)"))?;
-    ctx.check(drift < 0.01, format!("and does not creep: KSP draws its root, on average, where it stood a minute before, within a centimetre ({drift:.4} m)"))?;
+    ctx.check(st.bounce < 2e-3 && st.rocking < 0.05, format!("over {} snapshots it never moves up or down faster than 2 mm/s ({:.2e} m/s), nor against the ground faster than #223's rocking ({:.2e} m/s)", st.n, st.bounce, st.rocking))?;
+    still(ctx, &st, "and does not creep: on average its root stands where it stood a minute before")?;
     // Over two seconds the vessel's centre of mass gains the ground's
     // turning and nothing more: what holds it up is its weight. (A single
     // tick's acceleration of the root carries the rocking of #223.)
@@ -175,14 +243,17 @@ fn pad(ctx: &mut Ctx) -> Result<()> {
     let before = f(&status(ctx)?["set_warps_sent"]);
     let asked = player_warp(ctx, true, 3, 4.0)?;
     ctx.check(asked["asked"] == 1, "the warp key asked the server once")?;
-    let (bounce, creep, drift, _) = stand(ctx, id, 40.0)?;
-    ctx.metric("pad_warp_creep_m_s", format!("{creep:.2e}"));
-    ctx.check(bounce < 2e-3 && creep < 0.05 && drift < 0.01, format!("at 4x it stands as still ({bounce:.2e} m/s up or down, {creep:.2e} m/s at all, drawn {drift:.4} m from where it stood)"))?;
+    let st = stand(ctx, id, 40.0)?;
+    stood_metrics(ctx, "pad_warp", &st);
+    ctx.check(st.bounce < 2e-3 && st.rocking < 0.05, format!("at 4x it stands as still ({:.2e} m/s up or down, {:.2e} m/s at all)", st.bounce, st.rocking))?;
+    still(ctx, &st, "and where it stood")?;
     player_warp(ctx, true, 0, 1.0)?;
     let sent = f(&status(ctx)?["set_warps_sent"]) - before;
     ctx.check(sent == 2.0, format!("two warp changes, two SetWarp commands ({sent})"))?;
-    let (bounce, creep, drift, _) = stand(ctx, id, 5.0)?;
-    ctx.check(bounce < 2e-3 && creep < 0.05 && drift < 0.01, format!("and back at 1x, still ({bounce:.2e} m/s, {creep:.2e} m/s, {drift:.4} m)"))?;
+    let st = stand(ctx, id, 5.0)?;
+    stood_metrics(ctx, "pad_back", &st);
+    ctx.check(st.bounce < 2e-3 && st.rocking < 0.05, format!("and back at 1x, still ({:.2e} m/s, {:.2e} m/s)", st.bounce, st.rocking))?;
+    still(ctx, &st, "and where it stood")?;
 
     ctx.step("a quicksave and a quickload on the pad");
     let saved = vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone();
@@ -195,9 +266,10 @@ fn pad(ctx: &mut Ctx) -> Result<()> {
     let back = vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone();
     let moved = surface_distance(&back, &saved);
     ctx.check(moved < 0.01, format!("it comes back where it was saved ({moved:.4} m)"))?;
-    let (bounce, creep, drift, _) = stand(ctx, id, 20.0)?;
-    ctx.metric("pad_after_quickload_creep_m_s", format!("{creep:.2e}"));
-    ctx.check(bounce < 2e-3 && creep < 0.05 && drift < 0.01, format!("and stands as still after it: its ground came back with the world ({bounce:.2e} m/s, {creep:.2e} m/s, {drift:.4} m)"))?;
+    let st = stand(ctx, id, 20.0)?;
+    stood_metrics(ctx, "pad_after_quickload", &st);
+    ctx.check(st.bounce < 2e-3 && st.rocking < 0.05, format!("and stands as still after it: its ground came back with the world ({:.2e} m/s, {:.2e} m/s)", st.bounce, st.rocking))?;
+    still(ctx, &st, "and where it stood")?;
 
     ctx.step("lift-off from the pad");
     crate::nova::switch(ctx, id, "SAS", true)?;
@@ -218,6 +290,24 @@ fn placement(ctx: &mut Ctx) -> Result<()> {
     let id = to_pad(ctx)?;
     settled(ctx, id)?;
 
+    ctx.step("on the pad: stock's read-back against the placed pose, at rest");
+    let mut rest: Vec<[f64; 3]> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rest.len() < 50 {
+        if let Some(r) = placement_of(&nova(ctx, "placement", json!({}))?, id) {
+            rest.push(read_back_error(&r));
+        }
+        if Instant::now() > deadline {
+            bail!("no read-back on the pad");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let k = rest.len() as f64;
+    let base = [0, 1, 2].map(|i| rest.iter().map(|e| e[i]).sum::<f64>() / k);
+    let rest_worst = rest.iter().map(|e| norm(*e)).fold(0.0f64, f64::max);
+    ctx.metric("placement_pad_error_mean_neu_m", format!("{:.4} {:.4} {:.4}", base[0], base[1], base[2]));
+    ctx.metric("placement_pad_error_worst_m", format!("{rest_worst:.4}"));
+
     ctx.step("an ascent under SAS: the booster, then the upper stage at 4x physics warp, straight up");
     crate::nova::switch(ctx, id, "SAS", true)?;
     set_throttle(ctx, 1.0)?;
@@ -229,14 +319,17 @@ fn placement(ctx: &mut Ctx) -> Result<()> {
     let t0 = f(&status(ctx)?["ut"]);
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut modes = std::collections::BTreeMap::<String, usize>::new();
+    let mut errors: Vec<(f64, [f64; 3], String)> = Vec::new();
     loop {
         ctx.ksp.check_alive()?;
         let p = nova(ctx, "placement", json!({}))?;
-        if let Some(r) = p["vessels"].as_array().and_then(|a| a.iter().find(|r| f(&r["vessel"]) as u32 == id)) {
+        if let Some(r) = placement_of(&p, id) {
             worst = worst.max(f(&r["error_m"]));
             readings += 1;
             height = height.max(f(&r["altitude"]));
-            *modes.entry(r["mode"].as_str().unwrap_or("").to_string()).or_default() += 1;
+            let mode = r["mode"].as_str().unwrap_or("").to_string();
+            errors.push((f(&r["altitude"]), read_back_error(&r), mode.clone()));
+            *modes.entry(mode).or_default() += 1;
         }
         let o = crate::nova::eval_numbers(ctx, code)?;
         if o.len() == 4 {
@@ -270,10 +363,46 @@ fn placement(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("placement_frame_velocity_max_m_s", format!("{frame_speed:.0}"));
     ctx.metric("placement_height_m", format!("{height:.0}"));
     ctx.metric("placement_modes", format!("{modes:?}"));
+    // The read-back's error, less its mean at rest on the pad (a constant
+    // of stock's read-back, not of the placing), over the ascent.
+    let mut off: Vec<f64> = errors.iter().map(|(_, e, _)| norm([e[0] - base[0], e[1] - base[1], e[2] - base[2]])).collect();
+    off.sort_by(f64::total_cmp);
+    let pct = |q: f64| off.get(((off.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(f64::NAN);
+    ctx.metric("placement_less_rest_p50_p99_max_m", format!("{:.4} {:.4} {:.4}", pct(0.5), pct(0.99), pct(1.0)));
+    let mut raw: Vec<f64> = errors.iter().map(|(_, e, _)| norm(*e)).collect();
+    raw.sort_by(f64::total_cmp);
+    let rpct = |q: f64| raw.get(((raw.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(f64::NAN);
+    ctx.metric("placement_p50_p99_max_m", format!("{:.4} {:.4} {:.4}", rpct(0.5), rpct(0.99), rpct(1.0)));
+    for band in [0.0, 1_000.0, 5_000.0, 15_000.0] {
+        let worst_in = errors.iter().filter(|(a, _, _)| *a >= band).map(|(_, e, _)| norm(*e)).fold(0.0f64, f64::max);
+        ctx.metric(&format!("placement_worst_above_{band:.0}_m"), format!("{worst_in:.4}"));
+    }
+    let worst_neu = errors.iter().max_by(|a, b| norm(a.1).total_cmp(&norm(b.1))).map(|(a, e, m)| format!("{:.4} {:.4} {:.4} at {a:.0} m, {m}", e[0], e[1], e[2])).unwrap_or_default();
+    ctx.metric("placement_worst_neu", worst_neu);
     ctx.check(height > 15_000.0, format!("the ascent reached {height:.0} m"))?;
     ctx.check(shifts >= 10, format!("through {shifts} shifts of KSP's floating origin"))?;
-    ctx.check(readings > 200 && worst <= 0.01, format!("in {readings} frames read back after stock's own updates, the flown vessel's root is at most {worst:.4} m from the server's pose it was placed from"))?;
+    ctx.check(norm(base) < READ_BACK_CONSTANT_M, format!("at rest on the pad stock reads the root back {:.4} m from the server's pose (north, east, up: {:.4} {:.4} {:.4}): a constant of the read-back (#249), within {READ_BACK_CONSTANT_M} m", norm(base), base[0], base[1], base[2]))?;
+    ctx.check(readings > 200 && pct(1.0) <= PLACEMENT_M, format!("in {readings} frames read back after stock's own updates, the flown vessel's root is at most {:.4} m from the server's pose it was placed from beyond that constant ({worst:.4} m with it)", pct(1.0)))?;
     let v = wait_vessels(ctx, "the flown vessel in the server's physics", 30, |v| vessel(v, id).is_ok_and(in_physics))?;
     ctx.check(vessel(&v, id)?["packed"] == true, "a packed puppet throughout")?;
     finish(ctx, log_from, warnings)
+}
+
+/// A vessel's row of `op=placement`.
+fn placement_of(p: &Value, id: u32) -> Option<Value> {
+    p["vessels"].as_array().and_then(|a| a.iter().find(|r| f(&r["vessel"]) as u32 == id)).cloned()
+}
+
+/// Stock's read-back of a puppet's root less where the server's pose it
+/// was placed from is: north, east and up, m.
+fn read_back_error(r: &Value) -> [f64; 3] {
+    let radius = 600_000.0 + f(&r["altitude"]);
+    let lat = f(&r["latitude"]).to_radians();
+    let mut dlon = f(&r["longitude"]) - f(&r["server_longitude"]);
+    dlon -= 360.0 * (dlon / 360.0).round();
+    [
+        (f(&r["latitude"]) - f(&r["server_latitude"])).to_radians() * radius,
+        dlon.to_radians() * radius * lat.cos(),
+        f(&r["altitude"]) - f(&r["server_altitude"]),
+    ]
 }

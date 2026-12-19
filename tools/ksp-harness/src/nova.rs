@@ -124,6 +124,8 @@ const BOOSTER_LOX: f64 = 1200.0;
 /// Oxygen, at the LV-909's 4:5 (server/nova-server/src/crafts.rs).
 const UPPER_METHANE: f64 = 220.0;
 const UPPER_LOX: f64 = 275.0;
+/// The TD-12's ejection impulse to each side, N s (data/Parts/Stock/Decoupler.1.toml).
+const TD12_IMPULSE_NS: f64 = 1000.0;
 const UPPER_PROPELLANT_KG: f64 = UPPER_METHANE * METHANE + UPPER_LOX * LOX;
 const BOOSTER_PROPELLANT_KG: f64 = BOOSTER_RP1 * RP1 + BOOSTER_LOX * LOX;
 /// Fraction of a tank's capacity that boils off each second under the
@@ -573,6 +575,17 @@ fn saved_kinematics(save: &pb::SaveFile, vessel: u32) -> Result<([f64; 3], [f64;
     Ok((v3(&k.position), v3(&k.velocity)))
 }
 
+/// A vessel's saved angular velocity.
+fn saved_spin(save: &pb::SaveFile, vessel: u32) -> Result<[f64; 3]> {
+    let v = save
+        .vessels
+        .iter()
+        .find(|v| v.structure.as_ref().is_some_and(|s| s.persistent_id == vessel))
+        .ok_or_else(|| anyhow!("vessel {vessel} is not in the save"))?;
+    let k = v.state.as_ref().and_then(|s| s.flight.as_ref()).and_then(|f| f.kinematics.as_ref()).ok_or_else(|| anyhow!("no kinematics saved"))?;
+    Ok(k.angular_velocity.as_ref().map_or([f64::NAN; 3], |v| [v.x, v.y, v.z]))
+}
+
 // ---- (a) and (b): lifecycle, catalogue, frames, saves a no-op ---------------
 
 fn connect(ctx: &mut Ctx) -> Result<()> {
@@ -946,6 +959,10 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     let ids = part_ids(&whole);
     let objects = part_objects(&whole);
     let (decoupler, upper_engine) = (ids[4], ids[3]);
+    // The craft's own geometry: how far the decoupler's origin is from the
+    // root's, as KSP assembled the vessel from its attach nodes.
+    let code = format!("var v = FlightGlobals.ActiveVessel; Part d = null; foreach (Part p in v.parts) if (p.persistentId == {decoupler}u) d = p; new double[] {{ (d.transform.position - v.rootPart.transform.position).magnitude }}");
+    let rest_gap = crate::nova::eval_numbers(ctx, &code)?.first().copied().ok_or_else(|| anyhow!("KSP did not say where the decoupler is"))?;
     let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
 
     ctx.step("first stage: the booster, for a few seconds");
@@ -958,12 +975,15 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     let coasting = nova(ctx, "vessels", json!({}))?;
     let mass_before = f(&vessel(&coasting, id)?["mass"]);
 
-    ctx.step("second stage: the decoupler; the server splits its world and sends Separate with the result (D19, §5.5)");
+    ctx.step("second stage, the game paused: the decoupler; the server splits its world and sends Separate with the result (D19, §5.5)");
     nova(ctx, "track", json!({"on": true}))?;
+    // Paused, the server's clock stops (SetPaused, sent before the stage on
+    // the same channel): the split and the save below are at one instant.
+    ctx.call("pause", json!({"on": true}))?;
     let split_ut = f(&status(ctx)?["ut"]);
     command_ok(ctx, "stage", "stage", json!({}))?;
-    let after = wait_vessels(ctx, "two vessels, both with server ids and masses, placed from the stream", 20, |v| {
-        v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number() && x["placed"] == true))
+    wait_vessels(ctx, "two vessels, both with server ids and masses, while paused", 20, |v| {
+        v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number()))
     })?;
     let s = status(ctx)?;
     ctx.check(s["separations_received"] == 1 && s["separations_executed"] == 1, "one Separate directive, carried out by KSP on its packed puppet")?;
@@ -976,14 +996,33 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     ctx.check(result.iter().all(|r| r["ksp_id"] == r["vessel"]), format!("KSP's vessels carry exactly the ids the directive announced ({} and {})", result[0]["ksp_id"], result[1]["ksp_id"]))?;
     ctx.check(f(&result[1]["root_part"]) as u32 == decoupler, "the new vessel's root is the decoupler")?;
 
-    ctx.step("a quicksave just after: the server saves the two vessels");
+    ctx.step("a quicksave at the instant of the split: the server saves the two vessels");
     command_ok(ctx, "quicksave", "quicksave", json!({}))?;
     let save = read_save(ctx, "quicksave")?;
     ctx.check(save.vessels.len() == 2, "the save holds both vessels")?;
-    let (saved_upper, _) = saved_kinematics(&save, id)?;
-    let (saved_lower, _) = saved_kinematics(&save, lower_id)?;
+    let (saved_upper, upper_velocity) = saved_kinematics(&save, id)?;
+    let (saved_lower, lower_velocity) = saved_kinematics(&save, lower_id)?;
     let saved_gap = dist(saved_upper, saved_lower);
-    ctx.check(saved_gap < 10.0, format!("the new vessel is saved just below the upper stage's root ({saved_gap:.3} m)"))?;
+    ctx.check(
+        (saved_gap - rest_gap).abs() < 0.01,
+        format!("each piece is saved where its parts were in the whole: the new vessel's root {saved_gap:.4} m from the upper stage's, as KSP's assembly has the decoupler ({rest_gap:.4} m)"),
+    )?;
+    // The decoupler's push (Decoupler.1.toml, ejection_impulse_ns), equal
+    // and opposite on the two pieces, parts them at J (1/m1 + 1/m2); the
+    // rest of their relative motion is the whole's slow turn across the
+    // gap.
+    let paused = nova(ctx, "vessels", json!({}))?;
+    let (m1, m2) = (f(&vessel(&paused, id)?["server_mass"]), f(&vessel(&paused, lower_id)?["server_mass"]));
+    let w = saved_spin(&save, id)?;
+    let gap = [0, 1, 2].map(|i| saved_lower[i] - saved_upper[i]);
+    let turn = [w[1] * gap[2] - w[2] * gap[1], w[2] * gap[0] - w[0] * gap[2], w[0] * gap[1] - w[1] * gap[0]];
+    let parting = dist([0, 1, 2].map(|i| lower_velocity[i] - turn[i]), upper_velocity);
+    let expected = TD12_IMPULSE_NS * (1.0 / m1 + 1.0 / m2);
+    ctx.check((parting - expected).abs() < 0.01 * expected, format!("they part at {parting:.4} m/s: the TD-12's {TD12_IMPULSE_NS} N s on {m1:.1} and {m2:.1} kg gives {expected:.4} m/s"))?;
+    ctx.call("pause", json!({"on": false}))?;
+    let after = wait_vessels(ctx, "both placed from the stream once the game runs again", 20, |v| {
+        v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number() && x["placed"] == true))
+    })?;
 
     ctx.step("neither piece jumps as KSP draws the split (Review Focus 4: the cut flag)");
     std::thread::sleep(Duration::from_secs(2));
