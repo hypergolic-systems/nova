@@ -604,3 +604,134 @@ fn break_is_traced() {
     assert!(limit > 0.0 && r.data["torque_limit_n_m"].as_f64().unwrap() > 0.0, "{}", to_json_line(r));
     assert!(r.data["held_force"].as_f64().unwrap().max(r.data["held_torque"].as_f64().unwrap()) > 1.0, "over its strength: {}", to_json_line(r));
 }
+
+/// A field of a trace record as a quaternion, `[x, y, z, w]`.
+fn quat(v: &serde_json::Value) -> [f64; 4] {
+    let a = v.as_array().unwrap_or_else(|| panic!("not a quaternion: {v}"));
+    assert_eq!(a.len(), 4, "{v}");
+    [0, 1, 2, 3].map(|i| a[i].as_f64().unwrap())
+}
+
+/// `v` turned by the unit quaternion `q`: `q v q*`.
+fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let [x, y, z, w] = q;
+    let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
+    [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])]
+}
+
+/// The sizes of the force and moment each actuator column of an attitude
+/// record gives at its setting, summed: what the record's net force and
+/// moment are the sum of.
+fn gross(d: &serde_json::Value) -> (f64, f64) {
+    let parts = d["result"]["parts"].as_array().unwrap();
+    let (mut force, mut moment) = (0.0, 0.0);
+    for c in d["columns"].as_array().unwrap() {
+        let Some(p) = parts.iter().find(|p| p["part"] == c["part"]) else { continue };
+        let i = c["index"].as_u64().unwrap() as usize;
+        let value = match c["kind"].as_str().unwrap() {
+            "nozzle" => p["rcs"][i].as_f64().unwrap_or(0.0),
+            "wheel" => p["wheel"][i].as_f64().unwrap(),
+            _ => p["gimbal"][i].as_f64().unwrap() - c["base"].as_f64().unwrap(),
+        };
+        force += norm(vec3(&c["force"])) * value.abs();
+        moment += norm(vec3(&c["torque"])) * value.abs();
+    }
+    (force, moment)
+}
+
+/// The `attitude` fixture (a wheel probe core, four RCS blocks, a
+/// gimballed engine) in orbit, flown, SAS and RCS on, kicked into a spin
+/// that SAS takes out, for `seconds`.
+fn sas_after_kick(s: &mut Session, seconds: f64) {
+    new_game(s);
+    s.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::geometry_report()));
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = s
+        .command(cp::command::Op::DevPlace(cp::DevPlace { craft: "attitude".into(), name: "Attitude".into(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }))
+        .vessel;
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    tick_for(s, 0.2);
+    assert!(s.core.physics().holds(v), "the vessel is in the physics");
+    s.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
+    s.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
+    tick_for(s, 0.2);
+    let k = s.core.world().vessels[&v].kinematics;
+    let d = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    s.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel: v,
+        position: d(k.position),
+        velocity: d(k.velocity),
+        rotation: Some(cp::Quatd { x: k.rotation[0], y: k.rotation[1], z: k.rotation[2], w: k.rotation[3] }),
+        angular_velocity: d([1.2, -0.96, 1.28]),
+        translation_only: false,
+    }));
+    tick_for(s, seconds);
+}
+
+/// Black box design, attitude log (control.md CTL-14 to CTL-22): each
+/// step's allocation, as the record gives its whole force and moment, is
+/// what the physics applies from the actuators in that step; the record
+/// carries the mass, the columns, the demand, each level of the program
+/// and SAS's hold.
+#[test]
+fn attitude_trace_matches_applied() {
+    let journals = record("trace-attitude", |s| sas_after_kick(s, 3.0));
+    assert_eq!(journals.len(), 1);
+    let tracer = Tracer::new([Subsystem::Physics, Subsystem::Attitude].into(), None);
+    let (_, trace, _) = replay_traced("trace-attitude-replay", &journals[0], 1, Some(tracer));
+    let steps: BTreeMap<(Option<u32>, u64), &TraceRecord> =
+        trace.iter().filter(|r| r.subsystem == Subsystem::Physics && r.kind == "step").map(|r| ((r.vessel, r.tick), r)).collect();
+    let allocations: Vec<&TraceRecord> = trace.iter().filter(|r| r.subsystem == Subsystem::Attitude && r.kind == "allocate").collect();
+    assert!(!allocations.is_empty(), "the attitude was traced");
+    let (mut checked, mut acting, mut holding) = (0, 0, 0);
+    for a in &allocations {
+        let d = &a.data;
+        assert!(d["mass"]["mass_kg"].as_f64().unwrap() > 0.0, "{}", to_json_line(a));
+        vec3(&d["mass"]["com"]);
+        assert_eq!(d["mass"]["inertia"].as_array().unwrap().len(), 3);
+        let columns = d["columns"].as_array().unwrap();
+        assert!(!columns.is_empty(), "the craft's actuators");
+        for c in columns {
+            assert!(["gimbal", "wheel", "nozzle"].contains(&c["kind"].as_str().unwrap()) && c["part"].is_u64(), "{c}");
+            vec3(&c["torque"]);
+            vec3(&c["force"]);
+        }
+        vec3(&d["demand"]["torque"]);
+        vec3(&d["demand"]["force"]);
+        let levels: Vec<&str> = d["levels"].as_array().unwrap().iter().map(|l| l["level"].as_str().unwrap()).collect();
+        assert_eq!(levels, ["lean", "torque", "force", "cost"], "{}", to_json_line(a));
+        assert!(d["levels"].as_array().unwrap().iter().all(|l| l["objective"].as_f64().is_some_and(f64::is_finite)));
+        // SAS is off until it is switched on, then holds (no input).
+        match d["sas"]["mode"].as_str() {
+            Some("off") => assert!(holding == 0, "SAS stays on: {}", to_json_line(a)),
+            Some("hold") => {
+                quat(&d["sas"]["target"]);
+                vec3(&d["sas"]["error"]);
+                vec3(&d["sas"]["foreseen_moment"]);
+                holding += 1;
+            }
+            _ => panic!("SAS off or holding: {}", to_json_line(a)),
+        }
+
+        // The physics step of the same tick applies it.
+        let step = steps.get(&(a.vessel, a.tick)).unwrap_or_else(|| panic!("no physics step at tick {}", a.tick));
+        let q = quat(&d["rotation"]);
+        let (force, moment) = (rotate(q, vec3(&d["result"]["force"])), rotate(q, vec3(&d["result"]["moment"])));
+        let (pf, pm) = (vec3(&step.data["forces"]["thrust"]["force"]), vec3(&step.data["forces"]["thrust"]["moment"]));
+        // Relative to the actuators' loads before they cancel: opposed
+        // nozzles leave a net force far smaller than either.
+        let (gross_force, gross_moment) = gross(d);
+        for (what, ours, theirs, gross) in [("force", force, pf, gross_force), ("moment", moment, pm, gross_moment)] {
+            let miss = norm([0, 1, 2].map(|k| ours[k] - theirs[k]));
+            assert!(miss <= 1e-9 * norm(ours).max(norm(theirs)).max(gross), "tick {}: {what} allocated {ours:?}, applied {theirs:?}", a.tick);
+        }
+        checked += 1;
+        if norm(pm) > 0.0 {
+            acting += 1;
+        }
+    }
+    assert!(acting > 50, "steps in which the actuators turned the vessel: {acting} of {checked}");
+    assert!(holding > 100, "steps SAS held: {holding} of {checked}");
+    let rcs = allocations.iter().any(|a| a.data["result"]["parts"].as_array().unwrap().iter().any(|p| p["rcs"].as_array().is_some_and(|r| r.iter().any(|t| t.as_f64().unwrap() > 0.0))));
+    assert!(rcs, "the RCS fired");
+}

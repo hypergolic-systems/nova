@@ -154,6 +154,12 @@ impl Lp {
         self.x[j]
     }
 
+    /// The objective at the last solve: each structural column's cost
+    /// times its value.
+    pub fn objective(&self) -> f64 {
+        (0..self.n).map(|j| self.c[j] * self.x[j]).sum()
+    }
+
     /// The current basis, to start a later solve from.
     pub fn basis(&self) -> Basis {
         Basis { head: self.head.clone(), at: self.at.clone() }

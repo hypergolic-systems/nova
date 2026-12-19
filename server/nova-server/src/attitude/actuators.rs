@@ -207,6 +207,17 @@ pub struct Load {
 /// `devices.wheel`), so that what acts is what is booked. `axes` are the
 /// control axes ([`control_axes`]) the wheels' settings are about.
 pub fn applied_loads(vessel: &Vessel, axes: &[[f64; 3]; 3]) -> Vec<Load> {
+    loads(vessel, axes, true)
+}
+
+/// [`applied_loads`] as asked for: each RCS nozzle and wheel at its setting
+/// in `attitude.applied` in full, whatever the resource solver gives it
+/// (the replay's trace).
+pub fn asked_loads(vessel: &Vessel, axes: &[[f64; 3]; 3]) -> Vec<Load> {
+    loads(vessel, axes, false)
+}
+
+fn loads(vessel: &Vessel, axes: &[[f64; 3]; 3], booked: bool) -> Vec<Load> {
     let mut out = Vec::new();
     for part in &vessel.parts {
         for (at, force) in thrust_lines(vessel, part) {
@@ -220,7 +231,7 @@ pub fn applied_loads(vessel: &Vessel, axes: &[[f64; 3]; 3]) -> Vec<Load> {
             let nozzles = &def.geometry.rcs_nozzles;
             let throttles: Vec<f64> = setting.rcs.iter().take(nozzles.len()).map(|t| clean(*t).clamp(0.0, 1.0)).collect();
             let asked = if nozzles.is_empty() { 0.0 } else { throttles.iter().sum::<f64>() / nozzles.len() as f64 };
-            let share = if asked > 0.0 { (clean(part.devices.rcs) / asked).clamp(0.0, 1.0) } else { 0.0 };
+            let share = if !booked { 1.0 } else if asked > 0.0 { (clean(part.devices.rcs) / asked).clamp(0.0, 1.0) } else { 0.0 };
             for (nozzle, t) in nozzles.iter().zip(&throttles) {
                 let Some(exhaust) = unit(direction(&pose, nozzle.direction)) else { continue };
                 if *t > 0.0 && share > 0.0 {
@@ -235,7 +246,7 @@ pub fn applied_loads(vessel: &Vessel, axes: &[[f64; 3]; 3]) -> Vec<Load> {
                     if rated > 0.0 && rated.is_finite() { (clean(setting.wheel[i]).abs() / rated).min(1.0) } else { 0.0 }
                 })
                 .sum();
-            let share = if asked > 0.0 { (clean(part.devices.wheel) / asked).clamp(0.0, 1.0) } else { 0.0 };
+            let share = if !booked { 1.0 } else if asked > 0.0 { (clean(part.devices.wheel) / asked).clamp(0.0, 1.0) } else { 0.0 };
             if share > 0.0 {
                 let torque = (0..3).fold([0.0; 3], |sum, i| add(sum, scale(axes[i], clean(setting.wheel[i]) * share)));
                 out.push(Load { part: part.id, at: pose.position, force: [0.0; 3], torque });

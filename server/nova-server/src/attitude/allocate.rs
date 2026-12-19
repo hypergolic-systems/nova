@@ -241,8 +241,9 @@ impl Model {
     }
 
     /// Stage 2: the least stray force, then the largest share of the force
-    /// asked for with no more stray force than that.
-    fn force(&mut self, scale: f64) -> Option<()> {
+    /// asked for with no more stray force than that. Returns the stray
+    /// force.
+    fn force(&mut self, scale: f64) -> Option<f64> {
         self.free_force();
         for c in self.fp.into_iter().chain(self.fn_) {
             self.lp.set_cost(c, 1.0);
@@ -256,7 +257,7 @@ impl Model {
         self.lp.set_bounds(self.budget, 0.0, stray + SLACK * (scale + stray));
         let s_f = self.maximise(self.s_f, 1.0, "force")?;
         self.hold(self.s_f, s_f);
-        Some(())
+        Some(stray)
     }
 
     /// Column `j`'s variable: its setting less its `base`.
@@ -301,10 +302,29 @@ fn idle(acts: &Actuators) -> Allocation {
     settings(acts, |j| -acts.columns[j].base)
 }
 
+/// One level of the lexicographic program as it was solved (the replay's
+/// trace): `lean` (the engines' torque left uncancelled, the sum of its
+/// components' magnitudes, N m), `torque` (the share of the torque asked
+/// for), `force` (the share of the force asked for; `stray` the least force
+/// not along it, N), `cost` (the cheapest settings' price).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Level {
+    pub level: &'static str,
+    pub objective: f64,
+    pub stray: Option<f64>,
+}
+
 /// How hard each actuator works to give `demand` (CTL-14 to CTL-20), the
 /// engines' own torque `engine_torque` cancelled first by gimbals and wheels
 /// (CTL-15). Root axes; both vectors about `acts`' centre of mass.
 pub fn allocate(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) -> Allocation {
+    allocate_explained(acts, engine_torque, demand, None)
+}
+
+/// [`allocate`], each level it solved pushed onto `levels` when asked for
+/// (none for a problem refused or a level that failed, and the ones after
+/// it). The answer is the same either way.
+pub fn allocate_explained(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand, levels: Option<&mut Vec<Level>>) -> Allocation {
     if acts.columns.is_empty() {
         return Allocation::default();
     }
@@ -312,22 +332,33 @@ pub fn allocate(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) -> A
         log::warn!(target: "attitude", "allocator refused a problem with numbers out of range");
         return idle(acts);
     }
-    solve_allocation(acts, engine_torque, demand).unwrap_or_else(|| idle(acts))
+    solve_allocation(acts, engine_torque, demand, levels).unwrap_or_else(|| idle(acts))
 }
 
-fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) -> Option<Allocation> {
+fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand, mut levels: Option<&mut Vec<Level>>) -> Option<Allocation> {
     let neg = |v: [f64; 3]| v.map(|x| -x);
     let mut m = Model::new(acts, engine_torque, neg(demand.torque), neg(demand.force), false);
     m.cancel(acts)?;
+    // Each level for the trace, worked out only when it is asked for.
+    macro_rules! level {
+        ($level:expr, $objective:expr, $stray:expr) => {
+            if let Some(l) = levels.as_deref_mut() {
+                l.push(Level { level: $level, objective: $objective, stray: $stray });
+            }
+        };
+    }
+    level!("lean", m.tp.iter().chain(&m.tn).map(|&c| m.lp.value(c)).sum(), None);
 
     // Stage 1: rotation first, stray force left free for now.
     m.free_force();
     let s_t = m.maximise(m.s_t, 1.0, "torque")?;
     m.hold(m.s_t, s_t);
+    level!("torque", s_t, None);
 
     // Stage 2.
     let force_scale = 1.0 + norm(demand.force) + acts.columns.iter().map(|c| norm(c.force) * c.lo.abs().max(c.hi.abs())).sum::<f64>();
-    m.force(force_scale)?;
+    let stray = m.force(force_scale)?;
+    level!("force", m.lp.value(m.s_f), Some(stray));
 
     // Stage 3: the cheapest way (CTL-18), on each setting's size.
     for (j, c) in acts.columns.iter().enumerate() {
@@ -336,6 +367,7 @@ fn solve_allocation(acts: &Actuators, engine_torque: [f64; 3], demand: &Demand) 
         m.lp.set_cost(m.n[j], cost);
     }
     m.solve("cost")?;
+    level!("cost", m.lp.objective(), None);
     Some(settings(acts, |j| m.variable(acts, j)))
 }
 

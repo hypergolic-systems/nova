@@ -203,6 +203,13 @@ pub fn hold_torque(
     control(state, Some(quat_unit(target)), [false; 3], [0.0; 3], mass, authority, axes, integral, dt)
 }
 
+/// The turn from `state`'s attitude to `target`, a rotation vector in root
+/// axes, rad: the error the hold law acts on.
+pub fn error(state: &State, target: [f64; 4]) -> [f64; 3] {
+    let q = quat_unit(state.rotation);
+    quat_rotate(quat_conj(q), turn(q, quat_unit(target)))
+}
+
 /// Whether the player has let go of every rotation axis: `input` is pitch,
 /// yaw, roll, then translation along +x (right), +y (ventral), +z (forward). An axis that is not a
 /// number counts as let go.

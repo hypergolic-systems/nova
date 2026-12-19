@@ -208,6 +208,52 @@ pub fn control_vessel_with(
     external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
     mass: Option<mass::MassProps>,
 ) -> Option<Allocation> {
+    control_vessel_explained(vessel, roster, kerbal_kg, input, ut, dt, external, mass, None)
+}
+
+/// What SAS did in a step (the replay's trace).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SasExplained {
+    /// `hold` (every rotation axis let go: the target held) or `steady`
+    /// (the player turning: the axes without input stopped).
+    pub mode: &'static str,
+    /// The attitude held, root's rotation.
+    pub target: Option<[f64; 4]>,
+    /// The turn from the vessel's attitude to `target`, a rotation vector
+    /// in root axes, rad.
+    pub error: Option<[f64; 3]>,
+    /// The aerodynamic moment it foresaw and took out, root axes, N m.
+    pub foreseen: [f64; 3],
+}
+
+/// What one step's allocation was worked out from and how (the replay's
+/// trace): root axes, about the centre of mass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Explained {
+    pub mass: mass::MassProps,
+    pub actuators: actuators::Actuators,
+    pub engine_torque: [f64; 3],
+    pub demand: allocate::Demand,
+    pub levels: Vec<allocate::Level>,
+    /// `None` with SAS off.
+    pub sas: Option<SasExplained>,
+}
+
+/// [`control_vessel_with`], and, when `explain` is given and the step's
+/// answer is worked out (not one that stands, nor none), what it was
+/// worked out from. The answer is the same either way.
+#[allow(clippy::too_many_arguments)]
+pub fn control_vessel_explained(
+    vessel: &mut Vessel,
+    roster: &[Kerbal],
+    kerbal_kg: f64,
+    input: Option<&[f64; 6]>,
+    ut: f64,
+    dt: f64,
+    external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
+    mass: Option<mass::MassProps>,
+    explain: Option<&mut Option<Explained>>,
+) -> Option<Allocation> {
     if !vessel.in_control(roster) || (input.is_none() && !vessel.attitude.sas) {
         vessel.attitude.authority = Authority::default();
         vessel.attitude.authority_kept = None;
@@ -240,10 +286,17 @@ pub fn control_vessel_with(
 
     let now = sas::State { rotation: vessel.kinematics.rotation, angular_velocity: vessel.kinematics.angular_velocity };
     let input = clamp_input(input.copied().unwrap_or([0.0; 6]));
+    let mut sas_seen = None;
     let mut torque = if vessel.attitude.sas {
         let foreseen = external(&now, mass.com);
         let a = &mut vessel.attitude;
-        sas::sas_torque(&mut a.hold, &mut a.integral, &now, &input, &mass, &authority, &axes, dt, foreseen)
+        let torque = sas::sas_torque(&mut a.hold, &mut a.integral, &now, &input, &mass, &authority, &axes, dt, foreseen);
+        if explain.is_some() {
+            let mode = if sas::released(&input) { "hold" } else { "steady" };
+            let target = a.hold;
+            sas_seen = Some(SasExplained { mode, target, error: target.map(|t| sas::error(&now, t)), foreseen });
+        }
+        torque
     } else {
         [0.0; 3]
     };
@@ -256,5 +309,10 @@ pub fn control_vessel_with(
             force[k] += f * axis[k];
         }
     }
-    Some(allocate::allocate(&acts, engine, &allocate::Demand { torque, force }))
+    let demand = allocate::Demand { torque, force };
+    let Some(explain) = explain else { return Some(allocate::allocate(&acts, engine, &demand)) };
+    let mut levels = Vec::new();
+    let allocation = allocate::allocate_explained(&acts, engine, &demand, Some(&mut levels));
+    *explain = Some(Explained { mass, actuators: acts, engine_torque: engine, demand, levels, sas: sas_seen });
+    Some(allocation)
 }
