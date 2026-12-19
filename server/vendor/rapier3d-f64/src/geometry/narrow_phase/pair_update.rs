@@ -833,7 +833,10 @@ pub(super) fn process_pair(
 /// How far a recycled pair's kinematic side turned since its frozen solver data was
 /// last oriented (`None` if neither side is kinematic or it did not turn), and the
 /// reference rotations of both colliders with that turn applied: the kinematic side's
-/// is its current rotation, the other side's is carried along with it.
+/// is its current rotation, the other side's is carried along with it. The kinematic
+/// side is told by its body's type alone, which assumes no dominance groups
+/// (`relative_dominance == 0`): with them, a dynamic body that dominates would be the
+/// side whose frame the pair's data must follow, and this would turn the wrong side.
 #[cfg(feature = "dim3")]
 fn kinematic_turn(
     bodies: &RigidBodySet,

@@ -209,8 +209,11 @@ pub const CUT_DV_M_S: f64 = 1.0;
 pub const CUT_DW_RAD_S: f64 = 0.5;
 /// Seconds over which gravity eases in on a vessel spawned on the ground.
 pub const GRAVITY_EASE_S: f64 = 1.0;
-/// A joint breaks when its load, smoothed over this (s), passes its
-/// strength: a one-step contact spike cannot break it alone.
+/// A joint breaks when its load, smoothed by a first-order lag of this
+/// time constant (s), passes its strength. Each step moves the smoothed
+/// load dt / (τ + dt) of the way to the step's load (a third at the
+/// 0.02 s step), so a one-step spike alone breaks a joint only if it is
+/// more than (τ + dt) / dt (three) times its strength.
 pub const BREAK_TAU_S: f64 = 0.04;
 /// The gauges' smoothing, s: what a player is shown.
 pub const GAUGE_TAU_S: f64 = 0.1;

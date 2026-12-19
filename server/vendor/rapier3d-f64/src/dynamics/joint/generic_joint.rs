@@ -584,7 +584,6 @@ impl GenericJoint {
         self.set_motor(axis, target_pos, 0.0, stiffness, damping)
     }
 
-    /// Sets the maximum force the motor can deliver along the specified axis.
     /// Sets the most negative force the motor along `axis` can apply
     /// (rapier-spike fork); `None` restores `-max_force`.
     pub fn set_motor_min_force(&mut self, axis: JointAxis, min_force: Option<Real>) -> &mut Self {
@@ -592,6 +591,7 @@ impl GenericJoint {
         self
     }
 
+    /// Sets the maximum force the motor can deliver along the specified axis.
     pub fn set_motor_max_force(&mut self, axis: JointAxis, max_force: Real) -> &mut Self {
         self.motors[axis as usize].max_force = max_force;
         self
@@ -848,15 +848,16 @@ impl GenericJointBuilder {
         self
     }
 
-    /// Sets the maximum force the motor can deliver along the specified axis.
-    #[must_use]
     /// Sets the most negative force the motor along `axis` can apply
     /// (rapier-spike fork).
+    #[must_use]
     pub fn motor_min_force(mut self, axis: JointAxis, min_force: Option<Real>) -> Self {
         self.0.set_motor_min_force(axis, min_force);
         self
     }
 
+    /// Sets the maximum force the motor can deliver along the specified axis.
+    #[must_use]
     pub fn motor_max_force(mut self, axis: JointAxis, max_force: Real) -> Self {
         self.0.set_motor_max_force(axis, max_force);
         self

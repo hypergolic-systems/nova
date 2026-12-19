@@ -446,6 +446,10 @@ impl JointConstraintBuilderSimd {
                 } else {
                     self.motor_max_force * dt
                 },
+                // Fork: this SIMD path ignores `JointMotor::min_force` (a
+                // one-sided motor). Nova builds with `enhanced-determinism`,
+                // which turns SIMD off, so it never runs here; carry
+                // `min_force` through before turning SIMD on.
                 min_impulse: if params.dt == 0.0 {
                     zero
                 } else {
