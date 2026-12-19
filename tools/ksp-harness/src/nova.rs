@@ -317,11 +317,17 @@ pub(crate) fn server_log_lines(ctx: &mut Ctx) -> Result<usize> {
 
 /// What every scenario ends with: neither side complained.
 pub(crate) fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
+    finish_expecting(ctx, log_from, warnings_before, &[])
+}
+
+/// As [`finish`], with the server's WARN lines whose message contains one
+/// of `expected` (what the scenario does on purpose) allowed.
+pub(crate) fn finish_expecting(ctx: &mut Ctx, log_from: usize, warnings_before: f64, expected: &[&str]) -> Result<()> {
     let s = status(ctx)?;
     ctx.check(s["errors"] == 0, "the mod logged no errors")?;
     let warnings = f(&s["warnings"]) - warnings_before;
     ctx.check(warnings == 0.0, format!("the mod logged no warnings ({warnings} found)"))?;
-    let problems = server_log_problems(ctx, log_from)?;
+    let problems: Vec<String> = server_log_problems(ctx, log_from)?.into_iter().filter(|p| !expected.iter().any(|e| p.contains(e))).collect();
     for p in &problems {
         println!("    server log: {p}");
     }
@@ -377,23 +383,33 @@ pub(crate) fn in_physics(v: &Value) -> bool {
     v["placed"] == true && (v["active"] != true || v["in_physics"] == true)
 }
 
-/// Wait until vessel `id`, standing, has come to rest: its root drawn
-/// within a millimetre of where it was a second before (a launch eases
-/// gravity in over a second and lets the vessel settle onto its ground).
-/// Returns it as `op=vessels` has it then.
+/// Wait until vessel `id`, standing, has come to rest: where KSP draws its
+/// root, on average over a second, within 5 mm of the second before (a
+/// launch eases gravity in over a second and lets the vessel settle onto
+/// its ground; once settled it may still rock a little where it stands,
+/// #223). Returns it as `op=vessels` has it then.
 pub(crate) fn settled(ctx: &mut Ctx, id: u32) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut last = vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone();
+    let mut mean_over_a_second = |ctx: &mut Ctx| -> Result<(Value, Value)> {
+        let mut readings = Vec::new();
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(200));
+            readings.push(vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone());
+        }
+        let avg = |key: &str| readings.iter().map(|v| f(&v[key])).sum::<f64>() / readings.len() as f64;
+        let mean = json!({"latitude": avg("latitude"), "longitude": avg("longitude"), "altitude": avg("altitude")});
+        Ok((mean, readings.pop().unwrap_or(Value::Null)))
+    };
+    let (mut last, _) = mean_over_a_second(ctx)?;
     loop {
-        std::thread::sleep(Duration::from_secs(1));
-        let now = vessel(&nova(ctx, "vessels", json!({}))?, id)?.clone();
-        if surface_distance(&now, &last) < 1e-3 {
+        let (mean, now) = mean_over_a_second(ctx)?;
+        if surface_distance(&mean, &last) < 5e-3 {
             return Ok(now);
         }
         if Instant::now() > deadline {
             bail!("vessel {id} did not come to rest: {now}");
         }
-        last = now;
+        last = mean;
     }
 }
 

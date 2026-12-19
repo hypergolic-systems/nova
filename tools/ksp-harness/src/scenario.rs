@@ -20,12 +20,21 @@ pub struct Ctx<'a> {
     started: Instant,
     metrics: Vec<(String, String)>,
     checks: usize,
+    /// Log errors the running scenario expects, by the start of their first
+    /// line (`tolerate_log_error`): counted as metrics, not failures.
+    tolerated: Vec<&'static str>,
 }
 
 impl Ctx<'_> {
     /// Progress line, timestamped from harness start.
     pub fn step(&self, msg: impl AsRef<str>) {
         println!("[{:7.1}s] {}", self.started.elapsed().as_secs_f64(), msg.as_ref());
+    }
+
+    /// A log error this scenario causes and accepts, by the start of its
+    /// first line: say why where it is called.
+    pub fn tolerate_log_error(&mut self, starts_with: &'static str) {
+        self.tolerated.push(starts_with);
     }
 
     /// Record a measurement for the end-of-run summary.
@@ -121,7 +130,7 @@ pub fn run(scenarios: &[&Scenario], opts: &RunOptions) -> Result<bool> {
     let boot = (|| -> Result<()> {
         let port = ksp.port;
         let driver = driver_slot.insert(Driver::connect_retry(port, Duration::from_secs(180), || ksp.check_alive())?);
-        let mut ctx = Ctx { driver, ksp: &mut ksp, started, metrics: Vec::new(), checks: 0 };
+        let mut ctx = Ctx { driver, ksp: &mut ksp, started, metrics: Vec::new(), checks: 0, tolerated: Vec::new() };
         let result = (|| -> Result<()> {
             if !opts.attach {
                 ctx.metric("driver_up_s", format!("{:.1}", started.elapsed().as_secs_f64()));
@@ -153,7 +162,7 @@ pub fn run(scenarios: &[&Scenario], opts: &RunOptions) -> Result<bool> {
         for (index, scenario) in scenarios.iter().enumerate() {
             let scenario_started = Instant::now();
             let driver = driver_slot.as_mut().expect("driver connected when boot succeeded");
-            let mut ctx = Ctx { driver, ksp: &mut ksp, started, metrics: Vec::new(), checks: 0 };
+            let mut ctx = Ctx { driver, ksp: &mut ksp, started, metrics: Vec::new(), checks: 0, tolerated: Vec::new() };
             let outcome = (|| -> Result<()> {
                 if scenarios.len() > 1 {
                     ctx.step(format!("--- scenario {} ({}/{})", scenario.name, index + 1, scenarios.len()));
@@ -172,7 +181,13 @@ pub fn run(scenarios: &[&Scenario], opts: &RunOptions) -> Result<bool> {
                 (scenario.run)(&mut ctx)?;
 
                 let log = ctx.call("log", json!({"since": baseline["seq"], "limit": 100}))?;
-                let entries = log["entries"].as_array().cloned().unwrap_or_default();
+                let all = log["entries"].as_array().cloned().unwrap_or_default();
+                let tolerated = std::mem::take(&mut ctx.tolerated);
+                let (expected, entries): (Vec<Value>, Vec<Value>) =
+                    all.into_iter().partition(|e| tolerated.iter().any(|t| first_line(e["message"].as_str().unwrap_or("")).starts_with(t)));
+                if !expected.is_empty() {
+                    ctx.metric("log_errors_expected_by_the_scenario", expected.len());
+                }
                 ctx.metric("log_errors_during_scenario", entries.len());
                 if !entries.is_empty() {
                     for e in &entries {

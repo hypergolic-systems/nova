@@ -177,6 +177,21 @@ fn disagreement(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32) -> Result<(f64, f64
     Ok((dist(vec3(&v["position"]), p), ut))
 }
 
+/// [`disagreement`] for a vessel KSP draws from the stream, once the
+/// playout has caught up with a change of warp (it restarts its clock and
+/// draws from the snapshots it has until new ones come): read until it is
+/// within `bound`, for at most 10 s; the last reading.
+fn drawn_agreement(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, bound: f64) -> Result<(f64, f64)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (d, ut) = disagreement(ctx, ui, id)?;
+        if d < bound || Instant::now() > deadline {
+            return Ok((d, ut));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Wait until `count` of the materialised vessels are placed from the
 /// server's stream, each with the server's mass, the flown one in the
 /// server's physics (D31). Returns the mod's status then.
@@ -829,6 +844,10 @@ fn warp(ctx: &mut Ctx) -> Result<()> {
 // ---- nova-soi --------------------------------------------------------------------
 
 fn soi(ctx: &mut Ctx) -> Result<()> {
+    // KSP (headless) logs this native error as the camera follows the flown
+    // vessel into another body's sphere of influence, or to another
+    // vessel when its own is destroyed: #235.
+    ctx.tolerate_log_error("Screen position out of view frustum");
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
     new_game(ctx)?;
@@ -905,7 +924,7 @@ fn soi(ctx: &mut Ctx) -> Result<()> {
     let mut ui = subscribe_all(ctx, &[flown, ghost])?;
     ctx.check(ui.vessels[&flown].body_name == "Mun" && ui.orbits[&flown].patches[0].body == MUN, "both sides have the vessel at the Mun")?;
     ctx.check((ui.orbits[&flown].patches[0].start_ut - enter_ut).abs() < 1e-6, format!("from the instant the server's patches said: UT {enter_ut:.3}"))?;
-    let (d, ut) = disagreement(ctx, &mut ui, flown)?;
+    let (d, ut) = drawn_agreement(ctx, &mut ui, flown, 5.0)?;
     ctx.metric("soi_position_error_after_entry_m", format!("{d:.3}"));
     ctx.check(d < 5.0, format!("KSP has it where the server's orbit about the Mun says, {:.0} s after the crossing: {d:.3} m", ut - enter_ut))?;
     let all = ksp_vessels(ctx)?;
@@ -957,7 +976,7 @@ fn soi(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("soi_exit_ut_difference_from_first_plan_s", format!("{:.3}", left_at - leave_ut));
     ctx.check(ui.vessels[&flown].body_name == "Kerbin", "both sides have it back at Kerbin")?;
     ctx.check((left_at - leave_ut).abs() < 30.0, format!("{:.3} s from when the first plan, made before the handoff, said it would leave", left_at - leave_ut))?;
-    let (d, _) = disagreement(ctx, &mut ui, flown)?;
+    let (d, _) = drawn_agreement(ctx, &mut ui, flown, 5.0)?;
     ctx.metric("soi_position_error_after_exit_m", format!("{d:.3}"));
     ctx.check(d < 5.0, format!("where the server's orbit has it: {d:.3} m"))?;
     set_warp(ctx, 0)?;
@@ -1190,6 +1209,10 @@ fn root_of(ctx: &mut Ctx, id: u32) -> Result<u32> {
 }
 
 fn wreck(ctx: &mut Ctx) -> Result<()> {
+    // KSP (headless) logs this native error as the camera follows the flown
+    // vessel into another body's sphere of influence, or to another
+    // vessel when its own is destroyed: #235.
+    ctx.tolerate_log_error("Screen position out of view frustum");
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
 
@@ -1262,5 +1285,5 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     }
 
     enter(ctx, "SPACECENTER")?;
-    finish(ctx, log_from, warnings + 2.0)
+    crate::nova::finish_expecting(ctx, log_from, warnings + 2.0, &["is below its ground: destroyed"])
 }

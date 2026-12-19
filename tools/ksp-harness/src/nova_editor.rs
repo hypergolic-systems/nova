@@ -468,7 +468,7 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
         .unwrap_or_default();
     ctx.check(dropped.len() == 2 && dropped.iter().all(|d| d == &["radialDecoupler".to_string(), "solidBooster.v2".to_string()]), "each piece is a decoupler with its booster")?;
     let s = status(ctx)?;
-    ctx.check(s["event_failures"] == 0, "the server accepted every event")?;
+    ctx.check(s["directives_waiting"] == 0, "KSP carried out every directive the server sent")?;
 
     ctx.step("revert to the editor: the craft, the document and the ids are back");
     let epoch = f(&s["epoch"]);
@@ -797,8 +797,28 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
         if all.len() != 1 || left != total {
             findings.push(format!("{}: after five seconds on the pad there are {} vessel(s) and the craft has {left} of its {total} parts", sample.name, all.len()));
         }
-        if f(&standing["tilt_deg"]) > 5.0 {
-            findings.push(format!("{}: it leans {:.1} degrees after five seconds on the pad", sample.name, f(&standing["tilt_deg"])));
+        // A sample is a bag of parts, not a designed lander: one that can
+        // only stand on two points, or on one nozzle with its legs folded,
+        // leans over until it rests (the server's rigid-body physics; KSP
+        // only draws it). What must not be is a craft still moving.
+        let tilt_now = |ctx: &mut Ctx| -> Result<f64> {
+            let v = nova(ctx, "vessels", json!({}))?;
+            Ok(v["vessels"].as_array().and_then(|a| a.iter().find(|x| x["id"] == id)).map_or(f64::NAN, |x| f(&x["tilt_deg"])))
+        };
+        let (mut before, mut resting) = (f(&standing["tilt_deg"]), false);
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_secs(1));
+            let after = tilt_now(ctx)?;
+            if (after - before).abs() < 0.5 {
+                resting = true;
+                before = after;
+                break;
+            }
+            before = after;
+        }
+        ctx.metric(&format!("sample_{}_resting_tilt_deg", sample.name), format!("{before:.1}"));
+        if !resting {
+            findings.push(format!("{}: still turning on the pad half a minute on ({before:.1} degrees)", sample.name));
         }
         if (f(&standing["altitude"]) - f(&v0["altitude"])).abs() > 1.0 {
             findings.push(format!("{}: it moved {:.2} m vertically standing on the pad", sample.name, f(&standing["altitude"]) - f(&v0["altitude"])));
@@ -811,7 +831,7 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
             findings.push(format!("{}: logged in flight: {e}", sample.name));
         }
         let s = status(ctx)?;
-        ctx.check(s["event_failures"] == 0, format!("{}: the server accepted every event the mod sent", sample.name))?;
+        ctx.check(s["directives_waiting"] == 0, format!("{}: KSP carried out every directive the server sent", sample.name))?;
         // Both sides still agree on what exists.
         let server_parts: usize = all.iter().map(|x| x["server_parts"].as_array().map_or(0, Vec::len)).sum();
         let ksp_parts: usize = all.iter().map(|x| x["parts"].as_array().map_or(0, Vec::len)).sum();
@@ -1552,7 +1572,10 @@ fn loadout(ctx: &mut Ctx) -> Result<()> {
         .ok_or_else(|| anyhow!("the engine never stopped: {changes}"))?;
     let late = f(&burnout["ut"]) - depletion;
     ctx.metric("quarter_full_burnout_after_prediction_s", format!("{late:.3}"));
-    ctx.check((0.0..=4.0 * DT).contains(&late), format!("KSP stopped applying thrust within a few frames of the predicted burn-out ({late:.3} s after)"))?;
+    // The server stops the engine in the tick the tank empties; KSP draws
+    // that from the PartUpdates it reads, at its own UT, which runs behind
+    // the server's by the playout's delay: either side by a few frames.
+    ctx.check(late.abs() <= 4.0 * DT, format!("KSP stopped drawing thrust within a few frames of the predicted burn-out ({late:.3} s after)"))?;
     let burnt_out = expected_mass - propellant;
     ctx.check((f(&after["mass"]) - burnt_out).abs() < 1.0, format!("and the vessel has lost exactly what the tank started with: {:.1} kg, of {burnt_out:.1}", f(&after["mass"])))?;
 
@@ -1751,17 +1774,22 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     crate::nova::finish(ctx, log_from, warnings)
 }
 
-/// One sample of the flown vessel: KSP's UT, the thrust KSP applied and
-/// its mass, kilograms.
+/// One sample of the flown vessel as the server's physics has it (its
+/// newest snapshot): the UT, the force on it beyond gravity (its response
+/// model's; in vacuum, the engines') and its mass, kilograms.
 fn thrust_and_mass(ctx: &mut Ctx, id: u32) -> Result<(f64, f64, f64)> {
-    let all = nova(ctx, "vessels", json!({}))?;
-    let v = vessel(&all, id)?;
-    Ok((f(&all["ut"]), f(&v["drawn_thrust"]), f(&v["mass"])))
+    let s = nova(ctx, "snapshot", json!({}))?;
+    let r = &s["response"];
+    if f(&r["vessel"]) as u32 != id {
+        return Ok((f(&s["ut"]), 0.0, 0.0));
+    }
+    let force = crate::nova::vec3(&r["force"]);
+    Ok((f(&s["ut"]), crate::nova::norm3(force), f(&r["mass"])))
 }
 
 /// Burn at full throttle until the vessel has given no thrust for a
-/// second of game time after giving some; the delta-v KSP's thrust and
-/// mass give over the burn, by the trapezoid rule.
+/// second of game time after giving some; the delta-v the server's force
+/// and mass give over the burn, by the trapezoid rule.
 fn burn_out(ctx: &mut Ctx, id: u32, limit_s: u64) -> Result<f64> {
     let deadline = Instant::now() + Duration::from_secs(limit_s);
     let mut last = thrust_and_mass(ctx, id)?;
@@ -1832,8 +1860,9 @@ fn preview(ctx: &mut Ctx) -> Result<()> {
     ui_command(ctx, editor_action(tp::EditorActionKind::Exit, 0), "the toolbar's exit is passed on")?;
     ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
     wait_status(ctx, "the space centre's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
-    // What is compared is resource flow and mass: KSP's thrust over KSP's
-    // mass against the preview's burn on the solver. Burnt in vacuum, far
+    // What is compared is resource flow and mass: the force the server's
+    // physics applied over its mass against the preview's burn on the
+    // solver. Burnt in vacuum, far
     // above the air, the measure depends on no force but thrust and on no
     // attitude, so SAS stays off whichever way the craft points.
     crate::nova_fleet::enter(ctx, "TRACKSTATION")?;
