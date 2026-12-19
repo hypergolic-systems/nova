@@ -792,6 +792,34 @@ fn a_new_server_loading_a_quicksave_steps_on_as_the_saved_game() {
     assert_eq!(first_difference(&loaded, &unsaved), None, "the new server's run is the run that was never saved");
 }
 
+/// Architecture §6, §8: a quickload asked for from rails warp starts the
+/// new timeline at real time and counts UT on from the save's anchor at
+/// that rate, not at the warp the old timeline had: the next 100 ticks
+/// are the run that was never saved, bit for bit.
+#[test]
+fn a_quickload_from_warp_steps_on_as_the_saved_game() {
+    let in_orbit = |name: &str| {
+        let (mut rig, v) = Rig::craft_in_orbit(name, "stack-overlap", [0.0; 3]);
+        for _ in 0..10 {
+            rig.tick();
+        }
+        (rig, v)
+    };
+    let (mut never, v) = in_orbit("qs-warp-never");
+    never.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    let unsaved = record(&mut never, v);
+    let (mut rig, v) = in_orbit("qs-warp");
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    rig.warp(100.0);
+    for _ in 0..20 {
+        rig.tick();
+    }
+    assert!(rig.core.world().vessels[&v].on_rails(), "on rails at 100x");
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    let loaded = record(&mut rig, v);
+    assert_eq!(first_difference(&loaded, &unsaved), None, "the loaded run is the run that was never saved");
+}
+
 /// The dart launched, staged at full throttle with a little pitch, and
 /// flown 3 s: mid-ascent, off the pad.
 fn ascent(mut rig: Rig) -> (Rig, u32) {

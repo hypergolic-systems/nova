@@ -2079,6 +2079,9 @@ impl Core {
             }
         }
         self.reset_bubble();
+        // The rate the new timeline runs at (real time, or below it where an
+        // event on it is near), before the anchor is checked at it.
+        self.update_warp();
         self.clock.ut = self.world.ut;
         self.clock.time = self.now;
         // UT counted on from where the saved game counted it, if that is
