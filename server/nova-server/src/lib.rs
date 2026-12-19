@@ -49,6 +49,7 @@ pub mod pool;
 pub mod preview;
 pub mod resources;
 pub mod save;
+pub mod scenery_cache;
 pub mod science;
 pub mod shape;
 pub mod staging;

@@ -224,6 +224,10 @@ pub struct Output {
     /// first: the network layer sends them to the address of the last
     /// datagram that carried the session key.
     pub realtime: Vec<rp::Snapshot>,
+    /// Launch sites' scenery taken from KSP that differs from what the
+    /// server had: the network layer writes each to the cache in the data
+    /// directory (`crate::scenery_cache`).
+    pub scenery: Vec<crate::scenery_cache::SceneryRecord>,
 }
 
 /// Who asked for something whose answer may come later.
@@ -659,6 +663,9 @@ pub(crate) const COMMAND_TOPIC: &str = "StoredCommands";
 
 pub struct Core {
     cfg: Config,
+    /// Each launch site's scenery as the server last took it (from KSP, or
+    /// the cache at startup: `crate::scenery_cache`), by site name.
+    scenery: BTreeMap<String, crate::scenery_cache::SceneryRecord>,
     /// Part, resource and craft definitions: read from Nova's definition
     /// files, or the built-in fixture (`crate::catalog`).
     catalog: Catalog,
@@ -944,6 +951,7 @@ impl Core {
             out_parts: BTreeMap::new(),
             out_control: BTreeMap::new(),
             physics: crate::physics::Physics::default(),
+            scenery: BTreeMap::new(),
             input: [0.0; 6],
             realtime_port: 0,
             session_key: None,
@@ -5083,10 +5091,37 @@ impl Core {
         match self.physics.scenery(&site, &vertices, &s.triangles) {
             Ok(()) => {
                 self.stand_again_on(&site);
+                let record = crate::scenery_cache::SceneryRecord { site: site.name.clone(), body: site.body, facilities: s.facilities.clone(), vertices, triangles: s.triangles.clone() };
+                if self.scenery.get(&site.name) != Some(&record) {
+                    self.scenery.insert(site.name.clone(), record.clone());
+                    self.out.scenery.push(record);
+                }
                 Outcome::ok()
             }
             Err(r) => Core::ground_refused(r),
         }
+    }
+
+    /// A launch site's scenery from the cache, as a new server starts
+    /// (`crate::scenery_cache::load_into`; architecture §5.10): taken as
+    /// KSP's would be, before any vessel is in the physics. The site is
+    /// named by the cache, with its body: KSP may not have reported its
+    /// sites yet. The name of the site on success.
+    pub fn restore_scenery(&mut self, r: crate::scenery_cache::SceneryRecord) -> Result<String, String> {
+        let site = crate::catalog::LaunchSite { name: r.site.clone(), body: r.body, latitude: 0.0, longitude: 0.0, altitude: 0.0 };
+        match self.physics.scenery(&site, &r.vertices, &r.triangles) {
+            Ok(()) => {
+                let name = r.site.clone();
+                self.scenery.insert(name.clone(), r);
+                Ok(name)
+            }
+            Err(e) => Err(format!("{}: {e:?}", r.site)),
+        }
+    }
+
+    /// The data directory the server keeps saves, crafts and caches in.
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.cfg.data_dir
     }
 
     /// A site's scenery replaced what stood for it (the stand-in pad, or

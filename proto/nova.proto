@@ -846,3 +846,17 @@ message PositionState {
   double height_above_terrain = 6;
   reserved 7, 8;              // world-space pos/rot — invalid across sessions
 }
+
+// nova-server: a launch site's scenery as KSP last sent it (nova_control.proto,
+// Scenery), cached in the server's data directory (scenery/<site>.nvsc) so
+// that a new server has the site's buildings before KSP sends them
+// (architecture §5.10). Never shipped or checked in: it is made at runtime
+// from what KSP sends.
+message SceneryCache {
+  string site = 1;
+  uint32 body = 2;
+  string facilities = 3;
+  // Body-fixed, metres, x y z in turn.
+  repeated double vertices = 4;
+  repeated uint32 triangles = 5;
+}

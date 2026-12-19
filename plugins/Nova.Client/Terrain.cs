@@ -98,6 +98,8 @@ namespace Nova.Client {
     internal sealed class TerrainStats {
       public int Wanted, Answered, Unanswerable, SpreadOverFrames, ScenerySent, SceneryLooks, BelowTerrainSent;
       public long Quads;
+      // Of the quads sent, those that were stock's own built quad.
+      public long QuadsStockBuilt;
       public double LastMs;
       public int LastFrames, LastQuads;
       public double LongestFrameMs;
@@ -153,7 +155,8 @@ namespace Nova.Client {
         bool failed = false;
         while (job.Next < job.Wanted.Quads.Count && clock.Elapsed.TotalMilliseconds < BuildBudgetMs) {
           P.QuadKey k = job.Wanted.Quads[job.Next++];
-          P.TerrainQuad quad = StockQuads.Build(job.Body, new QuadKey(k.Face, k.Level, k.X, k.Y), out string why);
+          P.TerrainQuad quad = StockQuads.Build(job.Body, new QuadKey(k.Face, k.Level, k.X, k.Y), out string why, out bool stockBuilt);
+          if (stockBuilt) terrainStats.QuadsStockBuilt++;
           if (quad == null) {
             Log.Warn("terrain request " + job.Wanted.RequestId + ": quad (" + k.Face + ", " + k.Level + ", " + k.X + ", " + k.Y + ") of " + job.Body.bodyName + " cannot be built: " + why + "; the request is not answered");
             failed = true;
@@ -277,9 +280,22 @@ namespace Nova.Client {
         if (n > 0) summary.Add(new ColliderSummary { Vertices = n, Triangles = (triangles.Count - firstIndex) / 3, Centroid = sum / n });
       }
       if (triangles.Count == 0) return null;
-      var scenery = new P.Scenery { Site = site, Triangles = triangles.ToArray() };
+      var scenery = new P.Scenery { Site = site, Triangles = triangles.ToArray(), Facilities = FacilityLevels() };
       scenery.Vertices.AddRange(vertices);
       return scenery;
+    }
+
+    // What distinguishes the space centre's buildings' geometry: each
+    // upgradeable facility's level as stock has it, "<id>=<level>" in the
+    // order of id (Scenery.facilities; the server's cache keeps it with the
+    // scenery, and a change is a different scenery).
+    static string FacilityLevels() {
+      var ids = new List<string>(ScenarioUpgradeableFacilities.protoUpgradeables.Keys);
+      ids.Sort(StringComparer.Ordinal);
+      var parts = new List<string>();
+      foreach (string id in ids)
+        parts.Add(id + "=" + ScenarioUpgradeableFacilities.GetFacilityLevel(id).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+      return string.Join(";", parts);
     }
 
     // Whether two gatherings of a site are the same colliders: the same

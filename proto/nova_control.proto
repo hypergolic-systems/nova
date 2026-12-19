@@ -65,7 +65,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 35;
+  PROTOCOL_VERSION_CURRENT = 36;
 }
 
 // ---------------------------------------------------------------------------
@@ -763,6 +763,13 @@ message Scenery {
   string site = 1;  // LaunchSite.name
   repeated Vec3d vertices = 2;
   repeated uint32 triangles = 3;  // three indices into `vertices` each
+  // What distinguishes this geometry of the site's buildings: the space
+  // centre's facilities' upgrade levels as KSP has them, "<facility
+  // id>=<level>" joined by ";" in the facilities' order of id. The server
+  // keeps the scenery it is sent, with this, in a cache of its data
+  // directory (architecture §5.10), and a Scenery that differs from it in
+  // either replaces it.
+  string facilities = 4;
 }
 
 // KSP finds `vessel` substantially below its own ground. The server destroys

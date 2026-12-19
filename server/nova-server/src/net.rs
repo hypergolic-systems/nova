@@ -787,6 +787,14 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
                 _ => {}
             }
             let mut out = core.handle(start.elapsed().as_secs_f64(), input);
+            // Scenery KSP sent that the server did not have: into the cache
+            // (architecture §5.10), outside the core.
+            for r in std::mem::take(&mut out.scenery) {
+                match crate::scenery_cache::write(&opts.data_dir, &r) {
+                    Ok(()) => log::info!(target: "ground", "the scenery of {} ({} triangles) is cached", r.site, r.triangles.len() / 3),
+                    Err(e) => log::warn!(target: "ground", "the scenery of {} could not be cached: {e}", r.site),
+                }
+            }
             for (conn, msg) in &out.control {
                 if let Some(cp::server_to_client::Kind::Welcome(w)) = &msg.kind {
                     log_conn = Some(*conn);

@@ -86,6 +86,9 @@ impl Rig {
             log_path: String::new(),
         };
         let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
+        // As main.rs starts a server: the scenery cached in its data
+        // directory.
+        nova_server::scenery_cache::load_into(&mut rig.core);
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -98,6 +101,10 @@ impl Rig {
     fn feed(&mut self, input: Input) -> Output {
         self.now += 0.001;
         let out = self.core.handle(self.now, input);
+        // As net.rs does: the scenery KSP sent, into the cache.
+        for r in &out.scenery {
+            nova_server::scenery_cache::write(self.core.data_dir(), r).expect("the scenery cached");
+        }
         for (_, m) in &out.control {
             if let Some(cp::server_to_client::Kind::TerrainWanted(w)) = &m.kind {
                 self.wanted.push(w.clone());
@@ -130,6 +137,9 @@ impl Rig {
         self.next_command += 1;
         self.now += 0.001;
         let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })) }));
+        for r in &out.scenery {
+            nova_server::scenery_cache::write(self.core.data_dir(), r).expect("the scenery cached");
+        }
         out.control
             .iter()
             .find_map(|(_, m)| match &m.kind {
@@ -1754,7 +1764,7 @@ fn ksp_pad_scenery_at(rig: &mut Rig, offset_m: f64) {
     }
     let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
     let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles }));
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
 }
 
@@ -1869,6 +1879,81 @@ fn a_landed_vessel_resting_where_its_scenery_comes_is_not_moved() {
     println!("rested at {rest:.4} m; with the scenery {lo:.4} to {hi:.4} m; fastest over the ground {fastest:.4} m/s");
     assert!(fastest < 0.05, "not moved: {fastest} m/s");
     assert!((lo - rest).abs() < 0.002 && (hi - rest).abs() < 0.002, "where it rested: {lo} to {hi} against {rest}");
+}
+
+/// Architecture §5.10, D33: a launch site's scenery KSP sent is kept in a
+/// cache in the server's data directory, and a new server has it from its
+/// first tick. Here the dart lands on scenery 30 cm above the stand-in pad
+/// and is quicksaved; a new server on the same data directory, whose
+/// client never sends scenery, loads it: the dart is in the physics on the
+/// scenery from tick 0, neither falling to the stand-in nor lifted.
+#[test]
+fn a_new_server_has_the_scenery_it_was_sent_before() {
+    let dir = data_dir("scenery-cache");
+    let mut rig = Rig::open(dir.clone(), nova_server::catalog::Catalog::builtin().clone());
+    let place = cp::SurfacePlace { site: "LaunchPad".into(), body: KERBIN, latitude: 0.0, longitude: 0.0, altitude: 0.0 };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let on_stand_in = norm(rig.kinematics(v).position);
+    ksp_pad_scenery_at(&mut rig, 0.3);
+    for _ in 0..200 {
+        rig.tick();
+    }
+    let on_scenery = norm(rig.kinematics(v).position);
+    assert!((on_scenery - on_stand_in - 0.3).abs() < 0.01, "on the scenery: {} m above the stand-in", on_scenery - on_stand_in);
+    assert!(nova_server::scenery_cache::path(&dir, "LaunchPad").exists(), "the scenery is cached");
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    drop(rig);
+
+    let mut rig = Rig::open(dir, nova_server::catalog::Catalog::builtin().clone());
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    let mut heights = Vec::new();
+    for _ in 0..200 {
+        rig.tick();
+        assert!(rig.core.physics().holds(v), "in the physics from the first tick");
+        heights.push(norm(rig.kinematics(v).position));
+    }
+    let (lo, hi) = heights.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    println!("saved at {on_scenery:.4} m; after the load {lo:.4} to {hi:.4} m, with no scenery from KSP");
+    assert!((lo - on_scenery).abs() < 0.002 && (hi - on_scenery).abs() < 0.002, "on the cached scenery: {lo} to {hi} against {on_scenery}");
+}
+
+/// The cache holds the scenery KSP last sent: a Scenery that differs (a
+/// building upgraded, another install) replaces it, and a new server
+/// stands a vessel on the newer one.
+#[test]
+fn newer_scenery_replaces_the_cached() {
+    let dir = data_dir("scenery-replaced");
+    let mut rig = Rig::open(dir.clone(), nova_server::catalog::Catalog::builtin().clone());
+    let cached = |dir: &std::path::Path| nova_server::scenery_cache::read(dir);
+    ksp_pad_scenery_at(&mut rig, 0.3);
+    let first = cached(&dir);
+    assert_eq!(first.len(), 1);
+    ksp_pad_scenery_at(&mut rig, 0.3);
+    assert_eq!(cached(&dir), first, "the same scenery again leaves the cache as it was");
+    ksp_pad_scenery_at(&mut rig, 0.5);
+    let second = cached(&dir);
+    assert_eq!(second.len(), 1, "one per site");
+    assert_ne!(second, first, "the newer scenery replaced it");
+    drop(rig);
+
+    // A new server: a dart placed on the pad stands on the newer scenery.
+    let mut rig = Rig::open(dir.clone(), nova_server::catalog::Catalog::builtin().clone());
+    let mut fresh = Rig::new("scenery-replaced-none");
+    let stand = |rig: &mut Rig| {
+        let place = cp::SurfacePlace { site: "LaunchPad".into(), body: KERBIN, latitude: 0.0, longitude: 0.0, altitude: 0.0 };
+        let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+        rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        for _ in 0..200 {
+            rig.tick();
+        }
+        norm(rig.kinematics(v).position)
+    };
+    let (cached_height, stand_in) = (stand(&mut rig), stand(&mut fresh));
+    assert!((cached_height - stand_in - 0.5).abs() < 0.01, "on the newer scenery, 50 cm above the stand-in: {} m", cached_height - stand_in);
 }
 
 /// A launch site's scenery from KSP is not the ground: it replaces the
@@ -2107,7 +2192,7 @@ fn malformed_ground_refused() {
     assert_eq!(r.status, invalid, "a quad its request did not ask for: {}", r.message);
     assert!(rig.core.world().terrain.is_empty(), "nothing of that answer kept");
     let v = |x: f64| cp::Vec3d { x, y: 0.0, z: 0.0 };
-    let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles };
+    let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles, facilities: String::new() };
     let bad_scenery = [
         ("an index past the vertices", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1, 3])),
         ("a part of a triangle", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1])),
@@ -2118,7 +2203,7 @@ fn malformed_ground_refused() {
         let r = rig.command_result(cp::command::Op::Scenery(s));
         assert_eq!(r.status, invalid, "{what}: {}", r.message);
     }
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2] }));
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2], facilities: String::new() }));
     assert_eq!(r.status, cp::Status::UnknownTarget as i32);
     // The server still runs, and takes a good quad it asked for.
     let centre = nova_server::ground::quad_centre(&lattice, key).normalize() * body.radius;
@@ -2499,7 +2584,7 @@ fn a_vessel_under_an_overhang_is_not_put_on_it() {
         let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
         triangles.extend(quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).map(|i| i + first));
     }
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles }));
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
     for _ in 0..200 {

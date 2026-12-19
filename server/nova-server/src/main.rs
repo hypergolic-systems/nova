@@ -332,6 +332,9 @@ fn main() -> ExitCode {
             },
             catalog,
         );
+        // The launch sites' scenery KSP sent an earlier server, so that
+        // their buildings are there from the first tick (architecture §5.10).
+        nova_server::scenery_cache::load_into(&mut core);
         core.set_announcement(announcement.clone());
         core.set_realtime_port(realtime_addr.port());
         core.set_sim_workers(args.sim_threads);

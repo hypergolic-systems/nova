@@ -97,7 +97,7 @@ pub fn site_scenery(body: &nova_sim::Body, site: &LaunchSite) -> cp::Scenery {
     for [a, b, c, d] in quads {
         triangles.extend([a, b, c, a, c, d]);
     }
-    cp::Scenery { site: site.name.clone(), vertices, triangles }
+    cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }
 }
 
 /// A body's quad lattice as KSP reports it (`BodyDef.lattice`).

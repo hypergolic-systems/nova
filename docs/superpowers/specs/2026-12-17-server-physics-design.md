@@ -356,8 +356,15 @@ prediction in Rust for tests.
   stock has not built finest-level quads (far from the camera), the client
   builds the same quads by the same rule (the quad's place on the body's
   cube-sphere at that level, vertex heights from the PQS), so the answer does
-  not depend on where the camera is. The server keeps quads as triangle-mesh
-  colliders on the body's kinematic ground, keyed by quad.
+  not depend on where the camera is. Where stock has built a finest-level
+  quad, the client sends stock's own stored vertices, single precision about
+  the quad (owner, 2026-12-18): the ground the server collides with is what
+  is drawn there, at the price of depending on what the camera has built
+  (stock's storage differs from the exact quad by 0.5 mm to 6.5 cm from
+  build to build). The server keeps the first version of a quad it
+  receives and does not ask again when stock rebuilds it. The server keeps
+  quads as triangle-mesh colliders on the body's kinematic ground, keyed by
+  quad.
 - **Cached by vessel** (owner, 2026-12-18): the server keeps the quads near
   each of its vessels for as long as the vessel is near them, whatever the
   camera does, so a vessel far from the camera still collides with the
@@ -370,7 +377,19 @@ prediction in Rust for tests.
   loaded and its physics starts settled, with no wait for KSP to send it.
 - **Scenery**: launch sites' and KSC's static colliders (the pad, runway,
   buildings) as triangle meshes in body-fixed coordinates, sent once per site
-  at install or on first approach.
+  at install or on first approach, with the facilities' upgrade levels that
+  distinguish its geometry.
+- **Scenery cached** (owner, 2026-12-18): the server keeps each site's
+  scenery in a cache in its data directory, written outside the core (the
+  network layer) when KSP sends one that differs from what it has, and
+  loaded when the server starts, so a landed vessel on a site's buildings
+  is in the physics on them from the first tick with no round trip to KSP.
+  The extraction is once, at runtime, over the protocol: never a build
+  step, and nothing extracted from KSP's files is checked in or shipped. A
+  Scenery from KSP that differs from the cache (a building upgraded,
+  another install) replaces it. Should the cache be missing or stale, a
+  vessel found inside scenery that arrives after it is lifted out by its
+  penetration, and one resting on it is not moved.
 - **Asking**: the server sends `TerrainWanted(body, region, spacing)`; the
   client answers when it can. Until a region has arrived the server holds a
   vessel that would reach it (or, in flight far above, simply has nothing to

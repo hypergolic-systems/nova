@@ -405,6 +405,7 @@ namespace Nova.Client {
         ["wanted"] = t.Wanted,
         ["answered"] = t.Answered,
         ["unanswerable"] = t.Unanswerable,
+        ["quads_stock_built"] = t.QuadsStockBuilt,
         ["queued"] = terrainJobs.Count,
         ["spread_over_frames"] = t.SpreadOverFrames,
         ["quads"] = t.Quads,

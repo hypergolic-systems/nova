@@ -28,9 +28,14 @@ namespace Nova.Client {
   //   vertex, from the PQS's radius, with no scatter.
   //
   // What stock then keeps is the same vertex in single precision about the
-  // quad's own origin: a quad here is stock's to that precision (centimetres
-  // on Kerbin's radius; TestHooks's terrain_quads measures it against the
-  // quads stock has built).
+  // quad's own origin: a quad built here is stock's to that precision
+  // (0.5 mm to 6.5 cm on Kerbin's radius, varying from build to build;
+  // TestHooks's terrain_quads measures it against the quads stock has
+  // built). Where stock has built a quad, what is sent is stock's own
+  // stored vertices instead (owner, 2026-12-18; #227): the ground the
+  // server collides with is then what is drawn there, at the price of
+  // depending on what the camera has built. The server keeps the first
+  // version of a quad it is sent and does not ask again.
   //
   // Body-fixed axes are the protocol's: the PQS's own with Y and Z swapped.
   public static class StockQuads {
@@ -167,13 +172,66 @@ namespace Nova.Client {
       return vertices;
     }
 
+    // The quad stock has built for `key`, if it has: a finest-level quad
+    // of the sphere's tree, built and not subdivided, with all its
+    // vertices. Found by descending from its root, each level's child by
+    // its place on the face (as the lattice numbers it).
+    public static PQ BuiltQuad(PQS pqs, QuadKey key) {
+      if (pqs.quads == null || !QuadLattice.IsFinest(key, Of(pqs).MaxLevel)) return null;
+      PQ q = null;
+      foreach (PQ r in pqs.quads) if (r != null && FaceOf(r) == (int)(key.Face % 6)) q = r;
+      while (q != null && q.subdivision < (int)key.Level) {
+        PQ next = null;
+        if (q.subNodes != null) {
+          foreach (PQ c in q.subNodes) {
+            if (c == null || c.quadRoot == null) continue;
+            int shift = (int)key.Level - c.subdivision;
+            if (shift < 0 || !Cell(c, out uint x, out uint y)) continue;
+            if (x == key.X >> shift && y == key.Y >> shift) { next = c; break; }
+          }
+        }
+        q = next;
+      }
+      int n = PQS.cacheSideVertCount;
+      if (q == null || q.subdivision != (int)key.Level || !q.isBuilt || q.isSubdivided || q.verts == null || q.verts.Length != n * n) return null;
+      return q;
+    }
+
+    // A quad's cell on its face at its own level.
+    static bool Cell(PQ q, out uint x, out uint y) {
+      Vector3d ax = q.quadRoot.planeRotation * Vector3d.right, az = q.quadRoot.planeRotation * Vector3d.forward;
+      double cells = 1 << q.subdivision;
+      double fx = Math.Floor((Vector3d.Dot(q.positionPlanePosition, ax) + 1.0) / 2.0 * cells);
+      double fy = Math.Floor((Vector3d.Dot(q.positionPlanePosition, az) + 1.0) / 2.0 * cells);
+      x = (uint)Math.Max(0.0, fx);
+      y = (uint)Math.Max(0.0, fy);
+      return fx >= 0.0 && fy >= 0.0 && fx < cells && fy < cells;
+    }
+
     // The quad as the server takes it (TerrainQuad), body-fixed; null (with
-    // why) where it cannot be built.
-    public static P.TerrainQuad Build(CelestialBody body, QuadKey key, out string why) {
+    // why) where it cannot be built. Where stock has built the quad, its
+    // own stored vertices (single precision about the quad's origin: what
+    // is drawn, and what stock's colliders are; specs/architecture.md
+    // §5.10); elsewhere the quad built exactly by stock's rule.
+    // `built` says which.
+    public static P.TerrainQuad Build(CelestialBody body, QuadKey key, out string why) => Build(body, key, out why, out bool _);
+
+    public static P.TerrainQuad Build(CelestialBody body, QuadKey key, out string why, out bool built) {
       why = null;
+      built = false;
       PQS pqs = body.pqsController;
       if (pqs == null) { why = body.bodyName + " has no terrain"; return null; }
-      Vector3d[] vertices = VerticesOf(pqs, key, out why);
+      Vector3d[] vertices = null;
+      PQ stock = BuiltQuad(pqs, key);
+      if (stock != null) {
+        vertices = new Vector3d[stock.verts.Length];
+        for (int k = 0; k < vertices.Length; k++) {
+          vertices[k] = stock.positionPlanet + (Vector3d)stock.verts[k];
+          if (!QuadLattice.Finite(V(vertices[k]))) { vertices = null; break; }
+        }
+        built = vertices != null;
+      }
+      if (vertices == null) vertices = VerticesOf(pqs, key, out why);
       if (vertices == null) return null;
       var quad = new P.TerrainQuad { Key = new P.QuadKey { Face = key.Face, Level = key.Level, X = key.X, Y = key.Y } };
       foreach (Vector3d v in vertices) quad.Vertices.Add(Swap(V(v)));
