@@ -50,13 +50,12 @@ It is not a player feature.
   network layer resolved them), the player's input samples, editor reports,
   and the UI's and debug channel's commands. All of this also goes in the
   header for state that came before the load.
-- **Replay reproduces the run exactly**, and proves it. While recording, the
-  server stores a hash of each `handle` call's output. When replay finds a
-  mismatch, it stops at the first call whose output differs and says what
-  input it was.
+- **Replay reproduces the run exactly**, because the binary is
+  deterministic. Nothing is checked live: the tests below prove it on
+  recorded runs.
 - **Recording costs nearly nothing.** The live server does no tracing and
-  no extra computation. It copies each input and hashes each output, and a
-  writer thread does the rest.
+  no extra computation. It copies each input, and a writer thread does the
+  rest.
 - **Ground truth out of a replay**, by subsystem: timestamped logs (tick,
   UT) of what each subsystem computed, narrowed to vessels and a time
   window. There is also `--until`, which stops at a point and leaves the
@@ -85,17 +84,17 @@ It is not a player feature.
 
 ## Anti-goals (failure even if it works)
 
-- **A journal that replays differently from what happened, without saying
-  so.** Every divergence must be caught by the output hashes, never left to
-  the reader to notice.
+- **A journal that replays differently from what happened.** Determinism
+  and a complete header are what make replay true. The tests prove both on
+  every kind of load, because nothing checks them live.
 - **Recording that changes what the server does**: no change to the
   timing of ticks, to the core's outputs, or to its determinism. Writing a
   journal must not stall the tick loop; it is done off the core's thread.
 - **A second code path for replay.** Replay drives the same `Core::handle`
   with the same inputs. There is no replay-only simulation or shortcut in the
-  core. The replay-aware pieces are the disk interface and the pair that
-  writes and restores a journal's starting state (below). Neither changes
-  what the core does with an input.
+  core. The replay-aware piece is the pair that writes and restores a
+  journal's starting state (below). It does not change what the core does
+  with an input.
 - **IO in the core.** The core stays free of IO for the journal too: it
   hands what it needs to record to the network layer in its `Output`, as it
   does scenery for the cache.
@@ -108,13 +107,10 @@ It is not a player feature.
   input. `ReportPartGeometry` meshes are resolved by `net.rs` before the
   call. The journal records the input as the core receives it, after
   resolution.
-- **The core reads files.** A load reads a save (`op_load`,
-  `op_request_scene`). Opening, listing (with modification times), renaming
-  and deleting craft files read the disk (`core.rs` ~3641–3850, 4153). Every
-  read the core makes goes through one disk interface:
-  - live, it reads the disk and hands the bytes (and metadata) to the
-    journal;
-  - in replay, it returns the recorded bytes and writes nothing.
+- **Disk reads are not recorded** (the owner's call: the black box is for
+  simulation bugs). A load is covered anyway, because the header holds the
+  world as it was after the load. Replay runs in a scratch data directory,
+  so a craft file opened in the editor mid-journal is not reproduced.
 - **What survives a load** (`replace_world`, `core.rs:2032`, resets the
   rest). The header must hold it all, in serialized form:
   - the ground the old timeline kept (`world.terrain`, merged into the new
@@ -135,8 +131,8 @@ It is not a player feature.
     any).
 
   That list is a reading of the code today, not a promise. The test is that
-  a journal taken at each kind of load replays with every output hash
-  matching. Whatever that test finds missing goes into the header.
+  a journal taken at each kind of load replays to the same outputs as the run
+  that recorded it. Whatever that test finds missing goes into the header.
 - **The load happens partway through a `handle` call**, and much happens
   after `replace_world` in the same call. Examples are `save_persistent`,
   the scene change and `reset_bubble`, the editor state restored by a revert,
@@ -161,13 +157,9 @@ It is not a player feature.
 - **The aero model cache** (`AeroModels::kept`) survives a load on purpose
   and is not serialized (our call). A kept model is the same bits as a
   rebuild from the same inputs, by the aero design. Replay starts with an
-  empty cache and must still match every hash. If the test shows a
+  empty cache and must still give the same outputs. If the test shows a
   difference (a rebuild's timing showing in outputs), the cache's keys are
   put in the header and the models rebuilt from them at restore.
-- **Output hashing must be deterministic.** prost encodes `map<>` fields
-  (`nova_control.proto` `dims`, `nova_topics.proto` `shape`, `dims`) as
-  `HashMap`, which iterates in an unstable order. Configure prost to use
-  `BTreeMap` for them, or hash a canonical form.
 - **Size.** Inputs are small per tick (a 50 Hz sample, a few commands). The
   large items are terrain quads, scenery and the world at the start. Records
   are length-delimited protobuf. They are compressed if size calls for it.
@@ -184,7 +176,7 @@ Three ways were considered:
   full loaded world and everything else the server carries across a load,
   then the inputs. It is short (from the last quickload before the oddity)
   and self-contained. Its one risk is carried state that is missed, which
-  the output hashes catch at the first tick it matters.
+  the record-and-replay tests catch.
 - **C. Periodic checkpoints of the server's whole state.** This needs every
   internal structure serializable (Rapier's contact caches, the solver's
   state), which the save does not hold today. Ruled out.
@@ -208,10 +200,6 @@ channels. A journal file, `<data dir>/journal/<server start>-<n>-<kind>.nvj`
 2. **Input**: `now`, and the `Input` as the core received it: connection
    id, and the control, topic, debug or real-time message, or a tick.
    Opened and closed connections are inputs too.
-3. **Disk read**: what one read by the core returned, in the order the
-   core asked.
-4. **Output hash**: the hash of one `handle` call's output, following its
-   input.
 
 A journal ends where the next begins, or when the server exits. A server
 that dies mid-write leaves a journal that is readable up to its last
@@ -221,10 +209,13 @@ complete record.
 
 - The core marks the start of a journal in its `Output` (with the header's
   contents) in the call that loaded.
-- `net.rs` hands inputs, disk reads, output hashes and headers to a writer
+- `net.rs` hands inputs and headers to a writer
   thread over a channel, so the tick loop never waits on the disk.
-- Retention: the newest 50 journals, and at most 2 GB in all; the oldest go
-  first.
+- Retention: the journals of the latest run (a run is one server process),
+  plus the run before it (our call). On the laptop, KSP's `Goodbye` ends the
+  server and the loop starts a fresh one at once, so keeping the latest run
+  alone would delete the evidence the moment the owner quits KSP to report
+  something. Older runs are deleted when a server starts.
 - `--journal off` switches it off. `nova-dbg status` names the current
   journal's file.
 
@@ -234,10 +225,6 @@ Replay is a subcommand of the server, `nova-server replay <journal>`, so the
 binary that replays is the binary whose hash it checks. It refuses a journal
 stamped by another executable and names both hashes.
 
-- **Verify** (always on): every output hash is compared. At the first
-  mismatch, replay stops and names the call, its input and the UT. A
-  mismatch on the same binary is a determinism bug, which is itself worth
-  knowing.
 - **Subsystem logs**: `--trace <subsystem,...> [--vessel N ...] [--from
   <tick|ut=..>] [--to <tick|ut=..>] --out <dir>`. Replay writes one JSON-lines
   file per subsystem, `<dir>/<subsystem>.jsonl`. Every record carries the
@@ -266,18 +253,19 @@ stamped by another executable and names both hashes.
   server's, so `nova-dbg --data-dir <replay dir> ...` works (our calls):
   - `inspect` reads the core directly, without going through `handle`. It is
     read-only, so it does not disturb the replay.
-  - `advance <n>` feeds the journal's next n ticks' inputs, still checking
-    hashes and writing traces.
-  - `control` and `op` go through `handle` as live. The first one ends
-    verification for the rest of that replay ("off the record"), and
-    `status` says so.
+  - `advance <n>` feeds the journal's next n ticks' inputs, writing traces.
+  - `control` and `op` go through `handle` as live and are logged, with
+    their tick, in the trace output and in `status`. Replay goes on from the
+    state they made: `advance`, the traces and `--save-at` all keep working.
+    The journal's later inputs no longer match what happened, which is the
+    developer's lookout (the owner's call: a debugging tool, not a
+    certification).
 - **Extract**: `--save-at <tick | ut=...> --out <file>` writes the world at
   that point as an ordinary `.nvs` save. Like the subsystem logs, it is an
   artifact any later build can use: loaded to look again, or made the start
   of a regression test.
-- `--sim-threads <n>`: replay on another worker count. Hashes must still
-  match (the core's same-bytes-on-any-workers rule, checked on real
-  sessions).
+- `--sim-threads <n>`: replay on another worker count, which must give the
+  same results (the core's same-bytes-on-any-workers rule).
 
 **How tracing reaches the subsystems** (our call): the core holds an
 optional tracer, absent in a live server. Each traced subsystem checks it
@@ -291,12 +279,13 @@ trace files are also the same bytes on any number of workers.
 ### Tests
 
 - End-to-end tests (`--lockstep` with the scripted client) record a journal
-  for every kind of load, then replay it with `--verify`. Every hash must
-  match, on 1 and on several worker threads. This is the test that the
-  header holds everything carried across a load.
+  for every kind of load, then replay it. Every output of the replay must
+  equal the recorded run's, which the test captured, on 1 and on several
+  worker threads. This is the test that the header holds everything carried
+  across a load.
 - A journal truncated mid-record replays up to its last complete record.
 - Tracing changes nothing: a replay with every subsystem traced gives the
-  same output hashes as one with none.
+  same outputs as one with none.
 - Replay refuses a journal stamped by another executable.
 - A save extracted with `--save-at` and loaded gives the world the replay
   had at that tick.
@@ -304,8 +293,7 @@ trace files are also the same bytes on any number of workers.
 
 ## Left to the builder
 
-- Where the disk interface sits and how the core reaches it.
-- The hash function.
+- The hash of the executable (any strong hash of the file's bytes).
 - The exact fields of each subsystem's records beyond the lists above
   (named for what the code already computes; no new computation for a
   log's sake beyond what makes it readable).
