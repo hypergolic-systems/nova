@@ -261,6 +261,109 @@ fn save_at_matches_the_run() {
     }
 }
 
+/// A replay process, killed if a test fails before it ends (its output
+/// pipes would keep the test binary from finishing).
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// `nova-server replay <journal> --out <out> --until ut=<at>`, started, and
+/// its announcement once it has stopped there (found as nova-dbg finds a
+/// server: by <out>/server.json).
+fn stopped_replay(journal: &std::path::Path, out: &std::path::Path, at: f64) -> (KillOnDrop, serde_json::Value) {
+    use std::time::{Duration, Instant};
+    let mut child = KillOnDrop(std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
+        .arg("replay")
+        .arg(journal)
+        .arg("--out")
+        .arg(out)
+        .arg("--until")
+        .arg(format!("ut={at}"))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap());
+    let announced = out.join("server.json");
+    let began = Instant::now();
+    let text = loop {
+        if let Ok(text) = std::fs::read_to_string(&announced) {
+            break text;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "no server.json");
+        assert!(child.0.try_wait().unwrap().is_none(), "the replay exited");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    (child, serde_json::from_str(&text).unwrap())
+}
+
+/// Stop a stopped replay through its debug channel; it exits 0.
+fn stop_replay(mut child: KillOnDrop, s: &serde_json::Value) {
+    use nova_proto::debug as dp;
+    use std::time::{Duration, Instant};
+    let mut peer = nova_scripted_client::debug::DebugPeer::connect(s["debug"].as_str().unwrap(), s["token"].as_str().unwrap()).unwrap();
+    let stopped = peer.request(dp::debug_request::Kind::Stop(dp::Stop {}));
+    assert!(stopped.is_ok(), "{stopped:?}");
+    let began = Instant::now();
+    let code = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(began.elapsed() < Duration::from_secs(10), "stop ends the replay");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(code.success(), "exit {code:?}");
+}
+
+#[test]
+fn until_serves_topic_ops() {
+    use nova_proto::topics::{self as tp, TopicKind};
+
+    let (server, _) = record_a_flight();
+    let journal = quickload_journal(&server);
+    let scratch = Scratch::new("until-topics");
+    let at = load_ut(&journal, &scratch.0.join("probe")) + 0.5;
+    let out = scratch.0.join("out");
+    let (child, v) = stopped_replay(&journal, &out, at);
+    let s = v["nova_server"].clone();
+
+    // The topic channel as a live server announces it.
+    let url = s["topics"].as_str().expect("a topic channel announced");
+    let mut ui = nova_scripted_client::TopicProbe::connect(url, s["token"].as_str().unwrap()).unwrap();
+    ui.subscribe(TopicKind::Vessels, 0).unwrap();
+    assert!(!ui.vessels.is_empty(), "VESSELS answered from the stopped replay");
+    let vessel = *ui.vessels.keys().next().unwrap();
+
+    // A watch stays open across an advance and sees it.
+    let mut peer = nova_scripted_client::debug::DebugPeer::connect(s["debug"].as_str().unwrap(), s["token"].as_str().unwrap()).unwrap();
+    ui.subscribe(TopicKind::Clock, 0).unwrap();
+    let ut0 = ui.clock.as_ref().expect("CLOCK answered").ut;
+    peer.advance(1.0).unwrap().unwrap();
+    ui.sync().unwrap();
+    let ut1 = ui.clock.as_ref().unwrap().ut;
+    assert!(ut1 >= ut0 + 1.0, "the watch follows the journal fed: UT {ut0} -> {ut1}");
+
+    // An operation goes through the core, off the record.
+    let (result, _) = ui.command(tp::command::Op::SetSas(tp::SetSas { vessel, on: true })).unwrap();
+    assert_eq!(result.status, tp::CommandStatus::Ok as i32, "{result:?}");
+    assert!(peer.status().unwrap().off_record);
+    let log = std::fs::read_to_string(out.join("off-record.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(
+        lines.iter().any(|l| l["kind"] == "topic" && l["request"].as_str().unwrap().contains("SetSas")),
+        "{log}"
+    );
+    assert!(lines.iter().all(|l| l["tick"].is_u64()), "{log}");
+    drop(ui);
+    stop_replay(child, &s);
+}
+
 #[test]
 fn until_serves_inspect_and_advance() {
     use nova_proto::debug as dp;
@@ -271,30 +374,8 @@ fn until_serves_inspect_and_advance() {
     let scratch = Scratch::new("until");
     let at = load_ut(&journal, &scratch.0.join("probe")) + 0.5;
     let out = scratch.0.join("out");
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
-        .arg("replay")
-        .arg(&journal)
-        .arg("--out")
-        .arg(&out)
-        .arg("--until")
-        .arg(format!("ut={at}"))
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    // Found as nova-dbg finds a server: by <data dir>/server.json.
+    let (mut child, v) = stopped_replay(&journal, &out, at);
     let announced = out.join("server.json");
-    let began = Instant::now();
-    let text = loop {
-        if let Ok(text) = std::fs::read_to_string(&announced) {
-            break text;
-        }
-        assert!(began.elapsed() < Duration::from_secs(60), "no server.json");
-        assert!(child.try_wait().unwrap().is_none(), "the replay exited");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let s = &v["nova_server"];
     let mut peer = nova_scripted_client::debug::DebugPeer::connect(
         s["debug"].as_str().expect("a debug address"),
@@ -328,7 +409,7 @@ fn until_serves_inspect_and_advance() {
     assert!(stopped.is_ok(), "{stopped:?}");
     let began = Instant::now();
     let code = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
         assert!(began.elapsed() < Duration::from_secs(10), "stop ends the replay");

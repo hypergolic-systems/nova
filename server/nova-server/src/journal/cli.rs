@@ -12,9 +12,13 @@
 //! - `--until <point>` stops there and serves the debug channel for
 //!   `nova-dbg --data-dir <out>` (`<out>/server.json`, a fresh token):
 //!   `inspect` reads the core, `advance <s>` feeds the journal on, and a
-//!   `control` command goes through [`Core::handle`] off the record (logged
-//!   with its tick to `<out>/off-record.jsonl` and to stderr; the replay
-//!   carries on from what it made). `stop` ends the process.
+//!   `control` command, and the topic channel's messages (`op`, `topic`:
+//!   served on the topic URL it announces, as a live server's), go through
+//!   [`Core::handle`] off the record (logged with their tick to
+//!   `<out>/off-record.jsonl` and to stderr, all but a topic peer's pings;
+//!   the replay carries on from what they made). A topic peer gets what the
+//!   core sends it, also while `advance` feeds the journal. `stop` ends the
+//!   process.
 //!
 //! A point is a tick (`123`) or a UT (`ut=4567.8`), reached by the first
 //! input after which the core's tick or UT is at or past it.
@@ -27,8 +31,9 @@ use std::time::Instant;
 use nova_proto::{control as cp, debug as dp};
 
 use super::{pj, read_journal, recorded_config, Replay};
-use crate::core::{Core, Input};
-use crate::net::DebugOnly;
+use crate::core::{Core, Input, Output};
+use nova_proto::topics as tp;
+use crate::net::{DebugOnly, DebugOnlyHandler};
 use crate::topics::ConnId;
 
 /// The executable's hash differs from the journal's.
@@ -176,7 +181,7 @@ pub fn run(args: ReplayArgs) -> ExitCode {
                 break false;
             }
         }
-        if !run.step() {
+        if run.step().is_none() {
             break true;
         }
     };
@@ -216,11 +221,10 @@ struct Run {
 }
 
 impl Run {
-    /// Feed the journal's next input; false at its end.
-    fn step(&mut self) -> bool {
-        if self.replay.step().is_none() {
-            return false;
-        }
+    /// Feed the journal's next input, and what the core answered; `None` at
+    /// the journal's end.
+    fn step(&mut self) -> Option<Output> {
+        let out = self.replay.step()?;
         self.fed += 1;
         if let Some(at) = self.save_at.filter(|at| at.reached(self.replay.core())) {
             self.save_at = None;
@@ -231,7 +235,7 @@ impl Run {
                 Err(e) => eprintln!("nova-server replay: cannot write {}: {e}", path.display()),
             }
         }
-        true
+        Some(out)
     }
 
     fn where_now(&self, what: &str) -> String {
@@ -256,20 +260,30 @@ impl Run {
                     return ExitCode::from(EXIT_FAILED);
                 }
             };
-            let Ok(addr) = listener.local_addr() else { return ExitCode::from(EXIT_FAILED) };
+            let topics = match tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("nova-server replay: cannot open the topic channel: {e}");
+                    return ExitCode::from(EXIT_FAILED);
+                }
+            };
+            let (Ok(addr), Ok(topics_addr)) = (listener.local_addr(), topics.local_addr()) else { return ExitCode::from(EXIT_FAILED) };
+            let topics_url = format!("ws://{topics_addr}{}", crate::net::TOPICS_PATH);
             let token = crate::net::random_hex();
             let instance = crate::net::random_hex();
-            // As a live server's announcement, with the one channel served.
+            // As a live server's announcement, with the channels a stopped
+            // replay serves (no KSP's: control and real-time).
             let announcement = serde_json::json!({
                 "nova_server": {
                     "debug": addr.to_string(),
+                    "topics": topics_url,
                     "token": token,
                     "pid": std::process::id(),
                     "log": self.out.join("nova-server.log").display().to_string(),
                     "build": crate::BUILD,
                     "instance": instance,
                     "dev": false,
-                    "protocol": { "debug": dp::PROTOCOL },
+                    "protocol": { "topics": tp::PROTOCOL, "debug": dp::PROTOCOL },
                     "replay": journal.display().to_string(),
                 }
             })
@@ -280,13 +294,34 @@ impl Run {
                 return ExitCode::from(EXIT_FAILED);
             }
             eprintln!(
-                "nova-server replay: {}; the debug channel is on {addr}: nova-dbg --data-dir {}",
+                "nova-server replay: {}; the debug channel is on {addr}, topics on {topics_url}: nova-dbg --data-dir {}",
                 self.where_now("stopped"),
                 self.out.display()
             );
             let welcome = dp::Welcome { protocol: dp::PROTOCOL, build: crate::BUILD.to_string(), instance };
-            let mut stopped = Stopped { run: &mut self, announcement: announcement.clone(), journal: journal.display().to_string(), off_record: false, conns: Vec::new(), next_request: 1 };
-            let reason = crate::net::serve_debug_only(listener, &token, welcome, |peer, kind| stopped.request(peer, kind)).await;
+            let opts = crate::net::Options {
+                dev: false,
+                allowed_origins: Vec::new(),
+                linger: std::time::Duration::ZERO,
+                watch_stdin: false,
+                data_dir: self.out.clone(),
+                fast_clock: false,
+                lockstep: false,
+            };
+            let mut stopped = Stopped {
+                run: &mut self,
+                announcement: announcement.clone(),
+                journal: journal.display().to_string(),
+                token: token.clone(),
+                off_record: false,
+                next_conn: ConnId::MAX,
+                debug_conns: Vec::new(),
+                topic_conns: Vec::new(),
+                topics_out: Vec::new(),
+                topics_closed: Vec::new(),
+                next_request: 1,
+            };
+            let reason = crate::net::serve_debug_only(listener, Some(topics), opts, &token, welcome, &mut stopped).await;
             log::info!(target: "journal", "the replay stops: {reason} ({:.1} s)", start.elapsed().as_secs_f64());
             if std::fs::read_to_string(&server_json).is_ok_and(|text| text == announcement) {
                 let _ = std::fs::remove_file(&server_json);
@@ -296,21 +331,129 @@ impl Run {
     }
 }
 
-/// A replay stopped at a point, answering the debug channel.
+/// A replay stopped at a point, answering the debug and topic channels.
+///
+/// Connections into the core are the replay's own, with ids from
+/// `u64::MAX` down (a recorded run's are small): one debug connection per
+/// debug peer that sends a command, and one per topic connection. Each is
+/// paired with the network loop's id for its peer.
 struct Stopped<'a> {
     run: &'a mut Run,
     announcement: String,
     journal: String,
+    /// The token the replay announces (the core asks for the recorded one).
+    token: String,
     /// Something has been sent to it: it is no longer the recorded run.
     off_record: bool,
-    /// The core's debug connections the off-record commands come on, one
-    /// per debug peer, from `u64::MAX` down.
-    conns: Vec<(ConnId, ConnId)>,
-    /// Request ids on those connections.
+    /// The next id for a connection into the core.
+    next_conn: ConnId,
+    /// (peer, core) for the debug connections commands come on.
+    debug_conns: Vec<(ConnId, ConnId)>,
+    /// (peer, core) for topic connections.
+    topic_conns: Vec<(ConnId, ConnId)>,
+    /// What the core has sent topic peers, under the peers' ids, not yet
+    /// taken by the network loop; and the peers it closed.
+    topics_out: Vec<(ConnId, tp::ServerMessage)>,
+    topics_closed: Vec<ConnId>,
+    /// Request ids on the debug connections.
     next_request: u32,
 }
 
+impl DebugOnlyHandler for Stopped<'_> {
+    fn debug(&mut self, peer: ConnId, request: dp::debug_request::Kind) -> DebugOnly {
+        self.request(peer, request)
+    }
+
+    fn topic(&mut self, input: Input) {
+        let now = self.run.replay.now();
+        let input = match input {
+            Input::TopicOpened(peer) => {
+                let c = self.take_conn();
+                self.topic_conns.push((peer, c));
+                Input::TopicOpened(c)
+            }
+            Input::Topic(peer, mut msg) => {
+                let Some(c) = self.topic_conn(peer) else { return };
+                match &mut msg.kind {
+                    // Keeping a connection alive changes nothing.
+                    Some(tp::client_message::Kind::Ping(_)) => {}
+                    kind => {
+                        // The core asks for the recorded server's token; a
+                        // peer gives the replay's.
+                        if let Some(tp::client_message::Kind::Hello(hello)) = kind {
+                            hello.token = if hello.token == self.token { self.run.token.clone() } else { format!("{}-not-this-replay's", self.run.token) };
+                        }
+                        let request = match kind {
+                            Some(tp::client_message::Kind::Hello(h)) => format!("Hello {{ protocol: {}, client: {:?} }}", h.protocol, h.client),
+                            other => format!("{other:?}"),
+                        };
+                        self.log_off_record("topic", request);
+                    }
+                }
+                Input::Topic(c, msg)
+            }
+            Input::TopicClosed(peer) => {
+                let Some(i) = self.topic_conns.iter().position(|(p, _)| *p == peer) else { return };
+                let (_, c) = self.topic_conns.remove(i);
+                Input::TopicClosed(c)
+            }
+            _ => return,
+        };
+        let out = self.run.replay.core_mut().handle(now, input);
+        self.take_topics(out);
+    }
+
+    fn topic_out(&mut self) -> (Vec<(ConnId, tp::ServerMessage)>, Vec<ConnId>) {
+        (std::mem::take(&mut self.topics_out), std::mem::take(&mut self.topics_closed))
+    }
+}
+
 impl Stopped<'_> {
+    fn take_conn(&mut self) -> ConnId {
+        let c = self.next_conn;
+        self.next_conn -= 1;
+        c
+    }
+
+    fn topic_conn(&self, peer: ConnId) -> Option<ConnId> {
+        self.topic_conns.iter().find(|(p, _)| *p == peer).map(|&(_, c)| c)
+    }
+
+    /// From what the core answered, what goes to the replay's topic peers;
+    /// everything else is dropped.
+    fn take_topics(&mut self, out: Output) {
+        for (c, msg) in out.topics {
+            if let Some(&(peer, _)) = self.topic_conns.iter().find(|(_, k)| *k == c) {
+                self.topics_out.push((peer, msg));
+            }
+        }
+        for c in out.close_topics {
+            if let Some(i) = self.topic_conns.iter().position(|(_, k)| *k == c) {
+                let (peer, _) = self.topic_conns.remove(i);
+                self.topics_closed.push(peer);
+            }
+        }
+    }
+
+    /// A request from outside the journal, logged with its tick to
+    /// `<out>/off-record.jsonl` and to stderr.
+    fn log_off_record(&mut self, kind: &str, request: String) {
+        self.off_record = true;
+        let core = self.run.replay.core();
+        let line = serde_json::json!({
+            "tick": core.tick(),
+            "ut": core.ut(),
+            "kind": kind,
+            "request": request,
+        });
+        eprintln!("nova-server replay: off the record: {line}");
+        let path = self.run.out.join(OFF_RECORD);
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| writeln!(f, "{line}"));
+        if let Err(e) = written {
+            eprintln!("nova-server replay: cannot write {}: {e}", path.display());
+        }
+    }
+
     fn request(&mut self, peer: ConnId, kind: dp::debug_request::Kind) -> DebugOnly {
         use dp::debug_request::Kind as Req;
         use dp::debug_response::Kind as Resp;
@@ -327,9 +470,13 @@ impl Stopped<'_> {
                 } else {
                     let to = self.run.replay.core().ut() + a.seconds;
                     while self.run.replay.core().ut() < to {
-                        if !self.run.step() {
-                            eprintln!("nova-server replay: {}", self.run.where_now("the journal has ended"));
-                            break;
+                        match self.run.step() {
+                            // A topic peer watches the replay go on.
+                            Some(out) => self.take_topics(out),
+                            None => {
+                                eprintln!("nova-server replay: {}", self.run.where_now("the journal has ended"));
+                                break;
+                            }
                         }
                     }
                     Resp::Clock(self.clock())
@@ -359,46 +506,37 @@ impl Stopped<'_> {
     }
 
     /// A control command, through [`Core::handle`] on a debug connection of
-    /// the core's own, as the debug channel gives one to a live server. Its
-    /// outputs are dropped but for its answer.
+    /// the core's own, as the debug channel gives one to a live server. Of
+    /// its outputs only its answer and what goes to topic peers are kept.
     fn control(&mut self, peer: ConnId, cmd: cp::Command) -> dp::debug_response::Kind {
         let now = self.run.replay.now();
-        let core = self.run.replay.core_mut();
-        let conn = match self.conns.iter().find(|(p, _)| *p == peer) {
+        let conn = match self.debug_conns.iter().find(|(p, _)| *p == peer) {
             Some(&(_, c)) => c,
             None => {
                 // Opened and welcomed as a live server's debug peer is, with
                 // the recorded token.
-                let c = u64::MAX - self.conns.len() as u64;
-                self.conns.push((peer, c));
-                core.handle(now, Input::DebugOpened(c));
+                let c = self.take_conn();
+                self.debug_conns.push((peer, c));
                 let hello = dp::Hello { protocol: dp::PROTOCOL, token: self.run.token.clone(), client: "nova-server replay".into() };
-                core.handle(now, Input::Debug(c, dp::DebugRequest { id: 0, kind: Some(dp::debug_request::Kind::Hello(hello)) }));
+                let core = self.run.replay.core_mut();
+                let opened = core.handle(now, Input::DebugOpened(c));
+                let welcomed = core.handle(now, Input::Debug(c, dp::DebugRequest { id: 0, kind: Some(dp::debug_request::Kind::Hello(hello)) }));
+                self.take_topics(opened);
+                self.take_topics(welcomed);
                 c
             }
         };
         let id = self.next_request;
         self.next_request += 1;
-        self.off_record = true;
-        let core = self.run.replay.core();
-        let line = serde_json::json!({
-            "tick": core.tick(),
-            "ut": core.ut(),
-            "kind": "control",
-            "request": format!("{:?}", cmd.op),
-        });
-        eprintln!("nova-server replay: off the record: {line}");
-        let path = self.run.out.join(OFF_RECORD);
-        let written = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| writeln!(f, "{line}"));
-        if let Err(e) = written {
-            eprintln!("nova-server replay: cannot write {}: {e}", path.display());
-        }
-        let out = self.run.replay.core_mut().handle(now, Input::Debug(conn, dp::DebugRequest { id, kind: Some(dp::debug_request::Kind::Control(cmd)) }));
-        out.debug
+        self.log_off_record("control", format!("{:?}", cmd.op));
+        let mut out = self.run.replay.core_mut().handle(now, Input::Debug(conn, dp::DebugRequest { id, kind: Some(dp::debug_request::Kind::Control(cmd)) }));
+        let answer = std::mem::take(&mut out.debug)
             .into_iter()
             .find(|(c, r)| *c == conn && r.id == id)
             .and_then(|(_, r)| r.kind)
-            .unwrap_or_else(|| dp::debug_response::Kind::Error("the command was taken; its answer comes after ticks a stopped replay does not run".into()))
+            .unwrap_or_else(|| dp::debug_response::Kind::Error("the command was taken; its answer comes after ticks a stopped replay does not run".into()));
+        self.take_topics(out);
+        answer
     }
 }
 

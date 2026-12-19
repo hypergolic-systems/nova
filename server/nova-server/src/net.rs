@@ -161,7 +161,8 @@ pub fn accept_datagram(bytes: &[u8], key: Option<u64>) -> Option<rp::ClientPacke
     (packet.session_key == key).then_some(packet)
 }
 
-async fn accept_debug(listener: &Option<TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
+/// An accepted connection on `listener`, or never when there is none.
+async fn accept_if(listener: &Option<TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
     match listener {
         Some(l) => l.accept().await,
         None => std::future::pending().await,
@@ -581,21 +582,33 @@ pub enum DebugOnly {
     Stop(dp::debug_response::Kind),
 }
 
-/// The debug channel alone, for a process with no core loop of its own (a
-/// stopped replay, `nova-server replay --until`): the same listener,
-/// framing and connections as [`run`]'s. `Hello` is answered here (the
-/// protocol and `token` checked, `welcome` sent); every later request of a
-/// welcomed peer goes to `handler` with the peer's connection id, and its
-/// answer goes back under the request's id. Returns when the handler says
-/// [`DebugOnly::Stop`] (its answer sent first) or on SIGTERM / SIGINT, with
-/// the reason.
-pub async fn serve_debug_only<H>(listener: TcpListener, token: &str, welcome: dp::Welcome, mut handler: H) -> String
-where
-    H: FnMut(ConnId, dp::debug_request::Kind) -> DebugOnly,
-{
+/// What [`serve_debug_only`] serves its peers from.
+pub trait DebugOnlyHandler {
+    /// A welcomed debug peer's request (`Hello` is answered by the loop).
+    fn debug(&mut self, peer: ConnId, request: dp::debug_request::Kind) -> DebugOnly;
+    /// A topic connection's `TopicOpened`, `Topic` or `TopicClosed`, under
+    /// the loop's id for it.
+    fn topic(&mut self, input: Input);
+    /// What is to go to topic connections, and which to close, since this was
+    /// last asked: asked after every call above.
+    fn topic_out(&mut self) -> (Vec<(ConnId, tp::ServerMessage)>, Vec<ConnId>);
+}
+
+/// The debug channel, and the topic channel when `topics` is given, for a
+/// process with no core loop of its own (a stopped replay, `nova-server
+/// replay --until`): the same listeners, framing and connections as
+/// [`run`]'s (`opts` as there, for the topic channel's Origin rule). `Hello`
+/// on the debug channel is answered here (the protocol and `token` checked,
+/// `welcome` sent); every later request of a welcomed peer goes to the
+/// handler, and its answer goes back under the request's id. Topic
+/// connections go to the handler whole, and what it has for them is written
+/// to them. Returns when the handler says [`DebugOnly::Stop`] (its answer
+/// sent first) or on SIGTERM / SIGINT, with the reason.
+pub async fn serve_debug_only<H: DebugOnlyHandler>(listener: TcpListener, topics: Option<TcpListener>, opts: Options, token: &str, welcome: dp::Welcome, handler: &mut H) -> String {
     use dp::debug_response::Kind as Resp;
     let (events_tx, mut events) = mpsc::channel::<Event>(4096);
     let mut peers: HashMap<ConnId, (mpsc::Sender<Out>, bool)> = HashMap::new();
+    let mut router = Router { control: HashMap::new(), topics: HashMap::new(), debug: HashMap::new() };
     let mut tasks = Vec::new();
     let mut next_conn: ConnId = 1;
     let send = |peers: &mut HashMap<ConnId, (mpsc::Sender<Out>, bool)>, conn: ConnId, id: u32, kind: Resp| {
@@ -604,6 +617,18 @@ where
                 log::warn!(target: "debug", "connection {conn} is not reading; dropping it");
                 peers.remove(&conn);
             }
+        }
+    };
+    // What the handler has for topic connections, written; a connection
+    // that is not reading is dropped and the handler told.
+    let flush = |router: &mut Router, handler: &mut H| loop {
+        let (topics, close_topics) = handler.topic_out();
+        if topics.is_empty() && close_topics.is_empty() {
+            break;
+        }
+        let follow = router.route(Output { topics, close_topics, ..Output::default() });
+        for input in follow {
+            handler.topic(input);
         }
     };
     let signal = async {
@@ -633,6 +658,14 @@ where
                 let (tx, rx) = mpsc::channel(OUT_QUEUE);
                 peers.insert(id, (tx, false));
                 tasks.push(tokio::spawn(debug_conn(id, stream, events_tx.clone(), rx)));
+            }
+            accepted = accept_if(&topics) => {
+                let Ok((stream, _)) = accepted else { continue };
+                let id = next_conn;
+                next_conn += 1;
+                let (tx, rx) = mpsc::channel(OUT_QUEUE);
+                router.topics.insert(id, tx);
+                tasks.push(tokio::spawn(topic_conn(id, stream, opts.clone(), events_tx.clone(), rx)));
             }
             _ = &mut signal => break "signal".to_string(),
             event = events.recv() => match event {
@@ -676,17 +709,31 @@ where
                             send(&mut peers, conn, id, Resp::Error("this connection has already said Hello".into()));
                         }
                         (true, None) => send(&mut peers, conn, id, Resp::Error("a request with nothing in it".into())),
-                        (true, Some(kind)) => match handler(conn, kind) {
-                            DebugOnly::Answer(answer) => send(&mut peers, conn, id, answer),
-                            DebugOnly::Stop(answer) => {
-                                send(&mut peers, conn, id, answer);
-                                break "stopped by a debug peer".to_string();
+                        (true, Some(kind)) => {
+                            let answer = handler.debug(conn, kind);
+                            flush(&mut router, handler);
+                            match answer {
+                                DebugOnly::Answer(answer) => send(&mut peers, conn, id, answer),
+                                DebugOnly::Stop(answer) => {
+                                    send(&mut peers, conn, id, answer);
+                                    break "stopped by a debug peer".to_string();
+                                }
                             }
-                        },
+                        }
                     }
                 }
                 Some(Event::Input(Input::DebugClosed(conn))) => {
                     peers.remove(&conn);
+                }
+                Some(Event::Input(input @ (Input::TopicOpened(_) | Input::Topic(..) | Input::TopicClosed(_)))) => {
+                    if let Input::TopicClosed(conn) = &input {
+                        // Reported by both of its tasks: the handler hears it once.
+                        if router.topics.remove(conn).is_none() {
+                            continue;
+                        }
+                    }
+                    handler.topic(input);
+                    flush(&mut router, handler);
                 }
                 Some(_) => {}
                 None => break "the debug channel's loop ended".to_string(),
@@ -695,6 +742,9 @@ where
     };
     // What was answered is written before the connections go.
     for (_, (tx, _)) in peers.drain() {
+        let _ = tx.try_send(Out::Close);
+    }
+    for (_, tx) in router.topics.drain() {
         let _ = tx.try_send(Out::Close);
     }
     drop(events);
@@ -820,7 +870,7 @@ pub async fn run(mut core: Core, listeners: Listeners, opts: Options, mut meshes
                 tokio::spawn(topic_conn(id, stream, opts.clone(), events_tx.clone(), rx));
                 continue;
             }
-            accepted = accept_debug(&listeners.debug) => {
+            accepted = accept_if(&listeners.debug) => {
                 let Ok((stream, _)) = accepted else { continue };
                 let id = next_conn;
                 next_conn += 1;
