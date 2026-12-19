@@ -134,10 +134,11 @@ use nova_solver::gen::drain_rank_from_staging;
 use nova_solver::sim::{
     Action, Cause, ConditionId, Direction, Event, Options, Remap, Sample, ScheduleId, Sim, SimError, WatchId,
 };
-use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Store, StoreId};
+use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Role, Store, StoreId};
 
 use crate::catalog::{self, ELECTRIC_CHARGE};
 use crate::pool::Pool;
+use crate::trace::{Subsystem, TraceRecord};
 use crate::trajectory;
 use crate::world::{Kerbal, Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
 
@@ -1849,7 +1850,10 @@ impl GroupSim {
     /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
     /// but the group's own simulation and vessel: this is what a worker
     /// thread runs.
-    fn advance(&mut self, vessel: &mut Vessel, roster: &[Kerbal], bodies: &Ephemeris, ut: f64) -> Outcome {
+    ///
+    /// With `trace`, each stretch it advances at constant rates is
+    /// recorded there ([`Stretches`], [`GroupSim::stretch_record`]).
+    fn advance(&mut self, vessel: &mut Vessel, roster: &[Kerbal], bodies: &Ephemeris, ut: f64, mut trace: Option<&mut Vec<TraceRecord>>) -> Outcome {
         let mut touched = Touched::default();
         let mut out = Outcome { vessel: vessel.id, changes: Changes::default(), failure: None, out_of_budget: None };
         let antenna_procs: Vec<usize> = self
@@ -1875,11 +1879,20 @@ impl GroupSim {
             let any_tripped = vessel.parts.iter().any(|p| p.antenna_tripped);
             let watch_keys = &self.watch_keys;
             let mut antenna_stop = false;
+            let mut stretches = trace.is_some().then(|| Stretches::start(&self.sim, &self.layout.problem));
             let result = if antenna_procs.is_empty() {
-                self.sim.advance_with(target, &mut |e| touched.note(e))
+                self.sim.advance_with(target, &mut |e| {
+                    touched.note(e);
+                    if let Some(s) = stretches.as_mut() {
+                        s.event(e);
+                    }
+                })
             } else {
                 self.sim.advance_while(target, &mut |e| {
                     touched.note(e);
+                    if let Some(s) = stretches.as_mut() {
+                        s.event(e);
+                    }
                     let tripped = e.processes.iter().any(|p| {
                         antenna_procs.contains(&p.process.0) && p.demand > 0.0 && p.activity < 1.0 - ACTIVITY_EPS
                     });
@@ -1903,6 +1916,17 @@ impl GroupSim {
                 // Whole cycles were skipped: every store is on a segment
                 // anchored after the skip, and no event said so.
                 touched = Touched::everything();
+            }
+            if let (Some(mut s), Some(records)) = (stretches, trace.as_deref_mut()) {
+                let end = match &result {
+                    Ok(_) if target < ut && target == self.sun_until => End::Until("sunlight"),
+                    Ok(_) if target < ut => End::Until("local_change"),
+                    Ok(_) => End::Until("ut"),
+                    Err(SimError::EventLimit { .. }) => End::EventLimit,
+                    Err(e) => End::Failed(e.to_string()),
+                };
+                s.finish(&self.sim, end);
+                records.extend(s.pieces.iter().map(|p| self.stretch_record(p)));
             }
             let result = match result {
                 Ok(_) if antenna_stop => self.reconcile_antennas(vessel, &mut touched, &mut out.changes).map(|()| true),
@@ -1941,6 +1965,326 @@ impl GroupSim {
     }
 }
 
+/// What ended a stretch of an advance.
+enum End {
+    /// An instant of the simulation, with its causes.
+    Event(Vec<Cause>),
+    /// The time the advance was asked to reach: the frame's UT, the end of
+    /// a sunlight window, or a part that changes on its own.
+    Until(&'static str),
+    /// The event budget ran out.
+    EventLimit,
+    /// The simulation failed.
+    Failed(String),
+}
+
+/// One stretch of an advance at constant rates (solver-spec §6.1): from
+/// one instant to the next, or to the end of the advance.
+struct Stretch {
+    from: f64,
+    to: f64,
+    end: End,
+    /// Whole periods skipped in it, and the period (§6.5): not a stretch at
+    /// constant rates.
+    skipped: Option<(u64, f64)>,
+    level: Vec<f64>,
+    level_end: Vec<f64>,
+    charge: Vec<f64>,
+    discharge: Vec<f64>,
+    activity: Vec<f64>,
+    demand: Vec<f64>,
+}
+
+/// The stretches of one call that advances a group's simulation, built
+/// from the state at its start and the events it hands out (each names
+/// exactly the stores and processes that changed). Only made while
+/// tracing; it reads the simulation and changes nothing.
+struct Stretches {
+    from: f64,
+    level: Vec<f64>,
+    charge: Vec<f64>,
+    discharge: Vec<f64>,
+    activity: Vec<f64>,
+    demand: Vec<f64>,
+    capacity: Vec<f64>,
+    vent: Vec<bool>,
+    pieces: Vec<Stretch>,
+}
+
+impl Stretches {
+    fn start(sim: &Sim, problem: &Problem) -> Stretches {
+        let stores = 0..sim.stores();
+        let processes = 0..sim.processes();
+        Stretches {
+            from: sim.time(),
+            level: stores.clone().map(|i| sim.level(StoreId(i))).collect(),
+            charge: stores.clone().map(|i| sim.charge(StoreId(i))).collect(),
+            discharge: stores.clone().map(|i| sim.discharge(StoreId(i))).collect(),
+            activity: processes.clone().map(|i| sim.activity(ProcessId(i))).collect(),
+            demand: processes.map(|i| sim.demand(ProcessId(i))).collect(),
+            capacity: problem.stores.iter().map(|s| s.capacity).collect(),
+            vent: problem.stores.iter().map(|s| s.vent).collect(),
+            pieces: Vec::new(),
+        }
+    }
+
+    /// Each store's level at `t` on the rates in force (a vent holds
+    /// nothing).
+    fn levels_at(&self, t: f64) -> Vec<f64> {
+        (0..self.level.len())
+            .map(|i| {
+                let net = self.charge[i] - self.discharge[i];
+                if self.vent[i] {
+                    0.0
+                } else if net == 0.0 {
+                    self.level[i]
+                } else {
+                    (self.level[i] + net * (t - self.from)).clamp(0.0, self.capacity[i])
+                }
+            })
+            .collect()
+    }
+
+    fn event(&mut self, e: &Event) {
+        let skipped = e.causes.iter().find_map(|c| match c {
+            Cause::CycleSkip { periods, period } => Some((*periods, *period)),
+            _ => None,
+        });
+        // A skip leaves a store it does not list where it was when the
+        // skip began, whole periods before its end.
+        let mut level_end = self.levels_at(match skipped {
+            Some((n, period)) => e.time - n as f64 * period,
+            None => e.time,
+        });
+        for s in &e.stores {
+            level_end[s.store.0] = s.level;
+        }
+        if e.time > self.from {
+            self.pieces.push(Stretch {
+                from: self.from,
+                to: e.time,
+                end: End::Event(e.causes.clone()),
+                skipped,
+                level: self.level.clone(),
+                level_end: level_end.clone(),
+                charge: self.charge.clone(),
+                discharge: self.discharge.clone(),
+                activity: self.activity.clone(),
+                demand: self.demand.clone(),
+            });
+        }
+        self.from = self.from.max(e.time);
+        self.level = level_end;
+        for s in &e.stores {
+            self.charge[s.store.0] = s.charge;
+            self.discharge[s.store.0] = s.discharge;
+        }
+        for p in &e.processes {
+            self.activity[p.process.0] = p.activity;
+            self.demand[p.process.0] = p.demand;
+        }
+    }
+
+    /// The last stretch, to where the simulation stopped.
+    fn finish(&mut self, sim: &Sim, end: End) {
+        let to = sim.time();
+        if to > self.from {
+            self.pieces.push(Stretch {
+                from: self.from,
+                to,
+                end,
+                skipped: None,
+                level: std::mem::take(&mut self.level),
+                level_end: (0..sim.stores()).map(|i| sim.level(StoreId(i))).collect(),
+                charge: std::mem::take(&mut self.charge),
+                discharge: std::mem::take(&mut self.discharge),
+                activity: std::mem::take(&mut self.activity),
+                demand: std::mem::take(&mut self.demand),
+            });
+        }
+    }
+}
+
+impl GroupSim {
+    /// What store `i` is: its kind and part, and the tank's index.
+    fn store_json(&self, i: usize) -> serde_json::Map<String, serde_json::Value> {
+        use serde_json::json;
+        let (kind, part, tank) = match self.layout.stores.get(i) {
+            Some(StoreKey::Tank(p, t)) => ("tank", Some(*p), Some(*t)),
+            Some(StoreKey::Battery(p)) => ("battery", Some(*p), None),
+            Some(StoreKey::Manifold(p)) => ("manifold", Some(*p), None),
+            Some(StoreKey::Vent(p, t, _)) => ("vent", Some(*p), Some(*t)),
+            Some(StoreKey::RtgHeat(p)) => ("rtg_heat", Some(*p), None),
+            Some(StoreKey::HeatVent(p)) => ("heat_vent", Some(*p), None),
+            Some(StoreKey::Wheel(p)) => ("wheel", Some(*p), None),
+            None => ("unknown", None, None),
+        };
+        let mut m = serde_json::Map::new();
+        m.insert("store".into(), json!(i));
+        m.insert("kind".into(), json!(kind));
+        m.insert("part".into(), json!(part));
+        if let Some(t) = tank {
+            m.insert("tank".into(), json!(t));
+        }
+        m
+    }
+
+    fn node_resource(&self, node: NodeId) -> (&str, &str) {
+        let p = &self.layout.problem;
+        let n = &p.nodes[node.0];
+        (p.resources.get(n.resource.0).map_or("", |r| r.name.as_str()), n.name.as_str())
+    }
+
+    /// The part a process is for.
+    fn process_part(&self, i: usize) -> Option<PartId> {
+        self.layout.processes.get(i).map(|(k, _)| match *k {
+            ProcessKey::Engine(p)
+            | ProcessKey::Boiloff(p, _)
+            | ProcessKey::Leak(p, _, _)
+            | ProcessKey::Cooler(p, _, _)
+            | ProcessKey::Avionics(p)
+            | ProcessKey::Generator(p)
+            | ProcessKey::Solar(p)
+            | ProcessKey::FuelCell(p)
+            | ProcessKey::Refill(p)
+            | ProcessKey::TestLoad(p)
+            | ProcessKey::Light(p)
+            | ProcessKey::Antenna(p)
+            | ProcessKey::Radiator(p)
+            | ProcessKey::Thermometer(p)
+            | ProcessKey::RtgHeat(p)
+            | ProcessKey::RtgPassive(p)
+            | ProcessKey::RtgOutlet(p)
+            | ProcessKey::Rcs(p)
+            | ProcessKey::Wheel(p)
+            | ProcessKey::WheelRefill(p) => p,
+        })
+    }
+
+    fn cause_json(&self, c: &Cause) -> serde_json::Value {
+        use serde_json::{json, Value};
+        let with_store = |cause: &str, s: StoreId| {
+            let mut m = self.store_json(s.0);
+            m.insert("cause".into(), json!(cause));
+            Value::Object(m)
+        };
+        match c {
+            Cause::Started => json!({ "cause": "started" }),
+            Cause::StoreEmpty(s) => with_store("empty", *s),
+            Cause::StoreFull(s) => with_store("full", *s),
+            Cause::Threshold { watch, store } => {
+                let mut v = with_store("threshold", *store);
+                v["watch"] = json!(self.watch_keys.get(&watch.0).map(|k| format!("{k:?}")));
+                v
+            }
+            Cause::Scheduled(id) => json!({ "cause": if self.sun_schedules.contains(id) { "sunlight" } else { "scheduled" } }),
+            Cause::Trajectory { process, kind } => json!({ "cause": "trajectory", "process": process.0, "part": self.process_part(process.0), "change": format!("{kind:?}") }),
+            Cause::External => json!({ "cause": "external" }),
+            Cause::CycleSkip { periods, period } => json!({ "cause": "cycle_skip", "periods": periods, "period_s": period }),
+        }
+    }
+
+    /// A stretch as the `resources` trace's `advance` record: the
+    /// interval, what ended it, the problem's size, each store's level and
+    /// flows, each process's activity and flows, and the shortages by
+    /// consumer and by class.
+    fn stretch_record(&self, s: &Stretch) -> TraceRecord {
+        use serde_json::{json, Value};
+        let p = &self.layout.problem;
+        let bounded_by: Vec<Value> = match &s.end {
+            End::Event(causes) => causes.iter().map(|c| self.cause_json(c)).collect(),
+            End::Until(what) => vec![json!({ "cause": "until", "limit": what })],
+            End::EventLimit => vec![json!({ "cause": "event_limit" })],
+            End::Failed(e) => vec![json!({ "cause": "failed", "error": e })],
+        };
+        // The flow problem's size: an activity per process, a flow per
+        // edge, a charge and a discharge per store; conservation at each
+        // node, and each limit.
+        let problem = json!({
+            "variables": p.processes.len() + p.edges.len() + 2 * p.stores.len(),
+            "constraints": p.nodes.len() + p.limits.len(),
+            "processes": p.processes.len(),
+            "stores": p.stores.len(),
+            "edges": p.edges.len(),
+            "nodes": p.nodes.len(),
+            "limits": p.limits.len(),
+        });
+        let stores: Vec<Value> = (0..s.level.len().min(p.stores.len()))
+            .map(|i| {
+                let mut m = self.store_json(i);
+                m.insert("resource".into(), json!(self.node_resource(p.stores[i].node).0));
+                m.insert("capacity".into(), json!(p.stores[i].capacity));
+                m.insert("level".into(), json!(s.level[i]));
+                m.insert("level_end".into(), json!(s.level_end[i]));
+                m.insert("charge".into(), json!(s.charge[i]));
+                m.insert("discharge".into(), json!(s.discharge[i]));
+                Value::Object(m)
+            })
+            .collect();
+        let mut processes = Vec::new();
+        let mut shortages = Vec::new();
+        // Class -> (consumers short, missing rate by resource).
+        let mut by_class: BTreeMap<i32, (usize, BTreeMap<String, f64>)> = BTreeMap::new();
+        for (i, process) in p.processes.iter().enumerate().take(s.activity.len()) {
+            let (activity, demand) = (s.activity[i], s.demand[i]);
+            let ports = |ports: &[nova_solver::Port], sign: f64, scale: f64| -> Vec<Value> {
+                ports
+                    .iter()
+                    .map(|port| {
+                        let (resource, node) = self.node_resource(port.node);
+                        json!({ "resource": resource, "node": node, "rate": sign * port.rate * scale })
+                    })
+                    .collect()
+            };
+            let mut flows = ports(&process.inputs, -1.0, activity);
+            flows.extend(ports(&process.outputs, 1.0, activity));
+            let role = match process.role {
+                Role::Load { class } => json!({ "role": "load", "class": class }),
+                Role::Producer { curtail_rank } => json!({ "role": "producer", "curtail_rank": curtail_rank }),
+            };
+            let part = self.process_part(i);
+            let mut entry = json!({ "process": i, "name": process.name, "part": part, "demand": demand, "activity": activity, "flows": flows });
+            if let (Value::Object(e), Value::Object(r)) = (&mut entry, &role) {
+                e.extend(r.clone());
+            }
+            processes.push(entry);
+            if let Role::Load { class } = process.role {
+                if demand > 0.0 && activity < demand * (1.0 - ACTIVITY_EPS) {
+                    let missing = ports(&process.inputs, 1.0, demand - activity);
+                    let slot = by_class.entry(class).or_default();
+                    slot.0 += 1;
+                    for port in &process.inputs {
+                        *slot.1.entry(self.node_resource(port.node).0.to_string()).or_default() += port.rate * (demand - activity);
+                    }
+                    shortages.push(json!({ "process": i, "name": process.name, "part": part, "class": class, "demand": demand, "activity": activity, "missing": missing }));
+                }
+            }
+        }
+        let shortages_by_class: Vec<Value> = by_class
+            .into_iter()
+            .map(|(class, (consumers, missing))| {
+                let missing: Vec<Value> = missing.into_iter().map(|(resource, rate)| json!({ "resource": resource, "rate": rate })).collect();
+                json!({ "class": class, "consumers": consumers, "missing": missing })
+            })
+            .collect();
+        let mut data = json!({
+            "from_ut": s.from,
+            "to_ut": s.to,
+            "interval_s": s.to - s.from,
+            "bounded_by": bounded_by,
+            "problem": problem,
+            "stores": stores,
+            "processes": processes,
+            "shortages": shortages,
+            "shortages_by_class": shortages_by_class,
+        });
+        if let Some((periods, period)) = s.skipped {
+            data["skipped"] = json!({ "periods": periods, "period_s": period });
+        }
+        TraceRecord { subsystem: Subsystem::Resources, tick: 0, ut: s.to, vessel: Some(self.vessel), group: Some(self.vessel), kind: "advance", data }
+    }
+}
+
 /// Every resource group's simulation.
 #[derive(Debug)]
 pub struct Sims {
@@ -1956,6 +2300,10 @@ pub struct Sims {
     /// Advances that handed groups to the workers, for tests and
     /// diagnostics.
     fan_outs: u64,
+    /// The `resources` trace records of the advances since they were last
+    /// taken, group by group in group-id order ([`Sims::set_tracing`]);
+    /// `None` while nothing is traced, and then none is made.
+    traced: Option<Vec<TraceRecord>>,
 }
 
 /// What crosses to a worker thread: a group's simulation (which owns its
@@ -1991,7 +2339,26 @@ impl Sims {
             options: options(),
             pool: Pool::new(workers),
             fan_outs: 0,
+            traced: None,
         }
+    }
+
+    /// Record what each group's advances compute, for the replay's tracer
+    /// (`resources`, [`crate::trace`]), or stop. Write-only: what is
+    /// simulated is the same either way.
+    pub fn set_tracing(&mut self, on: bool) {
+        match (on, self.traced.is_some()) {
+            (true, false) => self.traced = Some(Vec::new()),
+            (false, true) => self.traced = None,
+            _ => {}
+        }
+    }
+
+    /// The trace records made since they were last taken, in group-id
+    /// order within each advance. Their tick and UT are the caller's to
+    /// stamp.
+    pub fn take_traced(&mut self) -> Vec<TraceRecord> {
+        self.traced.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Change the number of worker threads (as [`Sims::with_workers`]).
@@ -2213,7 +2580,10 @@ impl Sims {
         struct Task<'a> {
             group: &'a mut GroupSim,
             vessel: &'a mut Vessel,
+            /// The group's own trace records, while tracing.
+            trace: Option<Vec<TraceRecord>>,
         }
+        let tracing = self.traced.is_some();
         let mut vessels: BTreeMap<VesselId, &mut Vessel> = if ids.len() == 1 {
             let only = ids.iter().next().and_then(|id| self.groups.get(id)).map(|g| g.vessel);
             only.and_then(|v| world.vessels.get_mut(&v)).map(|v| (v.id, v)).into_iter().collect()
@@ -2225,14 +2595,14 @@ impl Sims {
             .groups
             .iter_mut()
             .filter(|(id, _)| ids.contains(id))
-            .filter_map(|(_, group)| vessels.remove(&group.vessel).map(|vessel| Task { group, vessel }))
+            .filter_map(|(_, group)| vessels.remove(&group.vessel).map(|vessel| Task { group, vessel, trace: tracing.then(Vec::new) }))
             .collect();
         // Groups with events to process go to the workers, if there are at
         // least two and enough work between them to be worth the hand-over;
         // the rest only have their clocks moved, here. Which thread runs a
         // task makes no difference to what it computes.
         let roster = &world.roster;
-        let run = |t: &mut Task| t.group.advance(t.vessel, roster, bodies, ut);
+        let run = |t: &mut Task| t.group.advance(t.vessel, roster, bodies, ut, t.trace.as_mut());
         let loads: Vec<f64> = if self.pool.fans_out(tasks.len()) {
             tasks.iter().map(|t| t.group.load_before(ut)).collect()
         } else {
@@ -2256,7 +2626,13 @@ impl Sims {
         } else {
             tasks.iter_mut().map(run).collect()
         };
+        // Each group's trace, in group-id order (the order of the tasks),
+        // as the outcomes are merged: the same on any number of workers.
+        let traced: Vec<Vec<TraceRecord>> = tasks.iter_mut().filter_map(|t| t.trace.take()).collect();
         drop(tasks);
+        if let Some(all) = self.traced.as_mut() {
+            all.extend(traced.into_iter().flatten());
+        }
         // Merge, in group-id order (the order of the tasks).
         for Outcome { vessel, mut changes, failure, out_of_budget } in outcomes {
             if let Some((time, events)) = out_of_budget {

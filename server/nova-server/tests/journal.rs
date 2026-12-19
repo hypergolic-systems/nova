@@ -455,8 +455,121 @@ fn trace_is_the_same_on_any_workers() {
         };
         let one = lines(1);
         assert!(!one.is_empty(), "journal {j} traced something");
+        assert!(one.iter().any(|l| l.contains("\"kind\":\"advance\"")), "journal {j}: the resources were traced");
         assert_eq!(one, lines(4), "journal {j}");
     }
+    // Several groups at once: a fleet of four on rails at high warp, their
+    // groups advanced on the workers together.
+    let journals = record("trace-workers-fleet", fleet_at_warp);
+    assert_eq!(journals.len(), 1);
+    let resources = || Some(Tracer::new([Subsystem::Resources].into(), None));
+    let (one, one_fan_outs) = replay_fanned("trace-workers-fleet-1", &journals[0], 1, resources());
+    let (four, four_fan_outs) = replay_fanned("trace-workers-fleet-4", &journals[0], 4, resources());
+    assert_eq!(one_fan_outs, 0, "one worker hands nothing out");
+    assert!(four_fan_outs > 0, "four workers were handed groups");
+    let groups: std::collections::BTreeSet<Option<u32>> = one.iter().map(|r| r.group).collect();
+    assert!(groups.len() >= 4 && !groups.contains(&None), "a record for each group: {groups:?}");
+    // Across sunlight, the batteries' alarms and skipped orbits, each
+    // stretch at constant rates still moves every store by its flows.
+    let (mut stretches, mut skips) = (0, 0);
+    for r in &one {
+        if r.data.get("skipped").is_some() {
+            skips += 1;
+            continue;
+        }
+        stretches += 1;
+        let dt = r.data["interval_s"].as_f64().unwrap();
+        for s in r.data["stores"].as_array().unwrap().iter().filter(|s| !["vent", "heat_vent"].contains(&s["kind"].as_str().unwrap())) {
+            let (l0, l1) = (s["level"].as_f64().unwrap(), s["level_end"].as_f64().unwrap());
+            let flowed = (s["charge"].as_f64().unwrap() - s["discharge"].as_f64().unwrap()) * dt;
+            let scale = l0.abs().max(l1.abs()).max(flowed.abs());
+            assert!((l1 - l0 - flowed).abs() <= 1e-9 * scale, "{} moved {} for flows of {flowed}: {}", s["store"], l1 - l0, to_json_line(r));
+        }
+    }
+    assert!(stretches > 0 && skips > 0, "stretches {stretches}, skips {skips}");
+    let (one, four): (Vec<String>, Vec<String>) = (one.iter().map(to_json_line).collect(), four.iter().map(to_json_line).collect());
+    assert_eq!(one.len(), four.len());
+    for (i, (a, b)) in one.iter().zip(&four).enumerate() {
+        assert!(a == b, "record {i} differs on four workers:\n{a}\n{b}");
+    }
+}
+
+/// A new game, four probes and power satellites placed in orbits of their
+/// own, and three and a half days on rails at high warp from the
+/// tracking station.
+fn fleet_at_warp(s: &mut Session) {
+    new_game(s);
+    for (i, craft) in ["power-sat", "probe", "power-sat", "probe"].iter().enumerate() {
+        let orbit = cp::Orbit { body: 1, semi_major_axis: 680_000.0 + 23_000.0 * i as f64, inclination: 0.1 * i as f64, mean_anomaly_at_epoch: 0.7 * i as f64, ..Default::default() };
+        s.command(cp::command::Op::DevPlace(cp::DevPlace { craft: craft.to_string(), name: format!("V{i}"), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: false }));
+    }
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::TrackingStation as i32 }));
+    s.command(cp::command::Op::SetWarp(cp::SetWarp { rate: 100_000.0 }));
+    // At this rate the groups nobody watches are advanced once a second
+    // of real time (fifty ticks), each over a span with events in it.
+    let ut = s.core.ut() + 150.0 * 2_000.0;
+    s.tick_to(ut);
+    assert!(s.core.ut() >= ut - 1e-6, "the clock ran at the rate: {}", s.core.ut());
+}
+
+/// A journal replayed on `workers` with `tracer`: its trace, and how often
+/// the resource simulations were handed to the workers.
+fn replay_fanned(name: &str, records: &[pj::Record], workers: usize, tracer: Option<Tracer>) -> (Vec<TraceRecord>, u64) {
+    let Some(pj::record::Kind::Header(header)) = &records[0].kind else { panic!("no header") };
+    let mut replay = Replay::open(records.to_vec(), recorded_config(header.config.as_ref().unwrap(), data_dir(name))).unwrap();
+    replay.core_mut().set_sim_workers(workers);
+    replay.core_mut().set_tracer(tracer);
+    let mut trace = Vec::new();
+    while let Some(mut out) = replay.step() {
+        trace.extend(std::mem::take(&mut out.trace));
+    }
+    (trace, replay.core().sim_fan_outs())
+}
+
+/// Black box design, resources log (solver-spec §6.1: between events every
+/// rate is constant): in each stretch of an advance, each tank's level
+/// changes by its flows, what enters it less what leaves it, times the
+/// stretch. What leaves a cryogenic tank includes its boil-off, which the
+/// solver takes from the tank's own node. A cycle skip is many periods in
+/// one: not a stretch at constant rates, and not checked.
+#[test]
+fn resources_trace_conserves() {
+    let trace = traced_ascent("trace-resources", &[Subsystem::Resources]);
+    let advances: Vec<&TraceRecord> = trace.iter().filter(|r| r.kind == "advance").collect();
+    assert!(!advances.is_empty(), "the resources were traced");
+    assert!(trace.iter().all(|r| r.subsystem == Subsystem::Resources));
+    let (mut checked, mut burning) = (0, 0);
+    for r in &advances {
+        let d = &r.data;
+        assert_eq!(r.group, r.vessel, "a group is its one vessel: {}", to_json_line(r));
+        let (from, to, dt) = (d["from_ut"].as_f64().unwrap(), d["to_ut"].as_f64().unwrap(), d["interval_s"].as_f64().unwrap());
+        assert!(to > from && dt == to - from, "{}", to_json_line(r));
+        assert!(!d["bounded_by"].as_array().unwrap().is_empty(), "what ended the stretch: {}", to_json_line(r));
+        assert!(d["problem"]["variables"].as_u64().unwrap() > 0 && d["problem"]["constraints"].as_u64().unwrap() > 0);
+        assert!(d["shortages"].is_array() && d["shortages_by_class"].is_array());
+        for p in d["processes"].as_array().unwrap() {
+            let (demand, activity) = (p["demand"].as_f64().unwrap(), p["activity"].as_f64().unwrap());
+            assert!(activity >= 0.0 && activity <= demand * (1.0 + 1e-9) + 1e-12, "{p}");
+            for f in p["flows"].as_array().unwrap() {
+                assert!(f["rate"].as_f64().unwrap().is_finite() && f["resource"].is_string(), "{p}");
+            }
+        }
+        if d.get("skipped").is_some() {
+            continue;
+        }
+        for s in d["stores"].as_array().unwrap().iter().filter(|s| s["kind"] == "tank") {
+            let (l0, l1) = (s["level"].as_f64().unwrap(), s["level_end"].as_f64().unwrap());
+            let (charge, discharge) = (s["charge"].as_f64().unwrap(), s["discharge"].as_f64().unwrap());
+            let flowed = (charge - discharge) * dt;
+            let scale = l0.abs().max(l1.abs()).max(flowed.abs());
+            assert!((l1 - l0 - flowed).abs() <= 1e-9 * scale, "tick {}: {} moved {} for flows of {flowed}: {}", r.tick, s["store"], l1 - l0, to_json_line(r));
+            checked += 1;
+            if discharge > 0.0 && d["processes"].as_array().unwrap().iter().any(|p| p["name"] == "engine" && p["activity"].as_f64().unwrap() > 0.0) {
+                burning += 1;
+            }
+        }
+    }
+    assert!(burning > 100, "stretches in which the engine drew on a tank: {burning} of {checked}");
 }
 
 /// A field of a trace record as three numbers.

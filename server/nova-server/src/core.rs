@@ -1216,6 +1216,47 @@ impl Core {
         t.push(TraceRecord { subsystem: s, tick: self.clock.tick, ut: self.world.ut, vessel, group: None, kind, data });
     }
 
+    /// The resource simulations brought in line with the world
+    /// ([`Sims::sync`]), traced.
+    fn sims_sync(&mut self) -> resources::ChangeSet {
+        self.sims.set_tracing(self.tracing(Subsystem::Resources, None));
+        let changes = self.sims.sync(&mut self.world, &self.bodies);
+        self.take_resource_trace();
+        changes
+    }
+
+    /// Every resource simulation advanced to `ut` ([`Sims::advance`]),
+    /// traced.
+    fn sims_advance(&mut self, ut: f64) -> resources::ChangeSet {
+        self.sims.set_tracing(self.tracing(Subsystem::Resources, None));
+        let changes = self.sims.advance(&mut self.world, &self.bodies, ut);
+        self.take_resource_trace();
+        changes
+    }
+
+    /// The groups of the vessels in `only` advanced to `ut`
+    /// ([`Sims::advance_some`]), traced.
+    fn sims_advance_some(&mut self, ut: f64, only: &BTreeSet<VesselId>) -> resources::ChangeSet {
+        self.sims.set_tracing(self.tracing(Subsystem::Resources, None));
+        let changes = self.sims.advance_some(&mut self.world, &self.bodies, ut, only);
+        self.take_resource_trace();
+        changes
+    }
+
+    /// The `resources` records the groups made on the workers, already in
+    /// group-id order, stamped with the tick and UT and filtered as the
+    /// tracer asks.
+    fn take_resource_trace(&mut self) {
+        let Some(t) = self.trace.as_mut() else { return };
+        for mut r in self.sims.take_traced() {
+            if t.wants(r.subsystem, r.vessel) {
+                r.tick = self.clock.tick;
+                r.ut = self.world.ut;
+                t.push(r);
+            }
+        }
+    }
+
     /// A `patch` record (and an `impact` record for one that ends at the
     /// surface) for each patch of `id`'s trajectory not among `before`:
     /// the patches made since.
@@ -1457,7 +1498,7 @@ impl Core {
     /// Bring the resource simulations in line with the world: new and
     /// restructured vessels, changed demands and orbits.
     fn solve_dirty(&mut self) {
-        let changes = self.sims.sync(&mut self.world, &self.bodies);
+        let changes = self.sims_sync();
         self.note_changed(changes);
         if !self.pending.upserted.is_empty()
             || !self.pending.removed.is_empty()
@@ -1492,7 +1533,7 @@ impl Core {
                     self.pending.power_changed(vid, parts);
                 }
             }
-            let changes = self.sims.sync(&mut self.world, &self.bodies);
+            let changes = self.sims_sync();
             self.note_changed(changes);
         }
         self.apply_command_refill();
@@ -1753,7 +1794,7 @@ impl Core {
     /// that reads the whole world (a save, a desired world).
     fn catch_up(&mut self) {
         let ut = self.world.ut;
-        let changes = self.sims.advance(&mut self.world, &self.bodies, ut);
+        let changes = self.sims_advance(ut);
         self.note_changed(changes);
         self.background_advanced = self.now;
     }
@@ -3490,7 +3531,7 @@ impl Core {
                 if !(next < ut && next > self.world.ut) {
                     break;
                 }
-                let changes = self.sims.advance(&mut self.world, &self.bodies, next);
+                let changes = self.sims_advance(next);
                 self.note_changed(changes);
                 self.sync_comms();
                 if !self.comms.jobs().iter().any(|j| j.status() == crate::comms::JobStatus::Active) {
@@ -3502,10 +3543,10 @@ impl Core {
         let changes = if lazy {
             let mut now: BTreeSet<VesselId> = self.bubble.clone();
             now.extend(self.watched());
-            self.sims.advance_some(&mut self.world, &self.bodies, ut, &now)
+            self.sims_advance_some(ut, &now)
         } else {
             self.background_advanced = self.now;
-            self.sims.advance(&mut self.world, &self.bodies, ut)
+            self.sims_advance(ut)
         };
         self.note_changed(changes);
         if !lazy {
