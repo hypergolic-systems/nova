@@ -82,6 +82,7 @@ impl Rig {
             instance: "test".into(),
             topics_url: String::new(),
             log_path: String::new(),
+            journal: false,
         };
         let mut rig = Rig {
             core: Core::with_catalog(cfg, catalog),

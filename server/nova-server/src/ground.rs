@@ -355,9 +355,9 @@ pub fn need(body: u32, body_radius: f64, highest_m: f64, turn: Q, spin: V3, posi
 pub struct Ground {
     /// Each quad held, by body, with its ground id.
     pub quads: BTreeMap<(u32, QuadKey), (u64, Arc<TerrainQuad>)>,
-    /// Each launch site's scenery by (body, site): its ground id, and the
-    /// disc it stands in for the ground over (the server's own pad only).
-    pub scenery: BTreeMap<(u32, String), (u64, Option<Disc>)>,
+    /// Each launch site's scenery by (body, site): its ground id, and,
+    /// for the server's own stand-in pad only, the pad.
+    pub scenery: BTreeMap<(u32, String), (u64, Option<Pad>)>,
     /// Requests sent and not answered, by id.
     pub asked: BTreeMap<u32, Wanted>,
     next_request: u32,
@@ -367,7 +367,27 @@ pub struct Ground {
     pub generation: u64,
 }
 
+/// The server's stand-in for a launch site's ground until KSP sends the
+/// site's scenery: the disc it holds the ground over, and its mesh.
+#[derive(Clone, Debug)]
+pub struct Pad {
+    pub stands_for: Disc,
+    pub vertices: Vec<V3>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
 impl Ground {
+    /// The ids the next request and the next collider take after these
+    /// (a journal's carried state: `core/carry.rs`).
+    pub fn counters(&self) -> (u32, u64) {
+        (self.next_request, self.next_ground)
+    }
+
+    pub fn set_counters(&mut self, next_request: u32, next_ground: u64) {
+        self.next_request = next_request;
+        self.next_ground = next_ground;
+    }
+
     pub fn next_ground_id(&mut self) -> u64 {
         self.next_ground += 1;
         self.next_ground
@@ -376,7 +396,7 @@ impl Ground {
     /// Whether the ground over `disc` is known: a stand-in pad holds it,
     /// or every quad under it is held.
     pub fn known(&self, lattice: Option<&QuadLattice>, disc: &Disc, body_radius: f64) -> bool {
-        if self.scenery.values().filter_map(|(_, d)| d.as_ref()).any(|k| k.holds(disc, body_radius)) {
+        if self.scenery.values().filter_map(|(_, p)| p.as_ref()).any(|p| p.stands_for.holds(disc, body_radius)) {
             return true;
         }
         let Some(lattice) = lattice else { return false };

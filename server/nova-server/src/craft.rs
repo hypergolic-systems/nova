@@ -1572,6 +1572,17 @@ pub struct History {
 }
 
 impl History {
+    /// Its steps: the documents before each step, oldest first, and before
+    /// each undo, the first undone last.
+    pub fn steps(&self) -> (&[CraftDoc], &[CraftDoc]) {
+        (&self.undo, &self.redo)
+    }
+
+    /// A history of these steps ([`History::steps`]).
+    pub fn from_steps(undo: Vec<CraftDoc>, redo: Vec<CraftDoc>) -> History {
+        History { undo, redo }
+    }
+
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();

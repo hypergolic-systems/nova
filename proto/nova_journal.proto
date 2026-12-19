@@ -124,8 +124,202 @@ message InstallTaken {
   repeated uint32 bodies = 2;
 }
 
-// The core's state that a load does not reset.
+// The core's state that a load does not reset (core/carry.rs, which
+// classifies every field of the core): what a restored core holds before
+// the journal's first input, the load, is given to it.
 message Carried {
+  // The clock (core::Clock) and the timeline's epoch.
+  uint64 tick = 1;
+  double clock_ut = 2;
+  double clock_time = 3;
+  double clock_rate = 4;
+  double clock_nominal = 5;
+  bool clock_paused = 6;
+  double anchor_ut = 7;
+  uint64 anchor_tick = 8;
+  uint32 epoch = 9;
+  // A debug peer's clock (`Run`).
+  optional double run = 10;
+
+  // The ground the world keeps, which a load merges into the new world's.
+  repeated nova.v1.GroundQuad terrain = 11;
+  // The ground under the launched vessel, for a revert to launch.
+  repeated nova.v1.GroundQuad launch_terrain = 12;
+  // Each launch site's scenery as the server last took it.
+  repeated nova.v1.SceneryCache scenery = 13;
+  // Why no game may start (a report of KSP's that could not be used).
+  optional string install_failure = 14;
+  PhysicsCarried physics = 15;
+
+  // The connections.
+  repeated uint64 control_unwelcomed = 16;
+  optional uint64 control = 17;
+  string control_client = 18;
+  // nova.control.Scene; unset: none told yet.
+  optional int32 client_scene = 19;
+  optional uint32 client_active = 20;
+  repeated TopicConnection topic_conns = 21;
+  repeated DebugConnection debug_conns = 22;
+  // The real-time channel.
+  uint32 realtime_port = 23;
+  optional uint64 session_key = 24;
+  uint64 welcomes = 25;
+  uint64 control_sent = 26;
+  double echo_client_time = 27;
+  uint64 echo_ticks = 28;
+  string announcement = 29;
+
+  // Directives and their ids.
+  uint32 last_separation = 30;
+  uint32 last_directive = 31;
+  optional uint32 directive_sent = 32;
+
+  // Bookkeeping of what was sent when.
+  double background_advanced = 33;
+  double osculating_checked = 34;
+  double last_snapshot_ut = 35;
+  repeated FiguresAt figures_at = 36;
+  repeated StressSent stress_sent = 37;
+
+  // The game, the editor and their files.
+  bool in_game = 38;
+  optional bytes launch_snapshot = 39;
+  optional bytes prelaunch_snapshot = 40;
+  CraftHistory prelaunch_history = 41;
+  SavedCraft saved = 42;
+  repeated nova.control.CraftSummary craft_files = 43;
+  nova.topics.LaunchDraft launch_draft = 44;
+  nova.topics.LaunchSetup launch_setup = 45;
+  repeated RosterState launch_roster = 46;
+  repeated LastPayloads last_payloads = 47;
+  nova.topics.AeroCondition aero_condition = 48;
+}
+
+message TopicConnection {
+  uint64 conn = 1;
+  bool welcomed = 2;
+  repeated TopicSubscription subs = 3;
+}
+
+message TopicSubscription {
+  uint32 sub = 1;
+  // nova.topics.TopicKind
+  int32 kind = 2;
+  uint32 id = 3;
+}
+
+message DebugConnection {
+  uint64 conn = 1;
+  bool welcomed = 2;
+  string client = 3;
+}
+
+message FiguresAt {
+  uint32 vessel = 1;
+  double at = 2;
+  bool burning = 3;
+}
+
+message JointGauge {
+  uint32 part = 1;
+  float force = 2;
+  float torque = 3;
+}
+
+message StressSent {
+  uint32 vessel = 1;
+  double at = 2;
+  repeated JointGauge joints = 3;
+}
+
+message CraftHistory {
+  repeated nova.v1.CraftDocument undo = 1;
+  repeated nova.v1.CraftDocument redo = 2;
+}
+
+message SavedCraft {
+  string file = 1;
+  nova.v1.CraftDocument craft = 2;
+  string name = 3;
+  string description = 4;
+}
+
+message RosterState {
+  string name = 1;
+  bool alive = 2;
+  bool available = 3;
+}
+
+message LastPayloads {
+  string launcher = 1;
+  repeated string payloads = 2;
+}
+
+// The server's physics' ground (physics::Physics, ground::Ground), and the
+// counters it carries across a load. Its bodies are built again from it.
+message PhysicsCarried {
+  repeated HeldQuad quads = 1;
+  repeated HeldScenery scenery = 2;
+  repeated TerrainAsked asked = 3;
+  uint32 next_request = 4;
+  uint64 next_ground = 5;
+  uint64 generation = 6;
+  uint64 syncs = 7;
+  uint64 builds = 8;
+  repeated VesselShape shapes = 9;
+  repeated uint32 lift_on_entry = 10;
+}
+
+// A quad with a collider: its ground id, and its mesh unless it is the
+// very quad the world keeps under its key (`terrain`).
+message HeldQuad {
+  uint32 body = 1;
+  uint32 face = 2;
+  uint32 level = 3;
+  uint32 x = 4;
+  uint32 y = 5;
+  uint64 id = 6;
+  nova.v1.GroundQuad own = 7;
+}
+
+message HeldScenery {
+  uint32 body = 1;
+  string site = 2;
+  uint64 id = 3;
+  // The disc a stand-in pad holds the ground over; unset for KSP's scenery.
+  Disc stands_for = 4;
+  // Body-fixed, metres, x y z in turn; three indices a triangle.
+  repeated double vertices = 5;
+  repeated uint32 triangles = 6;
+}
+
+message Disc {
+  uint32 body = 1;
+  double x = 2;
+  double y = 3;
+  double z = 4;
+  double radius_m = 5;
+}
+
+message TerrainAsked {
+  uint32 request_id = 1;
+  uint32 body = 2;
+  repeated QuadKey quads = 3;
+  uint64 asked_at = 4;
+}
+
+message QuadKey {
+  uint32 face = 1;
+  uint32 level = 2;
+  uint32 x = 3;
+  uint32 y = 4;
+}
+
+message VesselShape {
+  uint32 vessel = 1;
+  uint64 revision = 2;
+  optional double bound_m = 3;
+  double thrust_n = 4;
 }
 
 message Empty {

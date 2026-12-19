@@ -8,6 +8,7 @@ use nova_proto::topics as tp;
 use nova_scripted_client::editor::{Editor, Key};
 use nova_server::catalog::Catalog;
 use nova_server::core::{Config, Core, Input, Output};
+use nova_server::journal::{MemorySink, Recorder};
 use tp::command::Op;
 use tp::server_event::Kind as Ev;
 use tp::TopicKind;
@@ -62,44 +63,127 @@ pub struct Session {
     pub now: f64,
     pub next: u32,
     pub outs: Vec<Output>,
+    /// The black box, for a journaled session ([`Session::new_journaled`]):
+    /// the journals recorded, and with them each journal's outputs as
+    /// [`shown`] gives them, one for each of its inputs.
+    pub recorder: Option<Recorder<MemorySink>>,
+    pub recorded: Vec<Vec<String>>,
+}
+
+/// An output as replay is to give it again: everything but the journal's
+/// header.
+pub fn shown(out: &mut Output) -> String {
+    let journal = out.journal.take();
+    let text = format!("{out:?}");
+    out.journal = journal;
+    text
+}
+
+fn config(name: &str, journal: bool) -> Config {
+    Config {
+        data_dir: data_dir(name),
+        dev: false,
+        dev_commands: false,
+        token: "t".into(),
+        build: "b".into(),
+        instance: "i".into(),
+        topics_url: "ws://x/topics".into(),
+        log_path: String::new(),
+        journal,
+    }
 }
 
 impl Session {
     pub fn new(name: &str, catalog: Catalog) -> Session {
-        let core = Core::with_catalog(
-            Config {
-                data_dir: data_dir(name),
-                dev: false,
-                dev_commands: false,
-                token: "t".into(),
-                build: "b".into(),
-                instance: "i".into(),
-                topics_url: "ws://x/topics".into(),
-                log_path: String::new(),
-            },
-            catalog,
-        );
-        let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new() };
-        s.feed(Input::ControlOpened(KSP));
-        s.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
-        s.feed(Input::TopicOpened(UI));
-        s.topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, token: "t".into(), ..Default::default() }));
+        let core = Core::with_catalog(config(name, false), catalog);
+        let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new(), recorder: None, recorded: Vec::new() };
+        s.hello();
         s.command(cp::command::Op::NewGame(cp::NewGame::default()));
         s
     }
 
+    /// A session whose core records (`Config.journal`), its resource
+    /// simulations on `workers` threads, every input it is fed recorded
+    /// with what it answered. The UI subscribes to `VESSEL_TANKS` of the
+    /// first vessel and to `CLOCK`; nothing is loaded yet.
+    pub fn new_journaled(name: &str, catalog: Catalog, workers: usize) -> Session {
+        let mut core = Core::with_catalog(config(name, true), catalog);
+        core.set_sim_workers(workers);
+        let recorder = Some(Recorder::new(MemorySink::default(), Vec::new(), String::new()));
+        let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new(), recorder, recorded: Vec::new() };
+        s.hello();
+        for (sub, kind, id) in [(901, TopicKind::VesselTanks, 1), (902, TopicKind::Clock, 0)] {
+            s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub, topic: Some(tp::TopicRef { kind: kind as i32, id }) }));
+        }
+        s
+    }
+
+    fn hello(&mut self) {
+        self.feed(Input::ControlOpened(KSP));
+        self.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
+        self.feed(Input::TopicOpened(UI));
+        self.topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, token: "t".into(), ..Default::default() }));
+    }
+
+    /// `input` to the core at `self.now`, recorded in a journaled session.
+    fn handle(&mut self, input: Input) -> Output {
+        let kept = self.recorder.as_ref().map(|_| input.clone());
+        let mut out = self.core.handle(self.now, input);
+        if let (Some(r), Some(input)) = (self.recorder.as_mut(), kept) {
+            r.after(self.now, &input, &out);
+            if out.journal.is_some() {
+                self.recorded.push(Vec::new());
+            }
+            if let Some(j) = self.recorded.last_mut() {
+                j.push(shown(&mut out));
+            }
+        }
+        out
+    }
+
     pub fn feed(&mut self, input: Input) -> &Output {
         self.now += 0.001;
-        let out = self.core.handle(self.now, input);
+        let out = self.handle(input);
         self.outs.push(out);
         self.outs.last().unwrap()
     }
 
-    /// Tick the clock to `ut` ([`tick_to`]), keeping what it sent.
+    /// Tick the clock to `ut` ([`tick_to`]), keeping what it sent. A
+    /// journaled session records each tick and each answer to the ground
+    /// asked for.
     pub fn tick_to(&mut self, ut: f64) -> &Output {
-        let out = tick_to(&mut self.core, &mut self.now, ut);
-        self.outs.push(out);
+        if self.recorder.is_none() {
+            let out = tick_to(&mut self.core, &mut self.now, ut);
+            self.outs.push(out);
+            return self.outs.last().unwrap();
+        }
+        let mut all = Output::default();
+        while self.core.ut() < ut - 1e-9 {
+            let tick = self.core.tick();
+            self.now += STEP;
+            let out = self.handle(Input::Tick);
+            self.answer_terrain(&out);
+            merge(&mut all, out);
+            if self.core.tick() == tick {
+                break;
+            }
+        }
+        self.outs.push(all);
         self.outs.last().unwrap()
+    }
+
+    /// KSP's answer to every `TerrainWanted` in `out`, as
+    /// [`super::answer_terrain`] gives it, recorded.
+    fn answer_terrain(&mut self, out: &Output) {
+        for (_, m) in &out.control {
+            let Some(cp::server_to_client::Kind::TerrainWanted(w)) = &m.kind else { continue };
+            let id = u32::MAX - w.request_id;
+            let quads = super::flat_quads(w, self.core.bodies(), 0.0);
+            let command = cp::Command { id, op: Some(cp::command::Op::TerrainQuads(quads)) };
+            let answer = self.handle(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(command)) }));
+            let ok = answer.control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Result(r)) if r.id == id && r.status == cp::Status::Ok as i32));
+            assert!(ok, "the server took the ground it asked for");
+        }
     }
 
     pub fn control(&mut self, kind: cp::client_to_server::Kind) -> &Output {

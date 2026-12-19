@@ -32,10 +32,11 @@ fn session(name: &str, catalog: Catalog) -> Session {
             instance: "i".into(),
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
+            journal: false,
         },
         catalog,
     );
-    let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new() };
+    let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new(), recorder: None, recorded: Vec::new() };
     s.feed(Input::ControlOpened(KSP));
     s.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
     s.feed(Input::TopicOpened(UI));

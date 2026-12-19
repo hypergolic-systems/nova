@@ -35,6 +35,10 @@ use crate::craft::{self, CraftDoc};
 use crate::orbit;
 use crate::trajectory::{self, Advanced, EventKind, PatchEnd};
 
+/// What a journal carries of the core across a load, and back.
+#[path = "core/carry.rs"]
+mod carry;
+
 /// One tick of the clock: one step of physics, seconds (D30).
 pub const TICK_STEP: f64 = 0.02;
 /// Ticks a second at real time (architecture §6).
@@ -185,6 +189,9 @@ pub struct Config {
     /// Told to the control client in Welcome.
     pub topics_url: String,
     pub log_path: String,
+    /// The black box records (docs/superpowers/specs/2026-12-19-black-box-design.md):
+    /// each load that goes ahead sets [`Output::journal`].
+    pub journal: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -228,6 +235,10 @@ pub struct Output {
     /// server had: the network layer writes each to the cache in the data
     /// directory (`crate::scenery_cache`).
     pub scenery: Vec<crate::scenery_cache::SceneryRecord>,
+    /// A load went ahead in this input, with [`Config::journal`] on: a new
+    /// journal starts with this header (all but the executable's hash and
+    /// path, which the recorder fills), its first input this one.
+    pub journal: Option<crate::journal::pj::Header>,
 }
 
 /// Who asked for something whose answer may come later.
@@ -661,6 +672,8 @@ const STRESS_INTERVAL: f64 = 1.0 / 20.0;
 /// The network topic stored commands travel on (command.md CMD-2).
 pub(crate) const COMMAND_TOPIC: &str = "StoredCommands";
 
+/// The server's state. A new field must be classified in `core/carry.rs`:
+/// carried across a load in a journal's header, or why it need not be.
 pub struct Core {
     cfg: Config,
     /// Each launch site's scenery as the server last took it (from KSP, or
@@ -877,6 +890,9 @@ pub struct Core {
     editor_aero: Option<EditorAeroOf>,
 
     out: Output,
+    /// The save a restored core's first input loads ([`Core::restore`]),
+    /// read in place of the file.
+    held_save: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Default)]
@@ -990,7 +1006,75 @@ impl Core {
             aero_condition: crate::aero::default_condition(),
             editor_aero: None,
             out: Output::default(),
+            held_save: None,
         }
+    }
+
+    /// A core restored from a journal's header (Black box): the catalogue
+    /// from its sources, the bodies as KSP's install report gave them, and
+    /// the state the header carried. The header's save is what the
+    /// journal's first input, the load, reads.
+    pub fn restore(cfg: Config, header: &crate::journal::pj::Header) -> Result<Core, String> {
+        let sources = header.catalog.as_ref().ok_or("the header has no catalogue")?;
+        let catalog = Catalog::from_sources_journal(sources)?;
+        let mut core = Core::with_catalog(cfg, catalog);
+        // The bodies of the last install report the catalogue took, as
+        // `op_report_install` takes them; none reported: the fixture's.
+        let install = sources.changes.iter().rev().find_map(|c| match &c.kind {
+            Some(crate::journal::pj::catalog_change::Kind::Install(i)) => i.report.as_ref(),
+            _ => None,
+        });
+        if let Some(report) = install.filter(|r| !r.bodies.is_empty()) {
+            let bodies = crate::catalog::bodies_from_proto(&report.bodies)?;
+            core.take_bodies(bodies);
+        }
+        let carried = header.carried.as_ref().ok_or("the header carries no state")?;
+        core.apply_carried(carried)?;
+        core.held_save = (!header.save.is_empty()).then(|| header.save.clone());
+        Ok(core)
+    }
+
+    /// Start a journal at this load ([`Output::journal`]), when recording:
+    /// the state the load does not reset, as it is before the load, and the
+    /// bytes it read.
+    fn begin_journal(&mut self, kind: crate::journal::pj::LoadKind, save: Vec<u8>) {
+        // A restored core's save is for its first input, this load, alone
+        // (a revert or a new game reads none).
+        self.held_save = None;
+        if !self.cfg.journal {
+            return;
+        }
+        let c = &self.cfg;
+        self.out.journal = Some(crate::journal::pj::Header {
+            executable_sha256: Vec::new(),
+            executable_path: String::new(),
+            build: crate::BUILD.to_string(),
+            kind: kind as i32,
+            config: Some(crate::journal::config_to_proto(c)),
+            save,
+            catalog: Some(self.catalog.sources()),
+            carried: Some(self.carry()),
+        });
+    }
+
+    /// The save at `path`, decoded on the catalogue, and its bytes; a
+    /// restored core's held save in place of the file, once.
+    fn read_save(&mut self, path: &std::path::Path) -> Result<(World, Vec<u8>), save::SaveError> {
+        let bytes = match self.held_save.take() {
+            Some(bytes) => bytes,
+            None => std::fs::read(path).map_err(save::SaveError::Io)?,
+        };
+        let world = save::decode_with(&self.catalog, &bytes)?;
+        Ok((world, bytes))
+    }
+
+    /// The bodies KSP reported, with Nova's air, made the server's: the
+    /// warnings of air for bodies it lacks.
+    fn take_bodies(&mut self, mut bodies: Vec<nova_sim::Body>) -> Vec<String> {
+        let warnings = crate::catalog::with_air(&mut bodies, &self.catalog);
+        self.bodies = nova_sim::Ephemeris::new(bodies);
+        self.comms.reconfigure_ground(&self.catalog, &self.bodies);
+        warnings
     }
 
     pub fn world(&self) -> &World {
@@ -2043,10 +2127,12 @@ impl Core {
         self.sims.clear();
         self.aero.clear();
         self.comms.reset(&self.catalog, &self.bodies);
-        // The network's jobs went with it.
+        // The network's jobs went with it, science's packets among them
+        // (a file not yet home is sent again from the new timeline).
         self.command_broadcast = None;
         self.command_jobs.clear();
         self.remote_broadcasts.clear();
+        self.science_packets.clear();
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.pending = Pending { reset: true, ..Default::default() };
         self.out_full.clear();
@@ -2054,7 +2140,7 @@ impl Core {
         self.out_control.clear();
         // Bodies and answers of the timeline that is gone: each vessel
         // held is built again from the world's kinematics.
-        self.physics.clear();
+        self.physics.clear(&self.bodies, &self.scenery);
         // Samples of the old timeline are not applied to the new one.
         self.drop_input();
         self.last_velocity.clear();
@@ -2154,9 +2240,11 @@ impl Core {
             return Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _");
         }
         let path = self.save_path(name);
-        match save::read_with(&self.catalog, &path) {
-            Ok(world) => {
+        match self.read_save(&path) {
+            Ok((world, bytes)) => {
                 log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
+                let kind = if name == QUICKSAVE { crate::journal::pj::LoadKind::Quickload } else { crate::journal::pj::LoadKind::Load };
+                self.begin_journal(kind, bytes);
                 self.replace_world(world);
                 if name != PERSISTENT {
                     self.save_persistent();
@@ -2178,7 +2266,7 @@ impl Core {
     fn op_revert_to_editor(&mut self) -> Outcome {
         // The files are not rewound: what was saved stays what was saved.
         let saved = self.saved.clone();
-        let outcome = self.op_restore(self.prelaunch_snapshot.clone(), "editor session", Some(Scene::Editor));
+        let outcome = self.op_restore(self.prelaunch_snapshot.clone(), "editor session", Some(Scene::Editor), crate::journal::pj::LoadKind::RevertEditor);
         if outcome.status == cp::Status::Ok {
             self.history = self.prelaunch_history.clone();
             self.set_saved(saved);
@@ -2186,12 +2274,13 @@ impl Core {
         outcome
     }
 
-    fn op_restore(&mut self, snapshot: Option<Vec<u8>>, what: &str, scene: Option<Scene>) -> Outcome {
+    fn op_restore(&mut self, snapshot: Option<Vec<u8>>, what: &str, scene: Option<Scene>, kind: crate::journal::pj::LoadKind) -> Outcome {
         let Some(bytes) = snapshot else {
             return Outcome::new(cp::Status::Unavailable, format!("there is no {what} to revert to"));
         };
         match save::decode_with(&self.catalog, &bytes) {
             Ok(mut world) => {
+                self.begin_journal(kind, bytes);
                 if let Some(scene) = scene {
                     world.scene = scene;
                 }
@@ -2248,11 +2337,12 @@ impl Core {
                 return Outcome::new(cp::Status::Refused, why);
             }
             let path = self.save_path(PERSISTENT);
-            match save::read_with(&self.catalog, &path) {
-                Ok(mut world) => {
+            match self.read_save(&path) {
+                Ok((mut world, bytes)) => {
                     if scene == Scene::Flight && !world.vessels.contains_key(&world.active_vessel) {
                         return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
                     }
+                    self.begin_journal(crate::journal::pj::LoadKind::Resume, bytes);
                     log::info!(
                         target: "save",
                         "resumed {} (UT {:.3}, {} vessels)",
@@ -3427,6 +3517,7 @@ impl Core {
                 Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
             }
             Op::NewGame(g) => {
+                self.begin_journal(crate::journal::pj::LoadKind::NewGame, Vec::new());
                 self.launch_snapshot = None;
                 self.prelaunch_snapshot = None;
                 let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
@@ -3453,7 +3544,7 @@ impl Core {
                 None => Outcome::new(cp::Status::InvalidArgument, "unknown scene"),
             },
             Op::Launch(l) => self.op_launch(&l),
-            Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None),
+            Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None, crate::journal::pj::LoadKind::RevertLaunch),
             Op::RevertToEditor(_) => self.op_revert_to_editor(),
             Op::Recover(r) => self.op_recover(r.vessel),
             Op::Terminate(t) => self.op_terminate(t.vessel),
@@ -4543,7 +4634,7 @@ impl Core {
         if report.parts.len() > MAX_PARTS || report.launch_sites.len() > MAX_PARTS {
             return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec!["the report is too large".into()]);
         }
-        let mut bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
+        let bodies = match crate::catalog::bodies_from_proto(&report.bodies) {
             Ok(bodies) => bodies,
             Err(why) => return failed(self, cp::Status::InvalidArgument, "KSP's report is not usable", vec![format!("KSP's body table is not usable: {why}")]),
         };
@@ -4592,9 +4683,10 @@ impl Core {
                 }),
             })
             .collect();
-        // The air is Nova's, by body name.
         let mut warnings = self.catalog.warnings().to_vec();
-        warnings.extend(crate::catalog::with_air(&mut bodies, &self.catalog));
+        let reported_bodies = bodies.len();
+        // The air is Nova's, by body name.
+        warnings.extend(self.take_bodies(bodies));
         // Not a refusal: the definition is left out and the game goes on.
         for warning in &warnings {
             log::warn!(target: "install", "{warning}");
@@ -4608,10 +4700,8 @@ impl Core {
             self.catalog.parts().filter(|p| p.stand_in).count(),
             self.catalog.not_in_use(),
             self.catalog.crafts().count(),
-            bodies.len()
+            reported_bodies
         );
-        self.bodies = nova_sim::Ephemeris::new(bodies);
-        self.comms.reconfigure_ground(&self.catalog, &self.bodies);
         self.install_failure = None;
         // Snapshots to revert to were built on the old bodies.
         self.launch_snapshot = None;
@@ -5833,7 +5923,7 @@ impl Core {
                 }
                 outcome
             }
-            Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None),
+            Op::RevertToLaunch(_) => self.op_restore(self.launch_snapshot.clone(), "launch", None, crate::journal::pj::LoadKind::RevertLaunch),
             Op::RevertToEditor(_) => self.op_revert_to_editor(),
             Op::SwitchVessel(s) => self.op_switch_to(s.vessel),
             Op::FlyVessel(f) => self.op_fly(f.vessel),

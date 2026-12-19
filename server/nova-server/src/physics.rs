@@ -566,18 +566,22 @@ impl Physics {
     }
 
     /// Let go of every vessel (a replaced world): each is built again from
-    /// the world's kinematics when it is next held. Ground stays.
-    pub fn clear(&mut self) {
+    /// the world's kinematics when it is next held. The ground stays, its
+    /// colliders built again (`scenery`: the core's records of KSP's).
+    pub fn clear(&mut self, bodies: &nova_sim::Ephemeris, scenery: &BTreeMap<String, crate::scenery_cache::SceneryRecord>) {
         self.waiting.clear();
         self.shapes.clear();
         self.cut.clear();
         self.touching.clear();
         self.lift_on_entry.clear();
         self.restore_apart = true;
-        for (_, h) in std::mem::take(&mut self.held) {
-            if let Some(w) = self.worlds.get_mut(&h.body) {
-                w.remove_vessel(h.handle);
-            }
+        self.held.clear();
+        // Every body's physics is made anew with its ground, so that the new
+        // timeline steps the same whatever the old one did: Rapier's state
+        // (its handles, its broad phase) is the history of what was put in
+        // it and taken out (a journal's replay starts from this).
+        if let Err(why) = self.build_ground(bodies, scenery) {
+            log::error!(target: "physics", "the ground could not be built again: {why}");
         }
     }
 
@@ -634,7 +638,8 @@ impl Physics {
             triangles.push([a, c, d]);
         }
         let disc = crate::ground::Disc { body: site.body, centre: up, radius_m: PAD_HALF_M };
-        self.put_scenery(site, vertices, triangles, Some(disc));
+        let pad = crate::ground::Pad { stands_for: disc, vertices: vertices.clone(), triangles: triangles.clone() };
+        self.put_scenery(site, vertices, triangles, Some(pad));
     }
 
     /// A launch site's scenery from KSP (`Scenery`, D33): it replaces what
@@ -646,14 +651,14 @@ impl Physics {
         Ok(())
     }
 
-    fn put_scenery(&mut self, site: &LaunchSite, vertices: Vec<V3>, triangles: Vec<[u32; 3]>, stands_for: Option<crate::ground::Disc>) {
+    fn put_scenery(&mut self, site: &LaunchSite, vertices: Vec<V3>, triangles: Vec<[u32; 3]>, pad: Option<crate::ground::Pad>) {
         let key = (site.body, site.name.clone());
         if let Some((old, _)) = self.ground.scenery.remove(&key) {
             self.world(site.body).remove_ground(old);
         }
         let id = self.ground.next_ground_id();
         self.world(site.body).add_scenery(id, vertices, triangles);
-        self.ground.scenery.insert(key, (id, stands_for));
+        self.ground.scenery.insert(key, (id, pad));
         self.ground.generation += 1;
     }
 
@@ -1290,6 +1295,160 @@ impl Physics {
         stepped
     }
 }
+
+type Terrain = BTreeMap<(u32, crate::ground::QuadKey), std::sync::Arc<crate::ground::TerrainQuad>>;
+
+/// A load keeps the physics' ground and counters (a journal's carried
+/// state: `core/carry.rs`); the vessels it held go with the timeline.
+impl Physics {
+    /// What a load leaves of this physics: the ground with its ids, the
+    /// requests outstanding, the counters, and the shapes worked out
+    /// (which a load's pruning of the ground reads). A quad that is the
+    /// one `terrain` (the world's) keeps under its key is named, not
+    /// copied; a launch site's scenery from KSP is the core's record of it.
+    pub fn carry(&self, terrain: &Terrain) -> nova_proto::journal::PhysicsCarried {
+        use nova_proto::journal as pj;
+        let (next_request, next_ground) = self.ground.counters();
+        pj::PhysicsCarried {
+            quads: self
+                .ground
+                .quads
+                .iter()
+                .map(|((body, k), (id, q))| pj::HeldQuad {
+                    body: *body,
+                    face: k.face,
+                    level: k.level,
+                    x: k.x,
+                    y: k.y,
+                    id: *id,
+                    own: (!terrain.get(&(*body, *k)).is_some_and(|w| std::sync::Arc::ptr_eq(w, q))).then(|| crate::save::ground_quad_to_proto(*body, *k, q)),
+                })
+                .collect(),
+            scenery: self
+                .ground
+                .scenery
+                .iter()
+                .map(|((body, site), (id, pad))| pj::HeldScenery {
+                    body: *body,
+                    site: site.clone(),
+                    id: *id,
+                    stands_for: pad.as_ref().map(|p| pj::Disc { body: p.stands_for.body, x: p.stands_for.centre.x, y: p.stands_for.centre.y, z: p.stands_for.centre.z, radius_m: p.stands_for.radius_m }),
+                    vertices: pad.iter().flat_map(|p| p.vertices.iter().flat_map(|v| [v.x, v.y, v.z])).collect(),
+                    triangles: pad.iter().flat_map(|p| p.triangles.iter().flatten().copied()).collect(),
+                })
+                .collect(),
+            asked: self
+                .ground
+                .asked
+                .values()
+                .map(|w| pj::TerrainAsked {
+                    request_id: w.request_id,
+                    body: w.body,
+                    quads: w.quads.iter().map(|k| pj::QuadKey { face: k.face, level: k.level, x: k.x, y: k.y }).collect(),
+                    asked_at: w.asked_at,
+                })
+                .collect(),
+            next_request,
+            next_ground,
+            generation: self.ground.generation,
+            syncs: self.syncs,
+            builds: self.builds,
+            shapes: self.shapes.iter().map(|(v, s)| pj::VesselShape { vessel: *v, revision: s.revision, bound_m: s.bound_m, thrust_n: s.thrust_n }).collect(),
+            lift_on_entry: self.lift_on_entry.iter().copied().collect(),
+        }
+    }
+
+    /// The physics [`Physics::carry`] gave, holding no vessel: its ground
+    /// built again, collider by collider in id order, on `bodies`. `terrain`
+    /// is the world's and `scenery` the core's records, as they were given
+    /// with it. `Err` names what does not fit.
+    pub fn restore(
+        c: &nova_proto::journal::PhysicsCarried,
+        terrain: &Terrain,
+        scenery: &BTreeMap<String, crate::scenery_cache::SceneryRecord>,
+        bodies: &nova_sim::Ephemeris,
+    ) -> Result<Physics, String> {
+        use crate::ground::QuadKey;
+        let mut p = Physics::default();
+        for q in &c.quads {
+            let key = (q.body, QuadKey { face: q.face, level: q.level, x: q.x, y: q.y });
+            let quad = match &q.own {
+                Some(own) => std::sync::Arc::new(crate::save::ground_quad_from_proto(own)?.1),
+                None => terrain.get(&key).cloned().ok_or_else(|| format!("the held quad {key:?} is not the world's"))?,
+            };
+            p.ground.quads.insert(key, (q.id, quad));
+        }
+        for h in &c.scenery {
+            let pad = match &h.stands_for {
+                Some(d) => {
+                    let vertices = h.vertices.chunks_exact(3).map(|v| V3::new(v[0], v[1], v[2])).collect();
+                    let triangles = h.triangles.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+                    Some(crate::ground::Pad { stands_for: crate::ground::Disc { body: d.body, centre: V3::new(d.x, d.y, d.z), radius_m: d.radius_m }, vertices, triangles })
+                }
+                None => None,
+            };
+            p.ground.scenery.insert((h.body, h.site.clone()), (h.id, pad));
+        }
+        for a in &c.asked {
+            let quads = a.quads.iter().map(|k| QuadKey { face: k.face, level: k.level, x: k.x, y: k.y }).collect();
+            p.ground.asked.insert(a.request_id, crate::ground::Wanted { request_id: a.request_id, body: a.body, quads, asked_at: a.asked_at });
+        }
+        p.ground.set_counters(c.next_request, c.next_ground);
+        p.ground.generation = c.generation;
+        p.syncs = c.syncs;
+        p.builds = c.builds;
+        p.shapes = c.shapes.iter().map(|s| (s.vessel, Shape { revision: s.revision, bound_m: s.bound_m, thrust_n: s.thrust_n })).collect();
+        p.lift_on_entry = c.lift_on_entry.iter().copied().collect();
+        p.build_ground(bodies, scenery)?;
+        Ok(p)
+    }
+
+    /// Every body's physics made anew with the ground this physics knows
+    /// and nothing else, collider by collider in the order their ids were
+    /// given: what a load leaves, the same however the ground came
+    /// (Rapier's state is its history). `scenery` is the core's record of
+    /// each site's scenery from KSP.
+    fn build_ground(&mut self, bodies: &nova_sim::Ephemeris, scenery: &BTreeMap<String, crate::scenery_cache::SceneryRecord>) -> Result<(), String> {
+        enum Item<'a> {
+            Quad(&'a crate::ground::TerrainQuad),
+            Pad(&'a crate::ground::Pad),
+            Scenery(&'a crate::scenery_cache::SceneryRecord),
+        }
+        let mut items: Vec<(u64, u32, Item)> = Vec::new();
+        for ((body, _), (id, q)) in &self.ground.quads {
+            items.push((*id, *body, Item::Quad(q)));
+        }
+        for ((body, site), (id, pad)) in &self.ground.scenery {
+            match pad {
+                Some(pad) => items.push((*id, *body, Item::Pad(pad))),
+                None => match scenery.get(site).filter(|r| r.body == *body) {
+                    Some(r) => items.push((*id, *body, Item::Scenery(r))),
+                    None => return Err(format!("the scenery of {site} held has no record")),
+                },
+            }
+        }
+        items.sort_by_key(|(id, _, _)| *id);
+        let mut worlds: BTreeMap<u32, nova_physics::World> = BTreeMap::new();
+        for (id, body, item) in items {
+            let w = worlds.entry(body).or_insert_with(|| nova_physics::World::new(Params { dt: STEP_S, ..Params::default() }));
+            match item {
+                Item::Quad(q) => {
+                    let Some(b) = crate::trajectory::body(bodies, body) else { continue };
+                    let (vertices, triangles) = crate::ground::ground_mesh(q, b.surface.ocean.then_some(b.radius));
+                    w.add_terrain(id, vertices, triangles);
+                }
+                Item::Pad(pad) => w.add_scenery(id, pad.vertices.clone(), pad.triangles.clone()),
+                Item::Scenery(r) => {
+                    let (vertices, triangles) = crate::ground::check_scenery(&r.vertices, &r.triangles).map_err(|e| format!("the scenery of {}: {e:?}", r.site))?;
+                    w.add_scenery(id, vertices, triangles);
+                }
+            }
+        }
+        self.worlds = worlds;
+        Ok(())
+    }
+}
+
 
 /// Whether a vessel is on the ground after a step: it touched something,
 /// or it was on the ground and has touched nothing for fewer than

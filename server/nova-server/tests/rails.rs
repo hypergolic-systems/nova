@@ -152,6 +152,7 @@ impl Rig {
             instance: "i".into(),
             topics_url: String::new(),
             log_path: String::new(),
+            journal: false,
         });
         let mut rig = Rig { core, now: 0.0, rate: 1.0, ut: 0.0, next_command: 1, next_sub: 1, topic_frames: Vec::new(), topic_messages: 0 };
         rig.feed(Input::ControlOpened(KSP));

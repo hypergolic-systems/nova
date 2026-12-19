@@ -329,6 +329,7 @@ fn main() -> ExitCode {
                 instance,
                 topics_url,
                 log_path: log_path.display().to_string(),
+                journal: false,
             },
             catalog,
         );

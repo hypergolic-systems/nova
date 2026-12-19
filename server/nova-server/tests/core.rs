@@ -32,6 +32,7 @@ fn core(name: &str) -> Core {
         instance: "i".into(),
         topics_url: "ws://x/topics".into(),
         log_path: String::new(),
+        journal: false,
     })
 }
 
@@ -248,6 +249,7 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
             instance: "i".into(),
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
+            journal: false,
         });
         c.handle(0.001, Input::ControlOpened(KSP));
         c.handle(0.002, control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() })));
@@ -412,6 +414,7 @@ fn install_check_asks_for_every_simulated_part_s_meshes() {
             instance: "i".into(),
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
+            journal: false,
         },
         catalog,
     ));
@@ -619,6 +622,7 @@ fn a_part_over_the_triangle_limit_is_left_unshaped_and_the_rest_is_taken() {
             instance: "i".into(),
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
+            journal: false,
         },
         catalog,
     ));

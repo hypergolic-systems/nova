@@ -1776,6 +1776,7 @@ fn actuator_geometry_reported_by_ksp_is_kept_across_install_reports() {
         instance: "i".into(),
         topics_url: String::new(),
         log_path: String::new(),
+        journal: false,
     });
     let mut now = 0.0;
     let mut next = 0;

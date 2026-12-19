@@ -134,26 +134,28 @@ It is not a player feature.
   a journal taken at each kind of load replays to the same outputs as the run
   that recorded it. Whatever that test finds missing goes into the header.
 - **The load happens partway through a `handle` call**, and much happens
-  after `replace_world` in the same call. Examples are `save_persistent`,
-  the scene change and `reset_bubble`, the editor state restored by a revert,
-  and `solve_dirty`, `tell_active` and `flush_topics` at the end of
-  `handle`. The journal's start point is the core's state **at the end of
-  the call that loaded**. That call's input is not part of the new journal.
-  So the core gets one pair of functions (our call):
-  - one serializes its whole state at that point into the header: the world
-    as `nova.proto` save bytes, plus every other field that is not
-    recomputed, pending outputs (`Pending`, `out_full`, `out_parts`,
-    `out_control`) included;
-  - the other builds a `Core` from a header.
+  after `replace_world` in the same call: `save_persistent`, the scene
+  change and `reset_bubble`, the editor state restored by a revert, and
+  `solve_dirty`, `tell_active` and `flush_topics` at the end of `handle`.
+  So a journal starts from the core's state **just before the load**: the
+  state the load does not reset (the list above), and the bytes the load
+  reads. Its first input is the loading input itself, so the load and
+  everything after it in that call run again through `handle` in replay,
+  and nothing a load resets or works out again needs serializing. The core
+  gets one pair of functions (our call):
+  - one takes the carried state into the header as the load op goes ahead,
+    before `replace_world`;
+  - the other builds a `Core` from a header, and holds the header's save
+    bytes for the loading input to read in place of the file.
 
   This puts the core in states no input reaches (the editor's undo history,
-  topic subscriptions), and that is intended. `Core` has about 70 fields.
-  Beyond the list above, the builder goes through every one of them:
-  `launch_terrain`, `control_sent`, `welcomes`, `last_directive`,
-  `directive_sent`, `last_separation`, `client_scene`, `client_active`,
-  `asked_meshes`, `craft_files`, `editor_shapes`, `preview`, `figures_at`,
-  `background_advanced`, `stress_sent`, and the rest. Each one is either
-  serialized or noted in the code as recomputed.
+  topic subscriptions), and that is intended. `Core` has about 70 fields,
+  and the builder goes through every one of them: each is either carried
+  or noted in the code (`core/carry.rs`) as reset by the load, set by each
+  input, or worked out again. Where Rapier's state would carry the old
+  timeline's history (its handles, its broad phase), the load builds each
+  body's physics anew from the ground it keeps, in a fixed order, as a
+  restored core does.
 - **The aero model cache** (`AeroModels::kept`) survives a load on purpose
   and is not serialized (our call). A kept model is the same bits as a
   rebuild from the same inputs, by the aero design. Replay starts with an
@@ -195,8 +197,9 @@ channels. A journal file, `<data dir>/journal/<server start>-<n>-<kind>.nvj`
 `revert-editor`), is a sequence of length-delimited records:
 
 1. **Header**: the hash of the server's executable, the build string, the
-   kind of load, the server's `Config`, the
-   loaded world as `nova.proto` save bytes, and the carried state above.
+   kind of load, the server's `Config`, the bytes the load reads (the save
+   file, or a revert's snapshot; none for a new game), the catalogue's
+   sources, and the state carried across the load (above).
 2. **Input**: `now`, and the `Input` as the core received it: connection
    id, and the control, topic, debug or real-time message, or a tick.
    Opened and closed connections are inputs too.

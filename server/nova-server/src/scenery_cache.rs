@@ -30,7 +30,7 @@ pub struct SceneryRecord {
 }
 
 impl SceneryRecord {
-    fn to_proto(&self) -> pb::SceneryCache {
+    pub(crate) fn to_proto(&self) -> pb::SceneryCache {
         pb::SceneryCache {
             site: self.site.clone(),
             body: self.body,
@@ -40,7 +40,7 @@ impl SceneryRecord {
         }
     }
 
-    fn from_proto(c: pb::SceneryCache) -> Option<SceneryRecord> {
+    pub(crate) fn from_proto(c: pb::SceneryCache) -> Option<SceneryRecord> {
         if c.site.is_empty() || c.vertices.len() % 3 != 0 {
             return None;
         }

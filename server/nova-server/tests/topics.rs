@@ -463,6 +463,7 @@ mod stress {
                 instance: "stress".into(),
                 topics_url: String::new(),
                 log_path: String::new(),
+                journal: false,
             };
             let mut rig = Rig { core: Core::with_catalog(config, catalog()), now: 0.0, next_command: 1, vessel: 0, ksp: Held::new(), frames: Vec::new() };
             rig.feed(Input::ControlOpened(KSP));

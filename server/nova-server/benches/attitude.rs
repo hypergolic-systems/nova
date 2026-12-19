@@ -122,6 +122,7 @@ impl Rig {
             instance: "i".into(),
             topics_url: String::new(),
             log_path: String::new(),
+            journal: false,
         };
         let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, ut: 0.0, next_command: 1 };
         rig.feed(Input::ControlOpened(KSP));

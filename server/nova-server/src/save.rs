@@ -347,19 +347,7 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         editor_craft: world.editor.as_ref().map(CraftDoc::to_proto),
         clock_anchor_ut: world.clock_anchor.0,
         clock_anchor_ticks: world.clock_anchor.1,
-        terrain: world
-            .terrain
-            .iter()
-            .map(|((body, k), q)| pb::GroundQuad {
-                body: *body,
-                face: k.face,
-                level: k.level,
-                x: k.x,
-                y: k.y,
-                vertices: q.vertices.iter().flatten().copied().collect(),
-                triangles: q.triangles.iter().flatten().copied().collect(),
-            })
-            .collect(),
+        terrain: world.terrain.iter().map(|((body, k), q)| ground_quad_to_proto(*body, *k, q)).collect(),
         kept_apart: world
             .kept_apart
             .iter()
@@ -468,6 +456,34 @@ pub fn crew_to_proto(world: &World) -> Vec<pb::Kerbal> {
         })
         .collect()
 }
+
+/// One quad of a body's ground as a save holds it (`GroundQuad`).
+pub fn ground_quad_to_proto(body: u32, k: crate::ground::QuadKey, q: &crate::ground::TerrainQuad) -> pb::GroundQuad {
+    pb::GroundQuad {
+        body,
+        face: k.face,
+        level: k.level,
+        x: k.x,
+        y: k.y,
+        vertices: q.vertices.iter().flatten().copied().collect(),
+        triangles: q.triangles.iter().flatten().copied().collect(),
+    }
+}
+
+/// A saved quad back, checked to be a mesh (whether it is of its body's
+/// lattice is not asked again: it was checked when KSP sent it).
+pub fn ground_quad_from_proto(g: &pb::GroundQuad) -> Result<((u32, crate::ground::QuadKey), crate::ground::TerrainQuad), String> {
+    let key = crate::ground::QuadKey { face: g.face, level: g.level, x: g.x, y: g.y };
+    if g.vertices.len() % 3 != 0 || g.triangles.len() % 3 != 0 || g.vertices.iter().any(|x| !x.is_finite()) || g.triangles.iter().any(|&i| i as usize >= g.vertices.len() / 3) {
+        return Err(format!("the ground's quad {key:?} of body {} is not a mesh", g.body));
+    }
+    let quad = crate::ground::TerrainQuad {
+        vertices: g.vertices.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect(),
+        triangles: g.triangles.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+    };
+    Ok(((g.body, key), quad))
+}
+
 
 pub fn encode(world: &World) -> Vec<u8> {
     to_proto(world).encode_to_vec()
@@ -855,15 +871,8 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
     // lattice the physics' checks do not ask again: it was checked when
     // KSP sent it).
     for g in &file.terrain {
-        let key = crate::ground::QuadKey { face: g.face, level: g.level, x: g.x, y: g.y };
-        if g.vertices.len() % 3 != 0 || g.triangles.len() % 3 != 0 || g.vertices.iter().any(|x| !x.is_finite()) || g.triangles.iter().any(|&i| i as usize >= g.vertices.len() / 3) {
-            return invalid(format!("the ground's quad {key:?} of body {} is not a mesh", g.body));
-        }
-        let quad = crate::ground::TerrainQuad {
-            vertices: g.vertices.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect(),
-            triangles: g.triangles.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
-        };
-        world.terrain.insert((g.body, key), std::sync::Arc::new(quad));
+        let (key, quad) = ground_quad_from_proto(g).map_err(SaveError::Invalid)?;
+        world.terrain.insert(key, std::sync::Arc::new(quad));
     }
     // The pairs kept apart: one naming a vessel or collider the physics
     // lacks is ignored there. Coincident shapes overlap without limit (an

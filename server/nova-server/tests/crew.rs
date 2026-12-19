@@ -136,6 +136,7 @@ impl Rig {
             instance: "i".into(),
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
+            journal: false,
         };
         let mut rig = Rig { core: Core::with_catalog(cfg, catalog()), data_dir, now: 0.0, next: 1, crew: vec![], comms: vec![], vessels: vec![] };
         rig.feed(Input::ControlOpened(KSP));

@@ -110,6 +110,7 @@ impl Rig {
             instance: "i".into(),
             topics_url: String::new(),
             log_path: String::new(),
+            journal: false,
         };
         let core = match catalog {
             Some(c) => Core::with_catalog(config, c),

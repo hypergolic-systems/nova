@@ -85,6 +85,7 @@ impl Rig {
                 instance: "i".into(),
                 topics_url: "ws://x/topics".into(),
                 log_path: String::new(),
+                journal: false,
             },
             Catalog::builtin().clone(),
         );
