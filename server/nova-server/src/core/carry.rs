@@ -58,6 +58,16 @@
 //! - `held_save`: a restored core's, consumed by its first input.
 //! - `journal_file`: the network layer's (`set_journal_file`), named on
 //!   Status only; a replay records no journal.
+//! - `trace`: the replay's tracer (`set_tracer`), never a live server's;
+//!   write-only, so it changes no output, and set by the replay itself.
+//!
+//! Some answers of the debug channel are about the process, not the
+//! simulation, and differ in a replay without its being wrong: `Status`'s
+//! journal file (none), `inspect config`'s `data_dir` (the replay's
+//! `--out`), and the serials of aerodynamic models (`AeroModelOf`, the
+//! `aero` trace's builds), which count builds since the process began, and
+//! a replay starts with no models kept. None of them is simulation state;
+//! the record-and-replay tests compare every other output.
 
 use std::collections::BTreeMap;
 

@@ -840,6 +840,7 @@ fn attitude_trace_matches_applied() {
     let allocations: Vec<&TraceRecord> = trace.iter().filter(|r| r.subsystem == Subsystem::Attitude && r.kind == "allocate").collect();
     assert!(!allocations.is_empty(), "the attitude was traced");
     let (mut checked, mut acting, mut holding) = (0, 0, 0);
+    let mut booked_in_full = (0, 0);
     for a in &allocations {
         let d = &a.data;
         assert!(d["mass"]["mass_kg"].as_f64().unwrap() > 0.0, "{}", to_json_line(a));
@@ -872,7 +873,7 @@ fn attitude_trace_matches_applied() {
         // The physics step of the same tick applies it.
         let step = steps.get(&(a.vessel, a.tick)).unwrap_or_else(|| panic!("no physics step at tick {}", a.tick));
         let q = quat(&d["rotation"]);
-        let (force, moment) = (rotate(q, vec3(&d["result"]["force"])), rotate(q, vec3(&d["result"]["moment"])));
+        let (force, moment) = (rotate(q, vec3(&d["result"]["asked_force"])), rotate(q, vec3(&d["result"]["asked_moment"])));
         let (pf, pm) = (vec3(&step.data["forces"]["thrust"]["force"]), vec3(&step.data["forces"]["thrust"]["moment"]));
         // Relative to the actuators' loads before they cancel: opposed
         // nozzles leave a net force far smaller than either.
@@ -885,7 +886,31 @@ fn attitude_trace_matches_applied() {
         if norm(pm) > 0.0 {
             acting += 1;
         }
+
+        // What the resource solver booked for each part in the same tick
+        // (CTL-22): never more than was asked of it, which is the mean of
+        // its nozzles' throttles, or its wheel's torque in its ratings.
+        for p in d["result"]["parts"].as_array().unwrap() {
+            let columns_of = |kind: &str| columns.iter().filter(|c| c["part"] == p["part"] && c["kind"] == kind).count();
+            let nozzles = columns_of("nozzle");
+            let asked_rcs = if nozzles == 0 {
+                0.0
+            } else {
+                p["rcs"].as_array().unwrap().iter().take(nozzles).map(|t| t.as_f64().unwrap().clamp(0.0, 1.0)).sum::<f64>() / nozzles as f64
+            };
+            let booked_rcs = p["booked_rcs"].as_f64().unwrap_or_else(|| panic!("the RCS booked: {p}"));
+            let booked_wheel = p["booked_wheel"].as_f64().unwrap_or_else(|| panic!("the wheel booked: {p}"));
+            assert!((0.0..=asked_rcs + 1e-9).contains(&booked_rcs), "RCS booked {booked_rcs} of {asked_rcs} asked: {p}");
+            assert!(booked_wheel >= 0.0 && booked_wheel.is_finite(), "{p}");
+            if booked_rcs > 0.0 && (booked_rcs - asked_rcs).abs() <= 1e-9 * asked_rcs {
+                booked_in_full.0 += 1;
+            }
+            if booked_wheel > 0.0 && columns_of("wheel") > 0 {
+                booked_in_full.1 += 1;
+            }
+        }
     }
+    assert!(booked_in_full.0 > 0 && booked_in_full.1 > 0, "the RCS booked as asked {} times, the wheel drawing {} times", booked_in_full.0, booked_in_full.1);
     assert!(acting > 50, "steps in which the actuators turned the vessel: {acting} of {checked}");
     assert!(holding > 100, "steps SAS held: {holding} of {checked}");
     let rcs = allocations.iter().any(|a| a.data["result"]["parts"].as_array().unwrap().iter().any(|p| p["rcs"].as_array().is_some_and(|r| r.iter().any(|t| t.as_f64().unwrap() > 0.0))));

@@ -3313,13 +3313,17 @@ impl Core {
     /// books for it (`attitude.applied`); the parts whose settings moved
     /// past the deadbands are told to KSP, which draws them; a change of
     /// authority is told to the UI.
-    fn control_attitude(&mut self, held: &BTreeSet<VesselId>, input: &[f64; 6], dt: f64) {
+    ///
+    /// For the replay's trace, what each traced vessel's allocation was
+    /// worked out from, with the allocation: [`Core::trace_attitude`]
+    /// writes it once the resource solver has booked it.
+    fn control_attitude(&mut self, held: &BTreeSet<VesselId>, input: &[f64; 6], dt: f64) -> Vec<(VesselId, attitude::Explained, Allocation)> {
         let masses: BTreeMap<VesselId, attitude::mass::MassProps> =
             held.iter().filter_map(|id| self.physics.attitude_mass(&self.world, *id, self.world.ut).map(|m| (*id, m))).collect();
         let World { vessels, roster, kerbal_mass_kg, active_vessel, ut, .. } = &mut self.world;
         let (models, bodies) = (&self.aero, &self.bodies);
         let tracer = self.trace.as_deref();
-        let mut traced: Vec<(VesselId, attitude::Explained, serde_json::Value)> = Vec::new();
+        let mut traced: Vec<(VesselId, attitude::Explained, Allocation)> = Vec::new();
         let mut told = BTreeMap::new();
         for (id, v) in vessels.iter_mut() {
             drop_stale_answers(v);
@@ -3350,8 +3354,7 @@ impl Core {
                 v.dirty = true;
             }
             if let Some(e) = explained {
-                let result = allocation_json(v, roster, &allocation, e.mass.com);
-                traced.push((*id, e, result));
+                traced.push((*id, e, allocation.clone()));
             }
             // Against what KSP was last told, as it was told it: a wheel's
             // torque in the root's axes, so a turn of the control axes
@@ -3384,8 +3387,16 @@ impl Core {
             v.attitude.told = kept;
         }
         self.told = told;
-        for (id, e, result) in traced {
-            let rotation = self.world.vessels.get(&id).map(|v| v.kinematics.rotation);
+        traced
+    }
+
+    /// The `allocate` records of [`Core::control_attitude`], each with what
+    /// the resource solver booked for each part in the same tick (CTL-22).
+    fn trace_attitude(&mut self, traced: Vec<(VesselId, attitude::Explained, Allocation)>) {
+        for (id, e, allocation) in traced {
+            let Some(v) = self.world.vessels.get(&id) else { continue };
+            let result = allocation_json(v, &self.world.roster, &allocation, e.mass.com);
+            let rotation = Some(v.kinematics.rotation);
             self.trace(Subsystem::Attitude, Some(id), "allocate", || explained_json(&e, result, rotation));
         }
     }
@@ -3460,8 +3471,9 @@ impl Core {
         // sample changed, an engine just lit), before the allocation cancels
         // their lean with it (CTL-15); then what the allocation asks for.
         self.solve_dirty();
-        self.control_attitude(&held, &input, dt);
+        let traced = self.control_attitude(&held, &input, dt);
         self.solve_dirty();
+        self.trace_attitude(traced);
         let ut = self.world.ut;
         self.advance_to(to);
         self.propagate();
@@ -6815,9 +6827,11 @@ fn explained_json(e: &attitude::Explained, result: serde_json::Value, rotation: 
     })
 }
 
-/// The allocation a vessel was given, each part's setting, and the force
-/// and moment about `com` its actuators give at it, asked for in full
-/// (engines' thrust included), root axes.
+/// The allocation a vessel was given: each part's setting with what the
+/// resource solver booked for it (`booked_rcs`, the mean throttle its tanks
+/// give its nozzles; `booked_wheel`, what its wheel draws in its ratings),
+/// and the force and moment about `com` its actuators give at it as asked,
+/// in full (engines' thrust included), root axes.
 fn allocation_json(v: &Vessel, roster: &[Kerbal], allocation: &Allocation, com: [f64; 3]) -> serde_json::Value {
     let axes = attitude::actuators::control_axes(v, roster);
     let (mut force, mut moment) = ([0.0; 3], [0.0; 3]);
@@ -6830,9 +6844,18 @@ fn allocation_json(v: &Vessel, roster: &[Kerbal], allocation: &Allocation, com: 
             moment[k] += lever[k] + l.torque[k];
         }
     }
-    let parts: Vec<serde_json::Value> =
-        allocation.parts.iter().map(|(p, s)| serde_json::json!({ "part": p, "gimbal": s.gimbal, "wheel": s.wheel, "rcs": s.rcs })).collect();
-    serde_json::json!({ "parts": parts, "force": force, "moment": moment })
+    let parts: Vec<serde_json::Value> = allocation
+        .parts
+        .iter()
+        .map(|(p, s)| {
+            let booked = v.parts.iter().find(|part| part.id == *p).map(|part| part.devices);
+            serde_json::json!({
+                "part": p, "gimbal": s.gimbal, "wheel": s.wheel, "rcs": s.rcs,
+                "booked_rcs": booked.map(|d| d.rcs), "booked_wheel": booked.map(|d| d.wheel),
+            })
+        })
+        .collect();
+    serde_json::json!({ "parts": parts, "asked_force": force, "asked_moment": moment })
 }
 
 /// A vessel's state for the trace.

@@ -110,7 +110,11 @@ It is not a player feature.
 - **Disk reads are not recorded** (the owner's call: the black box is for
   simulation bugs). A load is covered anyway, because the header holds the
   world as it was after the load. Replay runs in a scratch data directory,
-  so a craft file opened in the editor mid-journal is not reproduced.
+  emptied of an earlier replay's saves and craft files. The craft files
+  the data directory held at the load travel in the header (they are part
+  of what the server carries across it), so a craft saved before the load
+  and opened after it is reproduced; every other file is the replay's own
+  writing.
 - **What survives a load** (`replace_world`, `core.rs:2032`, resets the
   rest). The header must hold it all, in serialized form:
   - the ground the old timeline kept (`world.terrain`, merged into the new
