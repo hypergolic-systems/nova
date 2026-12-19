@@ -46,7 +46,9 @@ impl TestServer {
             }
         }
         args.extend_from_slice(extra_args);
-        let process = ServerProcess::spawn(Path::new(env!("CARGO_BIN_EXE_nova-server")), &args).expect("start nova-server");
+        // Development commands only as the arguments say: never from the
+        // environment the tests run in (NOVA_DEV_COMMANDS=1).
+        let process = ServerProcess::spawn_without(Path::new(env!("CARGO_BIN_EXE_nova-server")), &args, &["NOVA_DEV_COMMANDS"]).expect("start nova-server");
         TestServer { process, data_dir, lockstep }
     }
 

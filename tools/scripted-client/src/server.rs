@@ -49,7 +49,17 @@ pub struct ServerProcess {
 impl ServerProcess {
     /// Start `bin` with `args` and wait for its announcement.
     pub fn spawn(bin: &Path, args: &[&str]) -> Result<Self> {
-        let mut child = Command::new(bin)
+        Self::spawn_without(bin, args, &[])
+    }
+
+    /// [`ServerProcess::spawn`], with the variables `unset` taken out of
+    /// the environment it inherits.
+    pub fn spawn_without(bin: &Path, args: &[&str], unset: &[&str]) -> Result<Self> {
+        let mut command = Command::new(bin);
+        for v in unset {
+            command.env_remove(v);
+        }
+        let mut child = command
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

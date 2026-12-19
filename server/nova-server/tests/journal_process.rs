@@ -92,6 +92,8 @@ fn server_writes_a_journal() {
     }
 }
 
+/// With development commands off (no flag, and none from the environment,
+/// which the test server never inherits) nothing is recorded.
 #[test]
 fn no_journal_without_dev_commands() {
     let server = TestServer::start_wall(&[]);
