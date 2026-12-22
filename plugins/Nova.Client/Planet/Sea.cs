@@ -73,11 +73,12 @@ namespace Nova.Client.Planet {
     static Body drawn;
     // TEST HOOKS ONLY: the sea's time held, or NaN; and what it all cost.
     static double held = double.NaN;
-    static double ms, worstMs;
-    static int frames;
+    static bool unseen, still;
+    static double ms, worstMs, fillMs, worstFillMs;
+    static int frames, fills;
 
     static readonly int MorphId = Shader.PropertyToID("_Morph"), UpId = Shader.PropertyToID("_Up"), TexOffsetId = Shader.PropertyToID("_TexOffset"),
-      SkirtsId = Shader.PropertyToID("_Skirts"), AboveId = Shader.PropertyToID("_Above"), SurfId = Shader.PropertyToID("_Surf"), OpacityId = Shader.PropertyToID("_Opacity"), NearEndsId = Shader.PropertyToID("_NearEnds"), InsideId = Shader.PropertyToID("_Inside"), SamplesId = Shader.PropertyToID("_Samples"), SunId = Shader.PropertyToID("_Sun"),
+      SkirtsId = Shader.PropertyToID("_Skirts"), AboveId = Shader.PropertyToID("_Above"), SurfId = Shader.PropertyToID("_Surf"), OpacityId = Shader.PropertyToID("_Opacity"), NearEndsId = Shader.PropertyToID("_NearEnds"), InsideId = Shader.PropertyToID("_Inside"), SamplesId = Shader.PropertyToID("_Samples"), ReachId = Shader.PropertyToID("_Reach"), CullId = Shader.PropertyToID("_Cull"), SunId = Shader.PropertyToID("_Sun"),
       WaveId = Shader.PropertyToID("_Wave"), HazeId = Shader.PropertyToID("_HazeDensity"), HazeHeightId = Shader.PropertyToID("_HazeScaleHeight"), HazeColourId = Shader.PropertyToID("_HazeColour");
 
     // Loads its shaders; why it cannot be drawn, or null.
@@ -91,6 +92,8 @@ namespace Nova.Client.Planet {
       waves = bundle.LoadAsset<Shader>("SeaWaves");
       bundle.Unload(false);
       if (sea == null || waves == null) return "Nova's sea (" + File + ") is not whole.";
+      // The newest of what is set here.
+      if (!new Material(sea).HasProperty(ReachId)) return "Nova's sea (" + File + ") is older than Nova.Client.dll beside it.";
       if (!sea.isSupported || !waves.isSupported || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
         return "Nova's sea (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
       return null;
@@ -121,6 +124,8 @@ namespace Nova.Client.Planet {
 
     // Whether a sphere is a sea of stock's that Nova draws instead.
     public static bool Replaces(PQS sphere) => hidden.Count > 0 && hidden.Contains(sphere);
+    // Whether a body's sea is Nova's.
+    public static bool Replaces(CelestialBody body) => bodies.Exists(b => b.Ground.Body == body && b.Stock != null);
 
     // ---- The waves' textures
 
@@ -131,7 +136,8 @@ namespace Nova.Client.Planet {
       for (int i = 0; i < n; i++) {
         SeaWaves.Tile t = SeaWaves.Tiles[i];
         tiles[i] = Texture(t.Pixels, RenderTextureFormat.ARGBHalf, "Nova sea, waves " + i);
-        tiles[i].anisoLevel = 4;
+        // KSP has all textures at nine or more: the shader sees to it (_Slant).
+      tiles[i].anisoLevel = 4;
         drawing[i] = new Material(waves) { name = "Nova sea, waves " + i };
         drawing[i].SetFloat("_Count", t.Waves.Length);
         drawing[i].SetFloat("_Size", (float)t.SizeM);
@@ -210,9 +216,11 @@ namespace Nova.Client.Planet {
       b.Ocean.SetFloat(SamplesId, QualitySettings.antiAliasing);
       Vector3 sun = (Planetarium.fetch.Sun.position - camera.transform.position).normalized;
       b.Ocean.SetVector(SunId, new Vector4(sun.x, sun.y, sun.z, 1f));
+      // From higher than any wave its underside is only seen beyond the horizon.
+      b.Ocean.SetFloat(CullId, (float)(altitude > 10.0 ? CullMode.Back : CullMode.Off));
       double surf = seconds / 7.0;
       b.Ocean.SetFloat(SurfId, (float)(surf - Math.Floor(surf)));
-      DrawTiles(seconds, altitude);
+      if (!still) DrawTiles(seconds, altitude);
       double took = (Stopwatch.GetTimestamp() - start) * 1e3 / Stopwatch.Frequency;
       ms += took;
       worstMs = Math.Max(worstMs, took);
@@ -231,32 +239,49 @@ namespace Nova.Client.Planet {
       Body b = null;
       foreach (Body o in bodies) if (o.Bed == bed) b = o;
       if (b == null) return;
+      long start = Stopwatch.GetTimestamp();
       double radius = b.Ground.Info.Radius, r = p.Centre.magnitude, above = r - radius;
       double x = p.Centre.x / r, y = p.Centre.y / r, z = p.Centre.z / r, lowest = double.MaxValue, highest = double.MinValue;
-      Vector3 low = Vector3.positiveInfinity, high = Vector3.negativeInfinity;
-      int n = Math.Min((int)view.VertexCount, Surface);
+      int n = Math.Min((int)view.VertexCount, Side * Side);
+      // `more`: the square of a vertex's distance from the planet's centre, less
+      // the patch's own. It is all of the main thread's work for dry land.
       for (int i = 0; i < n; i++) {
         Native.Vertex* v = view.Vertices + i;
+        double vx = v->Position.x, vy = v->Position.y, vz = v->Position.z;
         for (int k = 0; k < 2; k++) {
-          double vx = v->Position.x + k * v->Morph.x, vy = v->Position.y + k * v->Morph.y, vz = v->Position.z + k * v->Morph.z;
           double more = 2.0 * r * (vx * x + vy * y + vz * z) + vx * vx + vy * vy + vz * vz;
-          double at = above + more / (r + Math.Sqrt(r * r + more));
-          lowest = Math.Min(lowest, at);
-          highest = Math.Max(highest, at);
-          // Where the sea stands over it.
-          double level = radius / (radius + at);
-          var over = new Vector3((float)((p.Centre.x + vx) * level - p.Centre.x), (float)((p.Centre.y + vy) * level - p.Centre.y), (float)((p.Centre.z + vz) * level - p.Centre.z));
-          low = Vector3.Min(low, over);
-          high = Vector3.Max(high, over);
+          if (more < lowest) lowest = more;
+          if (more > highest) highest = more;
+          vx += v->Morph.x; vy += v->Morph.y; vz += v->Morph.z;
         }
       }
+      lowest = above + lowest / (r + Math.Sqrt(r * r + lowest));
+      highest = above + highest / (r + Math.Sqrt(r * r + highest));
       // A patch that leaves out more than this may have water in it that no
       // vertex of it has; it is seen when it is split.
-      if (lowest > WetsM) return;
-      // Unity culls by the mesh's bounds, and the sea is not where the mesh is.
+      if (lowest <= WetsM) Wet(p, ref view, b, above, radius, lowest, highest);
+      double took = (Stopwatch.GetTimestamp() - start) * 1e3 / Stopwatch.Frequency;
+      fillMs += took;
+      worstFillMs = Math.Max(worstFillMs, took);
+      fills++;
+    }
+
+    static unsafe void Wet(Patch p, ref Native.MeshView view, Body b, double above, double radius, double lowest, double highest) {
+      // Unity culls by the mesh's bounds, and the sea is not where the mesh
+      // is. It is smooth: a few places and how much it can bulge between them.
+      Vector3 low = Vector3.positiveInfinity, high = Vector3.negativeInfinity;
+      for (int j = 0; j < Side; j += 4) for (int i = 0; i < Side; i += 4) {
+        Native.Vertex* v = view.Vertices + j * Side + i;
+        Vector3d on = p.Centre + (Vector3d)v->Position;
+        Vector3 over = on * (radius / on.magnitude) - p.Centre;
+        low = Vector3.Min(low, over);
+        high = Vector3.Max(high, over);
+      }
+      double apart = (high - low).magnitude / 8.0;
+      Vector3 more = Tall + Vector3.one * (float)(apart * apart / (2.0 * radius));
       Bounds held = p.Mesh.bounds;
-      held.Encapsulate(low - Tall);
-      held.Encapsulate(high + Tall);
+      held.Encapsulate(low - more);
+      held.Encapsulate(high + more);
       p.Mesh.bounds = held;
       Water w = spare.Count > 0 ? spare.Pop() : New();
       w.Of = b;
@@ -270,8 +295,8 @@ namespace Nova.Client.Planet {
       w.Object.layer = p.Object.layer;
       p.Water = w;
     }
-    // A patch's own vertices; its skirts follow.
-    const int Surface = 33 * 33;
+    // A patch's own vertices are so many each way; its skirts follow.
+    const int Side = 33;
     // Higher than any wave, m.
     static readonly Vector3 Tall = new Vector3(2f, 2f, 2f);
 
@@ -307,7 +332,7 @@ namespace Nova.Client.Planet {
     public static void Show(Patch p) {
       Water w = p.Water;
       if (w == null) return;
-      w.Renderer.enabled = p.Shown;
+      w.Renderer.enabled = p.Shown && !unseen;
       p.Renderer.enabled = p.Shown && !Hides(p);
     }
 
@@ -322,9 +347,27 @@ namespace Nova.Client.Planet {
     }
 
     // ---- TEST HOOK ONLY (op=sea): what is drawn, what it costs; `seconds`
-    // holds the sea's time there, NaN lets it go; `stock` shows stock's too.
-    internal static object Hook(double? seconds) {
+    // holds the sea's time there, NaN lets it go. And what is left out, to
+    // see what it costs, until it is set back: `drawn` false: all of the sea
+    // (the globe shows where the ground is not drawn for it); `tiles` false:
+    // the waves' textures, which stand still; `twice` false: the second lay of
+    // the coarse waves; `slant` and `reach`: Sea.shader's _Slant and _Reach (0
+    // for none).
+    internal static object Hook(double? seconds, bool? drawn, bool? tiles, bool? twice, double? slant, double[] reach) {
       if (seconds != null) held = seconds.Value;
+      if (drawn != null) {
+        unseen = !drawn.Value;
+        if (PlanetView.Instance != null) foreach (Patch p in PlanetView.Instance.Shown) Show(p);
+      }
+      if (tiles != null) still = !tiles.Value;
+      foreach (Body o in bodies) {
+        if (twice != null) {
+          Wear(o.Ocean);
+          if (!twice.Value) o.Ocean.SetVectorArray("_Lay", Array.ConvertAll(SeaWaves.Tiles, t => new Vector4(t.AX, t.AY, 0f, 0f)));
+        }
+        if (slant != null) o.Ocean.SetFloat("_Slant", (float)slant.Value);
+        if (reach != null) o.Ocean.SetVector(ReachId, new Vector4((float)reach[0], (float)reach[1], (float)reach[2], (float)reach[3]));
+      }
       int wet = 0, deep = 0, bare = 0;
       if (PlanetView.Instance != null) foreach (Patch p in PlanetView.Instance.Shown) {
         if (p.Water == null) continue;
@@ -335,9 +378,10 @@ namespace Nova.Client.Planet {
       var answer = new Dictionary<string, object> {
         ["seconds"] = double.IsNaN(held) ? clock.Seconds : held, ["held"] = !double.IsNaN(held), ["inside"] = inside, ["patches"] = wet, ["deep"] = deep, ["not_drawn"] = bare,
         ["frames"] = frames, ["ms_a_frame"] = ms / Math.Max(1, frames), ["worst_ms"] = worstMs,
+        ["fills"] = fills, ["ms_a_fill"] = fillMs / Math.Max(1, fills), ["worst_fill_ms"] = worstFillMs,
       };
-      ms = worstMs = 0.0;
-      frames = 0;
+      ms = worstMs = fillMs = worstFillMs = 0.0;
+      frames = fills = 0;
       return answer;
     }
   }

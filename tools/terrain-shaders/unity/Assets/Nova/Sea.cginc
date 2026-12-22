@@ -8,9 +8,9 @@
 sampler2D _Swell, _Chop, _Ripple, _Lace;
 float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
-float4 _Sun, _Rough, _TexOffset, _Up, _HazeColour;
+float4 _Sun, _Reach, _Rough, _TexOffset, _Up, _HazeColour;
 float3 _Deep, _Shallow, _Clear, _Sky, _Below;
-float _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
+float _Slant, _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 #define PERIOD 12500.0
 
@@ -35,6 +35,10 @@ struct v2f {
   // The ground above the level, and how steep it is; more than 0 on a skirt;
   // how far in front of the camera.
   float4 bed : TEXCOORD1;
+  // The sky low and high as seen, there; the eye above the level; the wide
+  // gusts, where vertices are close enough to carry them.
+  float4 low : TEXCOORD2;
+  float4 top : TEXCOORD3;
 };
 
 float2 times (float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
@@ -50,7 +54,7 @@ float3 up_at (float3 at) { return normalize(_Up.xyz * _Up.w + at); }
 
 // SeaWaves.Planes, SeaWaves.Share.
 float3 planes_of (float3 up) {
-  float3 p = max(abs(up) - 0.35, 0);
+  float3 p = max(abs(up) - 0.5, 0);
   p *= p;
   return p / length(p);
 }
@@ -83,12 +87,55 @@ float height_of (sampler2D tile, float4 lay, float4 texel, float3 at, float3 pla
   return h * 0.70711;
 }
 
+// From 0 to 1, in cells of `cell` m about the planet's centre.
+float4 hash (uint4 v) {
+  v ^= v >> 15u; v *= 0x2C1B3C6Du;
+  v ^= v >> 12u; v *= 0x297A2D39u;
+  return ((v ^ (v >> 15u)) & 65535u) / 65535.0;
+}
+float wide (float3 at, float cell) {
+  float3 x = (_Up.xyz * _Up.w + at) / cell + 4096, c = floor(x), f = x - c;
+  f = f * f * (3 - 2 * f);
+  uint3 lo = uint3(c) * uint3(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du), hi = lo + uint3(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
+  uint4 square = uint4(lo.x, hi.x, lo.x, hi.x) + uint4(lo.y, lo.y, hi.y, hi.y);
+  float4 v = lerp(hash(square + lo.z), hash(square + hi.z), f.z);
+  v.xy = lerp(v.xy, v.zw, f.y);
+  return lerp(v.x, v.y, f.x);
+}
+
+// Wind is not the same everywhere: smoother and rougher water by the
+// kilometre, which is all there is to see of the waves from a height. This
+// never repeats.
+float wide_gusts (float3 at) { return 0.5 + 0.60 * (wide(at, 5000) - 0.5) + 0.35 * (wide(at, 1300) - 0.5); }
+
+// ---- Light
+
+// The share of the light on its way that the haze takes: the ground's rule
+// (NovaTerrain.cginc), from the eye to a place on the level.
+float haze (float from, float away) {
+  float h = max(_HazeScaleHeight, 1), a = exp(-max(from, 0) / h), climb = -from / h;
+  float mean = abs(climb) < 0.01 ? 0.5 * (a + 1) : (a - 1) / climb;
+  return 1 - exp(-_HazeDensity * max(mean, 0) * away);
+}
+
+// The sky a mirror to `way` shows, as light and not as seen. KSP's sky over
+// Kerbin was measured with the Sun 4 degrees down, 6, 25 and 75 up, at the
+// horizon and high; it is dark 15 degrees down. It has no red in it.
+float3 at_hour (float set, float3 dusk, float3 low, float3 half_up, float3 noon) {
+  float3 c = dusk * saturate((set + 0.26) / 0.19);
+  c = lerp(c, low, saturate((set + 0.07) / 0.17));
+  c = lerp(c, half_up, saturate((set - 0.10) / 0.32));
+  return lerp(c, noon, saturate((set - 0.42) / 0.55)) / 255;
+}
+float3 toward_sun () { return normalize(mul((float3x3)unity_WorldToObject, _Sun.w > 0 ? _Sun.xyz : _WorldSpaceLightPos0.xyz)); }
+
 v2f vert (appdata v) {
   v2f o;
   float3 ground = v.vertex.xyz + v.morph * _Morph, up = up_at(ground);
   float bed = altitude(ground);
   float3 at = ground - up * bed;
-  float away = distance(mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz, at);
+  float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
+  float away = distance(eye, at);
   float3 planes = planes_of(up), share = shares(-bed);
   float h = share.x * height_of(_Swell, _Lay[0], _Swell_TexelSize, at, planes, away)
     + share.y * height_of(_Chop, _Lay[1], _Chop_TexelSize, at, planes, away);
@@ -103,6 +150,9 @@ v2f vert (appdata v) {
   o.bed.y = sqrt(1 - upright * upright) / max(upright, 0.1);
   o.pos = UnityObjectToClipPos(float4(at + up * h, 1));
   o.bed.w = o.pos.w;
+  float set = dot(toward_sun(), up);
+  o.low = float4(at_hour(set, float3(70, 84, 84), float3(118, 150, 180), float3(140, 180, 208), float3(200, 210, 210)), altitude(eye));
+  o.top = float4(at_hour(set, float3(9, 17, 26), float3(11, 23, 50), float3(14, 30, 67), float3(35, 63, 119)), wide_gusts(at));
   return o;
 }
 
@@ -155,46 +205,9 @@ float2 lace (float2 lay, Place p) {
   return sum;
 }
 
-// From 0 to 1, in cells of `cell` m about the planet's centre.
-float4 hash (uint4 v) {
-  v ^= v >> 15u; v *= 0x2C1B3C6Du;
-  v ^= v >> 12u; v *= 0x297A2D39u;
-  return ((v ^ (v >> 15u)) & 65535u) / 65535.0;
-}
-float wide (float3 at, float cell) {
-  float3 x = (_Up.xyz * _Up.w + at) / cell + 4096, c = floor(x), f = x - c;
-  f = f * f * (3 - 2 * f);
-  uint3 lo = uint3(c) * uint3(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du), hi = lo + uint3(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-  uint4 square = uint4(lo.x, hi.x, lo.x, hi.x) + uint4(lo.y, lo.y, hi.y, hi.y);
-  float4 v = lerp(hash(square + lo.z), hash(square + hi.z), f.z);
-  v.xy = lerp(v.xy, v.zw, f.y);
-  return lerp(v.x, v.y, f.x);
-}
-
-// ---- Light
-
-// The share of the light on its way that the haze takes: the ground's rule
-// (NovaTerrain.cginc), from the eye to a place on the level.
-float haze (float from, float away) {
-  float h = max(_HazeScaleHeight, 1), a = exp(-max(from, 0) / h), climb = -from / h;
-  float mean = abs(climb) < 0.01 ? 0.5 * (a + 1) : (a - 1) / climb;
-  return 1 - exp(-_HazeDensity * max(mean, 0) * away);
-}
-
-// The sky a mirror to `way` shows, as light and not as seen. KSP's sky over
-// Kerbin was measured with the Sun 4 degrees down, 6, 25 and 75 up, at the
-// horizon and high; it is dark 15 degrees down. It has no red in it.
-float3 at_hour (float set, float3 dusk, float3 low, float3 half_up, float3 noon) {
-  float3 c = dusk * saturate((set + 0.26) / 0.19);
-  c = lerp(c, low, saturate((set + 0.07) / 0.17));
-  c = lerp(c, half_up, saturate((set - 0.10) / 0.32));
-  return lerp(c, noon, saturate((set - 0.42) / 0.55)) / 255;
-}
-float3 sky (float3 way, float3 up, float3 sun, float spread) {
-  float high = max(dot(way, up), 0), set = dot(sun, up);
+float3 sky (float3 way, float3 up, float3 low, float3 top, float spread) {
+  float high = max(dot(way, up), 0);
   high = sqrt(high * high + spread);
-  float3 low = at_hour(set, float3(70, 84, 84), float3(118, 150, 180), float3(140, 180, 208), float3(200, 210, 210));
-  float3 top = at_hour(set, float3(9, 17, 26), float3(11, 23, 50), float3(14, 30, 67), float3(35, 63, 119));
   return GammaToLinearSpace(lerp(low, top, 1 - exp2(-5 * high)) * _Sky.rgb);
 }
 
@@ -212,15 +225,21 @@ float4 frag (v2f i) : SV_Target {
 
   Place p;
   p.at = i.flat.xyz;
-  p.dx = ddx(p.at);
-  p.dy = ddy(p.at);
+  // What of the level a pixel covers: so wide across, longer away from the
+  // eye. KSP forces every texture to nine samples along a slant; here it is
+  // told of a pixel no longer than _Slant of its widths, but broader.
+  float wide_m = away * 2 / (abs(UNITY_MATRIX_P._m11) * _ScreenParams.y), long_m = wide_m / max(abs(dot(to, up)), 0.004);
+  float3 aside = cross(up, abs(dot(to, up)) < 0.9999 ? to : up.yzx);
+  aside /= length(aside);
+  p.dx = aside * max(wide_m, long_m / _Slant);
+  p.dy = cross(up, aside) * long_m;
   p.planes = planes_of(up);
   // Of the shore's own waves, a turn a wave.
   float shore = depth / clamp(i.bed.y, 0.015, 1.5), turns = shore / 13;
   float across_turn = fwidth(turns);
   // Fading, skirts would show as lines: two of the sea over each other. What
   // they close is a hair wide then, with the globe's sea behind it.
-  clip(min(depth, _Opacity < 1 ? -i.bed.z : 1));
+  bool none = depth < 0 || _Opacity < 1 && i.bed.z > 0;
   // Where the camera for what is near draws over this one's picture, the sea
   // is that camera's: drawn by both it would be twice as thick over a bed
   // that only this one sees. Where a pixel has several samples and the join
@@ -231,33 +250,39 @@ float4 frag (v2f i) : SV_Target {
   float beyond = 1;
   if (_ProjectionParams.y > 10) {
     float past = i.bed.w - _NearEnds * 0.9998, astride = _Samples > 1 ? fwidth(i.bed.w) : 0;
-    clip(past + 0.5 * astride);
+    none = none || past + 0.5 * astride < 0;
     beyond = saturate(0.5 + past / max(astride, 1e-4));
     if (_Samples <= 1) beyond = 1;
   }
+  float soft = max(fwidth(shore), 0.4);
+  // Every derivative is behind: nothing more is worked out over land.
+  [branch] if (none) { discard; return 0; }
 
   float3 share = shares(-i.bed.x);
   Waves w = (Waves)0;
-  add(_Swell, _Lay[0], share.x, p, w);
-  // The finer ones only where a pixel is not wider than their tiles.
-  float near = smoothstep(9000, 6000, away), close = smoothstep(700, 450, away);
+  // Each only where a pixel is not much wider than its waves.
+  float far = smoothstep(_Reach.x, _Reach.x * 0.7, away), near = smoothstep(_Reach.y, _Reach.y * 0.67, away), close = smoothstep(_Reach.z, _Reach.z * 0.64, away);
+  [branch] if (far > 0) add(_Swell, _Lay[0], share.x * far, p, w);
   [branch] if (near > 0) add(_Chop, _Lay[1], share.y * near, p, w);
   [branch] if (close > 0) add(_Ripple, _Lay[2], share.z * close, p, w);
-  w.finer += _Rough.y * share.y * share.y * (1 - near * near) + _Rough.z * share.z * share.z * (1 - close * close);
-  // Wind is not the same everywhere: smoother and rougher water by the
-  // kilometre, which is all there is to see of the waves from a height.
-  // The wide of it never repeats; the rest does, and is gone before enough of
-  // it is in sight to tell.
-  float gust = 0.5 + 0.60 * (wide(i.flat.xyz, 5000) - 0.5) + 0.35 * (wide(i.flat.xyz, 1300) - 0.5);
+  w.finer += _Rough.x * share.x * share.x * (1 - far * far) + _Rough.y * share.y * share.y * (1 - near * near) + _Rough.z * share.z * share.z * (1 - close * close);
+  // Up to here vertices are within 200 m of each other. The rest of the gusts
+  // repeats, and is gone before enough of it is in sight to tell.
+  float gust = i.top.w;
+  [branch] if (away > 8000) gust = wide_gusts(i.flat.xyz);
   float fair = smoothstep(9000, 4000, away), nigh = smoothstep(2500, 1000, away);
   [branch] if (fair > 0) gust += 0.35 * fair * (lace(float2(3, -2), p).y - 0.5);
-  [branch] if (nigh > 0) gust += 0.25 * nigh * (lace(float2(17, 11), p).y - 0.5);
+  // Read once for this and for the shore.
+  bool at_foam = away < _Reach.w && shore < 80;
+  float broad = 0.5;
+  [branch] if (nigh > 0 || at_foam) broad = lace(float2(17, 11), p).y;
+  gust += 0.25 * nigh * (broad - 0.5);
   gust = lerp(1, 0.30 + 1.4 * gust, smoothstep(250000, 60000, away));
   w.finer = (w.finer + _Rough.w) * gust * gust;
 
   float3 lean = w.slope - up * dot(w.slope, up);
   float3 n = normalize(up - lean);
-  float3 sun = normalize(mul((float3x3)unity_WorldToObject, _Sun.w > 0 ? _Sun.xyz : _WorldSpaceLightPos0.xyz));
+  float3 sun = toward_sun();
   // How much day there is, for what the sky gives.
   float set = dot(sun, up);
   float3 beam = _LightColor0.rgb * smoothstep(-0.06, 0.04, set);
@@ -286,7 +311,7 @@ float4 frag (v2f i) : SV_Target {
   facing = max(dot(n, to), 0.02);
   // Of a rough sea (Bruneton, Neyret and Holzschuch 2010).
   float mirror = 0.02 + 0.98 * pow(1 - facing, 5 * exp(-2.69 * rough)) / (1 + 22.7 * pow(rough, 1.5));
-  float3 shown = sky(reflect(-to, n), up, sun, finer) * mirror;
+  float3 shown = sky(reflect(-to, n), up, i.low.rgb, i.top.rgb, finer) * mirror;
   // The Sun, spread by the waves the pixel does not show.
   float3 half_way = normalize(to + sun);
   float c2 = max(dot(n, half_way), 1e-3); c2 *= c2;
@@ -308,17 +333,17 @@ float4 frag (v2f i) : SV_Target {
 
   // ---- Foam
   float2 fine = 0.5;
-  float foamy = smoothstep(30000, 4000, away);
+  float foamy = smoothstep(_Reach.w, _Reach.w * 0.13, away);
   float at_shore = exp(-shore / 16) * saturate(1.6 - i.bed.y * 0.5);
   [branch] if (foamy > 0 && (at_shore > 0.01 || away < 3000)) {
     fine = lace(float2(-527, -336), p);
     [branch] if (away < 1200) fine.x = lerp(fine.x, max(fine.x, lace(float2(237, 3116), p).x), 0.6);
   }
   float foam = 0, wet = 1;
-  [branch] if (foamy > 0 && shore < 80) {
+  [branch] if (at_foam) {
     // No two stretches of a shore are alike: slow noise, over some 100 m and
     // some 10 m.
-    float broad = lace(float2(17, 11), p).y, bits = lace(float2(83, -60), p).y;
+    float bits = lace(float2(83, -60), p).y;
     // Waves come in: a steep front, and foam left behind it that thins out;
     // here more, there hardly any.
     float turn = frac(turns + _Surf + 1.3 * broad + 0.5 * bits + 0.3 * fine.y);
@@ -329,7 +354,6 @@ float4 frag (v2f i) : SV_Target {
     // where the level would end, and leaves the sand wet.
     float run = 0.5 - 0.5 * cos(UNITY_PI * 2 * (_Surf + 1.3 * broad + 0.4 * bits));
     float back = shore - (7 * run * (0.3 + broad) + 9 * bits - 2.5);
-    float soft = max(fwidth(shore), 0.4);
     wet = saturate(back / soft + 0.5);
     // Its rim: broad as it comes, thin and torn as it goes.
     float rim = 0.6 + 5 * (1 - run) * bits;
@@ -360,9 +384,8 @@ float4 frag (v2f i) : SV_Target {
   solid = lerp(0.22 * smoothstep(0, 5, shore) * smoothstep(2000, 400, away), solid, edge);
 
   [branch] if (_HazeDensity > 0) {
-    float high = altitude(eye);
     float3 glow = _HazeColour.rgb * (_LightColor0.rgb * saturate(set * 2 + 0.2));
-    c = lerp(c, glow * solid, haze(high, away));
+    c = lerp(c, glow * solid, haze(i.low.w, away));
   }
 #ifdef NOVA_COUNT
   return float4(samples / 32, 0, 0, 1);

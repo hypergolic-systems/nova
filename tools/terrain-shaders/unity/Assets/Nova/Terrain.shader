@@ -53,7 +53,9 @@
 //   _Opacity    float  1: ground; 0: only the globe behind it shows. The
 //               client works it out from the camera's altitude. The globe
 //               must be drawn before the ground. At 0 a patch still writes
-//               depth and casts shadows: switch its renderer off.
+//               depth and casts shadows: switch its renderer off. Between
+//               the two give each renderer a second material, of
+//               Nova/TerrainDepth, or ground shows through ground.
 //   _RockShade  vector xyz: nova_terrain::bake::ROCK_SHADE, how rock darkens
 //               with its slope.
 //   _Beds       float, 0 to 1: beds of lighter and darker rock in faces.

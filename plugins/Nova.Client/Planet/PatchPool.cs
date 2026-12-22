@@ -24,6 +24,7 @@ namespace Nova.Client.Planet {
     public float Morph = -1f;
     public Water Water;
     public Molten Molten;
+    public Material[] Drawn;
   }
 
   // Makes patches from the library's meshes and keeps their objects for the
@@ -76,6 +77,7 @@ namespace Nova.Client.Planet {
       p.Renderer.sharedMaterial = material;
       Sea.Fill(p, ref view, material);
       Lava.Fill(p, ref view, material);
+      p.Drawn = null;
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
       SetMorph(p, 0f);
@@ -106,6 +108,12 @@ namespace Nova.Client.Planet {
       p.Renderer.SetPropertyBlock(block);
       Sea.SetMorph(p, morph);
       Lava.SetMorph(p, morph);
+    }
+
+    public static void Fade(Patch p, Material[] materials) {
+      if (p.Drawn == materials) return;
+      p.Drawn = materials;
+      p.Renderer.sharedMaterials = materials;
     }
 
     public static void Show(Patch p, bool shown) {

@@ -6,6 +6,8 @@ Shader "Hidden/Nova/CountSea" {
     _Ripple ("Ripples", 2D) = "black" {}
     _Lace ("Foam, noise", 2D) = "gray" {}
     _Rough ("Mean square slopes", Vector) = (0.001,0.003,0.01,0.006)
+    _Reach ("Swell, chop, ripples, foam: how far each is seen", Vector) = (25000,9000,700,30000)
+    _Slant ("Most texture samples along a slant", Float) = 2
     _Surf ("Waves at the shore", Range(0,1)) = 0
     _Morph ("Morph to parent", Range(0,1)) = 0
     _TexOffset ("Centre from the planet's, wrapped", Vector) = (0,0,0,0)

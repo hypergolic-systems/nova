@@ -16,6 +16,7 @@ public static class SeaTests {
 
   public static void All() {
     Debug.Log("NOVA testing the sea on " + SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
+    Stand();
     The_tiles_are_the_clients_waves();
     Sea_is_drawn_over_sea_and_nowhere_else();
     The_shore_is_where_the_ground_meets_the_level();
@@ -23,6 +24,7 @@ public static class SeaTests {
     Patches_meet_without_a_seam();
     A_moved_origin_changes_nothing();
     Two_cameras_see_what_one_does();
+    Nothing_shows_from_beyond_the_horizon();
     Fading_it_shows_the_globe_and_not_its_bed();
     Nothing_flickers_from_a_height();
     Waves_move_near_the_eye();
@@ -40,8 +42,15 @@ public static class SeaTests {
   // ---- A made-up planet: level ground near a place some way from a pole,
   // where the wrapped offsets start again on both axes along it.
 
-  const double X0 = 2 * PERIOD, Z0 = 3 * PERIOD;
-  static readonly double Y0 = Math.Sqrt(R * R - X0 * X0 - Z0 * Z0);
+  static double X0, Y0, Z0;
+  static Vector3 UpHere;
+  // Where it is on the planet decides how many planes the waves are laid on.
+  static void Stand(int planes = 1) {
+    X0 = (planes == 1 ? 2 : planes == 2 ? 34 : 28) * PERIOD;
+    Z0 = (planes == 3 ? 28 : 3) * PERIOD;
+    Y0 = Math.Sqrt(R * R - X0 * X0 - Z0 * Z0);
+    UpHere = new Vector3((float)(X0 / R), (float)(Y0 / R), (float)(Z0 / R));
+  }
   static float Wrap(double x) { return (float)(x - PERIOD * Math.Floor(x / PERIOD)); }
 
   // A patch as nova-terrain-ffi makes one: 33 by 33 vertices on the sphere,
@@ -94,7 +103,6 @@ public static class SeaTests {
   }
   // About the level place in the middle.
   static Vector3 Place(double x, double y, double z) { return new Vector3((float)(x - X0), (float)(y - Y0), (float)(z - Z0)); }
-  static readonly Vector3 UpHere = new Vector3((float)(X0 / R), (float)(Y0 / R), (float)(Z0 / R));
 
   static Scene Lit(float high = 40) {
     var s = new Scene(Scene.Kerbin, Enumerable.Repeat(new Vector4(0.5f, 0, 0, 0), 8).ToArray());
@@ -265,27 +273,61 @@ public static class SeaTests {
       Patch(s, sea, 0, 0, 1500, (x, z) => -deep, true);
       Look(s, high, down);
       var seen = new Texture2D[2];
-      for (int two = 0; two < 2; two++) {
-        var rt = new RenderTexture(W, W, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) { antiAliasing = samples };
-        s.camera.targetTexture = rt;
-        for (int k = 0; k <= two; k++) {
-          s.camera.nearClipPlane = two == 0 ? 1 : k == 0 ? 397 : 1;
-          s.camera.farClipPlane = two == 1 && k == 1 ? 400 : 5000;
-          s.camera.clearFlags = k == 0 ? CameraClearFlags.SolidColor : CameraClearFlags.Depth;
-          sea.ocean.SetFloat("_NearEnds", two == 0 ? 0 : 400);
-          sea.ocean.SetFloat("_Samples", samples);
-          s.camera.Render();
-        }
-        RenderTexture.active = rt;
-        seen[two] = new Texture2D(W, W, TextureFormat.RGB24, false);
-        seen[two].ReadPixels(new Rect(0, 0, W, W), 0, 0);
-        seen[two].Apply();
-        RenderTexture.active = null;
-        s.camera.targetTexture = null;
-        s.camera.clearFlags = CameraClearFlags.SolidColor;
-      }
+      for (int two = 0; two < 2; two++) seen[two] = Taken(s, sea, two == 1 ? 397 : 0, 5000, samples);
       var d = Apart(seen[0], seen[1]);
       Check("two cameras see what one does, from " + high + " m over " + deep + " m, samples " + samples, d[0] < 0.2f && d[1] < 12, "mean " + d[0] + ", worst " + d[1] + " of 255");
+    }
+  }
+
+  // With one camera, or as KSP does with a second for what is farther than
+  // `join`, m.
+  static Texture2D Taken(Scene s, SeaScene sea, float join, float far, int samples) {
+    var rt = new RenderTexture(W, W, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) { antiAliasing = samples };
+    s.camera.targetTexture = rt;
+    sea.ocean.SetFloat("_NearEnds", join > 0 ? join + 3 : 0);
+    sea.ocean.SetFloat("_Samples", samples);
+    foreach (bool near in join > 0 ? new[] { false, true } : new[] { false }) {
+      s.camera.nearClipPlane = !near && join > 0 ? join : 1;
+      s.camera.farClipPlane = near ? join + 3 : far;
+      s.camera.clearFlags = near ? CameraClearFlags.Depth : CameraClearFlags.SolidColor;
+      s.camera.Render();
+    }
+    RenderTexture.active = rt;
+    var seen = new Texture2D(W, W, TextureFormat.RGB24, false);
+    seen.ReadPixels(new Rect(0, 0, W, W), 0, 0);
+    seen.Apply();
+    RenderTexture.active = null;
+    s.camera.targetTexture = null;
+    s.camera.clearFlags = CameraClearFlags.SolidColor;
+    return seen;
+  }
+
+  // The sea beyond the horizon turns its underside to the eye. Fading, it
+  // would be a second layer of what is before it, in whichever patches were
+  // drawn first: Unity's order is no promise.
+  static void Nothing_shows_from_beyond_the_horizon() {
+    foreach (float high in new[] { 25000f, 60000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
+      s.camera.backgroundColor = new Color(0.03f, 0.1f, 0.2f);
+      sea.ocean.SetFloat("_Opacity", 0.5f);
+      sea.ocean.renderQueue = 1950;
+      sea.ocean.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Back);
+      const double half = 25000;
+      double horizon = R * Math.Tan(Math.Acos(R / (R + high)));
+      var beyond = new List<GameObject>();
+      for (int j = -2; j < 12; j++) for (int i = -7; i <= 7; i++) {
+        double x = i * 2 * half, z = j * 2 * half;
+        int before = s.root.transform.childCount;
+        Patch(s, sea, x, z, half, (a, b) => -300);
+        if (Math.Sqrt(x * x + z * z) - 1.5 * half < horizon) continue;
+        var g = s.root.transform.GetChild(before).gameObject;
+        g.GetComponent<Renderer>().sortingOrder = -1;
+        beyond.Add(g);
+      }
+      Look(s, high, Mathf.Acos((float)(R / (R + high))) * Mathf.Rad2Deg);
+      var all = Taken(s, sea, 600, 1500000, 1);
+      foreach (var g in beyond) g.SetActive(false);
+      var d = Apart(all, Taken(s, sea, 600, 1500000, 1));
+      Check("nothing but its line shows from beyond the horizon, fading, from " + high + " m", beyond.Count > 0 && d[0] < 0.002f, "mean " + d[0] + ", worst " + d[1] + " of 255");
     }
   }
 
@@ -509,14 +551,20 @@ public static class SeaTests {
     }
   }
 
+  // What Sea.shader says of its cost.
   static void Samples_are_as_many_as_said() {
-    float most = 0; string all = "";
-    foreach (float high in new[] { 2f, 300f, 20000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
-      Open(s, sea, high);
-      var n = sea.Samples(W, W);
-      most = Mathf.Max(most, n[1]);
-      all += high + " m: mean " + n[0].ToString("0.0") + ", most " + n[1] + "; ";
+    for (int planes = 1; planes <= 3; planes++) {
+      Stand(planes);
+      float most = 0; string all = "";
+      foreach (bool shore in new[] { false, true }) foreach (float high in new[] { 2f, 300f, 3000f, 20000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
+        if (shore) { Patch(s, sea, 0, 0, high * 6, (x, z) => -high / 30 - x / 12); Look(s, high, 35); }
+        else Open(s, sea, high);
+        var n = sea.Samples(W, W);
+        most = Mathf.Max(most, n[1]);
+        all += (shore ? "a shore from " : "open sea from ") + high + " m: mean " + n[0].ToString("0.0") + ", most " + n[1] + "; ";
+      }
+      Check("at most " + 10 * planes + " texture samples a pixel where " + planes + " planes count", most > 0 && most < 10 * planes + 0.5f, all);
     }
-    Check("at most 11 texture samples a pixel where one plane counts", most > 0 && most <= 11, all);
+    Stand();
   }
 }
