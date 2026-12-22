@@ -41,6 +41,18 @@ namespace Nova.Client {
           };
           return true;
         }
+        // A pilot outside KSP: the stick as `input` sets it and stock's
+        // throttle, in one call, answered with the newest snapshot as it
+        // came (nova_realtime.proto Snapshot, base64) and the tick of the
+        // last input sent (the next is for a later one).
+        case "fly": {
+          inputOverride = new[] {
+            Number(args, "pitch", 0), Number(args, "yaw", 0), Number(args, "roll", 0),
+            Number(args, "x", 0), Number(args, "y", 0), Number(args, "z", 0),
+          };
+          FlightInputHandler.state.mainThrottle = (float)Number(args, "throttle", 0);
+          return HookPilotView();
+        }
         // Each puppet as stock has it after the frame (latitude, longitude,
         // altitude of its root part, read in LateUpdate) against where the
         // pose it was placed from is at its UT, and the viewer's clocks.
@@ -106,10 +118,7 @@ namespace Nova.Client {
             for (int i = 0; i < state.Meshes.Count; i++) request.Wanteds.Add(new P.MeshWanted { Part = part, State = state.State, Mesh = (uint)i });
           var answers = new List<object>();
           foreach (P.PartMeshes answer in PartMeshes.Answer(request)) {
-            using (var buffer = new System.IO.MemoryStream()) {
-              ProtoBuf.Serializer.Serialize(buffer, answer);
-              answers.Add(Convert.ToBase64String(buffer.ToArray()));
-            }
+            answers.Add(Encoded(answer));
           }
           return answers;
         }
@@ -274,6 +283,15 @@ namespace Nova.Client {
         // Every finest-level quad stock has built against the same quad
         // built as the server is sent it (StockQuads.cs).
         case "terrain_quads": return HookTerrainQuads();
+        // One quad as a TerrainWanted for it would be answered now
+        // (TerrainQuad, base64; nothing is sent).
+        case "terrain_quad": {
+          var body = FlightGlobals.Bodies[(int)Number(args, "body", FlightGlobals.GetHomeBodyIndex())];
+          var key = new Viewer.QuadKey((uint)Number(args, "face", 0), (uint)Number(args, "level", 0), (uint)Number(args, "x", 0), (uint)Number(args, "y", 0));
+          P.TerrainQuad quad = StockQuads.Build(body, key, out string why, out bool _);
+          if (quad == null) throw new ArgumentException("no quad " + key + " of " + body.bodyName + ": " + why);
+          return Encoded(quad);
+        }
         // ---- The world beyond the flight scene ------------------------------
         case "ksp_vessels": return HookKspVessels();
         case "tracking": return HookTracking();
@@ -439,6 +457,14 @@ namespace Nova.Client {
         answer["radius_max_m"] = body.pqsController != null ? body.pqsController.radiusMax - body.pqsController.radius : 0.0;
       }
       return answer;
+    }
+
+    // A message as its bytes, base64.
+    static string Encoded<T>(T message) {
+      using (var buffer = new System.IO.MemoryStream()) {
+        ProtoBuf.Serializer.Serialize(buffer, message);
+        return Convert.ToBase64String(buffer.ToArray());
+      }
     }
 
     // Each finest-level quad stock has built (and not subdivided) on any
@@ -665,7 +691,7 @@ namespace Nova.Client {
           ["ocean"] = body.ocean,
           ["highest_terrain_m"] = HighestTerrain(body),
           // Stock's own air, for the harness to hold Nova's data against
-          // (nova-ephemeris); nothing of Nova's reads it.
+          // (fleet/ephemeris); nothing of Nova's reads it.
           ["air"] = StockAir(body),
           // Where the scene has it now, from its transform: what is drawn,
           // and what a vessel's position is measured from.

@@ -625,6 +625,8 @@ dependencies = [
  "ksp-cfg",
  "libc",
  "nova-aero",
+ "nova-autopilot",
+ "nova-physics",
  "nova-proto",
  "nova-scripted-client",
  "nova-server",

@@ -73,6 +73,11 @@
 //! `slice` is; the radial parts as stock's editor puts a part on a
 //! surface ([`on_surface`]).
 //!
+//! `pod-hopper`: the smallest crewed craft that hops: Mk1 command pod,
+//! FL-T400, LV-T45, for landing on its engine bell. It has a high
+//! thrust-to-weight ratio and no RCS. Firing order: the engine. Stacked by
+//! attach nodes as `slice` is.
+//!
 //! `drop`: a Mk16 parachute on an OKTO probe core, for bringing a probe
 //! down through the air in KSP (aero.md AERO-16, AERO-17). Firing order:
 //! the chute. Stacked by attach nodes as `slice` is, and rooted at the
@@ -88,6 +93,7 @@ use crate::world::NEVER_DISCARDED;
 
 pub const SLICE: &str = "slice";
 pub const ATTITUDE_STOCK: &str = "attitude-stock";
+pub const POD_HOPPER: &str = "pod-hopper";
 pub const DROP: &str = "drop";
 
 /// How the slice craft fills its FL-T100 (500 L): methane and oxygen at
@@ -407,6 +413,9 @@ pub fn add_known(catalog: &mut Catalog) {
         slice.parts[2].tanks = Some(slice_upper_tanks());
         catalog.insert_craft(slice);
     }
+    if let Some(craft) = stack(catalog, POD_HOPPER, "Pod Hopper", &[("mk1pod.v2", None), ("fuelTank", None), ("liquidEngine2.v2", Some(0))]) {
+        catalog.insert_craft(craft);
+    }
     if let Some(craft) = attitude_stock(catalog) {
         catalog.insert_craft(craft);
     }
@@ -427,7 +436,7 @@ pub fn add_known(catalog: &mut Catalog) {
 /// destroyed, `Core::choose_active_after`), never when a split leaves it
 /// uncontrollable, though VES-1 says wreckage is never flown. That is a
 /// defect of the active-vessel rule, not of the parachute; the harness's
-/// `nova-aero-chute` checks AERO-17, so it flies the craft that leaves the
+/// `aero/chute` checks AERO-17, so it flies the craft that leaves the
 /// rule out of it.
 fn drop(catalog: &Catalog) -> Option<CraftDef> {
     let stacked = stack(catalog, DROP, "Nova Drop", &[("parachuteSingle", Some(0)), ("probeCoreOcto.v2", None)])?;

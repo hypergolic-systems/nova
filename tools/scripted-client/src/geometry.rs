@@ -95,8 +95,8 @@ fn part_geometry(a: &Actuator) -> nova_proto::control::PartGeometry {
     }
 }
 
-/// What KSP would report of the `attitude-stock` craft's parts, for flying
-/// and landing it with no KSP: send it after the client's own report
+/// What KSP would report of the `attitude-stock` and `pod-hopper` crafts'
+/// parts, for flying and landing them with no KSP: send it after the client's own report
 /// ([`geometry_report`]), which knows the LV-T45 as a plain cylinder whose
 /// engine does not swivel, and nothing of the RCS. Actuators and sizes are
 /// read off stock's models (transforms, and the extents of the base
@@ -127,6 +127,7 @@ pub fn attitude_stock_report() -> nova_proto::control::ReportPartGeometry {
     };
     let meshes = vec![
         solid("probeCoreOcto.v2", vec![cylinder(0.339, -0.192, 0.192, 8)]),
+        solid("mk1pod.v2", vec![frustum(0.625, 0.33, -0.405, 0.642, 16)]),
         solid("fuelTank", vec![cylinder(0.625, -0.9125, 0.9817, 16)]),
         solid("liquidEngine2.v2", vec![cylinder(0.625, -0.464, 0.0, 16), cylinder(0.316, -1.63, -0.464, 24)]),
         solid("RCSblock.01.small", vec![slab([-0.106, -0.066, -0.068], [-0.031, 0.066, 0.068])]),
@@ -193,8 +194,13 @@ pub fn stock_meshes() -> Vec<nova_proto::control::PartMeshes> {
 /// A closed cylinder about KSP's +Y from `bottom` to `top`, triangles facing
 /// out.
 fn cylinder(r: f64, bottom: f64, top: f64, n: u32) -> nova_proto::control::MeshTriangles {
+    frustum(r, r, bottom, top, n)
+}
+
+/// The same, narrowing from `r_bottom` to `r_top`.
+fn frustum(r_bottom: f64, r_top: f64, bottom: f64, top: f64, n: u32) -> nova_proto::control::MeshTriangles {
     let mut vertices = Vec::new();
-    for y in [bottom, top] {
+    for (y, r) in [(bottom, r_bottom), (top, r_top)] {
         for i in 0..n {
             let a = std::f64::consts::TAU * i as f64 / n as f64;
             vertices.extend([(r * a.cos()) as f32, y as f32, (r * a.sin()) as f32]);

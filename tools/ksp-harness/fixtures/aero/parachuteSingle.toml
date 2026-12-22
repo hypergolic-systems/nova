@@ -1,5 +1,5 @@
 # Mk16 Parachute (stock `parachuteSingle`): a STAND-IN for the KSP harness
-# only (tools/ksp-harness/src/nova_aero.rs, `just harness-nova-aero`), not
+# only (tools/ksp-harness/src/nova_aero.rs, `just scenario aero`), not
 # Nova's design for the part, which nobody has made yet; it is never in
 # data/. The [parachute] is the format's example (server/nova-server/src/defs.rs)
 # with a strength above what the harness's slow drop meets when it opens,
