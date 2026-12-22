@@ -2067,7 +2067,7 @@ pub fn bodies_from_proto(defs: &[cp::BodyDef]) -> Result<Vec<nova_sim::Body>, St
             soi_radius: if parent.is_none() { f64::INFINITY } else { positive(b.soi_radius, &what("sphere of influence"))? },
             // KSP's report has no air: it is Nova's ([`with_air`]).
             atmosphere: None,
-            surface: nova_sim::Surface { ocean, highest_m: highest, lattice },
+            surface: nova_sim::Surface { ocean, highest_m: highest, lowest_m: 0.0, lattice },
             rotation: nova_sim::BodyRotation {
                 rotates,
                 period_seconds: if rotates { b.rotation_period } else { 0.0 },

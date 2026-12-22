@@ -1,0 +1,631 @@
+//! Ground the server makes itself, from Nova's own planets
+//! (`nova_terrain`; docs/superpowers/specs/2026-12-21-terrain-generation-design.md),
+//! in place of the quads it asks KSP for ([`crate::ground`]).
+//!
+//! A body Nova has a recipe for (matched by name and radius: [`planets`])
+//! is given its planet's surface: the crate's finest patches as its lattice,
+//! its sea, the bounds of its relief. The physics
+//! ([`crate::physics::Physics::set_terrain`]) then makes the patches its
+//! vessels need, in the tick, on the core's worker pool. They are a
+//! function of the recipe: they are not in the world, a save or a journal,
+//! and a load starts with none.
+//!
+//! ## What is made, and when
+//!
+//! A vessel's *sweep* ([`Sweep`]) is where it can be over the next
+//! [`AHEAD_S`]: its bounds carried along its velocity over the ground and
+//! widened by its greatest acceleration. It needs a patch when the sweep
+//! is over it no higher than its ground can reach, which is judged by the
+//! height at the patch's centre and [`RISE`]. Patches are made soonest
+//! needed first: [`AHEAD_PATCHES`] a tick are ordered, made behind the tick
+//! ([`Pool::start`]) and put on the ground [`DELIVERY_TICKS`] later, waited
+//! for if they are not ready. One needed within
+//! [`crate::ground::HORIZON_S`] is late: it is taken at once if it was
+//! ordered, and otherwise made in the tick, with every worker ([`LATE_PATCHES`]; [`ENTRY_PATCHES`] under a vessel that is just
+//! entering the physics). A vessel whose late patches are still not all
+//! there is held where it is, as one waiting for KSP's ground is, so it
+//! never falls through what has not been made.
+//!
+//! All of this is counted in patches and ticks, never in time, so the
+//! result does not depend on the machine or its number of threads.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use nova_physics::V3;
+use nova_sim::{Body, OrbitalElements, QuadLattice};
+use nova_terrain::{PatchKey, Terrain, CELLS};
+
+use crate::ground::{quad_of, quad_side, QuadKey};
+use crate::orbit;
+use crate::pool::{Pool, Started};
+
+/// How far ahead ground is made, s.
+pub const AHEAD_S: f64 = 2.0;
+/// Patches ordered in a tick ahead of need, at most.
+pub const AHEAD_PATCHES: usize = 2;
+/// Physics steps from a patch's order to its delivery (0.2 s at real time;
+/// a patch is 15 to 35 ms of one thread).
+pub const DELIVERY_TICKS: u64 = 10;
+/// Patches made in a tick for vessels that need them within the horizon,
+/// at most.
+pub const LATE_PATCHES: usize = 3;
+/// Patches made in a tick under vessels entering the physics (a launch, a
+/// load, off rails), at most: once each, where a hitch is not flight.
+pub const ENTRY_PATCHES: usize = 16;
+/// Ground is taken to rise or fall from a patch's centre by no more than
+/// this times the way to it (72°, held over half a patch: 150 m on
+/// Kerbin): a cliff may be steeper, not that much higher. What is wrong
+/// about this is only that a patch is made late.
+pub const RISE: f64 = 3.0;
+/// Made ground is let go this far beyond every vessel's sweep, m.
+const KEEP_M: f64 = 500.0;
+/// A body is a planet of Nova's if their radii are this near, m.
+const RADIUS_MATCH_M: f64 = 1.0;
+
+/// The planets of Nova's among `bodies`, by body id, each such body given
+/// its planet's surface.
+pub fn planets(bodies: &mut [Body]) -> BTreeMap<u32, Arc<Terrain>> {
+    let mut out = BTreeMap::new();
+    for b in bodies {
+        let Some(planet) = nova_terrain::recipe::by_name(&b.name).filter(|p| (p.radius_m - b.radius).abs() <= RADIUS_MATCH_M) else { continue };
+        b.surface = nova_sim::Surface {
+            ocean: planet.sea,
+            highest_m: planet.max_relief_m,
+            lowest_m: if planet.sea { 0.0 } else { -planet.max_relief_m },
+            lattice: Some(QuadLattice::cube(planet.max_level.into())),
+        };
+        out.insert(b.id.0, Arc::new(Terrain::new(planet, Vec::new())));
+    }
+    out
+}
+
+fn patch_key(k: QuadKey) -> PatchKey {
+    PatchKey { face: k.face as u8, level: k.level as u8, x: k.x, y: k.y }
+}
+
+/// The height a vessel meets in a body-fixed direction, above the radius:
+/// the ground's, or the sea's where there is one above it.
+pub fn surface_height(terrain: &Terrain, dir: V3) -> f64 {
+    let h = terrain.height([dir.x, dir.y, dir.z]);
+    if terrain.planet().sea {
+        h.max(0.0)
+    } else {
+        h
+    }
+}
+
+/// Where a vessel can be, body-fixed: at `t` seconds from now within
+/// `bound_m + ½·accel·t²` of `at + velocity·t`.
+#[derive(Clone, Copy, Debug)]
+pub struct Sweep {
+    pub at: V3,
+    /// Over the ground, m/s.
+    pub velocity: V3,
+    pub bound_m: f64,
+    pub accel: f64,
+}
+
+/// A stretch of a sweep: the patches under it, and the distances from the
+/// body's centre it lies between.
+struct Stretch {
+    from_s: f64,
+    low: f64,
+    high: f64,
+    quads: BTreeSet<QuadKey>,
+}
+
+impl Sweep {
+    fn is_finite(&self) -> bool {
+        self.at.is_finite() && self.at.length() > 0.0 && self.velocity.is_finite() && self.bound_m.is_finite() && self.accel.is_finite()
+    }
+
+    fn reach(&self, t: f64) -> f64 {
+        self.bound_m + 0.5 * self.accel * t * t
+    }
+
+    /// The sweep over [`AHEAD_S`] in stretches no longer than a patch, each
+    /// wholly within the horizon or wholly beyond it, but for those wholly
+    /// above `highest` or below `lowest` (distances from the centre).
+    fn stretches(&self, lattice: &QuadLattice, body_radius: f64, lowest: f64, highest: f64) -> Vec<Stretch> {
+        if !self.is_finite() {
+            return Vec::new();
+        }
+        let horizon = crate::ground::HORIZON_S;
+        let width = narrowest(lattice, self.at.normalize()) * body_radius;
+        let cuts = (self.velocity.length() * horizon / width).ceil().clamp(1.0, 256.0);
+        let dt = horizon / cuts;
+        let mut out = Vec::new();
+        for i in 0..(AHEAD_S / dt).round() as u32 {
+            let (from_s, to_s) = (i as f64 * dt, (i + 1) as f64 * dt);
+            let (p, q) = (self.at + self.velocity * from_s, self.at + self.velocity * to_s);
+            let widen = self.reach(to_s);
+            let middle = (p + q) * 0.5;
+            // The chord's middle may be nearer the centre than its ends.
+            let low = p.length().min(q.length()).min(middle.length()) - widen;
+            let high = p.length().max(q.length()) + widen;
+            if low > highest || high < lowest {
+                continue;
+            }
+            out.push(Stretch { from_s, low, high, quads: quads_within(lattice, middle, (q - p).length() * 0.5 + widen, body_radius) });
+        }
+        out
+    }
+
+    /// How far `point` (body-fixed) is from the sweep's line, m.
+    fn beyond(&self, point: V3) -> f64 {
+        let along = self.velocity * AHEAD_S;
+        let l2 = along.length_squared();
+        let t = if l2 > 0.0 { ((point - self.at).dot(along) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        (point - self.at - along * t).length()
+    }
+}
+
+/// The narrowest a patch is about `dir`, on the unit sphere: along the
+/// way from its face's centre.
+fn narrowest(lattice: &QuadLattice, dir: V3) -> f64 {
+    let depth = lattice.faces.iter().map(|f| dir.dot(V3::from_array(f.centre))).fold(0.0, f64::max);
+    quad_side(lattice.max_level) * (depth * depth).max(1.0 / 3.0)
+}
+
+/// Every finest patch with a point within `reach_m` along the surface of
+/// the point under `at` (and a few beyond).
+fn quads_within(lattice: &QuadLattice, at: V3, reach_m: f64, body_radius: f64) -> BTreeSet<QuadKey> {
+    let centre = at.normalize_or_zero();
+    let mut out = BTreeSet::new();
+    if centre == V3::ZERO {
+        return out;
+    }
+    let step = narrowest(lattice, centre) / 3.0;
+    let reach = (reach_m / body_radius).min(0.5) + step;
+    let n = (reach / step).ceil().min(256.0);
+    let step = reach / n;
+    let east = V3::Z.cross(centre).try_normalize().unwrap_or(V3::X);
+    let north = centre.cross(east);
+    let n = n as i64;
+    for a in -n..=n {
+        for b in -n..=n {
+            let (e, m) = (a as f64 * step, b as f64 * step);
+            if e * e + m * m <= reach * reach * (1.0 + 1e-9) {
+                out.extend(quad_of(lattice, (centre + east * e + north * m).normalize_or_zero()));
+            }
+        }
+    }
+    out
+}
+
+/// A vessel as [`MadeGround::plan`] is told of it.
+pub struct Needs<V> {
+    pub vessel: V,
+    pub sweep: Sweep,
+    /// It is entering the physics, not already in it or waiting.
+    pub entering: bool,
+}
+
+/// What a tick makes, and who goes without ([`MadeGround::plan`]).
+pub struct Plan<V> {
+    pub make: Vec<QuadKey>,
+    /// To be ordered, soonest needed first.
+    pub order: Vec<QuadKey>,
+    pub let_go: Vec<QuadKey>,
+    /// Vessels that need ground within the horizon that is neither held
+    /// nor in `make`.
+    pub lacking: Vec<V>,
+}
+
+/// A patch's mesh as the physics takes it, body-fixed.
+pub type Mesh = (Vec<V3>, Vec<[u32; 3]>);
+
+/// One body's made ground.
+pub struct MadeGround {
+    terrain: Arc<Terrain>,
+    lattice: QuadLattice,
+    /// The patches with colliders, and each one's ground id.
+    pub held: BTreeMap<QuadKey, u64>,
+    /// The patches being made, and the physics step each is put on the
+    /// ground at.
+    ordered: BTreeMap<QuadKey, (u64, Started<Mesh>)>,
+    /// Held patches whose ground has changed since they were made: made
+    /// again, all of them, in the next tick, each in place of the old one.
+    changed: BTreeSet<QuadKey>,
+    /// The height at the centre of each patch lately under a sweep: worked
+    /// out once (a function of the recipe; kept for speed alone).
+    centres: BTreeMap<QuadKey, f64>,
+    /// Patches made since it was new (measurements).
+    pub made: u64,
+}
+
+impl MadeGround {
+    pub fn new(terrain: Arc<Terrain>) -> MadeGround {
+        let lattice = QuadLattice::cube(terrain.planet().max_level.into());
+        MadeGround { terrain, lattice, held: BTreeMap::new(), ordered: BTreeMap::new(), changed: BTreeSet::new(), centres: BTreeMap::new(), made: 0 }
+    }
+
+    pub fn terrain(&self) -> &Arc<Terrain> {
+        &self.terrain
+    }
+
+    /// The ground is `terrain` from now on; it differs from what it was
+    /// within `within_m` of the point under `centre` only, or anywhere
+    /// (`None`). What is held there is made again in the next tick, before
+    /// anything steps on it.
+    pub fn replace(&mut self, terrain: Arc<Terrain>, within: Option<(V3, f64)>) {
+        let radius = terrain.planet().radius_m;
+        let half = quad_side(self.lattice.max_level) * radius;
+        let touched = |k: &QuadKey| {
+            within.is_none_or(|(at, within_m)| {
+                let c = V3::from_array(patch_key(*k).centre());
+                (c - at.normalize_or_zero()).length() * radius <= within_m + half
+            })
+        };
+        self.changed.extend(self.held.keys().copied().filter(touched));
+        self.centres.retain(|k, _| !touched(k));
+        // What is being made there is of the old ground.
+        self.ordered.retain(|k, _| !touched(k));
+        self.terrain = terrain;
+    }
+
+    /// Every collider is gone (a replaced world).
+    pub fn forget(&mut self) {
+        self.held.clear();
+        self.ordered.clear();
+        self.changed.clear();
+    }
+
+    /// One physics step (`step` counts them): the ground made for `vessels`
+    /// by [`MadeGround::plan`]'s rules. The meshes to put on the ground now,
+    /// what is let go of or replaced by them, and the vessels that must wait.
+    pub fn tick<V: Copy + Ord>(&mut self, vessels: &[Needs<V>], step: u64, pool: &Pool) -> (Vec<(QuadKey, Mesh)>, Vec<QuadKey>, Vec<V>) {
+        let plan = self.plan(vessels, pool);
+        // Delivered: what is due, and what was ordered and is wanted now.
+        let due: Vec<QuadKey> = self.ordered.iter().filter(|(k, (at, _))| *at <= step || plan.make.contains(k)).map(|(k, _)| *k).collect();
+        let mut new: Vec<(QuadKey, Mesh)> = Vec::new();
+        for k in due {
+            if let Some(mesh) = self.ordered.remove(&k).and_then(|(_, job)| job.wait()) {
+                new.push((k, mesh));
+            }
+        }
+        let make: Vec<QuadKey> = plan.make.iter().copied().filter(|k| !new.iter().any(|(n, _)| n == k)).collect();
+        new.extend(make.iter().copied().zip(self.meshes(&make, pool)));
+        for k in plan.order {
+            let terrain = self.terrain.clone();
+            self.ordered.insert(k, (step + DELIVERY_TICKS, pool.start(move || meshes(&terrain, &[k], &Pool::new(1)).pop().unwrap_or_default())));
+        }
+        self.made += new.len() as u64;
+        (new, plan.let_go, plan.lacking)
+    }
+
+    /// What to make and let go of this tick for `vessels` (see the module).
+    pub fn plan<V: Copy + Ord>(&mut self, vessels: &[Needs<V>], pool: &Pool) -> Plan<V> {
+        let p = self.terrain.planet();
+        let radius = p.radius_m;
+        let half = quad_side(self.lattice.max_level) * radius * std::f64::consts::FRAC_1_SQRT_2;
+        let rise = RISE * half;
+        let (lowest, highest) = (radius - p.max_relief_m, radius + p.max_relief_m);
+        let swept: Vec<(&Needs<V>, Vec<Stretch>)> = vessels.iter().map(|v| (v, v.sweep.stretches(&self.lattice, radius, lowest, highest))).collect();
+        // The height at each patch's centre.
+        let under: BTreeSet<QuadKey> = swept.iter().flat_map(|(_, s)| s.iter().flat_map(|s| s.quads.iter().copied())).collect();
+        self.centres.retain(|k, _| under.contains(k));
+        let mut unknown: Vec<QuadKey> = under.iter().copied().filter(|k| !self.centres.contains_key(k)).collect();
+        let terrain = &self.terrain;
+        let heights = pool.map(&mut unknown, |k| surface_height(terrain, V3::from_array(patch_key(*k).centre())));
+        self.centres.extend(unknown.into_iter().zip(heights));
+        // Each patch lacking, by when it is first needed.
+        let mut entry: BTreeSet<QuadKey> = BTreeSet::new();
+        let mut late: BTreeMap<QuadKey, f64> = BTreeMap::new();
+        let mut ahead: BTreeMap<QuadKey, f64> = BTreeMap::new();
+        let mut needed_now: Vec<(V, BTreeSet<QuadKey>)> = Vec::new();
+        for (v, stretches) in &swept {
+            let mut now = BTreeSet::new();
+            for s in stretches {
+                for k in &s.quads {
+                    let ground = radius + self.centres.get(k).copied().unwrap_or(0.0);
+                    if s.low > ground + rise || s.high < ground - rise || self.held.contains_key(k) {
+                        continue;
+                    }
+                    let first = |m: &mut BTreeMap<QuadKey, f64>| {
+                        let t = m.entry(*k).or_insert(s.from_s);
+                        *t = t.min(s.from_s);
+                    };
+                    if s.from_s >= crate::ground::HORIZON_S * (1.0 - 1e-9) {
+                        first(&mut ahead);
+                    } else {
+                        now.insert(*k);
+                        if v.entering {
+                            entry.insert(*k);
+                        } else {
+                            first(&mut late);
+                        }
+                    }
+                }
+            }
+            needed_now.push((v.vessel, now));
+        }
+        // What changed is made again whole: half of it would leave a step
+        // in the ground.
+        let mut make: Vec<QuadKey> = std::mem::take(&mut self.changed).into_iter().collect();
+        let soonest = |m: BTreeMap<QuadKey, f64>| {
+            let mut v: Vec<(f64, QuadKey)> = m.into_iter().map(|(k, t)| (t, k)).collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            v.into_iter().map(|(_, k)| k)
+        };
+        let changed = make.len();
+        let mut add = |quads: &mut dyn Iterator<Item = QuadKey>, most: usize| {
+            for k in quads {
+                if make.len() >= most {
+                    break;
+                }
+                if !make.contains(&k) {
+                    make.push(k);
+                }
+            }
+            make.len()
+        };
+        // What was ordered costs a wait at most, and is not counted.
+        let (ordered_entry, entry): (Vec<_>, Vec<_>) = entry.into_iter().partition(|k| self.ordered.contains_key(k));
+        let (ordered_late, late): (Vec<_>, Vec<_>) = soonest(late).partition(|k| self.ordered.contains_key(k));
+        let n = add(&mut ordered_entry.into_iter().chain(ordered_late), usize::MAX).max(changed);
+        let n = add(&mut entry.into_iter(), n + ENTRY_PATCHES);
+        add(&mut late.into_iter(), n + LATE_PATCHES);
+        let order = soonest(ahead).filter(|k| !make.contains(k) && !self.ordered.contains_key(k)).take(AHEAD_PATCHES).collect();
+        let lacking = needed_now.into_iter().filter(|(_, now)| now.iter().any(|k| !make.contains(k))).map(|(v, _)| v).collect();
+        let let_go = self
+            .held
+            .keys()
+            .copied()
+            .filter(|k| {
+                let c = V3::from_array(patch_key(*k).centre());
+                !vessels.iter().any(|v| v.sweep.is_finite() && v.sweep.beyond(c * v.sweep.at.length()) <= v.sweep.reach(AHEAD_S) + half + KEEP_M)
+            })
+            .collect::<Vec<_>>();
+        make.retain(|k| !let_go.contains(k));
+        Plan { make, order, let_go, lacking }
+    }
+
+    /// The meshes of `quads`, in their order: the vertices of
+    /// [`Terrain::patch`], bit for bit (KSP draws those), without what only
+    /// drawing needs. Under a sea they are raised to it.
+    pub fn meshes(&self, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> {
+        meshes(&self.terrain, quads, pool)
+    }
+}
+
+/// [`MadeGround::meshes`], of `terrain`.
+fn meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> {
+    const N: usize = CELLS + 1;
+    let radius = terrain.planet().radius_m;
+    let sea = terrain.planet().sea;
+    // A row of a patch is a task: one patch is made on many threads.
+    // The first is its centre.
+    let mut rows: Vec<(PatchKey, usize)> = quads.iter().flat_map(|k| (0..=N).map(|j| (patch_key(*k), j))).collect();
+    let made: Vec<Vec<V3>> = pool.map(&mut rows, |&mut (key, j)| {
+        let at = |dir: [f64; 3]| V3::from_array(dir) * (radius + terrain.height(dir));
+        match j {
+            0 => vec![at(key.centre())],
+            _ => (0..N).map(|i| at(key.direction(i as i64, j as i64 - 1))).collect(),
+        }
+    });
+    let mut triangles = Vec::with_capacity(2 * CELLS * CELLS);
+    for j in 0..CELLS as u32 {
+        for i in 0..CELLS as u32 {
+            let v = j * N as u32 + i;
+            let up = v + N as u32;
+            triangles.push([v, up, v + 1]);
+            triangles.push([v + 1, up, up + 1]);
+        }
+    }
+    made.chunks(N + 1)
+        .map(|rows| {
+            let centre = rows[0][0];
+            let vertex = |p: &V3| {
+                let p = centre + (*p - centre).as_vec3().as_dvec3();
+                if sea && p.length() < radius {
+                    p.normalize_or_zero() * radius
+                } else {
+                    p
+                }
+            };
+            (rows[1..].iter().flatten().map(vertex).collect(), triangles.clone())
+        })
+        .collect()
+}
+
+/// When a vessel on `el` about `b` first meets the ground in `[from, to]`:
+/// its centre of mass against the height of the ground under it as the
+/// body turns, never the bare radius. It steps by the time in which ground
+/// rising by [`RISE`] could meet it, which passes over nothing but a spire,
+/// unless that takes more than `most` looks: then evenly over the time it
+/// is no higher than the highest ground, and a ridge between two looks is
+/// missed. It never finds ground that is not there.
+pub fn meets_ground(terrain: &Terrain, b: &Body, el: &OrbitalElements, from: f64, to: f64, most: usize) -> Option<f64> {
+    let shell = b.radius + b.surface.highest_m;
+    if orbit::periapsis(el) > shell || !(to >= from) {
+        return None;
+    }
+    // Its height above the ground, m, and its speed; `None` above it all.
+    let look = |t: f64| -> Option<(Option<f64>, f64)> {
+        let (p, v) = orbit::state_at(b.mu, el, t)?;
+        let (p, speed) = (V3::from_array(p), V3::from_array(v).length());
+        let r = p.length();
+        if r > shell {
+            return Some((None, speed));
+        }
+        let turn = nova_physics::Q::from_rotation_z(-crate::world::meridian(b, t));
+        Some((Some(r - b.radius - surface_height(terrain, turn * (p / r))), speed))
+    };
+    // How long it is no higher than the highest ground from `t`, where it
+    // is, to `to`: a low pass is a small part of the orbit it belongs to.
+    let low_for = |mut t: f64| -> f64 {
+        /// Passes counted one by one; beyond them, all the time there is.
+        const PASSES: usize = 8;
+        let mut low = 0.0;
+        for _ in 0..PASSES {
+            let Some(up) = orbit::radius_crossing(b.mu, el, shell, true, t).filter(|up| *up < to) else { return low + (to - t) };
+            low += up - t;
+            match orbit::radius_crossing(b.mu, el, shell, false, up) {
+                Some(down) if down < to => t = down,
+                _ => return low,
+            }
+        }
+        low + (to - t)
+    };
+    let mut above = None;
+    let mut t = from;
+    let mut last = false;
+    for left in (0..most).rev() {
+        let (height, speed) = look(t)?;
+        let step = match height {
+            // Above the highest ground: on to where it comes down to it.
+            None => match orbit::radius_crossing(b.mu, el, shell, false, t) {
+                Some(down) if down < to => (down - t).max(0.0) + 1e-3,
+                _ => return None,
+            },
+            Some(h) if h <= 0.0 => {
+                let Some(mut lo) = above else { return Some(t) };
+                let mut hi = t;
+                for _ in 0..24 {
+                    let mid = 0.5 * (lo + hi);
+                    match look(mid)?.0 {
+                        Some(h) if h <= 0.0 => hi = mid,
+                        _ => lo = mid,
+                    }
+                }
+                return Some(hi);
+            }
+            // Never less than an even share of what is left: a smaller one
+            // looks closer at first, and passes over the last of it.
+            Some(h) => (h / ((1.0 + RISE) * speed.max(1.0))).max(1e-3).max(low_for(t) / left.max(1) as f64),
+        };
+        if last {
+            return None;
+        }
+        above = Some(t);
+        t += step;
+        if t >= to || left == 1 {
+            t = to;
+            last = true;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Directions all over the sphere, the same every time.
+    fn directions(n: usize) -> impl Iterator<Item = V3> {
+        (0..n).map(move |i| {
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
+            let a = i as f64 * 2.399963;
+            let r = (1.0 - z * z).sqrt();
+            V3::new(r * a.cos(), r * a.sin(), z)
+        })
+    }
+
+    fn terrains() -> Vec<Arc<Terrain>> {
+        nova_terrain::recipe::all().into_iter().map(|p| Arc::new(Terrain::new(p, Vec::new()))).collect()
+    }
+
+    /// The server's lattice and the crate's patches are the same division
+    /// of the sphere, by the same keys.
+    #[test]
+    fn a_patch_is_the_lattices_quad() {
+        let lattice = QuadLattice::cube(13);
+        for d in directions(5000) {
+            let q = quad_of(&lattice, d).unwrap();
+            assert_eq!(patch_key(q), PatchKey::containing([d.x, d.y, d.z], 13), "at {d:?}");
+        }
+    }
+
+    /// What is collided with is what is drawn: each vertex of the crate's
+    /// own patch, or the sea's surface over it; whatever the workers.
+    #[test]
+    fn a_mesh_has_the_drawn_patchs_vertices() {
+        for t in terrains() {
+            let p = t.planet().clone();
+            let m = MadeGround::new(t.clone());
+            let keys: Vec<QuadKey> = directions(3).map(|d| quad_of(&m.lattice, d).unwrap()).collect();
+            let meshes = m.meshes(&keys, &Pool::new(1));
+            assert_eq!(meshes, m.meshes(&keys, &Pool::new(5)));
+            for (k, (vertices, triangles)) in keys.iter().zip(&meshes) {
+                let drawn = t.patch(patch_key(*k));
+                assert_eq!(triangles, &drawn.triangles);
+                assert_eq!(vertices.len(), drawn.positions.len());
+                for (v, d) in vertices.iter().zip(&drawn.positions) {
+                    let d = V3::from_array(drawn.centre) + V3::new(d[0] as f64, d[1] as f64, d[2] as f64);
+                    if p.sea && d.length() < p.radius_m {
+                        assert!((v.length() - p.radius_m).abs() < 1e-6);
+                    } else {
+                        assert_eq!(*v, d);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every patch a vessel can reach over the horizon is made or it is
+    /// told to wait: at any speed, slope and place, over a cube's corner
+    /// too, however many ticks it takes.
+    #[test]
+    fn what_a_vessel_can_reach_is_made_or_it_waits() {
+        let pool = Pool::new(0);
+        for t in terrains() {
+            let radius = t.planet().radius_m;
+            let corner = V3::new(1.0, 1.0, 1.0).normalize();
+            for (i, d) in directions(6).chain([corner]).enumerate() {
+                let speed = [0.0, 30.0, 400.0, 2500.0][i % 4];
+                let up = d * (radius + surface_height(&t, d) + 20.0);
+                let along = d.cross(V3::new(0.3, 0.5, 0.8)).normalize();
+                let sweep = Sweep { at: up, velocity: (along - d * 0.05 * (i % 3) as f64) * speed, bound_m: 12.0, accel: 25.0 };
+                let mut m = MadeGround::new(t.clone());
+                let mut ticks = 0;
+                loop {
+                    let plan = m.plan(&[Needs { vessel: 1, sweep, entering: false }], &pool);
+                    assert!(plan.make.len() <= LATE_PATCHES, "{} patches in a tick", plan.make.len());
+                    assert!(plan.order.len() <= AHEAD_PATCHES);
+                    m.held.extend(plan.make.iter().map(|k| (*k, 0)));
+                    ticks += 1;
+                    if plan.lacking.is_empty() {
+                        break;
+                    }
+                    assert!(!plan.make.is_empty() && ticks < 200, "it gets somewhere");
+                }
+                // Wherever it may be, its lowest point below the ground's
+                // top: the patch is held.
+                for s in 0..=40 {
+                    let at = sweep.at + sweep.velocity * (crate::ground::HORIZON_S * s as f64 / 40.0);
+                    let widen = sweep.reach(crate::ground::HORIZON_S * s as f64 / 40.0);
+                    for a in 0..12 {
+                        let out = (along * (a as f64 * 0.5236).cos() + d.cross(along) * (a as f64 * 0.5236).sin()) * widen;
+                        let dir = (at + out).normalize();
+                        let height = at.length() - radius - surface_height(&t, dir);
+                        if height.abs() < widen + 50.0 {
+                            assert!(m.held.contains_key(&quad_of(&m.lattice, dir).unwrap()), "{}: {speed} m/s, {height} m up at step {s}", t.planet().name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`RISE`] holds with room to spare on the planets there are.
+    #[test]
+    fn ground_keeps_near_its_patchs_centre() {
+        for t in terrains() {
+            let radius = t.planet().radius_m;
+            let level = t.planet().max_level;
+            let half = quad_side(level.into()) * radius * std::f64::consts::FRAC_1_SQRT_2;
+            for d in directions(300) {
+                let k = PatchKey::containing([d.x, d.y, d.z], level);
+                let c = t.height(k.centre());
+                for i in (0..=CELLS as i64).step_by(8) {
+                    for j in (0..=CELLS as i64).step_by(8) {
+                        let h = t.height(k.direction(i, j));
+                        assert!((h - c).abs() < RISE * half, "{}: {k:?} has {h} m and {c} m", t.planet().name);
+                    }
+                }
+            }
+        }
+    }
+}

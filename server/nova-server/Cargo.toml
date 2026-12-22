@@ -27,6 +27,7 @@ nova-physics = { path = "../nova-physics" }
 nova-proto = { path = "../nova-proto" }
 nova-sim = { path = "../nova-sim" }
 nova-solver = { path = "../nova-solver" }
+nova-terrain = { path = "../nova-terrain" }
 prost.workspace = true
 rayon.workspace = true
 num_cpus.workspace = true

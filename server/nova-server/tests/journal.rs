@@ -12,6 +12,41 @@ use nova_server::rules::Rules;
 
 use common::session::{self, data_dir, shown, Session};
 
+/// A flight on ground the server makes (`made_ground`) replays to the same
+/// bytes, on another number of workers too: from a new game, from a
+/// quickload in flight low over the ground, and from a load standing on it.
+/// The journal holds none of the ground.
+#[test]
+fn a_flight_on_made_ground_replays() {
+    let journals = record_and_replay_on("journal-made-ground", Rules::default(), true, builtin, |s| {
+        new_game(s);
+        report_geometry(s);
+        let place = cp::SurfacePlace { site: String::new(), body: 1, latitude: 0.1, longitude: -1.2, altitude: 0.0 };
+        s.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        tick_for(s, 1.0);
+        stage(s);
+        throttle(s, 1.0);
+        tick_for(s, 2.0);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        tick_for(s, 1.0);
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        throttle(s, 0.0);
+        tick_for(s, 12.0);
+        assert!(s.core.physics().terrain_quads_held() > 0, "ground was made");
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        tick_for(s, 1.0);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload, pj::LoadKind::Quickload]);
+    for j in &journals {
+        let Some(pj::record::Kind::Header(h)) = &j[0].kind else { panic!("no header") };
+        assert!(h.config.as_ref().unwrap().nova_terrain);
+        let c = h.carried.as_ref().unwrap();
+        assert!(c.terrain.is_empty() && c.physics.as_ref().unwrap().quads.is_empty(), "no made ground in the journal");
+    }
+}
+
 /// The kinds of load that began each journal.
 fn kinds(journals: &[Vec<pj::Record>]) -> Vec<pj::LoadKind> {
     journals
@@ -35,9 +70,15 @@ fn record_and_replay(name: &str, catalog: impl Fn() -> Catalog, script: impl Fn(
 /// [`record_and_replay`] of a run with the game's rules relaxed as `rules`
 /// says; the replay is told nothing of them but what the header holds.
 fn record_and_replay_by(name: &str, rules: Rules, catalog: impl Fn() -> Catalog, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
+    record_and_replay_on(name, rules, false, catalog, script)
+}
+
+/// [`record_and_replay_by`], on Nova's own planets if `nova_terrain`: the
+/// replay is told that by the header alone, too.
+fn record_and_replay_on(name: &str, rules: Rules, nova_terrain: bool, catalog: impl Fn() -> Catalog, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
     let mut last = Vec::new();
     for (workers, replay_workers) in [(1, 4), (4, 1)] {
-        let mut s = Session::new_journaled_by(&format!("{name}-{workers}"), catalog(), workers, rules);
+        let mut s = Session::new_journaled_on(&format!("{name}-{workers}"), catalog(), workers, rules, nova_terrain);
         script(&mut s);
         let journals = std::mem::take(&mut s.recorder.as_mut().unwrap().sink.journals);
         assert_eq!(journals.len(), s.recorded.len());

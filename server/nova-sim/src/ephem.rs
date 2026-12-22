@@ -35,6 +35,9 @@ pub struct Body {
 pub struct Surface {
     pub ocean: bool,
     pub highest_m: f64,
+    /// How far its lowest ground is above the radius, m: 0, or below it on
+    /// a body whose ground Nova makes and that has no sea.
+    pub lowest_m: f64,
     pub lattice: Option<QuadLattice>,
 }
 

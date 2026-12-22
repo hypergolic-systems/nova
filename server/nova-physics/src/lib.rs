@@ -160,6 +160,9 @@ pub struct VesselReport {
     pub handle: VesselHandle,
     /// Parts touching anything outside the vessel after the step.
     pub touching: Vec<usize>,
+    /// A part touches the ground or scenery after the step, not only
+    /// another vessel.
+    pub on_ground: bool,
     /// The motion is discontinuous over this step: a new body, or a contact
     /// impulse that changed its velocity by more than `CUT_DV_M_S` (or its
     /// rate by more than `CUT_DW_RAD_S`) beyond what the known forces

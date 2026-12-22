@@ -33,6 +33,7 @@ fn core(name: &str) -> Core {
         topics_url: "ws://x/topics".into(),
         log_path: String::new(),
         journal: false,
+        nova_terrain: false,
         rules: Default::default(),
     })
 }
@@ -251,6 +252,7 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         });
         c.handle(0.001, Input::ControlOpened(KSP));
@@ -417,6 +419,7 @@ fn install_check_asks_for_every_simulated_part_s_meshes() {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         },
         catalog,
@@ -626,6 +629,7 @@ fn a_part_over_the_triangle_limit_is_left_unshaped_and_the_rest_is_taken() {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         },
         catalog,

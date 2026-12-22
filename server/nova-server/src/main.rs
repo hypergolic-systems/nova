@@ -176,6 +176,17 @@ struct Args {
     /// development commands): every input from each load on.
     #[arg(long, value_enum, default_value_t = Journal::On)]
     journal: Journal,
+    /// Whose ground vessels stand on: `ksp`, the quads KSP is asked for;
+    /// or `nova`, the server's own on the bodies Nova has planets for
+    /// (nova-terrain), told to the client in Welcome.
+    #[arg(long, value_enum, default_value_t = Terrain::Ksp, env = "NOVA_TERRAIN")]
+    terrain: Terrain,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Terrain {
+    Ksp,
+    Nova,
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +382,7 @@ fn main() -> ExitCode {
                 topics_url,
                 log_path: log_path.display().to_string(),
                 journal,
+                nova_terrain: args.terrain == Terrain::Nova,
                 rules,
             },
             catalog,
@@ -381,6 +393,9 @@ fn main() -> ExitCode {
         core.set_announcement(announcement.clone());
         core.set_realtime_port(realtime_addr.port());
         core.set_sim_workers(args.sim_threads);
+        if args.terrain == Terrain::Nova && args.sim_threads == 1 {
+            log::warn!(target: "server", "--sim-threads 1 with --terrain nova: with no other thread to make ground ahead, a tick makes it all, some 20 ms a patch, and will run long");
+        }
         core.set_lockstep(args.lockstep);
         log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());
         let opts = Options {
