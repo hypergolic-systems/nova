@@ -81,7 +81,9 @@ impl Link for Lockstep {
         if c.kept.as_ref().is_none_or(|k| k.geometry.is_none()) && [nova_server::crafts::ATTITUDE_STOCK, nova_server::crafts::POD_HOPPER].contains(&craft) {
             c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
         }
-        let v = c.launch(craft)?;
+        // A server knows a craft only if KSP had its parts.
+        let kept = c.kept.is_some();
+        let v = c.launch(craft).with_context(|| if kept { format!("{craft} over the ground kept in {}: it may be kept from a KSP that lacked the craft's parts (keep one's of the full install)", kept_dir().display()) } else { craft.to_string() })?;
         c.run_until(20.0, |c| c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).is_some_and(|r| r.vessel == v))?;
         c.run_for(1.0)?;
         // On what this flight says it is over, not the server's stand-in.

@@ -1268,15 +1268,19 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     // Paused, the server's clock stops (SetPaused, sent before the stage on
     // the same channel): the split and the save below are at one instant.
     ctx.call("pause", json!({"on": true}))?;
-    let split_ut = f(&status(ctx)?["ut"]);
+    // (The mod's counts are of the whole KSP process: other scenarios may
+    // have staged before this one.)
+    let earlier = status(ctx)?;
+    let split_ut = f(&earlier["ut"]);
     command_ok(ctx, "stage", "stage", json!({}))?;
     wait_vessels(ctx, "two vessels, both with server ids and masses, while paused", 20, |v| {
         v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number()))
     })?;
     let s = status(ctx)?;
-    ctx.check(s["separations_received"] == 1 && s["separations_executed"] == 1, "one Separate directive, carried out by KSP on its packed puppet")?;
+    let one_more = |key: &str| f(&s[key]) == f(&earlier[key]) + 1.0;
+    ctx.check(one_more("separations_received") && one_more("separations_executed"), "one Separate directive, carried out by KSP on its packed puppet")?;
     let directives = nova(ctx, "separations", json!({}))?;
-    let d = directives.as_array().and_then(|a| a.first()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
+    let d = directives.as_array().and_then(|a| a.last()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
     ctx.check(d["executed"] == true && d["vessel"] == id && d["kind"] == "separate", "it named the vessel, and the joint was there to break")?;
     let result = d["result"].as_array().cloned().unwrap_or_default();
     let lower_id = result.get(1).map(|r| f(&r["vessel"]) as u32).unwrap_or(0);
@@ -1589,7 +1593,8 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("a joint overloaded in flight (DevOverloadJoint): the server breaks it, and KSP shows two vessels (VES-1, D34)");
     nova(ctx, "track", json!({"on": true}))?;
-    let broke_at = f(&status(ctx)?["ut"]);
+    let whole = status(ctx)?;
+    let broke_at = f(&whole["ut"]);
     let pieces = overload(ctx, id, ids[2], "after the tank's joint to the battery")?;
     nova(ctx, "input", json!({"clear": true}))?;
     ctx.check(pieces.len() == 3 && pieces[&id] == set(&ids[..2]) && pieces[&lower_id] == set(&ids[4..]), "the vessel flown is its probe core and battery, under the same id; the booster on the pad is untouched")?;
@@ -1600,7 +1605,7 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
         ctx.check(x["ksp_id"] == x["id"], format!("vessel {}: KSP's id is the server's", x["id"]))?;
     }
     let s = status(ctx)?;
-    ctx.check(f(&s["separations_received"]) >= 2.0 && f(&s["parts_destroyed"]) == 0.0, "the break came as a Separate the client carried out; nothing was destroyed")?;
+    ctx.check(f(&s["separations_received"]) == f(&whole["separations_received"]) + 1.0 && s["parts_destroyed"] == whole["parts_destroyed"], "the break came as a Separate the client carried out; nothing was destroyed")?;
     std::thread::sleep(Duration::from_secs(2));
     nova(ctx, "track", json!({"on": false}))?;
     let tracked = nova(ctx, "tracked", json!({}))?;
