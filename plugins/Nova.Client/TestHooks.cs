@@ -52,6 +52,8 @@ namespace Nova.Client {
         case "snapshot": return HookSnapshot();
         // What drawing Nova's planets costs, since the last reset.
         case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true");
+        // The surface as Unity draws it against the generator's ground.
+        case "planet_check": return Planet.PlanetView.HookCheck((int)Number(args, "places", 100), Number(args, "within", 50));
         // Holds the flight camera over a place of the ground, for pictures.
         case "planet_look":
           return Planet.PlanetView.HookLook(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Text(args, "on", "true") == "true");

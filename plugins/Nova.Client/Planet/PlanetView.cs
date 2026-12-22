@@ -350,6 +350,65 @@ namespace Nova.Client.Planet {
       FlightCamera.fetch.transform.SetPositionAndRotation(at, Quaternion.LookRotation(turned * (Vector3)ahead, turned * (Vector3)up));
     }
 
+    // At `places` directions within `within` metres of the camera's own:
+    // how far the drawn triangles (each vertex through its object's matrix,
+    // as the GPU takes it) are above the finest ground there, along the
+    // vertical; the same of the vertices themselves; and how far a puppet
+    // would be placed from there (Puppet.PlaceAt's frame rule).
+    internal static object HookCheck(int places, double within) {
+      PlanetView v = instance;
+      if (v == null || v.ground == null) return null;
+      CelestialBody body = v.ground.Body;
+      // The hook runs in Update, after stock moved the body and before this
+      // frame's LateUpdate, which is what is drawn.
+      v.Place();
+      Vector3d under = v.eye.normalized, east = Vector3d.Cross(under, Vector3d.up).normalized, north = Vector3d.Cross(east, under);
+      var random = new System.Random(1);
+      double sum = 0, worst = 0, worstVertex = 0, worstPuppet = 0;
+      int found = 0, finest = 0;
+      var where = "";
+      for (int i = 0; i < places; i++) {
+        double r = within * Math.Sqrt(random.NextDouble()), a = 2 * Math.PI * random.NextDouble();
+        Vector3d dir = (under * v.ground.Info.Radius + east * r * Math.Cos(a) + north * r * Math.Sin(a)).normalized;
+        double ground = v.ground.Radius(dir);
+        Vector3d up = InWorld(body, dir) - body.position, x = Vector3d.Cross(up, Math.Abs(up.y) < 0.9 ? Vector3d.up : Vector3d.right).normalized, y = Vector3d.Cross(up, x);
+        Vector3d fixedAxes = (dir * ground).xzy;
+        Vector3d puppet = body.position + Frames.DirectionToWorld(Frames.RotateZ(fixedAxes, NovaClient.DrawnMeridian(body)));
+        worstPuppet = Math.Max(worstPuppet, (puppet - InWorld(body, dir * ground)).magnitude);
+        foreach (Patch p in v.shown) {
+          if ((p.Centre - dir * ground).magnitude > p.Mesh.bounds.size.magnitude) continue;
+          Vector3[] vertices = p.Mesh.vertices;
+          int[] t = p.Mesh.triangles;
+          Matrix4x4 m = p.Transform.localToWorldMatrix;
+          const int surface = 32 * 32 * 6;
+          for (int k = 0; k < surface; k += 3) {
+            Vector3d A = (Vector3d)m.MultiplyPoint3x4(vertices[t[k]]) - body.position, B = (Vector3d)m.MultiplyPoint3x4(vertices[t[k + 1]]) - body.position, C = (Vector3d)m.MultiplyPoint3x4(vertices[t[k + 2]]) - body.position;
+            double ax = Vector3d.Dot(A, x), ay = Vector3d.Dot(A, y), bx = Vector3d.Dot(B, x) - ax, by = Vector3d.Dot(B, y) - ay, cx = Vector3d.Dot(C, x) - ax, cy = Vector3d.Dot(C, y) - ay;
+            double det = bx * cy - by * cx;
+            if (Math.Abs(det) < 1e-9 || Vector3d.Dot(A, up) < 0) continue;
+            double s = (-ax * cy + ay * cx) / det, u = (-bx * ay + by * ax) / det;
+            if (s < 0 || u < 0 || s + u > 1) continue;
+            double off = Vector3d.Dot(A * (1 - s - u) + B * s + C * u, up) - ground;
+            found++;
+            if (p.Level == v.ground.Info.MaxLevel) finest++;
+            sum += Math.Abs(off);
+            if (Math.Abs(off) > Math.Abs(worst)) worst = off;
+            foreach (Vector3d V in new[] { A, B, C }) {
+              Vector3d local = body.BodyFrame.WorldToLocal(V.xzy).xzy;
+              worstVertex = Math.Max(worstVertex, Math.Abs(local.magnitude - v.ground.Radius(local.normalized)));
+            }
+            goto next;
+          }
+        }
+        where += " " + r.ToString("F1") + "m";
+        next:;
+      }
+      return new Dictionary<string, object> {
+        ["places"] = places, ["found"] = found, ["on_finest_patches"] = finest, ["mean_m"] = sum / Math.Max(1, found), ["worst_m"] = worst,
+        ["worst_vertex_m"] = worstVertex, ["worst_puppet_m"] = worstPuppet, ["not_found"] = where,
+      };
+    }
+
     internal static object Hook(bool reset) {
       PlanetView v = instance;
       if (v == null) return null;

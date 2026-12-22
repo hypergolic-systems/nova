@@ -15,9 +15,9 @@ namespace Nova.Client.Planet {
     public Mesh Mesh;
     // About the planet's centre, in the PQS's axes, m.
     public Vector3d Centre;
+    public uint Level;
     public int Triangles;
     public long Bytes;
-    public float ErrorM;
     public bool Shown;
     // The frame it was last chosen in.
     public int Kept;
@@ -32,7 +32,7 @@ namespace Nova.Client.Planet {
     // The ground's textures repeat this often, m; every texture's own size
     // must divide it. A patch's vertices are small numbers about its centre;
     // where that is on the repeating texture is worked out in doubles.
-    public const double TexturePeriodM = 1024.0;
+    public const double TexturePeriodM = 12500.0;
 
     // Nova_terrain_ffi::Vertex. Colour is for stock's shaders and goes when
     // Nova's own is used, which takes the material's weights (TEXCOORD0:
@@ -53,8 +53,8 @@ namespace Nova.Client.Planet {
     static MaterialPropertyBlock block;
 
     // TEST HOOKS ONLY: keep each mesh readable, to compare it with the
-    // ground.
-    public static bool Readable;
+    // ground (op=planet_check). It doubles the meshes' memory.
+    static readonly bool Readable = System.Environment.GetEnvironmentVariable("NOVA_TERRAIN_READABLE") == "1";
 
     public static Patch Make(ref Native.MeshView view, Transform parent, Material material) {
       Patch p = spare.Count > 0 ? spare.Pop() : New();
@@ -75,7 +75,7 @@ namespace Nova.Client.Planet {
       p.Centre = new Vector3d(view.CentreX, view.CentreZ, view.CentreY);
       p.Triangles = indices / 3;
       p.Bytes = vertices * (long)sizeof(Native.Vertex) + indices * 2L;
-      p.ErrorM = view.ErrorM;
+      p.Level = view.Key.Level;
       p.Renderer.sharedMaterial = material;
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
