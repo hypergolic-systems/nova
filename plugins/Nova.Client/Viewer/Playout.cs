@@ -701,7 +701,9 @@ namespace Nova.Client.Viewer {
       double pdw = double.IsNaN(frameWall) ? 0 : Math.Max(0, Paced(wall) - Paced(frameWall));
       frameWall = wall;
 
-      bool holding = Hold.Holding, stands = Hold.Stands(dw, wall - heardAt, Newest);
+      double standing = double.NegativeInfinity;
+      if (Hold.Holding) foreach (uint id in vessels) if (instants.TryGetValue(id, out Instant i) && i.Shown > standing) standing = i.Shown;
+      bool holding = Hold.Holding, stands = Hold.Stands(dw, wall - heardAt, Newest, standing);
       if (holding && !stands) Resync();
       if (prediction != null && predictionRestarts != Restarts) prediction.Restart();
       predictionRestarts = Restarts;
@@ -718,6 +720,9 @@ namespace Nova.Client.Viewer {
       long source = 3 * (Restarts + resumes + Snaps + (prediction != null ? prediction.Snaps : 0));
       double leap = EaseLeap * Math.Max(1, pace);
       double end = Newest == null ? double.PositiveInfinity : Newest.ServerTime + Settings.MaxExtrapolate;
+      // The first frame of a split shows what is known of it, however long
+      // the frame was.
+      if (holding && Hold.Parted) end = Newest.ServerTime;
       Tau = scene.Step(target, source, pdw, leap, end);
       Ut = UtAt(Tau);
       bool predicted = prediction != null && prediction.PredictAt(flown, ptau, out _);

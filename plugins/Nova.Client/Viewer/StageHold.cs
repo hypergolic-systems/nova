@@ -14,7 +14,13 @@ namespace Nova.Client.Viewer {
   //   them has been received;
   // - for what separated, a snapshot of the new structure, on the other
   //   channel, which may overtake the answer or come after it, or be lost,
-  //   when the next has it.
+  //   when the next has it; and that snapshot, or a later one, being at or
+  //   past the instant the picture stands at. How two pieces go on from each
+  //   other (the air parts them, they meet again and press) is in no
+  //   snapshot of them just parted: drawn as far ahead of the stream as a
+  //   loaded machine's lead is, one went through the other. The lead is
+  //   about the round trip the answer took, so this waits a tick or two more
+  //   than the answer does.
   //
   // A refused stage has done nothing, and its answer ends the hold. So does
   // Limit. Pressed again during a hold, it waits for both answers, within
@@ -45,6 +51,8 @@ namespace Nova.Client.Viewer {
     double stood, heard;
 
     public bool Holding { get; private set; }
+    // The hold that has just ended was of a split, and all of it is here.
+    internal bool Parted { get; private set; }
     // Statistics: holds begun, those the limit ended, and how long the
     // drawing stood at the last one that ended, seconds.
     public long Holds, TimedOut;
@@ -74,12 +82,14 @@ namespace Nova.Client.Viewer {
     public void Cancel() => Holding = false;
 
     // Whether this frame is still held, `dt` seconds after the last one,
-    // `newest` being the newest snapshot held, which came `ago` seconds ago.
-    internal bool Stands(double dt, double ago, Snapshot newest) {
+    // `newest` being the newest snapshot held, which came `ago` seconds ago,
+    // and `standing` the latest server time anything drawn stands at.
+    internal bool Stands(double dt, double ago, Snapshot newest, double standing) {
       if (!Holding) return false;
       stood += dt;
       if (ago < Silence) heard += dt;
-      bool arrived = waiting.Count == 0 && Arrived(newest);
+      bool arrived = waiting.Count == 0 && Arrived(newest) && (structure.Count == 0 || !(newest.ServerTime < standing));
+      Parted = arrived && structure.Count > 0;
       if (!arrived && heard < Limit && stood < Longest) return true;
       if (!arrived) TimedOut++;
       LastLength = stood;
