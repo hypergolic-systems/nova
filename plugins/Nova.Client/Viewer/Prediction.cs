@@ -246,6 +246,9 @@ namespace Nova.Client.Viewer {
       return true;
     }
 
+    // How often the clock below was put right at once.
+    public long Snaps;
+
     // The prediction clock at `wall` (the playout's paced wall, Playout.Paced;
     // `dw` of it since the last frame): server
     // time at wall + offset, the offset pulled toward `baseline + lead` as
@@ -256,6 +259,7 @@ namespace Nova.Client.Viewer {
       PlayoutSettings set = playout.Settings;
       double target = playout.Baseline + playout.Lead;
       if (!hasOffset || Math.Abs(target - offset) > set.Snap) {
+        if (hasOffset) Snaps++;
         offset = target;
         hasOffset = true;
       } else {

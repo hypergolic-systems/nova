@@ -177,13 +177,20 @@ namespace Nova.Client {
     // reports nothing back: the pieces are puppets the stream places.
 
     void OnSeparate(P.Separate directive) {
+      Restructured(directive.Results);
       pendingDirectives.Add(new PendingDirective { Separate = directive, Epoch = receivedEpoch != 0 ? receivedEpoch : epoch });
       stats.SeparationsReceived++;
     }
 
     void OnDestroyParts(P.DestroyParts directive) {
+      Restructured(directive.Results);
       pendingDirectives.Add(new PendingDirective { Destroy = directive, Epoch = receivedEpoch != 0 ? receivedEpoch : epoch });
       stats.DestructionsReceived++;
+    }
+
+    // A stage under way is seen through once the stream has these.
+    void Restructured(List<P.VesselIdentity> results) {
+      foreach (P.VesselIdentity identity in results) playout.Hold.Restructured(identity.Vessel, identity.StructureRevision);
     }
 
     // Carry out the directives that are due. One is due when it belongs to
@@ -281,6 +288,7 @@ namespace Nova.Client {
         foreach (uint id in identity.Parts ?? new uint[0])
           lv.Parent[id] = original != null && original.Parent.TryGetValue(id, out uint parent) ? parent : 0;
         live[lv.Id] = lv;
+        if (original != null) playout.Part(original.Id, lv.Id);
       }
       Update(lv, identity);
       // The KSP vessel standing for it is the one its root part is in.

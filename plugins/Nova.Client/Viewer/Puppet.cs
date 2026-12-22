@@ -64,6 +64,8 @@ namespace Nova.Client {
     readonly List<uint> drawnIds = new List<uint>();
     long restartsSeen;
     bool viewerPaused;
+    // The wall this frame is drawn for.
+    double viewerNow;
     // What becomes of stock's warp changes (Viewer/Warp.cs).
     readonly WarpRule warpRule = new WarpRule();
     // Who is calling stock's TimeWarp.setRate now (Patches.cs 39): the
@@ -139,7 +141,7 @@ namespace Nova.Client {
         FollowActive();
         MirrorControl();
       }
-      double now = Clock.Now();
+      double now = viewerNow = Clock.Now();
       arrivals.Clear();
       realtime.Drain(arrivals);
       bool paused = flight && FlightDriver.Pause;
@@ -162,7 +164,12 @@ namespace Nova.Client {
 
       foreach (KeyValuePair<uint, P.VesselControlState> kv in controlStates) prediction.Sas[kv.Key] = kv.Value.Sas;
       drawnIds.Clear();
-      if (flight) foreach (LiveVessel lv in live.Values) if (lv.Vessel != null) drawnIds.Add(lv.Id);
+      if (flight) {
+        foreach (LiveVessel lv in live.Values) {
+          playout.Structure[lv.Id] = lv.Revision;
+          if (lv.Vessel != null) drawnIds.Add(lv.Id);
+        }
+      }
       uint flown = flight ? serverActive : 0;
       Dictionary<uint, Drawn> drawn = playout.Frame(now, arrivals, drawnIds, prediction, flown);
       if (playout.Restarts != restartsSeen) {
@@ -372,7 +379,7 @@ namespace Nova.Client {
         if (v == null || v.state == Vessel.State.DEAD || v.rootPart == null || !lastPlaced.TryGetValue(lv.Id, out Placed p)) continue;
         if (tracking && p.Frame == Time.frameCount && tracked.Count < 20000)
           tracked.Add(new Dictionary<string, object> {
-            ["frame"] = Time.frameCount, ["real"] = (double)Time.realtimeSinceStartup, ["scene_ut"] = Planetarium.GetUniversalTime(),
+            ["frame"] = Time.frameCount, ["real"] = viewerNow, ["velocity"] = Triple(p.Velocity.x, p.Velocity.y, p.Velocity.z), ["scene_ut"] = Planetarium.GetUniversalTime(),
             ["vessel"] = lv.Id, ["ut"] = p.Ut, ["body"] = p.Body, ["mode"] = p.Mode.ToString(),
             ["position"] = Triple(p.Inertial.x, p.Inertial.y, p.Inertial.z),
           });
@@ -518,6 +525,9 @@ namespace Nova.Client {
         ["delay_ms"] = playout.Delay * 1e3,
         ["lead_ms"] = playout.Lead * 1e3,
         ["restarts"] = playout.Restarts,
+        ["holds"] = playout.Hold.Holds,
+        ["holds_timed_out"] = playout.Hold.TimedOut,
+        ["last_hold_ms"] = playout.Hold.LastLength * 1e3,
         ["received"] = playout.Received,
         ["malformed"] = realtime != null ? realtime.Malformed : 0,
         ["flown_fallback"] = prediction != null && serverActive != 0 ? prediction.LastFallback : null,

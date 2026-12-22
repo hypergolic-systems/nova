@@ -474,7 +474,7 @@ pub(crate) fn vessel<'a>(vessels: &'a Value, id: u32) -> Result<&'a Value> {
         .ok_or_else(|| anyhow!("no vessel {id} in {vessels}"))
 }
 
-fn part_ids(vessel: &Value) -> Vec<u32> {
+pub(crate) fn part_ids(vessel: &Value) -> Vec<u32> {
     vessel["parts"].as_array().map(|a| a.iter().map(|p| f(&p["id"]) as u32).collect()).unwrap_or_default()
 }
 
@@ -860,7 +860,7 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
 
 /// Throttle up and fire the first stage; returns the UT the booster's tank
 /// began to drain, from the server.
-fn ignite(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, booster_tank: u32) -> Result<f64> {
+pub(crate) fn ignite(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, booster_tank: u32) -> Result<f64> {
     // The slice has no fins: in the server's air it is unstable and
     // tumbles within seconds unless SAS holds it, the gimbal steering.
     switch(ctx, id, "SAS", true)?;
@@ -1283,10 +1283,9 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     std::thread::sleep(Duration::from_secs(2));
     nova(ctx, "track", json!({"on": false}))?;
     let tracked = nova(ctx, "tracked", json!({}))?;
-    // The flown piece is drawn ahead of the stream, predicted; the cut
-    // stops the prediction and it is drawn from the stream again, a jump
-    // back along its path by how far the prediction ran ahead (design
-    // §5.4): measured, not judged. The other piece must not jump.
+    // The flown piece is drawn ahead of the stream, predicted, and from the
+    // stream after the cut, at the same instant: what the prediction had
+    // wrong is eased away. Measured here; nova-stage-flight judges it. The other piece must not jump.
     let (flown_jump, _) = worst_jump(&tracked, id, split_ut);
     ctx.metric("split_flown_piece_worst_jump_m", format!("{flown_jump:.4}"));
     let (worst, frames) = worst_jump(&tracked, lower_id, split_ut);

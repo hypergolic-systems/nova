@@ -380,7 +380,13 @@ namespace Nova.Client {
     public void Launch(string craft, string site) =>
       Send("launch", new P.Command { Launch = new P.Launch { Craft = craft, Site = site ?? "LaunchPad" } });
 
-    public void Stage() => Send("stage", new P.Command { Stage = new P.Stage() });
+    // The picture stands from here until what the stage did has arrived
+    // (Viewer/StageHold.cs). Whatever the server answers, the hold is told.
+    public void Stage() {
+      uint id = 0;
+      id = Send("stage", new P.Command { Stage = new P.Stage() }, r => playout.Hold.Answered(id));
+      if (id != 0 && HighLogic.LoadedSceneIsFlight) playout.Stage(id);
+    }
 
     // The player's SAS and RCS switches (specs/design/control.md CTL-7,
     // CTL-11): the server's. KSP's lamps change when the server's answer

@@ -44,6 +44,17 @@ namespace Nova.ViewerCases {
       Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
       Run("a pause restarts the clocks", Cases.Pause);
       Run("a game unpaused goes on from what was drawn", ClockCases.Unpause);
+      Run("the stream silent for longer than is extrapolated", ClockCases.Silence);
+      Run("staging: the drawing stands until the split has arrived, and both pieces go on from one instant", ClockCases.StageDecouple);
+      Run("staging an engine, or refused: it stands until the answer", ClockCases.StageEngine);
+      Run("staging, the channels in any order and snapshots lost", ClockCases.StageOrders);
+      Run("staging, the pieces knocking on each other", ClockCases.StageKnocks);
+      Run("staging, the server standing while it works out the pieces", ClockCases.StageStall);
+      Run("staging with no answer: it goes on after the limit", ClockCases.StageLimit);
+      Run("staging pressed again and again", ClockCases.StageAgain);
+      Run("staging while paused, and a pause in a stage's hold", ClockCases.StagePaused);
+      Run("staging under warp", ClockCases.StageWarp);
+      Run("a quickload or a switch of vessel in a stage's hold", ClockCases.StageOvertaken);
       Run("at physics warp the clock runs at the server's pace and poses match their UT", Cases.PhysicsWarp);
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
       Run("no interpolation or correction across a cut", Cases.Cut);

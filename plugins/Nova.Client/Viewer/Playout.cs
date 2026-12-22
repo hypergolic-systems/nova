@@ -31,8 +31,9 @@ namespace Nova.Client.Viewer {
   // - Corrections: when new data moves a pose that was drawn from an
   //   extrapolation, the difference is carried as an offset decaying with a
   //   60 ms half-life; an interpolated pose meets the next segment smoothly
-  //   and is never corrected; and nothing is carried across a cut, which is
-  //   drawn as the jump it is.
+  //   and is never corrected; and nothing is carried across a cut that puts
+  //   the vessel somewhere else, which is drawn as the jump it is (one that
+  //   only changes its velocity, an impulse or a split, is no jump).
   // - Lead (for tagging input, Realtime.Tag): how much later than the
   //   baseline says a sample reaches the server, from the snapshots' echo
   //   of the newest client packet: the 99th percentile over 3 s, plus 1 ms,
@@ -56,6 +57,13 @@ namespace Nova.Client.Viewer {
   //   half to one and a half times real time; the pose is the vessel's at
   //   that instant, whichever source has it. While there is nothing to go
   //   on from (a restart, no snapshot yet) what was drawn stands.
+  // - Staging: the drawing stands too from the press until what the stage
+  //   did has arrived (Hold, StageHold.cs), the clocks and the input's tags
+  //   running on underneath. A piece that parts from a vessel is drawn from
+  //   then on at that vessel's instant (Part): the stage left behind is seen
+  //   where it is to the flown vessel, not where it was a prediction's lead
+  //   ago. Before the first snapshot of the new structure the pieces are
+  //   where they were in the whole.
   //
   // - Pace: server time is tick × 0.02 s, and the server runs more ticks a
   //   second at physics warp (architecture §6): its time then passes at the
@@ -157,6 +165,9 @@ namespace Nova.Client.Viewer {
     // than the snap, and the highest of them.
     bool low;
     double lowSince, lowHigh;
+    // When the newest arrival came, and the highest offset since the last
+    // silence (StageHold.Silence).
+    double heardAt = double.NaN, sinceSilence;
     readonly Dictionary<uint, Correction> corrections = new Dictionary<uint, Correction>();
 
     // The server time something is drawn at. It goes forward with the
@@ -164,12 +175,15 @@ namespace Nova.Client.Viewer {
     sealed class Instant {
       public double Shown = double.NaN, Carry;
       public long Source = -1;
+      // The frame it was last moved in.
+      public long Frame;
       // It was put where it belongs in one go: too far off to ease.
       public bool Leapt;
 
       // `dt` on, toward `target`, the time it belongs at as `source` has it:
       // another source than the last time's may have it anywhere.
-      public double Step(double target, long source, double dt, double leap) {
+      // Never past `end`, where nothing is drawn further: it stands there.
+      public double Step(double target, long source, double dt, double leap, double end) {
         Leapt = false;
         if (double.IsNaN(Shown)) Carry = 0;
         else if (source != Source) Carry = Shown + dt - target;
@@ -177,6 +191,7 @@ namespace Nova.Client.Viewer {
         if (Math.Abs(Carry) > leap) { Carry = 0; Leapt = true; }
         if (Math.Abs(Carry) < 1e-7) Carry = 0;
         Source = source;
+        if (target + Carry > end) Carry = (Shown > end ? Shown : Math.Min(end, target + Carry)) - target;
         return Shown = target + Carry;
       }
     }
@@ -184,11 +199,22 @@ namespace Nova.Client.Viewer {
     // time; one further off than EaseLeap (real seconds) is not eased.
     const double EaseGain = 2.0, EaseMax = 0.5, EaseLeap = 1.5;
     Instant scene = new Instant();
+
+    // The stage under way, if any.
+    public readonly StageHold Hold = new StageHold();
+    // The structure revision the client holds for each vessel, set by it.
+    // The vessel a split leaves its id to keeps its root part, which is what
+    // a motion is of: one of an older structure is this one's as well.
+    public readonly Dictionary<uint, ulong> Structure = new Dictionary<uint, ulong>();
+    // Which vessel each piece parted from, and the vessels that were one:
+    // each one's group, named by the first.
+    readonly Dictionary<uint, uint> parents = new Dictionary<uint, uint>();
+    readonly Dictionary<uint, uint> groups = new Dictionary<uint, uint>();
     readonly Dictionary<uint, Instant> instants = new Dictionary<uint, Instant>();
     // The poses the last frame drew.
     readonly Dictionary<uint, Drawn> shown = new Dictionary<uint, Drawn>();
     // How often the drawing stood and went on, and whether it stands.
-    long stands;
+    long resumes, frames;
     bool stood;
     // The last Frame's wall (NaN: none since a restart).
     double frameWall = double.NaN;
@@ -231,6 +257,26 @@ namespace Nova.Client.Viewer {
       instants.Clear();
       shown.Clear();
       stood = false;
+      Hold.Cancel();
+      Structure.Clear();
+      parents.Clear();
+      groups.Clear();
+    }
+
+    // `child` has parted from `parent` (a structure directive): it is drawn
+    // from its parent's instant on, and from where it was in it.
+    public void Part(uint parent, uint child) {
+      if (parent == child || parents.ContainsKey(child)) return;
+      parents[child] = parent;
+      if (!groups.TryGetValue(parent, out uint group)) groups[parent] = group = parent;
+      groups[child] = group;
+    }
+
+    // The stage command `id` was sent: the drawing stands until what it did
+    // has arrived. Not on rails: nothing is predicted there.
+    public void Stage(uint id) {
+      if (Newest != null && Newest.WarpRate > PlayoutSettings.MaxPhysicsWarp) return;
+      Hold.Press(id);
     }
 
     // The server's clock starts again after holding (the client resumed
@@ -256,6 +302,21 @@ namespace Nova.Client.Viewer {
       Spread = 0;
       Restarts++;
     }
+
+    // The server stood while it carried out a stage, and its clock with it:
+    // everything since is late by that much, and nothing will make it up. A
+    // packet merely late is followed by others that are not.
+    void Resync() {
+      if (!hasBaseline || sinceSilence >= baseline - Slip) return;
+      double high = sinceSilence, at = heardAt, lead = Lead;
+      RestartStatistics();
+      // How long a sample travels is the network's, which did not stand.
+      Lead = lead;
+      baseline = high; baselineAt = at; hasBaseline = true;
+      hasOffset = false;
+    }
+    // Less than this is within what the delay takes up, seconds.
+    const double Slip = 0.03;
 
     // How many server seconds a wall second is while `s` is the newest:
     // the warp rate at physics warp and below real time (that many times
@@ -306,6 +367,8 @@ namespace Nova.Client.Viewer {
       Received++;
       Pace(s, wall);
       double o = s.ServerTime - Paced(wall);
+      sinceSilence = wall - heardAt < StageHold.Silence ? Math.Max(sinceSilence, o) : o;
+      heardAt = double.IsNaN(heardAt) ? wall : Math.Max(heardAt, wall);
       // The server's clock held: every offset since is lower by the pause.
       if (hasBaseline && o < baseline - Settings.Snap) {
         if (!low) { low = true; lowSince = wall; lowHigh = o; }
@@ -458,6 +521,18 @@ namespace Nova.Client.Viewer {
       if (a < 0) {
         Snapshot fs = buffer[c];
         VesselMotion fm = Find(fs, vessel);
+        if (parents.TryGetValue(vessel, out uint parent) && Find(fs, parent) is VesselMotion pm && Sample(parent, tau, out Drawn whole)) {
+          // Not yet a vessel: where it was in the one it parted from.
+          Pose child = PoseOf(fm), root = PoseOf(pm), then = whole.Pose;
+          Quat turn = then.Rotation * root.Rotation.Conj;
+          Vec3 arm = turn.Rotate(child.Position - root.Position);
+          drawn = whole;
+          drawn.Pose.Position = then.Position + arm;
+          drawn.Pose.Velocity = then.Velocity + then.AngularVelocity.Cross(arm);
+          drawn.Pose.Rotation = (turn * child.Rotation).Normalized();
+          drawn.Revision = fm.StructureRevision;
+          return true;
+        }
         drawn = new Drawn { Pose = PoseOf(fm), Mode = PoseMode.Held, Tau = tau, Ut = fs.Ut, Revision = fm.StructureRevision, Body = fm.Body };
         return true;
       }
@@ -523,6 +598,25 @@ namespace Nova.Client.Viewer {
       return false;
     }
 
+    // Whether `vessel` is somewhere else in `fresh` than the snapshot before
+    // it had it going: a new body put there. An impulse, or a split, cuts
+    // its motion and leaves it where it is, within what the change of its
+    // velocity makes in the time between the two.
+    bool Displaced(Snapshot fresh, uint vessel) {
+      VesselMotion m = Find(fresh, vessel);
+      for (int k = buffer.IndexOf(fresh) - 1; k >= 0; k--) {
+        VesselMotion before = Find(buffer[k], vessel);
+        if (before == null) continue;
+        if (before.Body != m.Body) return true;
+        double dt = (fresh.ServerTime - buffer[k].ServerTime) * Rate(fresh);
+        Pose on = Carry(before, dt), now = PoseOf(m);
+        double turned = (now.Rotation * on.Rotation.Conj).Log().Length;
+        return (now.Position - on.Position).Length > 0.1 + (now.Velocity - on.Velocity).Length * dt
+          || turned > 0.05 + (now.AngularVelocity - on.AngularVelocity).Length * dt;
+      }
+      return true;
+    }
+
     // One frame at `wall`: the snapshots that arrived since the last
     // (each stamped when it arrived) taken in, the clocks moved, and the
     // pose each of `vessels` is drawn at. A vessel no snapshot held has is
@@ -540,47 +634,74 @@ namespace Nova.Client.Viewer {
       // A later arrival of this frame may have begun a new timeline: what
       // came before it of the old one is not held.
       fresh.RemoveAll(s => s.Epoch != epoch);
-      if (prediction != null && predictionRestarts != Restarts) prediction.Restart();
-      predictionRestarts = Restarts;
-      double target = Clock(wall);
-      if (double.IsNaN(target)) return Standing(vessels);
-      double dw = double.IsNaN(frameWall) ? 0 : Math.Max(0, wall - frameWall);
-      double pdw = double.IsNaN(frameWall) ? 0 : Math.Max(0, Paced(wall) - Paced(frameWall));
-      frameWall = wall;
-      double ptau = prediction != null ? prediction.Clock(Paced(wall), pdw) : double.NaN;
-
+      if (!hasBaseline) return Standing(vessels);
       bufferBefore.Clear();
       bufferBefore.AddRange(buffer);
       var held = new List<Snapshot>();
       foreach (Snapshot s in fresh) if (Insert(s)) held.Add(s);
+      double dw = double.IsNaN(frameWall) ? 0 : Math.Max(0, wall - frameWall);
+      double pdw = double.IsNaN(frameWall) ? 0 : Math.Max(0, Paced(wall) - Paced(frameWall));
+      frameWall = wall;
 
+      bool holding = Hold.Holding, stands = Hold.Stands(dw, wall - heardAt, Newest);
+      if (holding && !stands) Resync();
+      if (prediction != null && predictionRestarts != Restarts) prediction.Restart();
+      predictionRestarts = Restarts;
+      double target = Clock(wall);
+      double ptau = prediction != null ? prediction.Clock(Paced(wall), pdw) : double.NaN;
+      if (stands) {
+        stood = true;
+        return Standing(vessels);
+      }
       bool resumed = stood;
-      if (resumed) { stood = false; stands++; }
-      // Where an instant belongs is another place once the clocks restart
-      // or the drawing has stood.
-      long source = 2 * (Restarts + stands);
+      if (resumed) { stood = false; resumes++; }
+      // Where an instant belongs is another place once a clock restarts or
+      // snaps, or the drawing has stood.
+      long source = 3 * (Restarts + resumes + Snaps + (prediction != null ? prediction.Snaps : 0));
       double leap = EaseLeap * Math.Max(1, pace);
-      Tau = scene.Step(target, source, pdw, leap);
+      double end = Newest == null ? double.PositiveInfinity : Newest.ServerTime + Settings.MaxExtrapolate;
+      Tau = scene.Step(target, source, pdw, leap, end);
       Ut = UtAt(Tau);
       bool predicted = prediction != null && prediction.PredictAt(flown, ptau, out _);
 
       double k = Math.Exp(-Math.Log(2) * dw / Settings.HalfLife);
       var result = new Dictionary<uint, Drawn>();
-      foreach (uint id in vessels) {
-        if (!instants.TryGetValue(id, out Instant at)) instants[id] = at = new Instant();
+      // The flown vessel first, then those drawn at its instant; a piece
+      // after what it parted from.
+      double flownTau = double.NaN;
+      frames++;
+      foreach (uint id in InOrder(vessels, flown)) {
+        if (!instants.TryGetValue(id, out Instant at)) {
+          instants[id] = at = new Instant();
+          // A piece begins at the instant of what it parted from, which may
+          // have moved to this frame's already.
+          if (parents.TryGetValue(id, out uint from) && instants.TryGetValue(from, out Instant whence))
+            at.Shown = whence.Frame == frames ? whence.Shown - pdw : whence.Shown;
+        }
         bool ahead = predicted && id == flown;
-        double tau = at.Step(ahead ? Math.Max(ptau, Tau) : Tau, source + (ahead ? 1 : 0), pdw, leap);
+        bool beside = id != flown && !double.IsNaN(flownTau) && groups.TryGetValue(id, out uint g) && groups.TryGetValue(flown, out uint fg) && g == fg;
+        double tau = beside ? at.Step(flownTau, source + 2, pdw, leap, end)
+          : at.Step(ahead ? Math.Max(ptau, Tau) : Tau, source + (ahead ? 1 : 0), pdw, leap, end);
+        at.Frame = frames;
+        if (id == flown) flownTau = tau;
         Prediction with = id == flown ? prediction : null;
         if (!Raw(id, tau, with, out Drawn raw)) continue;
-        if (!corrections.TryGetValue(id, out Correction c)) corrections[id] = c = new Correction();
-        if (resumed && !at.Leapt && shown.TryGetValue(id, out Drawn last) && last.Body == raw.Body) {
+        bool born = !corrections.TryGetValue(id, out Correction c);
+        if (born) corrections[id] = c = new Correction();
+        if (born && parents.TryGetValue(id, out uint parent) && result.TryGetValue(parent, out Drawn whole)
+            && corrections.TryGetValue(parent, out Correction pc) && Math.Abs(whole.Tau - raw.Tau) < 1e-6) {
+          // Moved with what it parted from, as one body.
+          Vec3 arm = raw.Pose.Position - (whole.Pose.Position - pc.Position);
+          c.Rotation = pc.Rotation;
+          c.Position = pc.Position + Quat.Exp(pc.Rotation).Rotate(arm) - arm;
+        } else if (resumed && !at.Leapt && shown.TryGetValue(id, out Drawn last) && last.Body == raw.Body) {
           // On from the pose that stood, whatever has happened since.
           double dt = raw.Ut - last.Ut;
           c.Position = last.Pose.Position + last.Pose.Velocity * dt - raw.Pose.Position;
           c.Rotation = (Quat.Exp(last.Pose.AngularVelocity * dt) * last.Pose.Rotation * raw.Pose.Rotation.Conj).Log();
         } else {
           bool cut = resumed;
-          foreach (Snapshot s in held) if (CutAtOrBefore(s, id, raw.Tau)) { cut = true; break; }
+          foreach (Snapshot s in held) if (CutAtOrBefore(s, id, raw.Tau) && Displaced(s, id)) { cut = true; break; }
           if (cut) {
             c.Position = Vec3.Zero; c.Rotation = Vec3.Zero;
           } else if (c.Open && held.Count > 0) {
@@ -591,8 +712,10 @@ namespace Nova.Client.Viewer {
             bool had = Raw(id, tau, with, out Drawn b);
             buffer = now;
             if (had) {
-              c.Position = c.Position + (b.Pose.Position - raw.Pose.Position);
-              c.Rotation = c.Rotation + (b.Pose.Rotation * raw.Pose.Rotation.Conj).Log();
+              // Past the cap the old data's pose is for an earlier time.
+              double dt = raw.Ut - b.Ut;
+              c.Position = c.Position + (b.Pose.Position + b.Pose.Velocity * dt - raw.Pose.Position);
+              c.Rotation = c.Rotation + (Quat.Exp(b.Pose.AngularVelocity * dt) * b.Pose.Rotation * raw.Pose.Rotation.Conj).Log();
             }
           }
           c.Position = c.Position * k;
@@ -609,6 +732,19 @@ namespace Nova.Client.Viewer {
       return result;
     }
 
+    // `vessels`, the flown one first and each piece after what it parted from.
+    List<uint> InOrder(IList<uint> vessels, uint flown) {
+      int Depth(uint id) {
+        if (id == flown) return -1;
+        int d = 0;
+        while (d < 100 && parents.TryGetValue(id, out uint parent)) { id = parent; d++; }
+        return d;
+      }
+      var list = new List<uint>(vessels);
+      if (parents.Count > 0 || flown != 0) list.Sort((a, b) => { int o = Depth(a).CompareTo(Depth(b)); return o != 0 ? o : a.CompareTo(b); });
+      return list;
+    }
+
     // What the last frame drew of `vessels`, again: nothing moves.
     Dictionary<uint, Drawn> Standing(IList<uint> vessels) {
       var result = new Dictionary<uint, Drawn>();
@@ -621,8 +757,10 @@ namespace Nova.Client.Viewer {
     // snapshots otherwise.
     bool Raw(uint vessel, double tau, Prediction prediction, out Drawn drawn) {
       drawn = default(Drawn);
-      if (prediction != null && buffer.Count > 0 && tau > Newest.ServerTime && prediction.PredictAt(vessel, tau, out drawn)) return true;
-      return Sample(vessel, tau, out drawn);
+      bool ahead = prediction != null && buffer.Count > 0 && tau > Newest.ServerTime;
+      if (!(ahead && prediction.PredictAt(vessel, tau, out drawn)) && !Sample(vessel, tau, out drawn)) return false;
+      if (Structure.TryGetValue(vessel, out ulong revision) && revision > drawn.Revision) drawn.Revision = revision;
+      return true;
     }
   }
 }
