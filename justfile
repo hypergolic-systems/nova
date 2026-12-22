@@ -496,6 +496,11 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     fi
     echo "Installed → $ksp/GameData/Nova"
 
+# Nova's terrain library for KSP on a Mac (an Intel program, under Rosetta on
+# Apple silicon), built on this box. It needs no signature: only arm64 code does.
+terrain-mac-build:
+    MACOSX_DEPLOYMENT_TARGET=11.0 uvx --from cargo-zigbuild --with ziglang cargo-zigbuild build --release -p nova-terrain-ffi --target x86_64-apple-darwin
+
 # Nova for KSP on the laptop, against `just laptop-server` on this box over
 # Tailscale. The laptop's GameData is synced both ways by Mutagen, so this
 # copies file by file (each written aside, then renamed into place) and
@@ -536,6 +541,14 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
     put plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/Nova.Client.Waterfall.dll"
+    # Nova's own planets, for a KSP started with NOVA_TERRAIN=nova: only where
+    # both have been built (terrain-mac-build; tools/terrain-shaders/build.sh).
+    library=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
+    bundle=target/terrain-shaders/bundles/macos/nova-terrain
+    if [ -f "$library" ] && [ -f "$bundle" ]; then
+        put "$library" "$nova/libNovaTerrain.dylib"
+        put "$bundle" "$nova/nova-terrain"
+    fi
     [ -d "$gd/Waterfall" ] || echo "warning: Waterfall is not installed on the laptop: Nova will refuse to start. Install WaterfallRestock with CKAN (it brings Waterfall)." >&2
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
         put "ui/apps/nova/dist/$f" "$nova/UI/${f#./}"
