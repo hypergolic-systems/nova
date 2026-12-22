@@ -462,10 +462,10 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     esac
     cp "target/release/libnova_terrain_ffi.$library" "$ksp/GameData/Nova/libNovaTerrain.$library"
     bundle="target/terrain-shaders/bundles/$platform/nova-terrain"
-    if [ -f "$bundle" ]; then
-        cp "$bundle" "$ksp/GameData/Nova/"
+    if [ -f "$bundle" ] && [ -f "$(dirname "$bundle")/nova-sea" ]; then
+        cp "$bundle" "$(dirname "$bundle")/nova-sea" "$ksp/GameData/Nova/"
     else
-        echo "warning: no $bundle (tools/terrain-shaders/build.sh makes it): Nova's own planets cannot be drawn in this install"
+        echo "warning: no $bundle, or no nova-sea beside it (tools/terrain-shaders/build.sh makes it): Nova's own planets cannot be drawn in this install"
     fi
     # Mono's C# evaluator, for development commands only (DevEval.cs).
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$ksp/GameData/Nova/0Mono.CSharp.dll"
@@ -542,11 +542,12 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
     put plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/Nova.Client.Waterfall.dll"
     # Nova's own planets, for a KSP started with NOVA_TERRAIN=nova: the
-    # library and the bundle belong to this mod and to each other, so where
-    # either is not built, or is older than its sources, neither is installed
-    # and an earlier pair goes.
+    # library and the two bundles belong to this mod and to each other, so
+    # where any is not built, or is older than its sources, none is installed
+    # and earlier ones go.
     library=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
     bundle=target/terrain-shaders/bundles/macos/nova-terrain
+    sea=target/terrain-shaders/bundles/macos/nova-sea
     terrain_missing=""
     built() { # file, how to build it, its sources...
         local file=$1 how=$2; shift 2
@@ -555,11 +556,13 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     }
     built "$library" "just terrain-mac-build" server/nova-terrain/src server/nova-terrain-ffi/src
     built "$bundle" "tools/terrain-shaders/build.sh" tools/terrain-shaders/unity tools/terrain-shaders/make_textures.py
+    built "$sea" "tools/terrain-shaders/build.sh sea" tools/terrain-shaders/unity/Assets/Nova/{Sea.shader,Sea.cginc,SeaWaves.shader}
     if [ -z "$terrain_missing" ]; then
         put "$library" "$nova/libNovaTerrain.dylib"
         put "$bundle" "$nova/nova-terrain"
+        put "$sea" "$nova/nova-sea"
     else
-        for f in libNovaTerrain.dylib nova-terrain; do
+        for f in libNovaTerrain.dylib nova-terrain nova-sea; do
             [ ! -e "$nova/$f" ] || { rm -f "$nova/$f"; echo "  removed $nova/$f (an earlier build's)"; }
         done
     fi

@@ -5,6 +5,8 @@
 #   build.sh test       the shader's tests, on a Linux bundle built first
 #   build.sh draw       the views of views.sh, to tmp/terrain-shaders/*.png, likewise
 #   build.sh textures   make the textures again
+#   build.sh sea        the sea's three bundles alone (bundles makes them too)
+#   build.sh sea-test, sea-draw    as test and draw, for the sea
 #
 # Bundles: target/terrain-shaders/bundles/{linux,macos,windows}/nova-terrain,
 # each holding "Terrain" (Shader), "Albedo" and "Normal" (Texture2DArray).
@@ -28,6 +30,9 @@ unity() { # method, and the editor's own arguments
   rm -f "$log"
   rsync -a --delete --exclude /Library --exclude /Bundles --exclude /Temp --exclude /Logs \
     --exclude '*.meta' --exclude '/Assets/Nova/*.asset' "$here/unity/" "$project/"
+  # The client's own waves, which the sea's shaders are tested against.
+  mkdir -p "$project/Assets/Client"
+  cp "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/GroundChanges,Planet/SeaWaves}.cs "$project/Assets/Client/"
   LD_LIBRARY_PATH="$unity_libs" DISPLAY="${DISPLAY:-:1}" /usr/bin/unity --no-banner --non-interactive run "$project" \
     --editor-version 2019.4.18f1 --timeout 1500 --log-file "$log" --no-tail -- "$@" -executeMethod "$method" || rc=$?
   grep -E '^NOVA|error CS|[Ss]hader error' "$log" | awk '!seen[$0]++' || true
@@ -50,7 +55,29 @@ view() { # name planet sun-height sun-bearing morph haze/km, then terrain-export
   echo "$name $planet $set 1280 720" >> "$NOVA_VIEWS/views.txt"
 }
 
+sea_bundles() {
+  unity SeaBuild.Bundles -nographics
+  for p in linux macos windows; do
+    install -D "$project/Bundles/sea-$p/nova-sea" "$out/bundles/$p/nova-sea"
+  done
+}
+sea_view() { # name sun-height sun-bearing haze/km instants, then terrain-export's arguments
+  local name=$1 set="$2 $3 0 $4 1280 720 $5"
+  shift 5
+  "$here/export/target/release/terrain-export" Kerbin "$@" -o "$NOVA_VIEWS/$name.bin"
+  echo "$name Kerbin $set" >> "$NOVA_VIEWS/sea-views.txt"
+}
+
 case "${1:-bundles}" in
+  sea) sea_bundles ;;
+  sea-test) unity SeaBuild.Test -force-glcore ;;
+  sea-draw)
+    cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+    mkdir -p "$NOVA_VIEWS"
+    : > "$NOVA_VIEWS/sea-views.txt"
+    source "$here/sea-views.sh"
+    unity SeaBuild.Draw -force-glcore
+    ;;
   textures) textures ;;
   bundles)
     fresh_textures
@@ -59,6 +86,7 @@ case "${1:-bundles}" in
     for p in linux macos windows; do
       install -D "$project/Bundles/$p/nova-terrain" "$out/bundles/$p/nova-terrain"
     done
+    sea_bundles
     ls -l "$out"/bundles/*/nova-terrain
     ;;
   test)
@@ -73,5 +101,5 @@ case "${1:-bundles}" in
     source "$here/views.sh"
     unity Build.Draw -force-glcore
     ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
 esac

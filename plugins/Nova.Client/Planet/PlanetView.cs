@@ -35,7 +35,7 @@ namespace Nova.Client.Planet {
     // globe say: a little inside the far plane of KSP's cameras (750 km).
     const double FarthestM = 700000.0;
 
-    sealed class Node : PatchNode {
+    internal sealed class Node : PatchNode {
       public Patch Patch;
       // Of the changed ground, to be drawn when its change is (GroundChanges).
       public Patch Next;
@@ -60,7 +60,7 @@ namespace Nova.Client.Planet {
       public bool Trimmed = true;
       // Between these altitudes the globe in scaled space takes over, m.
       public double FadeFrom, FadeTo;
-      // Up to here stock's sea, a whole ball, is drawn over the globe, land
+      // Up to here stock's sea, where it is the one drawn, is a whole ball over the globe, land
       // and all: our ground, no longer seen, keeps it under the land, as
       // stock's own does.
       public double HideTo;
@@ -105,6 +105,7 @@ namespace Nova.Client.Planet {
       if (NovaTerrain.On && instance == null) instance = on.AddComponent<PlanetView>();
     }
     internal static PlanetView Instance => instance;
+    internal List<Patch> Shown => shown;
 
     // Whether Nova's surface is drawn over all of `body` that can be seen, and
     // nothing of the globe behind it shows.
@@ -162,6 +163,7 @@ namespace Nova.Client.Planet {
       Swap(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
+      Sea.Draw(ground, eye, camera, opacity, shown);
       // And what a new list took earlier in the frame (Change).
       double ms = clock.Elapsed.TotalMilliseconds + listMs;
       figures.SelectMs += clock.Elapsed.TotalMilliseconds - beforeSelect;
@@ -203,6 +205,7 @@ namespace Nova.Client.Planet {
         made.Whole = new[] { made.Material };
         made.Fading = GroundMaterial.Fading(made.Material);
         made.Hiding = made.Fading.Length > 1 ? new[] { made.Fading[1] } : made.Fading;
+        Sea.Add(g, made.Material);
         Fades(made);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
         FindCave(made);
@@ -230,7 +233,8 @@ namespace Nova.Client.Planet {
       // Gone before stock's sea goes, or its bed would show.
       if (body.ocean) foreach (var sea in stock.secondaryFades) if (sea.fadeStart > g.FadeFrom) g.FadeTo = Math.Min(g.FadeTo, sea.fadeStart);
       g.HideTo = g.FadeTo;
-      if (body.ocean) foreach (var sea in stock.secondaryFades) g.HideTo = Math.Max(g.HideTo, Math.Max(sea.fadeEnd, sea.highQualityShaderFadeEnd));
+      // Nova's sea leaves the land out by itself.
+      if (body.ocean && !Sea.Replaces(body)) foreach (var sea in stock.secondaryFades) g.HideTo = Math.Max(g.HideTo, Math.Max(sea.fadeEnd, sea.highQualityShaderFadeEnd));
       Log.Info("terrain: " + body.bodyName + "'s globe takes over from " + g.FadeFrom + " to " + g.FadeTo + " m");
     }
 
@@ -341,7 +345,7 @@ namespace Nova.Client.Planet {
             if (node.Change != null) of.Tree.SetOpenings(of.Openings, of.NextOpenings);
           }
           node.Next = made;
-          node.NextErrorM = view.ErrorM;
+          node.NextErrorM = Sea.ErrorOf(made, view.ErrorM);
           if (node.Change != null) node.Fresh = true;
           else Take(of, node);
           figures.Uploads++;

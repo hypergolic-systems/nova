@@ -16,6 +16,27 @@ namespace Nova.ViewerCases {
       if (!holds) throw new Exception(otherwise);
     }
 
+    // A patch so deep under the sea that what it leaves out does not matter
+    // is made again for an edit too small to show on it: that may rise out of
+    // the water, and is only found by going finer. Other patches are not.
+    public static string Deep() {
+      var tree = new PatchTree(Radius, 7e3, Finest, () => new Node());
+      var changes = new GroundChanges(tree, (e, k) => k.Face < 2 ? 1u : 0);
+      foreach (PatchNode n in tree.Roots) { n.Built = true; n.Deep = n.Key.Face != 1; }
+      var outdated = new List<PatchNode>();
+      changes.Set(new[] { new KeyValuePair<byte[], ulong>(new byte[] { 1 }, 5) }, outdated);
+      Check(outdated.Count == 1 && outdated[0].Key.Face == 0, outdated.Count + " patches made again");
+      outdated.Clear();
+      changes.Swap(9, outdated);
+      Check(outdated.Count == 0 && changes.Waiting == 1, "drawn before it was made");
+      tree.Roots[0].Fresh = true;
+      changes.Swap(4, outdated);
+      Check(outdated.Count == 0, "drawn before its tick");
+      changes.Swap(5, outdated);
+      Check(outdated.Count == 1 && changes.Waiting == 0, "not drawn when it was ready and due");
+      return null;
+    }
+
     // An edit: a disc of ground.
     sealed class Disc {
       public byte[] Bytes;

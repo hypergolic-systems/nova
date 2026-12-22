@@ -78,7 +78,9 @@ namespace Nova.Client.Planet {
     void Mark(PatchNode n, GroundChange change, List<PatchNode> outdated) {
       uint t = Touches(change, n.Key);
       if (t == 0) return;
-      if (t == 2) Outdate(n, change, outdated);
+      // Under deep water nothing was said to be left out, and now something
+      // may be that rises out of it.
+      if (t == 2 || n.Deep) Outdate(n, change, outdated);
       if (n.Children != null) foreach (PatchNode c in n.Children) Mark(c, change, outdated);
     }
 

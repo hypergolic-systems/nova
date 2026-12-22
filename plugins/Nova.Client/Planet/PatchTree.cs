@@ -87,6 +87,8 @@ namespace Nova.Client.Planet {
     public double Side;
     // The most the finest ground differs from the patch, m; once built.
     public double ErrorM;
+    // That is said to be nothing, as deep water hides it all.
+    public bool Deep;
     public bool Built, Failed, Asked;
     // The change to the ground it waits for, or null, and whether its mesh of
     // the changed ground is there (GroundChanges). Until then it is drawn as

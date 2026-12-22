@@ -13,7 +13,7 @@ namespace Nova.Client.Planet {
     static readonly bool wanted = Environment.GetEnvironmentVariable("NOVA_TERRAIN") == "nova";
     // Why they cannot be drawn though they are wanted, or null: Nova then
     // refuses to run (NovaClient.ReportInstall), and nothing here is on.
-    public static readonly string Problem = wanted ? Native.Problem() ?? GroundMaterial.Problem() : null;
+    public static readonly string Problem = wanted ? Native.Problem() ?? GroundMaterial.Problem() ?? Sea.Problem() : null;
     public static readonly bool On = wanted && Problem == null;
 
     // For the test hooks: the heights asked for on the main thread.

@@ -99,6 +99,7 @@ namespace Nova.Client.Planet {
       n.Next = null;
       n.Middle = V(n.Patch.Centre);
       n.ErrorM = n.NextErrorM;
+      n.Deep = Sea.IsDeep(n.Patch);
       n.Built = true;
       if (n != g.Tree.Cave) return;
       g.Openings = g.NextOpenings;

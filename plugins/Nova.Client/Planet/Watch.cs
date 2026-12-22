@@ -19,8 +19,9 @@ namespace Nova.Client.Planet {
       public double HoleS;
       // The camera beneath the drawn ground, which has no underside: the sky.
       public int Under, UnderBehindLoading;
-      // Stock's sea: frames in which some of it within its horizon was not
-      // drawn, or was drawn away from its place, and the most quads of it.
+      // The sea: frames in which some of it within the horizon was not
+      // drawn, or was drawn away from its place, and the most quads (of
+      // stock's) or patches (of Nova's) of it.
       public int Sea, SeaBehindLoading, MostSea;
       // Frames of these in which there was none of it at all, on a body that
       // has one.
@@ -50,17 +51,18 @@ namespace Nova.Client.Planet {
         bool loading = mask != null && mask.camera != null && mask.camera.enabled;
         Due++;
         if (loading) DueBehindLoading++;
-        int lost = Lost(at.Body);
+        int lost = v.ground == at ? Lost(v, at) : 0;
         if (lost != 0) {
           Sea++;
           if (lost < 0) NoSea++;
           if (loading) SeaBehindLoading++;
           MostSea = Math.Max(MostSea, lost);
-          if (Sea <= 3) Note(lost < 0 ? "no sea at all" : lost + " quads of the sea lost", loading);
+          if (Sea <= 3) Note(lost < 0 ? "no sea at all" : lost + " quads or patches of the sea lost", loading);
         }
         // Nothing shown is a hole, whatever the tree says of itself.
         bool whole = v.ground == at && v.covered && v.shown.Count > 0;
-        foreach (Patch p in v.shown) whole &= p.Shown && p.Object != null && p.Object.activeInHierarchy && p.Renderer.enabled == (p.Mesh != null);
+        foreach (Patch p in v.shown)
+          whole &= p.Shown && p.Object != null && p.Object.activeInHierarchy && p.Renderer.enabled == (p.Mesh != null && !Planet.Sea.Hides(p)) && (p.Water == null || p.Water.Renderer.enabled);
         if (!whole) {
           Holes++;
           if (loading) HolesBehindLoading++;
@@ -87,11 +89,13 @@ namespace Nova.Client.Planet {
         hole = 0;
       }
 
-      // How many quads of its sea within the horizon are not where they
-      // should be; -1 if it has one and nothing of it is there.
-      static int Lost(CelestialBody body) {
+      // How many quads of stock's sea within the horizon are not where they
+      // should be, or how many patches lack Nova's; -1 if it has one and nothing of it is there.
+      static int Lost(PlanetView v, NovaTerrain.Ground at) {
+        CelestialBody body = at.Body;
         if (!body.ocean) return 0;
         PQS sea = Array.Find(body.pqsController.ChildSpheres, s => s.name == body.name + "Ocean");
+        if (Planet.Sea.Replaces(body)) return Planet.Sea.Lost(at, v.globe.Tree);
         if (sea == null || !sea.isActive || !sea.gameObject.activeInHierarchy || sea.quads == null) return -1;
         int lost = 0, within = 0;
         void Walk(PQ q) {

@@ -69,9 +69,16 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: a patch with no triangle is built and is no mesh", PatchCases.Empty);
       Run("Nova's ground: a change is drawn at its tick, everywhere in one frame, with no hole", ChangeCases.Changes);
       Run("Nova's ground: a change of the tick alone is taken; what is undone goes at once", ChangeCases.Ticks);
+      Run("Nova's ground: an edit too small to show has deep sea bed made again, and nothing else", ChangeCases.Deep);
       Run("Nova's ground: a cave and its opening are drawn together or not at all", ChangeCases.Cave);
       Run("Nova's ground: a change at the cave is drawn whenever the camera comes there", ChangeCases.Arrivals);
       Run("Nova's ground: no change at the cave waits for ever", ChangeCases.Jumps);
+      Run("the sea: waves of the order of a metre, dying down toward the shore", SeaCases.Bounds);
+      Run("the sea: no wave folds over, and slopes are the height's own", SeaCases.Slopes);
+      Run("the sea: its tiles repeat with the period places are wrapped to", SeaCases.Repeats);
+      Run("the sea: whole across the planet and through time", SeaCases.Whole);
+      Run("the sea: phases stay small and true in a long game", SeaCases.Wrap);
+      Run("the sea: its clock stops in a pause and does not race in warp", SeaCases.Clock);
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);

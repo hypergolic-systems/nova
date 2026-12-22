@@ -85,6 +85,16 @@ namespace Nova.Client {
         case "terrain_changes": return Planet.PlanetView.HookChanges();
         // How far the active vessel is above the ground as it is drawn.
         case "planet_stand": return Planet.PlanetView.HookStand(FlightGlobals.ActiveVessel);
+        // Nova's sea: what is drawn and what it costs; `seconds` holds its
+        // time there ("NaN" lets it go on); `drawn`, `tiles`, `twice`,
+        // `slant` and `reach` leave parts of it out (Sea.Hook).
+        case "sea": {
+          Func<string, bool?> flag = name => args.ContainsKey(name) ? Text(args, name, "") == "true" : (bool?)null;
+          List<double> reach = args.ContainsKey("reach") ? Numbers(args, "reach") : null;
+          if (reach != null && reach.Count != 4) throw new ArgumentException("reach wants four numbers: swell, chop, ripples, foam, m");
+          return Planet.Sea.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null, flag("drawn"), flag("tiles"), flag("twice"),
+            args.ContainsKey("slant") ? Number(args, "slant", 2) : (double?)null, reach?.ToArray());
+        }
         // How long frames have taken since the last call.
         case "frame_times": return Planet.FrameTimes.Read(Text(args, "on", "true") == "true");
         // From there on, `frames` pictures `step` s apart into `directory`;
