@@ -37,6 +37,53 @@ pub struct World {
     steps: u64,
 }
 
+/// A piece of the ground as the physics takes it, in body-fixed axes: made
+/// apart from any [`World`] (its search tree is most of the work, and may be
+/// done on another thread) and put into one by [`World::add_ground`].
+#[derive(Clone)]
+pub struct GroundMesh {
+    shape: SharedShape,
+    /// The mesh is held about its own centre, not the planet's: its
+    /// vertices stay small numbers, and Rapier's bound on how far a
+    /// contact pair moved (relative rotation times the shapes' extent
+    /// from their origins) is not multiplied by the planet's radius,
+    /// which made every resting contact on it a full update each step.
+    centre: V3,
+}
+
+impl GroundMesh {
+    /// Scenery: triangles that may face any way. `None`: no triangles, an
+    /// index out of range, or a vertex that is not a number.
+    pub fn scenery(vertices: Vec<V3>, triangles: Vec<[u32; 3]>) -> Option<GroundMesh> {
+        GroundMesh::about_centre(vertices, triangles, TriMeshFlags::empty())
+    }
+
+    /// Terrain. Each triangle is turned to face away from the body's
+    /// centre, and contacts on the mesh's internal edges are taken along
+    /// its faces (parry's `FIX_INTERNAL_EDGES`), so that what slides over
+    /// the ground does not catch where two of its triangles meet. `None` as
+    /// for scenery.
+    pub fn terrain(vertices: Vec<V3>, mut triangles: Vec<[u32; 3]>) -> Option<GroundMesh> {
+        for t in &mut triangles {
+            let [a, b, c] = *t;
+            let (pa, pb, pc) = (*vertices.get(a as usize)?, *vertices.get(b as usize)?, *vertices.get(c as usize)?);
+            if (pb - pa).cross(pc - pa).dot(pa + pb + pc) < 0.0 {
+                *t = [a, c, b];
+            }
+        }
+        GroundMesh::about_centre(vertices, triangles, TriMeshFlags::ORIENTED | TriMeshFlags::FIX_INTERNAL_EDGES)
+    }
+
+    fn about_centre(vertices: Vec<V3>, triangles: Vec<[u32; 3]>, flags: TriMeshFlags) -> Option<GroundMesh> {
+        if triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) || vertices.is_empty() || vertices.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let centre = vertices.iter().copied().sum::<V3>() / vertices.len() as f64;
+        let local = vertices.into_iter().map(|v| v - centre).collect();
+        Some(GroundMesh { shape: SharedShape::trimesh_with_flags(local, triangles, flags).ok()?, centre })
+    }
+}
+
 impl World {
     pub fn new(params: Params) -> World {
         let mut rapier = PhysicsWorld::new();
@@ -486,71 +533,42 @@ impl World {
         }
     }
 
-    /// Static scenery as a triangle mesh in body-fixed axes. A mesh Rapier
-    /// cannot take (no triangles, an index out of range) is not added. An
-    /// `id` already in use is replaced.
+    /// Static scenery as a triangle mesh in body-fixed axes
+    /// ([`GroundMesh::scenery`]). A mesh Rapier cannot take (no triangles, an
+    /// index out of range) is not added. An `id` already in use is replaced.
     pub fn add_scenery(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
         self.remove_ground(id);
-        if triangles
-            .iter()
-            .flatten()
-            .any(|&i| i as usize >= vertices.len())
-        {
-            return;
+        if let Some(mesh) = GroundMesh::scenery(vertices, triangles) {
+            self.add_ground(id, &mesh);
         }
-        if vertices.is_empty() || vertices.iter().any(|v| !v.is_finite()) {
-            return;
-        }
-        // The mesh is held about its own centre, not the planet's: its
-        // vertices stay small numbers, and Rapier's bound on how far a
-        // contact pair moved (relative rotation times the shapes' extent
-        // from their origins) is not multiplied by the planet's radius,
-        // which made every resting contact on it a full update each step.
-        let centre = vertices.iter().copied().sum::<V3>() / vertices.len() as f64;
-        let local = vertices.into_iter().map(|v| v - centre).collect();
-        let Ok(builder) = ColliderBuilder::trimesh(local, triangles) else {
-            return;
-        };
-        self.insert_ground(id, builder.position(Pose::from_translation(centre)));
     }
 
     /// A piece of terrain (one of a body's PQS quads, design §5.8) as a
-    /// triangle mesh in body-fixed axes. Each triangle is turned to face
-    /// away from the body's centre, and contacts on the mesh's internal
-    /// edges are taken along its faces (parry's `FIX_INTERNAL_EDGES`), so
-    /// that what slides over the ground does not catch where two of its
-    /// triangles meet. A mesh Rapier cannot take (no triangles, an index out
-    /// of range, a vertex that is not a number) is not added. An `id`
-    /// already in use is replaced.
+    /// triangle mesh in body-fixed axes ([`GroundMesh::terrain`]). A mesh
+    /// Rapier cannot take (no triangles, an index out of range, a vertex
+    /// that is not a number) is not added. An `id` already in use is
+    /// replaced.
     pub fn add_terrain(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
         self.remove_ground(id);
-        if triangles.is_empty()
-            || vertices.is_empty()
-            || vertices.iter().any(|v| !v.is_finite())
-            || triangles.iter().flatten().any(|&i| i as usize >= vertices.len())
-        {
-            return;
+        if let Some(mesh) = GroundMesh::terrain(vertices, triangles) {
+            self.add_ground(id, &mesh);
         }
-        let outward: Vec<[u32; 3]> = triangles
-            .into_iter()
-            .map(|[a, b, c]| {
-                let (pa, pb, pc) = (vertices[a as usize], vertices[b as usize], vertices[c as usize]);
-                let normal = (pb - pa).cross(pc - pa);
-                if normal.dot(pa + pb + pc) < 0.0 {
-                    [a, c, b]
-                } else {
-                    [a, b, c]
-                }
-            })
-            .collect();
-        // About its own centre, as scenery is (see `add_scenery`).
-        let centre = vertices.iter().copied().sum::<V3>() / vertices.len() as f64;
-        let local = vertices.into_iter().map(|v| v - centre).collect();
-        let flags = TriMeshFlags::ORIENTED | TriMeshFlags::FIX_INTERNAL_EDGES;
-        let Ok(builder) = ColliderBuilder::trimesh_with_flags(local, outward, flags) else {
-            return;
-        };
-        self.insert_ground(id, builder.position(Pose::from_translation(centre)));
+    }
+
+    /// A mesh made ahead, put on the ground: its triangles are shared, not
+    /// copied, so it costs little however many there are. An `id` already in
+    /// use is replaced.
+    pub fn add_ground(&mut self, id: u64, mesh: &GroundMesh) {
+        self.remove_ground(id);
+        let builder = ColliderBuilder::new(mesh.shape.clone()).position(Pose::from_translation(mesh.centre));
+        let c = self.rapier.insert_collider(
+            builder
+                .mass_properties(MassProperties::default())
+                .friction(FRICTION)
+                .restitution(RESTITUTION),
+            Some(self.planet),
+        );
+        self.ground.insert(id, c);
     }
 
     /// Where a ray from `from` along the unit `direction`, both in the
@@ -574,17 +592,6 @@ impl World {
         if let Some(c) = self.ground.remove(&id) {
             self.rapier.remove_collider(c);
         }
-    }
-
-    fn insert_ground(&mut self, id: u64, builder: ColliderBuilder) {
-        let c = self.rapier.insert_collider(
-            builder
-                .mass_properties(MassProperties::default())
-                .friction(FRICTION)
-                .restitution(RESTITUTION),
-            Some(self.planet),
-        );
-        self.ground.insert(id, c);
     }
 
     /// One step of `dt`: each vessel's loads and gravity applied, then

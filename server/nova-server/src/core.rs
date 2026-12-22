@@ -2421,6 +2421,7 @@ impl Core {
                 self.trace_patches(id, &[]);
             }
         }
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), true);
         self.reset_bubble();
         // The rate the new timeline runs at (real time, or below it where an
         // event on it is near), before the anchor is checked at it.
@@ -2927,6 +2928,7 @@ impl Core {
             }
             log::info!(target: "control", "DEV: placed {} (vessel {id}, craft {}) on rails: {:?}", v.name, place.craft, v.kinematics.situation);
         }
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), true);
         self.trace_patches(id, &[]);
         if place.activate {
             self.world.active_vessel = id;
@@ -5498,6 +5500,7 @@ impl Core {
         vessel.off_rails();
         vessel.dirty = true;
         self.physics.forget(m.vessel);
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), true);
         self.osculating.remove(&m.vessel);
         self.pending.orbit.insert(m.vessel);
         log::info!(target: "physics", "development: vessel {} put at {position:?}", m.vessel);
@@ -5837,6 +5840,7 @@ impl Core {
             self.send_snapshot();
             return;
         }
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), false);
         let rails = self.clock.rate > MAX_PHYSICS_WARP;
         let step = if rails { TICK_STEP * self.clock.rate } else { TICK_STEP };
         let mut to = self.clock.anchor_ut + self.clock.tick.wrapping_sub(self.clock.anchor_tick) as f64 * step;

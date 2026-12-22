@@ -18,7 +18,7 @@ mod loads;
 mod vessel;
 mod world;
 
-pub use world::{KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};
+pub use world::{GroundMesh, KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};
 
 /// Rapier's vector and rotation (glam's `DVec3`, `DQuat`).
 pub type V3 = rapier3d_f64::math::Vector;

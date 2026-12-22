@@ -808,7 +808,7 @@ impl Physics {
     pub fn set_terrains(&mut self, terrains: BTreeMap<u32, std::sync::Arc<nova_terrain::Terrain>>) {
         for body in self.made.keys().copied().collect::<Vec<_>>() {
             if !terrains.contains_key(&body) {
-                for id in self.made.remove(&body).map(|m| m.held).unwrap_or_default().into_values() {
+                for id in self.made.remove(&body).map(|m| m.ids().collect::<Vec<_>>()).unwrap_or_default() {
                     self.world(body).remove_ground(id);
                 }
             }
@@ -843,6 +843,30 @@ impl Physics {
         self.made.get(&body).map(|m| m.terrain())
     }
 
+    /// See that the caves of the bodies whose ground is made are there in
+    /// time (`crate::made_ground`): begun if a vessel is about their body or
+    /// on its way to it, and, after what may have put one anywhere
+    /// (`moved`: a load), waited for where one is near. Changes nothing that
+    /// the simulation can see.
+    pub fn ready_caves(&mut self, world: &World, bodies: &nova_sim::Ephemeris, pool: &crate::pool::Pool, moved: bool) {
+        for (&body, m) in self.made.iter_mut().filter(|(_, m)| m.awaits_caves()) {
+            let about = |v: &&Vessel| v.kinematics.body == body || v.trajectory.patches.iter().any(|p| p.orbit.body == body);
+            let mut vessels = world.vessels.values().filter(about).peekable();
+            if vessels.peek().is_none() {
+                continue;
+            }
+            m.start_caves(pool);
+            let Some(b) = crate::trajectory::body(bodies, body).filter(|_| moved) else { continue };
+            let turn = planet(b, world.ut).0.inverse();
+            for v in vessels {
+                let k = v.rails_kinematics(bodies, world.ut).unwrap_or(v.kinematics);
+                if k.body == body {
+                    m.finish_caves_near(turn * v3(k.position));
+                }
+            }
+        }
+    }
+
     /// Make the ground the vessels of `keep` need, on each body whose
     /// ground is made (`crate::made_ground`), and let go of what none does:
     /// the vessels that must wait for more of it.
@@ -874,21 +898,33 @@ impl Physics {
                 vessels.push(crate::made_ground::Needs { vessel: *id, sweep, entering: !known.contains(id) });
             }
             let Some(m) = self.made.get_mut(&body) else { continue };
-            if vessels.is_empty() && m.held.is_empty() {
+            if vessels.is_empty() && m.is_bare() {
                 continue;
             }
-            let (new, let_go, waiting) = m.tick(&vessels, self.syncs, pool);
-            let gone: Vec<u64> = let_go.iter().chain(new.iter().map(|(k, _)| k)).filter_map(|k| m.held.remove(k)).collect();
-            let ids: Vec<u64> = new.iter().map(|_| self.ground.next_ground_id()).collect();
-            m.held.extend(new.iter().map(|(k, _)| *k).zip(ids.iter().copied()));
+            let changes = m.tick(&vessels, self.syncs, pool);
+            let mut gone: Vec<u64> = changes.let_go.iter().chain(changes.new.iter().map(|(k, _)| k)).filter_map(|k| m.held.remove(k)).collect();
+            gone.extend(changes.caves_gone);
+            let mut put: Vec<(u64, Option<nova_physics::GroundMesh>)> = Vec::new();
+            for (k, mesh) in changes.new {
+                let id = self.ground.next_ground_id();
+                m.held.insert(k, id);
+                put.push((id, mesh));
+            }
+            for (i, mesh) in changes.caves {
+                let id = self.ground.next_ground_id();
+                m.hold_cave(i, id);
+                put.push((id, mesh));
+            }
             let w = self.world(body);
             for id in gone {
                 w.remove_ground(id);
             }
-            for (id, (_, (vertices, triangles))) in ids.into_iter().zip(new) {
-                w.add_terrain(id, vertices, triangles);
+            for (id, mesh) in put {
+                if let Some(mesh) = mesh {
+                    w.add_ground(id, &mesh);
+                }
             }
-            lacking.extend(waiting);
+            lacking.extend(changes.lacking);
         }
         lacking
     }
@@ -1555,10 +1591,10 @@ impl Physics {
                 let grounded = on_ground.contains(&h.handle);
                 let through = far > 0.0
                     && w.cast_ground(from, moved / far, far).is_some()
-                    && (far > THROUGH_M || (!grounded && depth_under(terrain, b, com) > 0.0));
+                    && (far > THROUGH_M || (!grounded && crate::made_ground::depth_under(terrain, com) > 0.0));
                 let lost = || {
                     let reach = self.shapes.get(&id).and_then(|s| s.bound_m).unwrap_or(0.0);
-                    !grounded && h.off_ground >= LEAVE_GROUND_STEPS && depth_under(terrain, b, com) > reach + UNDER_M
+                    !grounded && h.off_ground >= LEAVE_GROUND_STEPS && crate::made_ground::depth_under(terrain, com) > reach + UNDER_M
                 };
                 if !(through || lost()) {
                     continue;
@@ -1619,17 +1655,6 @@ impl Physics {
         self.mirror_kept_apart(world);
         stepped
     }
-}
-
-/// How far under `b`'s made ground a body-fixed point is, m; 0 where it is
-/// not under it. The one judge of what is under the ground: what may be
-/// there (a cave) is told from what may not here.
-fn depth_under(terrain: &nova_terrain::Terrain, b: &nova_sim::Body, at: V3) -> f64 {
-    let r = at.length();
-    if !(r > 0.0) || r > b.radius + b.surface.highest_m.max(terrain.planet().max_relief_m) {
-        return 0.0;
-    }
-    (b.radius + crate::made_ground::surface_height(terrain, at / r) - r).max(0.0)
 }
 
 /// What the engines of `v` that are lit can push with, N. One lit later

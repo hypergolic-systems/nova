@@ -47,6 +47,41 @@ fn a_flight_on_made_ground_replays() {
     }
 }
 
+/// So does a flight that begins on the floor of the Mun's cave and leaves
+/// it by the skylight, loaded in it standing and in flight.
+#[test]
+fn a_flight_out_of_the_cave_replays() {
+    let journals = record_and_replay_on("journal-cave", Rules::default(), true, builtin, |s| {
+        new_game(s);
+        report_geometry(s);
+        // Under the skylight the ground is the cave's floor.
+        let (latitude, longitude) = (nova_terrain::MUN_CAVE_LATITUDE.to_radians(), nova_terrain::MUN_CAVE_LONGITUDE.to_radians());
+        let place = cp::SurfacePlace { site: String::new(), body: 2, latitude, longitude, altitude: 0.0 };
+        let v = s.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true })).vessel;
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        tick_for(s, 1.0);
+        let deep = |s: &Session| {
+            let terrain = s.core.physics().terrain(2).unwrap().clone();
+            let plain = terrain.height([(latitude + 5e-4).cos() * longitude.cos(), (latitude + 5e-4).cos() * longitude.sin(), (latitude + 5e-4).sin()]);
+            let p = s.core.world().vessels[&v].kinematics.position;
+            200_000.0 + plain - p.iter().map(|x| x * x).sum::<f64>().sqrt()
+        };
+        assert!(deep(s) > 30.0, "it stands in the cave, {} m down", deep(s));
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        tick_for(s, 0.5);
+        stage(s);
+        throttle(s, 1.0);
+        tick_for(s, 0.5);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        assert!(deep(s) > 20.0, "it is still in the cave, {} m down", deep(s));
+        tick_for(s, 6.0);
+        assert!(deep(s) < 0.0, "it flew out, {} m down", deep(s));
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload, pj::LoadKind::Quickload]);
+}
+
 /// The kinds of load that began each journal.
 fn kinds(journals: &[Vec<pj::Record>]) -> Vec<pj::LoadKind> {
     journals
