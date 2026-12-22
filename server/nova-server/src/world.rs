@@ -589,9 +589,20 @@ pub enum SasMode {
     Hold,
 }
 
+/// What a vessel's attitude and motion are measured against, by SAS and by
+/// the navball alike (CTL-25). *Target* waits for targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReferenceFrame {
+    /// Turns with the body below.
+    #[default]
+    Surface,
+    /// Does not turn.
+    Orbit,
+}
+
 /// How a vessel is flown: what the player set (saved) and what attitude
 /// control works out each step (not saved).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Attitude {
     /// CTL-7.
     pub sas: bool,
@@ -601,8 +612,16 @@ pub struct Attitude {
     /// The part it is controlled from, if the player chose one; `None`:
     /// the default (CTL-12).
     pub control_point: Option<PartId>,
-    /// The attitude SAS holds, inertial (CTL-9); set when SAS is switched on.
+    /// CTL-25: the switch with altitude's or the player's choice.
+    pub frame: ReferenceFrame,
+    /// The side of the switch with altitude it is on: close to the ground.
+    /// Passing to the other sets `frame` ([`crate::attitude::frame`]).
+    pub low: bool,
+    /// The attitude SAS holds (CTL-9), in the axes that turn with
+    /// `hold_body`; inertial for none. Set when SAS is switched on.
     pub hold: Option<[f64; 4]>,
+    /// Kept by [`crate::attitude::frame::settle`], with or without a hold.
+    pub hold_body: Option<u32>,
     // Not saved.
     /// The answer the server's physics applies in the step being advanced,
     /// and the resource simulation books for it (control.md CTL-22).
@@ -622,6 +641,29 @@ pub struct Attitude {
     pub controlled_from: Option<PartId>,
 }
 
+/// A new vessel's, standing on the ground.
+impl Default for Attitude {
+    fn default() -> Attitude {
+        Attitude {
+            sas: false,
+            sas_mode: SasMode::Hold,
+            rcs: false,
+            control_point: None,
+            frame: ReferenceFrame::Surface,
+            low: true,
+            hold: None,
+            hold_body: None,
+            applied: Allocation::default(),
+            told: Allocation::default(),
+            authority: Authority::default(),
+            authority_kept: None,
+            integral: [0.0; 3],
+            revision: 0,
+            controlled_from: None,
+        }
+    }
+}
+
 impl Attitude {
     /// What is saved of it (the player's settings); what attitude control
     /// works out frame by frame is left at its default. Every field is
@@ -632,7 +674,10 @@ impl Attitude {
             sas_mode,
             rcs,
             control_point,
+            frame,
+            low,
             hold,
+            hold_body,
             applied: _,
             told: _,
             authority: _,
@@ -641,7 +686,17 @@ impl Attitude {
             revision: _,
             controlled_from: _,
         } = self;
-        Attitude { sas: *sas, sas_mode: *sas_mode, rcs: *rcs, control_point: *control_point, hold: *hold, ..Default::default() }
+        Attitude {
+            sas: *sas,
+            sas_mode: *sas_mode,
+            rcs: *rcs,
+            control_point: *control_point,
+            frame: *frame,
+            low: *low,
+            hold: *hold,
+            hold_body: *hold_body,
+            ..Default::default()
+        }
     }
 }
 
@@ -926,6 +981,7 @@ impl Vessel {
         self.surface = None;
         self.kinematics.body = orbit.body;
         self.kinematics.situation = orbit_situation(bodies, &orbit);
+        crate::attitude::frame::settle(self, bodies, ut);
         self.dirty = true;
     }
 
@@ -1763,12 +1819,15 @@ impl World {
                 held_for_ground: false,
                 carried: None,
                 placed: false,
-                // A vessel that separates keeps the switches (CTL-7); SAS
-                // holds what the piece has at its first controlled frame.
+                // A vessel that separates keeps the switches (CTL-7) and
+                // the frame (CTL-25); SAS holds what the piece has at its
+                // first controlled frame.
                 attitude: Attitude {
                     sas: v.attitude.sas,
                     sas_mode: v.attitude.sas_mode,
                     rcs: v.attitude.rcs,
+                    frame: v.attitude.frame,
+                    low: v.attitude.low,
                     ..Default::default()
                 },
             };
@@ -1957,7 +2016,7 @@ pub fn spin(b: &nova_sim::Body) -> f64 {
     }
 }
 
-fn quat_about_z(angle: f64) -> [f64; 4] {
+pub(crate) fn quat_about_z(angle: f64) -> [f64; 4] {
     [0.0, 0.0, (0.5 * angle).sin(), (0.5 * angle).cos()]
 }
 

@@ -24,7 +24,7 @@ use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::attitude::{self, Allocation, Authority, PartSetting};
 use crate::world::{
-    self, Kerbal, Kinematics, Orbit, PartId, Scene, Situation, Vessel, VesselId, VesselKind, World,
+    self, Kerbal, Kinematics, Orbit, PartId, ReferenceFrame, Scene, Situation, Vessel, VesselId, VesselKind, World,
     WorldError,
 };
 use crate::catalog::{self, Catalog};
@@ -2876,6 +2876,7 @@ impl Core {
                     v.set_surface(&self.bodies, ut);
                 }
             }
+            attitude::frame::follow_altitude(v, &self.bodies, ut);
             log::info!(target: "control", "DEV: placed {} (vessel {id}, craft {}) on rails: {:?}", v.name, place.craft, v.kinematics.situation);
         }
         self.trace_patches(id, &[]);
@@ -3181,6 +3182,10 @@ impl Core {
                 sas: v.attitude.sas,
                 rcs: v.attitude.rcs,
                 control_point: v.control_point(&self.world.roster).unwrap_or(0),
+                frame: match v.attitude.frame {
+                    ReferenceFrame::Surface => cp::ReferenceFrame::Surface,
+                    ReferenceFrame::Orbit => cp::ReferenceFrame::Orbit,
+                } as i32,
             };
             let control_changed = self.out_control.get(&v.id) != Some(&state);
             if !is_full && changed.is_none() && !control_changed {
@@ -3355,9 +3360,10 @@ impl Core {
                 // The moment its model gives in the air where it is, which
                 // SAS takes out (CTL-10).
                 let mass = masses.get(id).copied();
+                let frame = attitude::frame::axes(v, bodies, *ut);
                 match aero_moment(models, bodies, v, *ut) {
-                    Some(moment) => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &moment, mass, explain),
-                    None => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &|_, _| [0.0; 3], mass, explain),
+                    Some(moment) => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &frame, &moment, mass, explain),
+                    None => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &frame, &|_, _| [0.0; 3], mass, explain),
                 }
             } else {
                 v.attitude.authority = Authority::default();
@@ -3406,6 +3412,17 @@ impl Core {
         }
         self.told = told;
         traced
+    }
+
+    /// Every vessel's reference frame in line with its height now (CTL-25),
+    /// and the attitude SAS holds in the axes of its frame.
+    fn follow_frames(&mut self) {
+        let ut = self.world.ut;
+        for (id, v) in self.world.vessels.iter_mut() {
+            if attitude::frame::follow_altitude(v, &self.bodies, ut) {
+                self.pending.control.insert(*id);
+            }
+        }
     }
 
     /// The `allocate` records of [`Core::control_attitude`], each with what
@@ -3489,6 +3506,7 @@ impl Core {
         // sample changed, an engine just lit), before the allocation cancels
         // their lean with it (CTL-15); then what the allocation asks for.
         self.solve_dirty();
+        self.follow_frames();
         let traced = self.control_attitude(&held, &input, dt);
         self.solve_dirty();
         self.trace_attitude(traced);
@@ -3949,6 +3967,11 @@ impl Core {
             },
             Op::ToggleRcs(t) => match self.control_target(t.vessel).map(|v| v.attitude.rcs) {
                 Some(on) => self.op_set_rcs(self.control_target_id(t.vessel), !on),
+                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
+            },
+            Op::CycleReferenceFrame(c) => match self.control_target(c.vessel).map(|v| v.attitude.frame) {
+                Some(ReferenceFrame::Surface) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Orbit),
+                Some(ReferenceFrame::Orbit) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Surface),
                 None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
             },
             Op::ReportInstall(r) => self.op_report_install(r),
@@ -5910,11 +5933,12 @@ impl Core {
         let u0 = if authority { self.input } else { [0.0; 6] };
         let (models, bodies) = (&self.aero, &self.bodies);
         let mass = self.physics.attitude_mass(&self.world, id, ut);
+        let frame = attitude::frame::axes(v, bodies, ut);
         let wrench = |u: &[f64; 6]| -> (nova_physics::V3, nova_physics::V3) {
             let mut c = base.clone();
             let alloc = match aero_moment(models, bodies, &c, ut) {
-                Some(moment) => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &moment, mass),
-                None => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &|_, _| [0.0; 3], mass),
+                Some(moment) => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &frame, &moment, mass),
+                None => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &frame, &|_, _| [0.0; 3], mass),
             };
             c.attitude.applied = alloc.unwrap_or_default();
             let axes = attitude::actuators::control_axes(&c, roster);
@@ -6012,6 +6036,7 @@ impl Core {
         self.solve_dirty();
         self.advance_to(ut);
         self.propagate();
+        self.follow_frames();
         // In flight, what is materialised still follows the active
         // vessel's distance, on rails as off them (D22).
         self.proximity();
@@ -6295,6 +6320,11 @@ impl Core {
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
             Op::SetSas(c) => self.op_set_sas(c.vessel, c.on),
             Op::SetRcs(c) => self.op_set_rcs(c.vessel, c.on),
+            Op::SetReferenceFrame(c) => match tp::ReferenceFrame::try_from(c.frame) {
+                Ok(tp::ReferenceFrame::Surface) => self.op_set_reference_frame(c.vessel, ReferenceFrame::Surface),
+                Ok(tp::ReferenceFrame::Orbit) => self.op_set_reference_frame(c.vessel, ReferenceFrame::Orbit),
+                Err(_) => Outcome::new(cp::Status::InvalidArgument, "there is no such reference frame"),
+            },
             Op::SetExperimentEnabled(c) => self.op_set_experiment_enabled(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
@@ -6457,8 +6487,9 @@ impl Core {
     }
 
     /// Switch SAS on or off (control.md CTL-7). On, it holds the attitude
-    /// the vessel has now (CTL-9).
+    /// the vessel has now, fixed in its reference frame (CTL-9).
     fn op_set_sas(&mut self, vessel: VesselId, on: bool) -> Outcome {
+        let ut = self.world.ut;
         let Some(v) = self.world.vessels.get_mut(&vessel) else {
             return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
         };
@@ -6466,7 +6497,11 @@ impl Core {
             return Outcome::ok();
         }
         v.attitude.sas = on;
-        v.attitude.hold = on.then_some(v.kinematics.rotation);
+        // On the ground on rails it has turned with the body since its
+        // kinematics were last brought up to date.
+        let rotation = v.rails_kinematics(&self.bodies, ut).map_or(v.kinematics.rotation, |k| k.rotation);
+        attitude::frame::settle(v, &self.bodies, ut);
+        v.attitude.hold = on.then(|| attitude::frame::axes(v, &self.bodies, ut).within(rotation));
         v.attitude.integral = [0.0; 3];
         v.dirty = true;
         self.pending.control.insert(vessel);
@@ -6481,6 +6516,19 @@ impl Core {
         if v.attitude.rcs != on {
             v.attitude.rcs = on;
             v.dirty = true;
+            self.pending.control.insert(vessel);
+        }
+        Outcome::ok()
+    }
+
+    /// Put a vessel in the reference frame the player chose (CTL-25).
+    fn op_set_reference_frame(&mut self, vessel: VesselId, frame: ReferenceFrame) -> Outcome {
+        let ut = self.world.ut;
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
+        };
+        if v.attitude.frame != frame {
+            attitude::frame::choose(v, &self.bodies, ut, frame);
             self.pending.control.insert(vessel);
         }
         Outcome::ok()

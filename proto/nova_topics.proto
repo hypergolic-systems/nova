@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 33;
+  PROTOCOL_VERSION_CURRENT = 34;
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,6 +1373,7 @@ message Command {
     SetExperimentEnabled set_experiment_enabled = 17;
     SetSas set_sas = 18;
     SetRcs set_rcs = 19;
+    SetReferenceFrame set_reference_frame = 20;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1767,6 +1768,14 @@ message SetRcs {
   bool on = 2;
 }
 
+// Choose the vessel's reference frame (CTL-25), until it next passes the
+// height where the frame switches by itself. UNKNOWN_TARGET: no such vessel.
+// INVALID_ARGUMENT: no such frame.
+message SetReferenceFrame {
+  uint32 vessel = 1;
+  ReferenceFrame frame = 2;
+}
+
 // Extend or retract folding radiators (specs/design/thermal.md THERM-3), on
 // vessels in flight. Each named part must be a folding radiator
 // (UNKNOWN_TARGET). One already where asked, or moving, is left as it is.
@@ -1978,7 +1987,7 @@ message CrewMember {
 }
 
 // VESSEL_CONTROL: how a vessel is flown (specs/design/control.md): the SAS
-// and RCS switches, the control point, whether the vessel is in control
+// and RCS switches, the reference frame, the control point, whether the vessel is in control
 // (CTL-1) and its attitude authority (CTL-5). Never a delta.
 message VesselControl {
   uint32 vessel = 1;
@@ -1995,10 +2004,17 @@ message VesselControl {
   Vec3d torque_neg = 8;
   Vec3d force_pos = 9;
   Vec3d force_neg = 10;
+  ReferenceFrame frame = 11;  // CTL-25
 }
 
 enum SasMode {
   SAS_MODE_HOLD = 0;
+}
+
+// What SAS and the navball measure against (CTL-25).
+enum ReferenceFrame {
+  REFERENCE_FRAME_SURFACE = 0;  // turns with the body below
+  REFERENCE_FRAME_ORBIT = 1;    // does not turn
 }
 
 message Vec3d {

@@ -65,7 +65,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 37;
+  PROTOCOL_VERSION_CURRENT = 38;
 }
 
 // ---------------------------------------------------------------------------
@@ -348,9 +348,10 @@ message VesselOutput {
   // for the vessel is replaced. false: merge by part id.
   bool full = 2;
   repeated PartOutput parts = 3;
-  // The vessel's SAS and RCS switches and control point: sent when one
-  // changes, and with `full`. KSP mirrors the lamps and takes the control
-  // point's transform as its reference.
+  // The vessel's SAS and RCS switches, control point and reference frame:
+  // sent when one changes, and with `full`. KSP mirrors the lamps, takes the
+  // control point's transform as its reference, and shows the flown vessel's
+  // speed and navball in the frame.
   VesselControlState control = 4;
 }
 
@@ -358,6 +359,13 @@ message VesselControlState {
   bool sas = 1;
   bool rcs = 2;
   uint32 control_point = 3;  // part id; 0: none
+  ReferenceFrame frame = 4;
+}
+
+// What SAS and the navball measure against (specs/design/control.md CTL-25).
+enum ReferenceFrame {
+  REFERENCE_FRAME_SURFACE = 0;  // turns with the body below
+  REFERENCE_FRAME_ORBIT = 1;    // does not turn
 }
 
 message PartOutput {
@@ -495,6 +503,8 @@ message Command {
     // KSP's SAS and RCS keys; vessel 0 is the active one.
     ToggleSas toggle_sas = 27;
     ToggleRcs toggle_rcs = 28;
+    // A click on KSP's speed display; vessel 0 is the active one.
+    CycleReferenceFrame cycle_reference_frame = 29;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
@@ -538,6 +548,11 @@ message ToggleSas {
   uint32 vessel = 1;
 }
 message ToggleRcs {
+  uint32 vessel = 1;
+}
+// The vessel's next reference frame (specs/design/control.md CTL-25), in the
+// order KSP's speed display shows them: orbit, surface, orbit again.
+message CycleReferenceFrame {
   uint32 vessel = 1;
 }
 
