@@ -1,0 +1,158 @@
+//! A planet's globe as Unity is given it.
+
+use std::ffi::CString;
+use std::ptr::null;
+
+use nova_terrain::{recipe, GlobeMaps, Terrain};
+use nova_terrain_ffi::*;
+
+fn globe(name: &str, width: u32, keep: Option<&str>) -> *mut NtGlobe {
+    let (name, keep) = (CString::new(name).unwrap(), keep.map(|k| CString::new(k).unwrap()));
+    unsafe { nt_globe(name.as_ptr(), width, 6, keep.as_ref().map_or(null(), |k| k.as_ptr())) }
+}
+fn maps(g: &NtGlobe) -> [&[u8]; 2] {
+    [g.colour, g.normal].map(|p| unsafe { std::slice::from_raw_parts(p, g.map_bytes as usize) })
+}
+fn vertices(g: &NtGlobe) -> &[GlobeVertex] {
+    unsafe { std::slice::from_raw_parts(g.vertices, g.vertex_count as usize) }
+}
+/// A pixel of a DXT5 image `wide` across, by the format's own rules.
+fn pixel(data: &[u8], wide: usize, x: usize, y: usize) -> [f64; 4] {
+    let b = &data[(y / 4 * (wide / 4) + x / 4) * 16..][..16];
+    let i = y % 4 * 4 + x % 4;
+    let (a0, a1) = (b[0] as f64, b[1] as f64);
+    let bits = u64::from_le_bytes([b[2], b[3], b[4], b[5], b[6], b[7], 0, 0]) >> (3 * i) & 7;
+    let alpha = match bits {
+        0 => a0,
+        1 => a1,
+        k if a0 > a1 => ((8 - k) as f64 * a0 + (k - 1) as f64 * a1) / 7.0,
+        6 => 0.0,
+        7 => 255.0,
+        k => ((6 - k) as f64 * a0 + (k - 1) as f64 * a1) / 5.0,
+    };
+    let open = |v: u16| [(v >> 11) as f64 * 255.0 / 31.0, (v >> 5 & 63) as f64 * 255.0 / 63.0, (v & 31) as f64 * 255.0 / 31.0];
+    let (c0, c1) = (open(u16::from_le_bytes([b[8], b[9]])), open(u16::from_le_bytes([b[10], b[11]])));
+    let t = [0.0, 1.0, 1.0 / 3.0, 2.0 / 3.0][(u32::from_le_bytes([b[12], b[13], b[14], b[15]]) >> (2 * i) & 3) as usize];
+    [c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, alpha]
+}
+
+/// What Unity unpacks is what was baked, but for what DXT5 loses.
+#[test]
+fn the_textures_are_the_maps() {
+    const W: usize = 1024;
+    for p in recipe::all() {
+        let g = globe(p.name, W as u32, None);
+        let view = unsafe { &*g };
+        let [colour, normal] = maps(view);
+        let made: GlobeMaps = Terrain::new(p.clone(), Vec::new()).bake(W, 6);
+        let mut off = [0.0f64; 6];
+        for i in 0..W * W / 2 {
+            let (c, n) = (pixel(colour, W, i % W, i / W), pixel(normal, W, i % W, i / W));
+            for k in 0..4 {
+                off[k] += (c[k] - made.colour[i][k] as f64).abs();
+            }
+            off[4] += (n[3] - made.normal[i][0] as f64).abs();
+            off[5] += (n[1] - made.normal[i][1] as f64).abs();
+        }
+        let off = off.map(|o| o / (W * W / 2) as f64);
+        println!("{}: mean off, of 255: {off:.2?}", p.name);
+        assert!(off.iter().all(|o| *o < 4.0), "{}: {off:?}", p.name);
+        // Down to one pixel, and nothing after it.
+        let all: usize = (0..=10).map(|k| (W >> k).div_ceil(4) * (W / 2 >> k).max(1).div_ceil(4) * 16).sum();
+        assert_eq!(view.map_bytes as usize, all);
+        unsafe { nt_globe_free(g) };
+    }
+}
+
+/// Relief is the ground's, up is out, a triangle's front is to the sky, and a
+/// place on the mesh wears the pixel over that place.
+#[test]
+fn the_mesh_is_the_planet() {
+    for p in recipe::all() {
+        let g = globe(p.name, 512, None);
+        let view = unsafe { &*g };
+        let v = vertices(view);
+        let t = Terrain::new(p.clone(), Vec::new());
+        let (mut worst, mut tall) = (0.0f64, 0.0f64);
+        for q in v {
+            let [x, y, z] = q.position.map(|c| c as f64);
+            let r = (x * x + y * y + z * z).sqrt();
+            let dir = [x / r, z / r, y / r];
+            let above = (r / 1000.0 - 1.0) * p.radius_m;
+            let want = t.sample(dir, std::f64::consts::TAU * p.radius_m / 512.0).height_m;
+            let want = if p.sea { want.max(0.0) } else { want };
+            worst += (above - want).abs() / v.len() as f64;
+            tall = tall.max(above);
+            // Where it is on the map: longitude, latitude.
+            let (lon, lat) = (dir[1].atan2(dir[0]) / std::f64::consts::TAU + 0.5, dir[2].asin() / std::f64::consts::PI + 0.5);
+            assert!((lat - q.uv[1] as f64).abs() < 1e-5);
+            if lat > 0.001 && lat < 0.999 {
+                let apart = (lon - q.uv[0] as f64).abs();
+                assert!(apart.min(1.0 - apart) < 1e-5, "{lon} {:?}", q.uv);
+            }
+        }
+        assert!(worst < 0.02 * p.max_relief_m && tall > 0.2 * p.max_relief_m, "{}: {worst} off, {tall} tall", p.name);
+        let indices = unsafe { std::slice::from_raw_parts(view.indices, view.index_count as usize) };
+        for t in indices.chunks(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| v[i as usize].position.map(|x| x as f64));
+            let (u, w) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+            // Clockwise in Unity's left-handed axes: this cross product is out.
+            let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            assert!(n[0] * a[0] + n[1] * a[1] + n[2] * a[2] >= -1e-3, "{t:?}");
+        }
+        unsafe { nt_globe_free(g) };
+    }
+}
+
+#[test]
+fn a_kept_globe_is_the_one_that_was_made() {
+    let dir = std::env::temp_dir().join(format!("nova-globe-{}", std::process::id()));
+    let keep = dir.join("a").to_str().unwrap().to_owned();
+    let (first, again) = (globe("Mun", 256, Some(&keep)), globe("Mun", 256, Some(&keep)));
+    let (a, b) = unsafe { (&*first, &*again) };
+    assert_eq!((a.kept, b.kept), (0, 1));
+    assert!(maps(a) == maps(b) && vertices(a) == vertices(b));
+    // Of another making, or cut short: made again.
+    let file = std::fs::read_dir(&keep).unwrap().next().unwrap().unwrap().path();
+    let good = std::fs::read(&file).unwrap();
+    let mut other = good.clone();
+    other[0] ^= 1;
+    for bad in [&other[..], &good[..good.len() - 1], &good[..100], &[]] {
+        std::fs::write(&file, bad).unwrap();
+        let g = globe("Mun", 256, Some(&keep));
+        assert_eq!(unsafe { (*g).kept }, 0);
+        assert!(maps(unsafe { &*g }) == maps(a));
+        unsafe { nt_globe_free(g) };
+        assert!(std::fs::read(&file).unwrap() == good);
+    }
+    // Nowhere to keep it: made all the same.
+    std::fs::write(dir.join("file"), b"").unwrap();
+    let g = globe("Mun", 256, Some(dir.join("file/under").to_str().unwrap()));
+    assert!(!g.is_null());
+    unsafe {
+        nt_globe_free(g);
+        nt_globe_free(first);
+        nt_globe_free(again);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn bad_arguments_are_refused() {
+    assert!(globe("Jool", 512, None).is_null());
+    for width in [0, 100, 128, 1000, 32768] {
+        assert!(globe("Mun", width, None).is_null());
+    }
+    unsafe {
+        assert!(nt_globe(null(), 512, 1, null()).is_null());
+        nt_globe_free(std::ptr::null_mut());
+        assert!(!nt_palette(null(), std::ptr::null_mut()));
+        let name = CString::new("Duna").unwrap();
+        let h = nt_open(name.as_ptr(), 1);
+        let mut out = [0f32; 26];
+        assert!(nt_palette(h, out.as_mut_ptr()));
+        let p = recipe::duna().palette;
+        assert!((0..24).all(|i| out[i] == p[i / 3][i % 3]) && out[24] > out[25]);
+        nt_close(h);
+    }
+}

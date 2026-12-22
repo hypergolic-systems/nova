@@ -38,12 +38,13 @@ pub const FINGERPRINT: u64 = {
 /// all there is.
 pub const ROCK_SLOPE: [f64; 2] = [0.86, 0.68];
 
-/// What the sea looks like from above it, linear: where it is deep, and over
+/// What the sea looks like from above it, linear, about as stock's globe has
+/// it: where it is deep, and over
 /// the shallows.
-const SEA: [f32; 3] = [0.006, 0.022, 0.060];
-const SHALLOWS: [f32; 3] = [0.020, 0.105, 0.130];
+const SEA: [f32; 3] = [0.0036, 0.0130, 0.0380];
+const SHALLOWS: [f32; 3] = [0.0100, 0.0480, 0.1000];
 /// How deep the sea's own colour hides its bed, m.
-const CLEAR_M: f64 = 60.0;
+const CLEAR_M: f64 = 120.0;
 /// Ground this near the sea's level has some of both in its pixel, m.
 const SHORE_M: f64 = 6.0;
 
@@ -176,8 +177,8 @@ impl Terrain {
         });
 
         let level = |g: &Ground| if planet.sea { (g.height as f64).max(0.0) } else { g.height as f64 };
-        let mut out = vec![([0u8; 4], [0u8; 2]); ground.len()];
-        rows(&mut out, width, threads, |j, row| {
+        let mut maps = vec![([0u8; 4], [0u8; 2]); ground.len()];
+        rows(&mut maps, width, threads, |j, row| {
             let across = libm::cos(latitude(width, j)) * pixel;
             // As far either way as north and south, as near as may be.
             let reach = ((pixel / across).round() as i64).clamp(1, width as i64 / 8);
@@ -207,6 +208,8 @@ impl Terrain {
                 *out = ([srgb(colour[0]), srgb(colour[1]), srgb(colour[2]), (open * 255.0 + 0.5) as u8], [part(shown[0]), part(shown[1])]);
             }
         });
-        GlobeMaps { width, colour: out.iter().map(|o| o.0).collect(), normal: out.iter().map(|o| o.1).collect(), height: ground.iter().map(|g| g.height).collect() }
+        let height = ground.iter().map(|g| g.height).collect();
+        drop(ground);
+        GlobeMaps { width, colour: maps.iter().map(|m| m.0).collect(), normal: maps.iter().map(|m| m.1).collect(), height }
     }
 }
