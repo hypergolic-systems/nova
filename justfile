@@ -589,6 +589,7 @@ scenarios: harness-build
 #   just scenario landing/flat --ksp       a flight, with KSP in the loop
 #   just scenario viewer/pad --repeat 5    five times in one KSP
 #   just scenario viewer --no-install      on the test install as it stands
+#   just scenario flight --rtt-ms 80       KSP's server 80 ms of round trip away
 scenario *args: harness-build
     cargo build --release -p nova-server
     KSP_HARNESS_KSP_DIR="{{harness_ksp_dir}}" target/release/ksp-harness scenario "$@"

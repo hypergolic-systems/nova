@@ -42,7 +42,24 @@ namespace Nova.ViewerCases {
       Run("the flown vessel predicted as the server later had it", () => Cases.Predicted(stream));
       Run("prediction gives way to the playout where its model does not hold", Cases.PredictionFallback);
       Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
+      Run("the flown vessel drawn where it was when the prediction's clock is behind the snapshots", Cases.PredictionClockBehind);
+      Run("a frame says what correction is in the attitude it draws, and corrects no pose the snapshots have", Cases.CorrectionTold);
       Run("a pause restarts the clocks", Cases.Pause);
+      Run("a game unpaused goes on from what was drawn", ClockCases.Unpause);
+      Run("the stream silent for longer than is extrapolated", ClockCases.Silence);
+      Run("staging: the drawing stands until the split has arrived, and both pieces go on from one instant", ClockCases.StageDecouple);
+      Run("staging an engine, or refused: it stands until the answer", ClockCases.StageEngine);
+      Run("staging, the channels in any order and snapshots lost", ClockCases.StageOrders);
+      Run("staging, the pieces knocking on each other", ClockCases.StageKnocks);
+      Run("staging, the server standing while it works out the pieces", ClockCases.StageStall);
+      Run("staging on a loaded machine", ClockCases.StageLoaded);
+      Run("staging on a loaded machine, a piece pushed tick after tick", ClockCases.StagePushed);
+      Run("a joint breaking in flight, nobody pressing anything", ClockCases.Break);
+      Run("staging with no answer: it goes on after the limit", ClockCases.StageLimit);
+      Run("staging pressed again and again", ClockCases.StageAgain);
+      Run("staging while paused, and a pause in a stage's hold", ClockCases.StagePaused);
+      Run("staging under warp", ClockCases.StageWarp);
+      Run("a quickload or a switch of vessel in a stage's hold", ClockCases.StageOvertaken);
       Run("at physics warp the clock runs at the server's pace and poses match their UT", Cases.PhysicsWarp);
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
       Run("no interpolation or correction across a cut", Cases.Cut);
@@ -406,6 +423,83 @@ namespace Nova.ViewerCases {
         if (d[5].Mode != want && !(contact && d[5].Mode == PoseMode.Interpolated)) return F("flown vessel drawn {0} (contact {1})", d[5].Mode, contact);
         if (!contact && !(d[5].Tau > d[7].Tau)) return "the prediction is not ahead of the playout";
         if (d[7].Mode == PoseMode.Predicted) return "another vessel predicted";
+      }
+      return null;
+    }
+
+    // The prediction's clock is trimmed by at most 2 %, so after a change of
+    // lead it can stand behind the newest snapshot for seconds. The vessel
+    // is then drawn where the snapshots have it at that time, not where the
+    // newest has it: the pose is of the UT it is given for.
+    public static string PredictionClockBehind() {
+      var p = new Playout();
+      Pose At(double tick) => new Pose { Position = new Vec3(700000, 2200 * tick * Dt, 0), Rotation = Quat.Exp(new Vec3(0.2, 0, 0) * (tick * Dt)) };
+      for (ulong tick = 10; tick <= 13; tick++) {
+        Snapshot s = Flown(false, false, 0);
+        s.Tick = tick; s.ServerTime = tick * Dt; s.Ut = 1000 + tick * Dt;
+        Pose at = At(tick);
+        s.Vessels[0].Position = new Vec3d { X = at.Position.X, Y = at.Position.Y };
+        s.Vessels[0].Rotation = new Quatd { X = at.Rotation.X, Y = at.Rotation.Y, Z = at.Rotation.Z, W = at.Rotation.W };
+        s.Vessels[0].AngularVelocity = new Vec3f { X = 0.2f };
+        p.Observe(s, s.ServerTime);
+      }
+      var pr = new Prediction(p, new SortedList<ulong, ControlSample>(), b => KerbinMu);
+      foreach (double tick in new[] { 11.3, 12.9, 13.0 }) {
+        if (!pr.PredictAt(5, tick * Dt, out Drawn d)) return F("not drawn at tick {0}: {1}", tick, pr.LastFallback);
+        Pose want = At((d.Ut - 1000) / Dt);
+        if (Math.Abs(d.Ut - 1000 - tick * Dt) > 1e-9) return F("asked for tick {0}, drawn for UT {1}", tick, d.Ut);
+        double off = (d.Pose.Position - want.Position).Length, turned = d.Pose.Rotation.AngleTo(want.Rotation);
+        if (off > 1e-3 || turned > 1e-6) return F("at tick {0} drawn {1:F3} m and {2:E1} rad from where it was", tick, off, turned);
+      }
+      return null;
+    }
+
+    // Two vessels turning ever faster, their snapshots stopping now and then:
+    // Drawn.Correction taken out of the attitude drawn leaves what the
+    // snapshots held have at that time, also in the frames after a pause's
+    // stand. With the flown vessel's prediction clock behind the snapshots
+    // it is drawn from them, and what came of being ahead is corrected once.
+    public static string CorrectionTold() {
+      foreach (double lead in new[] { 0.04, -0.12 }) {
+        var p = new Playout();
+        var pr = new Prediction(p, new SortedList<ulong, ControlSample>(), b => 0);
+        Quat Turned(double t) => Quat.Exp(new Vec3(0.5 * t * t, 0, 0));
+        double most = 0, wall = 0, last = double.NaN;
+        ulong tick = 0;
+        for (int frame = 0; frame < 900; frame++) {
+          wall += 1.0 / 90;
+          bool silent = frame % 100 > 80;
+          var got = new List<Arrival>();
+          while (!silent && (tick + 1) * Dt <= wall) {
+            tick++;
+            double t = tick * Dt;
+            Snapshot s = Flown(false, false, 0);
+            s.Tick = tick; s.ServerTime = t; s.Ut = 1000 + t;
+            s.Vessels.Add(Moving(7, 0, 0));
+            foreach (VesselMotion m in s.Vessels) {
+              Quat q = Turned(t);
+              m.Position = new Vec3d { X = 700000 }; m.Velocity = new Vec3d();
+              m.Rotation = new Quatd { X = q.X, Y = q.Y, Z = q.Z, W = q.W };
+              m.AngularVelocity = new Vec3f { X = (float)t };
+            }
+            s.EchoClientTime = t; s.EchoArrivedTick = (ulong)Math.Max(0, tick + Math.Round(lead / Dt));
+            got.Add(new Arrival(s, t));
+          }
+          if (frame == 450) p.Restart();
+          Dictionary<uint, Drawn> d = p.Frame(wall, got, new uint[] { 5, 7 }, pr, 5);
+          if (frame < 400) continue;
+          foreach (KeyValuePair<uint, Drawn> kv in d) {
+            most = Math.Max(most, kv.Value.Correction.Length);
+            if (kv.Value.Mode == PoseMode.Predicted || p.Hold.Holding || !p.HasBaseline || !p.Sample(kv.Key, kv.Value.Tau, out Drawn has)) continue;
+            double off = (Quat.Exp(kv.Value.Correction).Conj * kv.Value.Pose.Rotation).AngleTo(has.Pose.Rotation);
+            if (off > 1e-6) return F("lead {0}, frame {1}, vessel {2}: {3:E1} rad off what the snapshots have, the correction taken out", lead, frame, kv.Key, off);
+          }
+          if (d.TryGetValue(5, out Drawn f)) {
+            if (f.Tau < last) return F("lead {0}, frame {1}: the flown vessel drawn back", lead, frame);
+            last = f.Tau;
+          }
+        }
+        if (most < 1e-3) return F("lead {0}: nothing was ever corrected", lead);
       }
       return null;
     }

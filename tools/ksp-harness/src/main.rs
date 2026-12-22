@@ -73,6 +73,11 @@ enum Command {
         /// Do not fail on errors/exceptions logged during a scenario.
         #[arg(long)]
         allow_log_errors: bool,
+        /// Put a network between KSP and its server: the harness starts the
+        /// install's nova-server itself, and both the control and the
+        /// real-time channel take this round trip, milliseconds.
+        #[arg(long, value_name = "MS")]
+        rtt_ms: Option<f64>,
     },
     /// Make a test install again (stock, pruned, aero, full) and say where
     /// it is.
@@ -266,7 +271,7 @@ fn real_main() -> Result<bool> {
             }
             Ok(true)
         }
-        Command::Scenario { scenarios: names, ksp, ground, repeat, no_install, allow_log_errors } => {
+        Command::Scenario { scenarios: names, ksp, ground, repeat, no_install, allow_log_errors, rtt_ms } => {
             let selected = ksp_harness::plan::select(&names, &scenarios::all().collect::<Vec<_>>())?;
             runner::run(
                 &selected,
@@ -276,6 +281,7 @@ fn real_main() -> Result<bool> {
                     repeat: repeat.into(),
                     no_install,
                     allow_log_errors,
+                    rtt_s: rtt_ms.map(|ms| ms / 1e3),
                     flight: Settings { base: cli.ksp_dir.clone(), over: ground, without: Vec::new() },
                 },
             )

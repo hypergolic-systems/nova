@@ -7,7 +7,7 @@
 //! op=snapshot`), the topics. What KSP draws is read back from stock after
 //! each frame (`nova op=placement`, `op=vessels`, `op=track`).
 
-use crate::nova::{finish, in_physics, nova, ready, server_log_lines, server_situation, set_throttle, settled, status, surface_distance, to_pad, until_ut, vessel, wait_vessels, command_ok, f, vec3};
+use crate::nova::{dist, eval_numbers, finish, ignite, part_ids, topics, tracked, in_physics, nova, ready, server_log_lines, server_situation, set_throttle, settled, status, surface_distance, to_pad, until_ut, vessel, wait_vessels, command_ok, f, vec3};
 use crate::scenario::{Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Result};
 use nova_proto::topics as tp;
@@ -24,6 +24,11 @@ pub const ALL: &[Scenario] = &[
         name: "viewer/placement",
         about: "every frame of an ascent, through floating-origin shifts, physics warp included, stock has the puppet's root within 2 mm of the server's pose it was placed from, beyond a constant of the read-back (design §8)",
         ..Scenario::ksp(Needs::PRUNED, placement)
+    },
+    Scenario {
+        name: "flight/stage-hold",
+        about: "staged in flight at speed, engine burning, not paused: the picture stands until the split has arrived and goes on from there, both pieces from one instant and where they were in the whole, nothing drawn going back or leaping; the same for a short pause and for lighting the next engine (architecture §5.11; with `run --rtt-ms 80` the server is a network away)",
+        ..Scenario::ksp(Needs::PRUNED, stage_flight)
     },
 ];
 
@@ -402,4 +407,241 @@ pub(crate) fn read_back_error(r: &Value) -> [f64; 3] {
         dlon.to_radians() * radius * lat.cos(),
         f(&r["altitude"]) - f(&r["server_altitude"]),
     ]
+}
+
+// ---- Staging in flight --------------------------------------------------------
+
+/// How one vessel was drawn, frame by frame (`op=track`).
+#[derive(Debug, Default)]
+pub(crate) struct DrawnMotion {
+    pub frames: usize,
+    /// The farthest a frame drew it back along its velocity, m, and the
+    /// largest step back of the time it was drawn at, s.
+    back_m: f64,
+    pub back_s: f64,
+    /// The farthest a frame carried it beyond what its velocity makes of
+    /// the real time since the last, m.
+    leap_m: f64,
+    /// The farthest a frame drew it off where it can have come from the
+    /// last in the time between the two as drawn, m: from where the last
+    /// one's velocity carries it to where its own does. (A piece braked by
+    /// the air at 14 g changes by 7 m/s in a loaded machine's frame.) In a
+    /// frame longer than a 60th of a second, per 60th: what is eased away
+    /// goes by the wall, so a long frame shows more of it at once.
+    pub path_m: f64,
+    /// The farthest anything was drawn past the newest snapshot there had
+    /// been the frame before, s: what a frame's arrivals can contradict. Of
+    /// every vessel, since a new piece takes over what the whole it was part
+    /// of had wrong.
+    pub ahead_s: f64,
+    /// The longest it stood, ms.
+    stood_ms: f64,
+}
+
+impl DrawnMotion {
+    /// How far off its path a frame may draw it, m (as `path_m`). What is
+    /// drawn past the newest snapshot cannot know that an engine has gone
+    /// or that a piece alone is braked by the air: it is wrong by half
+    /// that change of acceleration times the square of how far it is past,
+    /// and that is eased away with a half-life of 60 ms, a sixth of it in a
+    /// 60th of a second. 5 cm more for the rest.
+    pub fn may_be_off(&self, unforeseen_m_s2: f64) -> f64 {
+        let eased = 1.0 - 0.5f64.powf(1.0 / 60.0 / 0.06);
+        0.05 + eased * 0.5 * unforeseen_m_s2 * self.ahead_s * self.ahead_s
+    }
+}
+
+/// The change of acceleration `flight/stage-hold` makes, m/s²: staged at 330
+/// m/s with the engine burning, the light upper piece goes from the whole's
+/// 10 to 145, its share of the air's drag no longer the whole's.
+const UNFORESEEN_M_S2: f64 = 140.0;
+
+/// `vessel`'s frames from `from_ut` on. Frames about different bodies are
+/// not compared.
+pub(crate) fn drawn_motion(tracked: &Value, vessel: u32, from_ut: f64) -> DrawnMotion {
+    let path: Vec<&Value> = tracked.as_array().into_iter().flatten().filter(|t| f(&t["vessel"]) as u32 == vessel && f(&t["ut"]) >= from_ut).collect();
+    let mut m = DrawnMotion { frames: path.len(), ..Default::default() };
+    let all: Vec<&Value> = tracked.as_array().into_iter().flatten().filter(|t| f(&t["ut"]) >= from_ut).collect();
+    for t in &all {
+        // The frame before's: frames are in order, a frame's vessels together.
+        let known = all.iter().rev().find(|k| f(&k["frame"]) < f(&t["frame"]));
+        m.ahead_s = m.ahead_s.max(f(&t["ut"]) - f(&known.unwrap_or(t)["newest_ut"]));
+    }
+    let mut stood_since = path.first().map_or(0.0, |t| f(&t["real"]));
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a["body"] != b["body"] {
+            continue;
+        }
+        let (p, q, v) = (vec3(&a["position"]), vec3(&b["position"]), vec3(&a["velocity"]));
+        let (dt, real, speed) = (f(&b["ut"]) - f(&a["ut"]), f(&b["real"]) - f(&a["real"]), norm(v));
+        let along = (0..3).map(|i| (q[i] - p[i]) * v[i]).sum::<f64>() / speed.max(1e-9);
+        m.back_m = m.back_m.max(-along);
+        m.back_s = m.back_s.max(-dt);
+        m.leap_m = m.leap_m.max(along - speed * real);
+        let u = vec3(&b["velocity"]);
+        let (from, to) = ([0, 1, 2].map(|i| p[i] + v[i] * dt), [0, 1, 2].map(|i| p[i] + u[i] * dt));
+        let reach = dist(from, to);
+        let part = (0..3).map(|i| (q[i] - from[i]) * (to[i] - from[i])).sum::<f64>() / (reach * reach).max(1e-12);
+        let off = dist(q, [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * part.clamp(0.0, 1.0)));
+        m.path_m = m.path_m.max(off / (real * 60.0).max(1.0));
+        if dt.abs() > 1e-9 {
+            stood_since = f(&b["real"]);
+        }
+        m.stood_ms = m.stood_ms.max((f(&b["real"]) - stood_since) * 1e3);
+    }
+    m
+}
+
+/// The largest step back of KSP's UT between two frames, s.
+fn scene_back(tracked: &Value) -> f64 {
+    let uts: Vec<f64> = tracked.as_array().into_iter().flatten().map(|t| f(&t["scene_ut"])).collect();
+    uts.windows(2).map(|w| w[0] - w[1]).fold(0.0, f64::max)
+}
+
+/// A drawn step back that is no jump of the staging, m.
+/// The stage left behind presses on the piece the air brakes, a knock every
+/// tick, which nothing drawn ahead of the stream foresees; what it had wrong
+/// is eased away over several frames.
+const DRAWN_STEP_M: f64 = 0.25;
+/// Instants ease at up to one and a half times real time: beyond real time
+/// by half a frame's way, and the frames of a loaded machine are uneven.
+const EASED_LEAP_FRAMES_S: f64 = 0.05;
+/// How far two pieces may be from where they were in the whole on the first
+/// frame that draws them, m: that is up to a tenth of a second past the
+/// split, and the air brakes them differently, by tens of m/s².
+const FIRST_GAP_M: f64 = 0.25;
+
+fn motion_metrics(ctx: &mut Ctx, what: &str, m: &DrawnMotion) {
+    ctx.metric(&format!("{what}_back_m"), format!("{:.3}", m.back_m));
+    ctx.metric(&format!("{what}_back_ms"), format!("{:.1}", m.back_s * 1e3));
+    ctx.metric(&format!("{what}_leap_m"), format!("{:.3}", m.leap_m));
+    ctx.metric(&format!("{what}_off_path_m"), format!("{:.4}", m.path_m));
+    ctx.metric(&format!("{what}_stood_ms"), format!("{:.1} ({} frames)", m.stood_ms, m.frames));
+}
+
+fn smooth(ctx: &mut Ctx, what: &str, m: &DrawnMotion, speed: f64) -> Result<()> {
+    ctx.check(m.frames > 60, format!("{what}: drawn every frame ({})", m.frames))?;
+    ctx.check(m.back_s < 1e-6 && m.back_m < DRAWN_STEP_M, format!("{what}: never drawn back ({:.4} m, {:.1e} s)", m.back_m, m.back_s))?;
+    ctx.check(m.leap_m < EASED_LEAP_FRAMES_S * speed, format!("{what}: no leap ahead of real time ({:.2} m at {speed:.0} m/s)", m.leap_m))?;
+    ctx.check(m.path_m < m.may_be_off(UNFORESEEN_M_S2), format!("{what}: every frame on the path of the last ({:.4} m; {:.3} m for a picture {:.3} s past the stream)", m.path_m, m.may_be_off(UNFORESEEN_M_S2), m.ahead_s))
+}
+
+/// Track what is drawn while `act` is done and for two seconds after.
+fn watched(ctx: &mut Ctx, what: &str, act: impl FnOnce(&mut Ctx) -> Result<()>) -> Result<Value> {
+    nova(ctx, "track", json!({"on": true}))?;
+    std::thread::sleep(Duration::from_millis(300));
+    act(ctx)?;
+    std::thread::sleep(Duration::from_secs(2));
+    nova(ctx, "track", json!({"on": false}))?;
+    tracked(ctx, what)
+}
+
+fn stage_flight(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let id = to_pad(ctx)?;
+    let before = nova(ctx, "vessels", json!({}))?;
+    let ids = part_ids(vessel(&before, id)?);
+    let (decoupler, booster_tank) = (ids[4], ids[5]);
+    let code = format!("var v = FlightGlobals.ActiveVessel; Part d = null; foreach (Part p in v.parts) if (p.persistentId == {decoupler}u) d = p; new double[] {{ (d.transform.position - v.rootPart.transform.position).magnitude }}");
+    let rest_gap = eval_numbers(ctx, &code)?.first().copied().ok_or_else(|| anyhow!("KSP did not say where the decoupler is"))?;
+
+    ctx.step("climb on the booster to a few hundred m/s");
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
+    ignite(ctx, &mut ui, id, booster_tank)?;
+    drop(ui);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let speed = loop {
+        ctx.ksp.check_alive()?;
+        let m = truth(ctx, id)?;
+        if against_ground(&m).1 > 250.0 {
+            break norm(vec3(&m["velocity"]));
+        }
+        if Instant::now() > deadline {
+            bail!("the vessel did not reach 250 m/s: {m}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    ctx.metric("speed_m_s", format!("{speed:.0}"));
+
+    ctx.step("a short pause: everything goes on from where it stood");
+    let paused = watched(ctx, "pause", |ctx| {
+        ctx.call("pause", json!({"on": true}))?;
+        std::thread::sleep(Duration::from_millis(150));
+        ctx.call("pause", json!({"on": false}))?;
+        Ok(())
+    })?;
+    let m = drawn_motion(&paused, id, 0.0);
+    motion_metrics(ctx, "pause_flown", &m);
+    ctx.metric("pause_ksp_ut_back_ms", format!("{:.2}", scene_back(&paused) * 1e3));
+
+    ctx.step("the decoupler staged with the booster burning");
+    let split = watched(ctx, "split", |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
+    let v = nova(ctx, "vessels", json!({}))?;
+    let piece = v["vessels"].as_array().into_iter().flatten().find(|x| x["id"] != id).map(|x| f(&x["id"]) as u32).ok_or_else(|| anyhow!("no second vessel: {v}"))?;
+    let (upper, lower) = (drawn_motion(&split, id, 0.0), drawn_motion(&split, piece, 0.0));
+    motion_metrics(ctx, "split_flown", &upper);
+    motion_metrics(ctx, "split_other", &lower);
+    ctx.metric("split_ksp_ut_back_ms", format!("{:.2}", scene_back(&split) * 1e3));
+    let hold = nova(ctx, "placement", json!({}))?;
+    ctx.metric("split_hold_ms", format!("{:.1}", f(&hold["last_hold_ms"])));
+    // The first frame that drew both, and the last.
+    let entries: Vec<&Value> = split.as_array().into_iter().flatten().collect();
+    let pair = |e: &&&Value| entries.iter().find(|o| o["frame"] == e["frame"] && f(&o["vessel"]) as u32 == id).copied();
+    let apart = |e: &Value, o: &Value| (dist(vec3(&e["position"]), vec3(&o["position"])), (f(&e["ut"]) - f(&o["ut"])).abs() * 1e3);
+    let mut both = entries.iter().filter(|e| f(&e["vessel"]) as u32 == piece).filter_map(|e| pair(&e).map(|o| apart(e, o)));
+    let first = both.next().ok_or_else(|| anyhow!("no frame drew both pieces"))?;
+    let last = both.last().unwrap_or(first);
+    ctx.metric("split_first_frame_gap_m", format!("{:.4} (in the whole {rest_gap:.4})", first.0));
+    ctx.metric("split_first_frame_ut_apart_ms", format!("{:.3}", first.1));
+    ctx.metric("split_after_2s_ut_apart_ms", format!("{:.3}", last.1));
+
+    ctx.step("the upper engine lit");
+    let lit = watched(ctx, "engine", |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
+    let engine = drawn_motion(&lit, id, 0.0);
+    motion_metrics(ctx, "light_flown", &engine);
+    let after = nova(ctx, "placement", json!({}))?;
+    ctx.metric("light_hold_ms", format!("{:.1}", f(&after["last_hold_ms"])));
+    smooth(ctx, "the vessel through a pause", &m, speed)?;
+    smooth(ctx, "the flown piece of the split", &upper, speed)?;
+    smooth(ctx, "the stage left behind", &lower, speed)?;
+    smooth(ctx, "the vessel as its engine lights", &engine, speed)?;
+    for (what, tracked) in [("a pause", &paused), ("a split", &split), ("an engine lit", &lit)] {
+        ctx.check(scene_back(tracked) < 1e-6, format!("KSP's UT never went back through {what}"))?;
+    }
+    ctx.check(first.1 < 1e-3 && (first.0 - rest_gap).abs() < FIRST_GAP_M, format!("both pieces are first drawn at one instant, where they were in the whole ({:.3} m apart, {rest_gap:.3} m)", first.0))?;
+    ctx.check(last.1 < 1e-3, "and are still drawn at one instant two seconds later")?;
+    ctx.check(f(&after["holds"]) - f(&hold["holds"]) == 1.0 && after["holds_timed_out"] == hold["holds_timed_out"], "each stage was held once, and ended by its answer")?;
+    set_throttle(ctx, 0.0)?;
+    finish(ctx, log_from, warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames (real s, position, velocity) along x, drawn as fast as real time.
+    fn frames(path: &[(f64, f64, f64)]) -> Value {
+        path.iter().enumerate().map(|(i, &(t, x, v))| json!({"frame": i, "vessel": 1, "body": 1, "ut": t, "newest_ut": t, "real": t, "position": [x, 0.0, 0.0], "velocity": [v, 0.0, 0.0]})).collect()
+    }
+
+    /// However fast, however hard braked and however long its frames, a
+    /// piece that is where its motion has it is on its path.
+    #[test]
+    fn uneven_frames_of_a_braked_piece_are_no_jump() {
+        let (v0, a) = (300.0, -140.0);
+        let times = [0.0, 0.008, 0.016, 0.166, 0.172, 0.4, 0.41, 0.7];
+        let path: Vec<_> = times.iter().map(|&t| (t, v0 * t + 0.5 * a * t * t, v0 + a * t)).collect();
+        assert!(drawn_motion(&frames(&path), 1, 0.0).path_m < 1e-9);
+    }
+
+    /// A jump shows whole at an ordinary frame rate.
+    #[test]
+    fn a_jump_is_off_the_path() {
+        let path: Vec<_> = (0..20).map(|i| i as f64 / 60.0).map(|t| (t, 300.0 * t + if t > 0.15 { 0.4 } else { 0.0 }, 300.0)).collect();
+        let m = drawn_motion(&frames(&path), 1, 0.0);
+        assert!((m.path_m - 0.4).abs() < 1e-6, "{m:?}");
+        assert!(drawn_motion(&frames(&path), 1, 0.2).path_m < 1e-9, "before `from_ut`");
+    }
 }

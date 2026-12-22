@@ -43,8 +43,8 @@ namespace Nova.Client {
     // The timeline those outputs are of (`epoch`): 0 with no client.
     public static uint Timeline => Instance != null ? Instance.epoch : 0;
 
-    // The last SAS and RCS switches and control point the server sent for
-    // each vessel (VesselOutput.control), mirrored into KSP by MirrorControl.
+    // The last SAS and RCS switches, control point and reference frame the
+    // server sent for each vessel (VesselOutput.control), mirrored into KSP by MirrorControl.
     readonly Dictionary<uint, P.VesselControlState> controlStates = new Dictionary<uint, P.VesselControlState>();
 
     // A structure directive received and not yet carried out, with the
@@ -91,14 +91,18 @@ namespace Nova.Client {
       }
     }
 
-    // KSP follows the server's switches and control point for every vessel
+    // KSP follows the server's switches, control point and (for the vessel
+    // it flies) reference frame for every vessel
     // it holds (VesselOutput.control), every frame, so that stock's lamps,
     // navball and input axes agree with the server's. The switches are
     // written straight into the vessel's action group states, which is what
     // stock's lamps read; ToggleGroup and SetGroup, which are the player's
     // way in and are patched into commands (Patches.cs 30-31), are not
     // called. The control point is the part's control transform
-    // (NovaPartModule.ControlTransform) as the vessel's reference.
+    // (NovaPartModule.ControlTransform) as the vessel's reference. The frame
+    // (CTL-25) is stock's speed display mode, which stock's navball and
+    // Dragonglass's (its flight topic) both read; stock's own changes of it
+    // are patched off (Patches.cs 45-46).
     void MirrorControl() {
       if (controlStates.Count == 0) return;
       foreach (LiveVessel lv in live.Values) {
@@ -106,6 +110,11 @@ namespace Nova.Client {
         if (v == null || v.state == Vessel.State.DEAD || !controlStates.TryGetValue(lv.Id, out P.VesselControlState c)) continue;
         if (v.ActionGroups[KSPActionGroup.SAS] != c.Sas) v.ActionGroups[KSPActionGroup.SAS] = c.Sas;
         if (v.ActionGroups[KSPActionGroup.RCS] != c.Rcs) v.ActionGroups[KSPActionGroup.RCS] = c.Rcs;
+        if (v == FlightGlobals.ActiveVessel) {
+          FlightGlobals.SpeedDisplayModes mode = c.Frame == P.ReferenceFrame.ReferenceFrameOrbit
+            ? FlightGlobals.SpeedDisplayModes.Orbit : FlightGlobals.SpeedDisplayModes.Surface;
+          if (FlightGlobals.speedDisplayMode != mode) FlightGlobals.SetSpeedMode(mode);
+        }
         if (c.ControlPoint == 0 || !v.loaded || !NovaPartModule.Loaded.TryGetValue(c.ControlPoint, out NovaPartModule nova)) continue;
         Part part = nova.part;
         if (part == null || part.vessel != v) continue;
@@ -177,13 +186,20 @@ namespace Nova.Client {
     // reports nothing back: the pieces are puppets the stream places.
 
     void OnSeparate(P.Separate directive) {
+      Restructured(directive.Results);
       pendingDirectives.Add(new PendingDirective { Separate = directive, Epoch = receivedEpoch != 0 ? receivedEpoch : epoch });
       stats.SeparationsReceived++;
     }
 
     void OnDestroyParts(P.DestroyParts directive) {
+      Restructured(directive.Results);
       pendingDirectives.Add(new PendingDirective { Destroy = directive, Epoch = receivedEpoch != 0 ? receivedEpoch : epoch });
       stats.DestructionsReceived++;
+    }
+
+    // A stage under way is seen through once the stream has these.
+    void Restructured(List<P.VesselIdentity> results) {
+      foreach (P.VesselIdentity identity in results) playout.Hold.Restructured(identity.Vessel, identity.StructureRevision);
     }
 
     // Carry out the directives that are due. One is due when it belongs to
@@ -281,6 +297,7 @@ namespace Nova.Client {
         foreach (uint id in identity.Parts ?? new uint[0])
           lv.Parent[id] = original != null && original.Parent.TryGetValue(id, out uint parent) ? parent : 0;
         live[lv.Id] = lv;
+        if (original != null) playout.Part(original.Id, lv.Id);
       }
       Update(lv, identity);
       // The KSP vessel standing for it is the one its root part is in.

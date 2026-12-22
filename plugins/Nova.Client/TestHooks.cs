@@ -64,9 +64,11 @@ namespace Nova.Client {
         case "snapshot": return HookSnapshot();
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
-        // what was recorded and clears it.
+        // what was recorded and clears it, and `heard` the snapshots that
+        // arrived meanwhile, each as `snapshot` gives the newest.
         case "track": return HookTrack(args);
         case "tracked": return HookTracked();
+        case "heard": return HookHeard();
         // The player's warp, as stock's warp keys set it (Patches.cs 40):
         // stock's setRate called with the change marked the player's. With
         // `button`, through stock's own warp button instead
@@ -1070,6 +1072,9 @@ namespace Nova.Client {
           entry["sas"] = v.ActionGroups[KSPActionGroup.SAS];
           entry["rcs"] = v.ActionGroups[KSPActionGroup.RCS];
           entry["control_point"] = controlStates.TryGetValue(lv.Id, out P.VesselControlState control) ? control.ControlPoint : 0;
+          // The frame the server named, and stock's speed display (CTL-25).
+          entry["frame"] = control != null ? control.Frame.ToString() : null;
+          if (v == FlightGlobals.ActiveVessel) entry["speed_mode"] = FlightGlobals.speedDisplayMode.ToString();
           Part reference = v.GetReferenceTransformPart();
           entry["reference_part"] = reference != null ? reference.persistentId : 0;
           double kspMass = 0, serverMass = 0, thrust = 0;

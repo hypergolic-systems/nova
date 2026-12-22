@@ -209,6 +209,12 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
             rcs: v.attitude.rcs,
             control_point: v.attitude.control_point.unwrap_or(0),
             hold: v.attitude.hold.and_then(q4),
+            frame: match v.attitude.frame {
+                crate::world::ReferenceFrame::Surface => 0,
+                crate::world::ReferenceFrame::Orbit => 1,
+            },
+            high: !v.attitude.low,
+            hold_body: v.attitude.hold_body,
         }),
         situation: situation_to_i32(k.situation),
         stages: v.stages.iter().map(|s| pb::Stage { part_ids: s.parts.clone(), id: s.id }).collect(),
@@ -803,6 +809,9 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             sas_mode: crate::world::SasMode::Hold,
             rcs: control.rcs,
             control_point: Some(control.control_point).filter(|id| ids.contains(id)),
+            frame: if control.frame == 1 { crate::world::ReferenceFrame::Orbit } else { crate::world::ReferenceFrame::Surface },
+            low: !control.high,
+            hold_body: control.hold_body,
             hold: control.hold.as_ref().filter(|q| [q.x, q.y, q.z, q.w].iter().all(|x| x.is_finite())).map(|q| [q.x, q.y, q.z, q.w]),
             ..Default::default()
         },
