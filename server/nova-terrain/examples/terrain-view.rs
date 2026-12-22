@@ -274,7 +274,7 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
                 if planet.sea {
                     if let Some(d) = meet(planet.radius_m).filter(|d| *d < far) {
                         let n = normalize(add(c.at, scale(ray, d)));
-                        let clear = (-(far - d) / 25.0).exp();
+                        let clear = (-(far - d) / 14.0).exp();
                         let shine = dot(normalize(sub(sun, ray)), n).max(0.0).powf(90.0);
                         let water = scale([0.012, 0.045, 0.10], 2.2 * dot(n, sun).max(0.0) + 0.15);
                         out[i] = add(add(scale(water, 1.0 - clear), scale(out[i], clear * 0.6)), scale([1.0, 0.95, 0.85], 0.5 * shine));

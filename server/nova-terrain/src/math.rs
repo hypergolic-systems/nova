@@ -322,11 +322,14 @@ impl Detail {
         const STEEP: f64 = 0.9;
         let (mut sum, mut slope, mut l) = (0.0, slope, wavelength_m);
         for i in 0..octaves {
-            let w = self.shown(l);
+            // A crest needs more points across it than a swell does, or it is
+            // drawn as a saw. Its slope is wanted sooner, for what is cut
+            // into it.
+            let w = self.shown(0.5 * l);
             let most = depth * l * STEEP;
             self.omitted_m += most * (1.0 - w);
             let steep = length(slope);
-            if w > 0.0 && steep > 1e-9 {
+            if self.shown(l) > 0.0 && steep > 1e-9 {
                 let amplitude = most * steep / (steep * steep + STEEP * STEEP).sqrt();
                 let across = scale(cross(up, slope), 1.0 / steep);
                 let (c, s) = stripes(seed.wrapping_add(i as u64 * 7919), scale(p, 1.0 / l), across);
@@ -420,7 +423,9 @@ pub fn ranges(seed: u64, p: V, wavelength_m: f64, octaves: u32) -> Field {
     let (mut sum, mut weight, mut k, mut a) = (Field::flat(0.0), Field::flat(1.0), 1.0 / wavelength_m, 0.6);
     for i in 0..octaves {
         let n = noise_field(seed.wrapping_add(i as u64 * 104_729), scale(p, k));
-        let n = n.map(n.v, k).abs() * -1.0 + 1.0;
+        // Crests a few tens of metres round, not knife edges.
+        let round = (n.v * n.v + 9e-4).sqrt();
+        let n = n.map(1.03 - round, -k * n.v / round);
         let n = n * n * weight;
         sum = sum + n * a;
         weight = if n.v * 1.6 < 1.0 { n * 1.6 } else { Field::flat(1.0) };

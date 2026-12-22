@@ -48,10 +48,10 @@ pub fn kerbin() -> Planet {
 
 static KERBIN_VOLCANOES: LazyLock<Vec<Volcano>> = LazyLock::new(|| {
     [
-        (11.0, -92.0, 34_000.0, 5_400.0, 2_600.0, 800.0, 1.9),
-        (24.0, 31.0, 30_000.0, 4_300.0, 2_400.0, 700.0, 2.1),
-        (-33.0, 118.0, 46_000.0, 5_800.0, 5_200.0, 1_300.0, 1.7),
-        (47.0, -20.0, 26_000.0, 3_900.0, 2_000.0, 500.0, 2.0),
+        (11.0, -92.0, 25_000.0, 5_600.0, 1_500.0, 600.0, 1.75),
+        (24.0, 31.0, 21_000.0, 4_400.0, 1_900.0, 700.0, 1.8),
+        (-33.0, 118.0, 36_000.0, 6_000.0, 4_200.0, 1_300.0, 1.5),
+        (47.0, -20.0, 18_000.0, 4_000.0, 1_200.0, 450.0, 1.8),
     ]
     .iter()
     .enumerate()
@@ -129,7 +129,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
     // Rivers: valleys cut down to the level of the sea, gorges through high
     // ground. In the mountains the valley floor climbs, and is dry.
-    let (mut river, mut quiet) = (0.0, 0.0);
+    let (mut river, mut quiet, mut bank) = (0.0, 0.0, f64::MIN);
     if c.v > 0.0 {
         let run = kerbin_river(s, p);
         let gorge = high.max(sands);
@@ -142,9 +142,10 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
                 let cut = smoothstep(0.0, 30.0, h.v - bed.v);
                 h = h.towards(bed, down);
                 // The channel's own banks are too small to start gullies.
-                h.v -= 34.0 * cut * down.v * smoothstep(420.0, 230.0, run.v);
+                h.v -= 60.0 * cut * down.v * smoothstep(420.0, 230.0, run.v);
             }
             river = down.v;
+            bank = 4.0 - 64.0 * smoothstep(420.0, 230.0, run.v) - 3_000.0 * smoothstep(0.35, 0.15, river) - 200.0 * smoothstep(0.012, 0.004, c.v);
         }
     }
     // Sea cliffs, where the coast is hard.
@@ -182,7 +183,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let calm = smoothstep(5_500.0, 14_000.0, site.v);
     let land = smoothstep(-90.0, 5.0, h.v);
     let shape = h;
-    let wear = (0.075 + 0.05 * steppe + 0.075 * belt.v.max(isles).max(0.6 * walls).max(1.4 * lava)) * calm * land * (1.0 - quiet);
+    let wear = (0.075 + 0.05 * steppe + 0.075 * belt.v.max(isles).max(0.6 * walls).max(1.4 * lava)) * (1.0 - 0.6 * sands) * calm * land * (1.0 - quiet);
     let mut h = shape.v;
     let mut slope = shape.g;
     if wear > 0.0 {
@@ -196,6 +197,16 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         h = detail.strata(h, 38.0, 0.8 * walls);
     }
     h += calm * land * (1.0 - 0.6 * river) * (1.0 - quiet) * detail.fbm(s + 14, p, 1_300.0, lerp(16.0, 6.0, steppe.max(desert)), 9, 0.47);
+
+    // No gully ends in a pool below the river's own banks.
+    h = h.max(bank);
+    // Sand seas in the dry lowlands.
+    if sands > 0.0 {
+        let erg = sands * calm * (1.0 - river) * smoothstep(0.02, 0.12, mask(s + 26, p, 130_000.0, 4)) * smoothstep(0.30, 0.08, length(shape.g));
+        if erg > 0.0 {
+            h += erg * (dunes(s + 27, p, 430.0, 40.0, detail) + dunes(s + 28, p, 90.0, 4.0, detail));
+        }
+    }
 
     // The shallows and the strand, where the sea levels the ground.
     if h.abs() < 40.0 && hard < 0.9 {
