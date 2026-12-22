@@ -74,6 +74,11 @@ pub const ALL: &[Scenario] = &[
         ..Scenario::ksp(Needs::PRUNED, attitude)
     },
     Scenario {
+        name: "flight/frame",
+        about: "the reference frame SAS and the navball share (control.md CTL-25) is the server's: stock's speed display, which the navballs read, follows it at launch and through the switch with altitude each way; a click on it is a command, shown when the server has carried it out; nothing in KSP changes it by itself",
+        ..Scenario::ksp(Needs::PRUNED, frame)
+    },
+    Scenario {
         name: "failures/no-server",
         about: "(with NOVA_SERVER_BIN pointing nowhere) a server that cannot start is reported to the player, and the game stays stock",
         ..Scenario::ksp(Needs { env: &[("NOVA_SERVER_BIN", "/nonexistent/nova-server")], own_ksp: true, log_errors: true, ..Needs::PRUNED }, no_server)
@@ -2042,6 +2047,125 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     let v = wait_vessels(ctx, "lift-off", 30, |v| vessel(v, id).is_ok_and(|x| f(&x["altitude"]) > f(&on_pad["altitude"]) + 10.0))?;
     ctx.check(f(&vessel(&v, id)?["drawn_thrust"]) == BOOSTER_THRUST, "the reverted vessel launches under the server's thrust")?;
 
+    finish(ctx, log_from, warnings)
+}
+
+// ---- flight/frame: the reference frame (specs/design/control.md CTL-25) -----
+
+/// C# evaluated in KSP, its value a string.
+fn eval_text(ctx: &mut Ctx, code: &str) -> Result<String> {
+    let out = nova(ctx, "eval", json!({"code": code, "depth": 2}))?;
+    if out["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        bail!("the evaluation failed: {}", out["error"]);
+    }
+    let v: Value = serde_json::from_str(out["json"].as_str().unwrap_or("null"))?;
+    v.as_str().map(str::to_string).ok_or_else(|| anyhow!("not a string: {v}"))
+}
+
+/// What a navball reads (Dragonglass's flight topic and stock's NavBall),
+/// and what stock's speed display has on it.
+const SHOWN: &str = "FlightGlobals.speedDisplayMode + \"/\" + KSP.UI.Screens.Flight.SpeedDisplay.Instance.textTitle.text";
+
+/// Wait until the server has vessel `id` in `frame` (VESSEL_CONTROL) and
+/// KSP shows it.
+fn shows_frame(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, frame: tp::ReferenceFrame, what: &str) -> Result<()> {
+    let name = if frame == tp::ReferenceFrame::Orbit { "Orbit" } else { "Surface" };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        ui.sync()?;
+        let server = ui.control.get(&id).map(|c| c.frame);
+        let shown = eval_text(ctx, SHOWN)?;
+        if server == Some(frame as i32) && shown == format!("{name}/{name}") {
+            return ctx.check(true, format!("{what}: {name} on the server, FlightGlobals.speedDisplayMode and the display's title say so ({shown})"));
+        }
+        if Instant::now() > deadline {
+            return ctx.check(false, format!("{what}: {name} is not what the server has ({server:?}) and KSP shows ({shown})"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Click stock's speed display, as the player's mouse does, and say what
+/// KSP shows in the same frame.
+fn click_speed_display(ctx: &mut Ctx) -> Result<String> {
+    eval_text(ctx, &format!("KSP.UI.Screens.Flight.SpeedDisplay.Instance.button.onClick.Invoke(); {SHOWN}"))
+}
+
+/// Put `id` over where it is, `altitude` m up and moving up at `rise` m/s
+/// over the turning ground, its attitude its own.
+fn throw(ctx: &mut Ctx, id: u32, altitude: f64, rise: f64) -> Result<()> {
+    let s = nova(ctx, "snapshot", json!({}))?;
+    let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
+    let p = vec3(&m["position"]);
+    let up = p.map(|x| x / norm3(p));
+    let p = up.map(|x| x * (600_000.0 + altitude));
+    let w = 2.0 * std::f64::consts::PI / 21_549.425;
+    let v = [rise * up[0] - w * p[1], rise * up[1] + w * p[0], rise * up[2]];
+    command_ok(ctx, "dev_set_motion", "dev_set_motion", json!({"vessel": id, "px": p[0], "py": p[1], "pz": p[2], "vx": v[0], "vy": v[1], "vz": v[2], "translation_only": "true"}))?;
+    Ok(())
+}
+
+/// Follow the flown vessel until the server puts it in `to`: where the
+/// server had it when that was seen, m up.
+fn crosses(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, to: tp::ReferenceFrame) -> Result<f64> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        ui.sync()?;
+        let there = ui.control.get(&id).is_some_and(|c| c.frame == to as i32);
+        let s = nova(ctx, "snapshot", json!({}))?;
+        let at = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).map(|m| norm3(vec3(&m["position"])) - 600_000.0);
+        if let (true, Some(at)) = (there, at) {
+            return Ok(at);
+        }
+        if Instant::now() > deadline {
+            bail!("the server never put it in {to:?}; it is at {at:?} m");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn frame(ctx: &mut Ctx) -> Result<()> {
+    use tp::ReferenceFrame::{Orbit, Surface};
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let id = to_pad(ctx)?;
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselControl, id)])?;
+    shows_frame(ctx, &mut ui, id, Surface, "on the pad")?;
+
+    ctx.step("a click on the speed display is a command, and what it shows is the server's answer");
+    let at_once = click_speed_display(ctx)?;
+    ctx.check(at_once == "Surface/Surface", format!("in the frame of the click nothing has changed yet ({at_once})"))?;
+    shows_frame(ctx, &mut ui, id, Orbit, "after a click")?;
+    click_speed_display(ctx)?;
+    shows_frame(ctx, &mut ui, id, Surface, "after another")?;
+
+    ctx.step("nothing in KSP changes it by itself: a mode set behind the server's back is put right");
+    eval_text(ctx, &format!("FlightGlobals.SetSpeedMode(FlightGlobals.SpeedDisplayModes.Target); {SHOWN}"))?;
+    shows_frame(ctx, &mut ui, id, Surface, "a mode the server did not choose")?;
+
+    ctx.step("through the switch with altitude, up and down");
+    throw(ctx, id, 35_800.0, 100.0)?;
+    shows_frame(ctx, &mut ui, id, Surface, "at 35.8 km, rising")?;
+    let up = crosses(ctx, &mut ui, id, Orbit)?;
+    ctx.metric("orbit_seen_at_m", format!("{up:.0}"));
+    ctx.check((36_000.0..36_200.0).contains(&up), format!("the server went to orbit past 36 km (seen at {up:.0} m)"))?;
+    shows_frame(ctx, &mut ui, id, Orbit, "past 36 km")?;
+
+    ctx.step("the player's choice stands on its side of the switch");
+    click_speed_display(ctx)?;
+    shows_frame(ctx, &mut ui, id, Surface, "surface chosen high up")?;
+    throw(ctx, id, 60_000.0, 0.0)?;
+    std::thread::sleep(Duration::from_secs(2));
+    shows_frame(ctx, &mut ui, id, Surface, "two seconds later, at 60 km")?;
+    click_speed_display(ctx)?;
+    shows_frame(ctx, &mut ui, id, Orbit, "and back")?;
+
+    throw(ctx, id, 33_200.0, -100.0)?;
+    shows_frame(ctx, &mut ui, id, Orbit, "at 33.2 km, falling")?;
+    let down = crosses(ctx, &mut ui, id, Surface)?;
+    ctx.metric("surface_seen_at_m", format!("{down:.0}"));
+    ctx.check((32_700.0..33_000.0).contains(&down), format!("the server went to surface past 33 km (seen at {down:.0} m)"))?;
+    shows_frame(ctx, &mut ui, id, Surface, "past 33 km")?;
     finish(ctx, log_from, warnings)
 }
 
