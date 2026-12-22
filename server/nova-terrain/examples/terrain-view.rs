@@ -7,7 +7,9 @@
 //!   terrain-view map <planet> [--zones] -o out.png
 //!   terrain-view find <planet>     (the most rugged places of each zone)
 //!   terrain-view at <planet> --lat --lon [--count]   (along --heading, every --step m)
-//!   terrain-view bench <planet>
+//!   terrain-view bench <planet> [--lat --lon]
+//! --split and --rough change how finely the ground is split for a picture
+//! or a bench.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -405,7 +407,7 @@ fn find(t: &Terrain) {
     }
 }
 
-fn bench(t: &Terrain) {
+fn bench(t: &Terrain, a: &Args) {
     let p = t.planet();
     let keys = |level: u8, n: usize| -> Vec<PatchKey> {
         (0..n)
@@ -476,10 +478,11 @@ fn bench(t: &Terrain) {
     let r = p.radius_m;
     let mu = [("Kerbin", 3.5316e12), ("Mun", 6.5138e10), ("Duna", 3.0136e11)].iter().find(|x| x.0 == p.name).unwrap().1;
     let place = |lat: f64, lon: f64, alt: f64| scale(direction(lat, lon), r + t.height(direction(lat, lon)).max(0.0) + alt);
-    demand("falling at 200 m/s from 6 km", &|s| place(10.0, 40.0, 6_000.0 - 200.0 * s), 29.0);
-    demand("flying at 300 m/s, 500 m up", &|s| place(10.0, 40.0 + (300.0 * s / r).to_degrees(), 500.0), 20.0);
+    let (lat, lon) = (a.number("--lat", 10.0), a.number("--lon", 40.0));
+    demand("falling at 200 m/s from 6 km", &|s| place(lat, lon, 6_000.0 - 200.0 * s), 29.0);
+    demand("flying at 300 m/s, 500 m up", &|s| place(lat, lon + (300.0 * s / r).to_degrees(), 500.0), 20.0);
     for alt in [15_000.0, 75_000.0] {
-        let v = (mu / (r + alt) as f64).sqrt();
+        let v = (mu / (r + alt)).sqrt();
         demand(&format!("orbit at {:.0} km, {v:.0} m/s", alt / 1e3), &|s| scale(direction(5.0, 20.0 + (v * s / r).to_degrees()), r + alt), 20.0);
     }
 }
@@ -496,7 +499,7 @@ fn main() {
         "globe" => globe(&t, &a),
         "view" => view(&t, &a),
         "map" => map(&t, &a),
-        "bench" => bench(&t),
+        "bench" => bench(&t, &a),
         "find" => find(&t),
         "at" => {
             // What is along a line, every `--step` metres (100).
