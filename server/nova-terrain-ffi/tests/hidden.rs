@@ -147,6 +147,31 @@ fn what_is_told_to_be_hidden_is_behind_drawn_ground() {
     assert!(places >= 3, "a fifth is hidden at only {places} places");
 }
 
+/// A mesh's memory is the caller's until it is released, whatever is
+/// collected after it.
+#[test]
+fn an_outline_stays_until_its_mesh_is_released() {
+    let h = unsafe { nt_open(c"Mun".as_ptr(), 2) };
+    let mut views = Vec::new();
+    unsafe {
+        for face in 0..6 {
+            assert!(nt_request(h, PatchKey::root(face).into(), 0.0));
+        }
+        while views.len() < 6 {
+            let mut m = MaybeUninit::<MeshView>::uninit();
+            if nt_poll(h, m.as_mut_ptr()) {
+                views.push(m.assume_init());
+            }
+        }
+        for m in &views {
+            for b in &*m.outline {
+                assert!(dot(b.dir.map(f64::from), norm(m.centre)) > 0.5 && b.low < b.high, "{:?}: {b:?}", m.key);
+            }
+        }
+        nt_close(h);
+    }
+}
+
 #[test]
 fn a_bad_question_hides_nothing() {
     let h = unsafe { nt_open(c"Mun".as_ptr(), 1) };

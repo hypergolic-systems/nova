@@ -32,14 +32,14 @@ pub struct Built {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u16>,
     pub bounds: [[f32; 3]; 2],
-    pub outline: Outline,
+    pub outline: Box<Outline>,
     pub error_m: f32,
     pub build_ms: f32,
 }
 
 impl Built {
     pub fn failed(key: PatchKey) -> Built {
-        Built { key, centre: [0.0; 3], vertices: Vec::new(), indices: Vec::new(), bounds: [[0.0; 3]; 2], outline: [Default::default(); BLOCKS * BLOCKS], error_m: 0.0, build_ms: 0.0 }
+        Built { key, centre: [0.0; 3], vertices: Vec::new(), indices: Vec::new(), bounds: [[0.0; 3]; 2], outline: Box::new([Default::default(); BLOCKS * BLOCKS]), error_m: 0.0, build_ms: 0.0 }
     }
     pub fn bytes(&self) -> u64 {
         (std::mem::size_of_val(&self.vertices[..]) + std::mem::size_of_val(&self.indices[..])) as u64
@@ -85,11 +85,11 @@ pub fn build(terrain: &Terrain, key: PatchKey) -> Built {
     }
     let from_centre = |v: [f32; 3]| std::array::from_fn(|c| mesh.centre[c] + v[c] as f64);
     let radius_m = terrain.planet().radius_m;
-    let outline = if surface {
+    let outline = Box::new(if surface {
         hidden::outline(radius_m, [&|i| from_centre(mesh.positions[i]), &|i| from_centre(mesh.morph[i])])
     } else {
         hidden::open(radius_m, mesh.positions.iter().chain(&mesh.morph).map(|&v| from_centre(v)))
-    };
+    });
     Built { key, centre: mesh.centre, vertices, indices, bounds, outline, error_m: mesh.error_m, build_ms: 0.0 }
 }
 
