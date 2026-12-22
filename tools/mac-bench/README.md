@@ -34,6 +34,14 @@ The settings are in `mac.py` (`SETTINGS`, terrain detail High) and are
 written to the install before every start: 1600 x 900 window, terrain shaders
 3, full textures, 2x anti-aliasing, no scatter. `--window 1280x720` changes the size.
 
+`--motion` adds two flights at each place on the ground (`MOTIONS` in
+`bench.py`), with the camera moved by the wall clock: `down` from 5 km to 20 m
+at 160 m/s, and `pass`, 100 m over the ground at 250 m/s. There `99 %` and
+`worst` are what to look at. It adds 1.5 minutes a place and pass.
+
+Hidden ground: `bench.py cmd nova nova op=planet_hidden drawn=true` draws
+the patches behind nearer ground as well: the picture must stay the same.
+
 Places: `places/*.txt`, a line each: name, body, latitude, longitude,
 heading, pitch, heights above ground (or `orbit:<altitude>`).
 
