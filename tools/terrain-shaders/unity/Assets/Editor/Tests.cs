@@ -110,6 +110,8 @@ public static class Tests {
     Bumps_are_lit_from_their_own_side();
     A_morphed_patch_is_its_parent();
     A_faded_patch_shows_what_is_behind();
+    Faded_ground_hides_the_ground_behind_it();
+    Ground_that_has_gone_still_hides_the_sea();
     Ground_casts_and_receives_shadow();
     Lamps_light_the_ground();
     Ground_is_dark_when_the_sun_is_down();
@@ -204,13 +206,19 @@ public static class Tests {
     }
   }
 
+  // The shader's own defaults, as nova_terrain::bake::ROCK_SHADE.
+  static Color Rock(float upright) {
+    float t = Mathf.Clamp01((0.84f - upright) / (0.84f - 0.36f));
+    return ((Color)Palette()[4]) * Mathf.Lerp(1, 0.42f, t * t * (3 - 2 * t));
+  }
+
   static void Steep_ground_is_rock() {
     using (var s = Lit()) {
       s.sun.enabled = false;
       s.Ambient(1);
       Look(s, new Vector3(0, 400, -400), Vector3.zero);
       var c = OverPlaces(s, Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), Vector3.up);
-      var want = ((Color)Palette()[4]).gamma;
+      var want = Rock(1 / Mathf.Sqrt(5)).gamma;
       Check("steep ground is rock", Mathf.Abs(c.r - want.r) < 0.02f && Mathf.Abs(c.g - want.g) < 0.02f, c + " for " + want);
     }
   }
@@ -227,7 +235,7 @@ public static class Tests {
         Look(s, n * 500, Vector3.zero);
         got.Add(OverPlaces(s, Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), up));
       }
-      Color own = ((Color)Palette()[0]).gamma, rock = ((Color)Palette()[4]).gamma;
+      Color own = ((Color)Palette()[0]).gamma, rock = Rock(-0.6f).gamma;
       Check("steep is measured from the planet's up", Mathf.Abs(got[0].g - own.g) < 0.02f && Mathf.Abs(got[1].g - rock.g) < 0.02f, "level " + got[0].g + " for " + own.g + ", steep " + got[1].g + " for " + rock.g);
     }
   }
@@ -335,6 +343,47 @@ public static class Tests {
       s.ground.SetFloat("_Opacity", 0.5f);
       Color half = Mean(s.Shoot(W, W)), mid = (Mean(full) + Mean(behind)) / 2;
       Check("a faded patch shows what is behind", none[1] <= 1 && Mathf.Abs(half.g - mid.g) < 0.02f && Apart(behind, full)[0] > 10, "at 0 worst " + none[1] + "; at a half " + half.g + " for " + mid.g);
+    }
+  }
+
+  // Half faded, one patch over another is as dense as one alone, whichever is
+  // drawn first: a hill before the horizon, a skirt behind an edge.
+  static void Faded_ground_hides_the_ground_behind_it() {
+    using (var s = Lit()) {
+      s.camera.backgroundColor = new Color(0.2f, 0.4f, 0.6f);
+      s.sun.shadows = LightShadows.None;
+      Look(s, new Vector3(0, 60, 0), new Vector3(0, 0, 0.001f));
+      s.ground.SetFloat("_Opacity", 0.5f);
+      var front = s.Patch(Ground(0, 0, 60, (x, z) => 0, (x, z) => 3), Vector3.zero, Offset(0, 0), Up, 0);
+      s.Fading(front);
+      var alone = s.Shoot(W, W);
+      var behind = s.Patch(Ground(0, 0, 90, (x, z) => 0, (x, z) => 1), new Vector3(0, -8, 0), Offset(0, 0), Up, 0);
+      s.Fading(behind);
+      float worst = 0;
+      foreach (var last in new[] { front, behind }) {
+        var usual = last.sharedMaterials;
+        var later = last.sharedMaterials;
+        later[0] = new Material(s.ground) { renderQueue = s.ground.renderQueue + 1 };
+        later[0].SetFloatArray("_LayerOf", Scene.Kerbin);
+        later[0].SetVectorArray("_Palette", Palette());
+        last.sharedMaterials = later;
+        worst = Mathf.Max(worst, Apart(alone, s.Shoot(W, W))[1]);
+        last.sharedMaterials = usual;
+      }
+      Check("faded ground hides the ground behind it", worst <= 1, "worst " + worst + " of 255");
+    }
+  }
+
+  static void Ground_that_has_gone_still_hides_the_sea() {
+    using (var s = Lit()) {
+      s.camera.backgroundColor = new Color(0.2f, 0.4f, 0.6f);
+      Look(s, new Vector3(0, 60, 0), new Vector3(0, 0, 0.001f));
+      var globe = s.Shoot(W, W);
+      s.Patch(Ground(0, 0, 90, (x, z) => 0, (x, z) => 1), new Vector3(0, -8, 0), Offset(0, 0), Up, 0);
+      var sea = s.Shoot(W, W);
+      s.Hiding(s.Patch(Ground(0, 0, 90, (x, z) => 0, (x, z) => 3), Vector3.zero, Offset(0, 0), Up, 0));
+      float left = Apart(globe, s.Shoot(W, W))[1];
+      Check("ground that has gone still hides the sea", left <= 1 && Apart(globe, sea)[0] > 10, "worst " + left + " of 255 from the globe behind");
     }
   }
 

@@ -26,6 +26,7 @@ namespace Nova.Client.Planet {
     // The frame it was last chosen in.
     public int Kept;
     public float Morph = -1f;
+    public Material[] Drawn;
   }
 
   // Makes patches from the library's meshes and keeps their objects for the
@@ -118,6 +119,7 @@ namespace Nova.Client.Planet {
       p.Renderer.sharedMaterial = material;
       // The ground casts none; a cave's roof keeps the Sun off its floor.
       p.Renderer.shadowCastingMode = view.Key.Face == Native.CaveFace ? ShadowCastingMode.TwoSided : ShadowCastingMode.Off;
+      p.Drawn = null;
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
       SetMorph(p, 0f);
@@ -149,6 +151,12 @@ namespace Nova.Client.Planet {
       block.SetVector(UpId, new Vector4((float)(p.Centre.x / r), (float)(p.Centre.y / r), (float)(p.Centre.z / r), (float)r));
       block.SetVector(TexOffsetId, new Vector4(PatchTree.Wrap(p.Centre.x), PatchTree.Wrap(p.Centre.y), PatchTree.Wrap(p.Centre.z), 0f));
       p.Renderer.SetPropertyBlock(block);
+    }
+
+    public static void Fade(Patch p, Material[] materials) {
+      if (p.Drawn == materials) return;
+      p.Drawn = materials;
+      p.Renderer.sharedMaterials = materials;
     }
 
     public static void Show(Patch p, bool shown) {

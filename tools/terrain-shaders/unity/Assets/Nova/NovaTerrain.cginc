@@ -10,8 +10,8 @@ UNITY_DECLARE_TEX2DARRAY(_Albedo);
 UNITY_DECLARE_TEX2DARRAY(_Normal);
 float4 _Palette[8];
 float _LayerOf[8];
-float4 _TexOffset, _Up, _RockSlope, _HazeColour;
-float _Morph, _PlanetRadius, _Detail, _NormalStrength, _Opacity, _HazeDensity, _HazeScaleHeight;
+float4 _TexOffset, _Up, _RockSlope, _RockShade, _HazeColour;
+float _Beds, _Morph, _PlanetRadius, _Detail, _NormalStrength, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 struct appdata {
   float4 vertex : POSITION;
@@ -125,6 +125,20 @@ Texel texel (float layer, int level, float2 moved, float2 p, float2 offset, floa
   return t;
 }
 
+// Light and dark beds, one over the other, by height: -1 to 1, of no scale
+// smaller than a few pixels.
+float beds (float height, float pixel) {
+  static const float THICK[3] = { 330, 97, 31 }, MUCH[3] = { 0.40, 0.35, 0.25 };
+  float sum = 0;
+  for (int k = 0; k < 3; k++) {
+    float x = height / THICK[k], low = floor(x);
+    float a = (hash(uint3((uint)(low + 65536.0), 31u, (uint)k)) & 1023u) / 511.5 - 1;
+    float b = (hash(uint3((uint)(low + 65537.0), 31u, (uint)k)) & 1023u) / 511.5 - 1;
+    sum += MUCH[k] * lerp(a, b, smoothstep(0.55, 1, x - low)) * saturate(THICK[k] / max(4 * pixel, 1e-3) - 1);
+  }
+  return sum;
+}
+
 struct Position { float3 at, dx, dy, planes, offset; };
 
 // One layer at one scale: colour with height in alpha, and the lean of its
@@ -160,7 +174,12 @@ Ground ground (v2f i) {
   float sum = 1e-5;
   int j;
   for (j = 0; j < 8; j++) sum += w[j];
-  float rock = smoothstep(_RockSlope.x, _RockSlope.y, dot(n, g.up));
+  float upright = dot(n, g.up);
+  float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright);
+  float3 colours[8];
+  for (j = 0; j < 8; j++) colours[j] = _Palette[j].rgb;
+  // The steeper rock is, the darker (nova_terrain::bake, for the globe too).
+  colours[4] *= lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
   for (j = 0; j < 8; j++) w[j] = w[j] / sum * (1 - rock);
   w[4] += rock;
 
@@ -170,7 +189,7 @@ Ground ground (v2f i) {
   float first = -1, second = -1, third = 0;
   int a = 0, b = 0;
   for (j = 0; j < 8; j++) {
-    tint += w[j] * _Palette[j].rgb;
+    tint += w[j] * colours[j];
     if (w[j] > first) { third = second; second = first; b = a; first = w[j]; a = j; }
     else if (w[j] > second) { third = second; second = w[j]; b = j; }
     else third = max(third, w[j]);
@@ -245,15 +264,24 @@ Ground ground (v2f i) {
   shown /= shown.x + shown.y;
   // Blended edges only near; far away their mean is what is seen.
   shown = lerp(pair, shown, saturate(1.5 - x * 0.5));
-  tint = max(tint + (shown.x - pair.x) * both * (_Palette[a].rgb - _Palette[b].rgb), 0);
+  tint = max(tint + (shown.x - pair.x) * both * (colours[a] - colours[b]), 0);
 
   float fades = smoothstep(200000, 30000, away);
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;
-  detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - 0.1 * max(x, 0)));
-  // Rock stands out more than soft ground, and is lighter and darker by the
-  // patch, half a tile wide: one even grey has no scale.
   float rocky = saturate(shown.x * (_LayerOf[a] == 4) + shown.y * (_LayerOf[b] == 4));
-  detail *= exp2(patchy * lerp(0.4, 1.3, rocky) * _Detail * fades);
+  // Rock's grain is even, and from afar only mottles what the shape shows.
+  detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
+  // Lighter and darker by the patch, half a tile wide: one even grey has no
+  // scale. In a face, by its beds.
+  detail *= exp2(patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
+  float faced = _Beds * rocky * smoothstep(0.86, 0.6, upright);
+  [branch] if (faced > 0) {
+    float rise = dot(i.at, _Up.xyz);
+    float height = _Up.w - _PlanetRadius + rise + (dot(i.at, i.at) - rise * rise) / (2 * _PlanetRadius);
+    float pixel = max(abs(dot(p.dx, _Up.xyz)), abs(dot(p.dy, _Up.xyz)));
+    // They lie a little aslant.
+    detail *= exp2(0.75 * beds(height + 28 * field(0, p.at, p.offset), pixel) * faced * _Detail * fades);
+  }
   g.albedo = LinearToGammaSpace(tint) * max(detail, 0);
   float3 lean = (la * shown.x + lb * shown.y) * (lerp(0.85, 1.4, rocky) * _NormalStrength * fades / (1 + lerp(0.35, 0.15, rocky) * max(x, 0)));
   // No axis' texture may tip the ground along that axis's own normal.

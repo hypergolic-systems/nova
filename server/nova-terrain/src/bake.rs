@@ -44,6 +44,10 @@ pub const fn fingerprint(mut h: u64, source: &[u8]) -> u64 {
 /// all there is.
 pub const ROCK_SLOPE: [f64; 2] = [0.86, 0.68];
 
+/// The steeper rock is, the darker: the cosines of the slopes where it begins
+/// to darken and where it is darkest, and the share of its colour left there.
+pub const ROCK_SHADE: [f64; 3] = [0.84, 0.36, 0.42];
+
 /// What the sea looks like from above it, linear, about as stock's globe has
 /// it: where it is deep, and over
 /// the shallows.
@@ -59,9 +63,10 @@ impl Planet {
     /// cosine of its slope. The ground's shader mixes the same.
     pub fn colour(&self, material: &[f32; MATERIALS], upright: f64) -> [f32; 3] {
         let rock = smoothstep(ROCK_SLOPE[0], ROCK_SLOPE[1], upright) as f32;
+        let shade = lerp(1.0, ROCK_SHADE[2], smoothstep(ROCK_SHADE[0], ROCK_SHADE[1], upright)) as f32;
         std::array::from_fn(|c| {
-            let ground: f32 = material.iter().zip(&self.palette).map(|(w, p)| w * p[c]).sum();
-            ground * (1.0 - rock) + self.palette[ROCK][c] * rock
+            let ground: f32 = (0..MATERIALS).map(|m| material[m] * self.palette[m][c] * if m == ROCK { shade } else { 1.0 }).sum();
+            ground * (1.0 - rock) + self.palette[ROCK][c] * shade * rock
         })
     }
 }
