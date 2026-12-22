@@ -20,7 +20,7 @@ A leg has a *housing*, fixed to the craft, and a *strut* that slides in it along
 
 ## 2. Standing
 
-**LEG-7.** The strut stands on a spring: the push along the axis is the spring rate times how far the strut is in. Its damping resists the motion, less as it is pushed in than as it comes out, so a landing is taken softly and is not given back: a craft that lands within its legs' travel does not leave the ground again.
+**LEG-7.** The strut stands on a spring held in by a *preload*: under a load below the preload the strut stays out, and beyond it the spring gives by its rate. So a craft within its legs' rating stands on them as on solid ground, and does not sway or lean on soft legs; the springs are there for landing. Damping resists the motion, less as the strut is pushed in than as it comes out, so a landing is taken softly and is not given back: a craft that lands within its legs' travel does not leave the ground again.
 
 **LEG-8.** A foot only pushes. It never pulls on the ground, and it holds against sliding by friction as any part does. A foot lifted off the ground comes out to its full length again as fast as its damping lets it.
 
@@ -30,7 +30,7 @@ A leg has a *housing*, fixed to the craft, and a *strut* that slides in it along
 
 **LEG-11.** Standing on its legs, a vessel comes to rest and stays there: it neither creeps nor sways, and gives back none of what the landing brought. On a slope it stands as long as its centre of mass is over the ground between its feet and friction holds them.
 
-**LEG-12.** The rated load of a leg is what presses its strut in by a third of its travel. A craft that weighs that much per leg lands at 4 m/s with travel to spare. One that is much heavier stands low and has little left for landing; one much lighter stands high and stiff.
+**LEG-12.** A leg's rated load is two thirds of its preload. A craft that weighs that much per leg stands with its struts out and lands at 4 m/s with travel to spare. One heavier than the preload stands with its struts partly in, sways, and has little left for landing; one much lighter lands stiffly.
 
 **LEG-13.** On another vessel, a foot stands as a solid part would, at the length the leg has when it meets it.
 Open: suspension between two vessels.
