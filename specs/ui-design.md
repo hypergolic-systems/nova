@@ -76,7 +76,7 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 
 The rack (`SideRack`, `VesselPanel`) is docked to the right edge: 320 px wide by default, resized by dragging the tab on its left edge (280 px at least) and collapsed by clicking it, sliding off as a drawer with the tab left showing. Width and collapse are kept per scene. Its bottom clears the staging stack.
 
-At its top, always shown, is the vessel's name. Under it the sections, any number open at once, in this order: **System, Crew, Power, Thermal, Propulsion, Tanks, Science.** Power is open by default; which are open is kept across scenes. A section the vessel has nothing for is not drawn. A collapsed section still shows its summary. With the connection to nova-server lost, a section keeps what it last showed, dimmed.
+At its top, always shown, is the vessel's name. Under it the sections, any number open at once, in this order: **System, Crew, Power, Thermal, Propulsion, Landing legs, Tanks, Science.** Power is open by default; which are open is kept across scenes. A section the vessel has nothing for is not drawn. A collapsed section still shows its summary. With the connection to nova-server lost, a section keeps what it last showed, dimmed.
 
 | Section | What it shows |
 |---|---|
@@ -85,6 +85,7 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 | Power | §5.2. |
 | Thermal | Heat producers (RTGs, ion engines) with temperature against limit and rate; radiators with what they reject and EXT / RET where they deploy; cryocoolers with their stage and heat. |
 | Propulsion | Engines with a state badge (BURN, IDLE, FLAME, OFF), thrust, and STOP or START to shut a staged engine down and start it again (ENG-11, ENG-20); nuclear engines as cards with the reactor's state, temperature and throttle; ion drives as cards with their heat, power and xenon, and a trip with RESET. |
+| Landing legs | EXT or RET for all of the vessel's legs, as the gear key: EXT unless every leg was asked out (LEG-1). A row per leg: its title, what it is doing (folded, extending or retracting with how far, stalled in amber, on the ground), its own EXT / RET, a gauge of what it bears with the load in newtons (amber past 70 % of its strength, red past 90 %), and how much of its travel is used (LEG-17). Pointing at a row lights the leg up. |
 | Tanks | §5.1. |
 | Science | Instruments, each experiment with its state, a switch to run it, and its drawing (atmospheric profile, temperature plot, orbit coverage, the goo chamber); data storage with VIEW for its files. |
 
@@ -284,6 +285,8 @@ Kerbal X        in editor       19       4    34.9 t   OPEN
 ### 7.6 The part menu and part information
 
 **EDIT-37.** Right-clicking a part in the editor opens Nova's menu of what can be set on that part (a stack decoupler's Full Separation, STAGE-12), in place of KSP's part window, and opens that part's row in the TANKS section and brings it into view (TANK-34). The menu also offers "Part information" (EDIT-60). A menu with no item does not open.
+
+**EDIT-38.** On a landing leg the menu offers "Launch extended", or "Launch folded" on one set to be out. It sets the leg and the rest of its symmetry group, and the editor shows each leg as it will launch.
 
 **EDIT-36.** Pointing at a tile in the parts browser shows the part's card beside the browser, in place of KSP's tooltip: the part information below, with the part turning at its head.
 
