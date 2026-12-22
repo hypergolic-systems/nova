@@ -75,7 +75,10 @@ fn check_rim(t: &Terrain) -> usize {
                 place.insert(id(*v), world(m, *v));
             });
         }
-        assert_eq!(m.triangles.len() % 2, 0);
+        for tri in &m.triangles {
+            let [a, b, c] = tri.map(|v| world(m, v));
+            assert!(dot(cross(sub(b, a), sub(c, a)), a) > 0.0, "{k:?} is folded over: {:?}", tri.map(|v| (v % N as u32, v / N as u32)));
+        }
         if m.triangles.len() < 2 * CELLS * CELLS {
             assert!(t.meets_opening(*k) && t.volumes_under(*k) == [0], "{k:?} has a hole nobody was told of");
         }
@@ -86,7 +89,7 @@ fn check_rim(t: &Terrain) -> usize {
         let level = t.planet().max_level;
         let (x, y) = (a.0.min(b.0), a.1.min(b.1));
         let has = |x: u32, y: u32| have.contains(&PatchKey { face: keys[0].face, level, x, y });
-        (a.0 == b.0 && a.0 % c == 0 && !(has(a.0 / c, y / c) && has(a.0 / c - 1, y / c))) || (a.1 == b.1 && a.1 % c == 0 && !(has(x / c, a.1 / c) && has(x / c, a.1 / c - 1)))
+        (a.0 == b.0 && a.0.is_multiple_of(c) && !(has(a.0 / c, y / c) && has(a.0 / c - 1, y / c))) || (a.1 == b.1 && a.1.is_multiple_of(c) && !(has(x / c, a.1 / c) && has(x / c, a.1 / c - 1)))
     };
     let mut hole: Vec<(V, V)> = open_edges(all.into_iter()).into_iter().filter(|(a, b)| !outer(*a, *b)).map(|(a, b)| (place[&a], place[&b])).collect();
     let volume = t.volume_mesh(0);
@@ -94,11 +97,17 @@ fn check_rim(t: &Terrain) -> usize {
     let tolerance = 4.0 * f32::EPSILON as f64 * (volume.bounds_m + meshes[0].bounds_m) as f64;
     let rim = open_edges(volume.triangles.iter().copied());
     assert_eq!(rim.len(), hole.len(), "as many edges");
+    let mut ragged = 0;
     for (a, b) in &rim {
+        // It is where the air begins: no staircase of the lattice's.
+        let p = world(&volume, *a);
+        let off = [-0.7, 0.7].map(|s| (0..8).any(|k| { let (y, x) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos(); let f = Frame::new(t); t.is_opening(normalize(add(p, add(scale(f.east, x * s), scale(f.north, y * s))))) }));
+        ragged += !(off[0] || off[1]) as usize;
         let (a, b) = (world(&volume, *a), world(&volume, *b));
         let i = hole.iter().position(|(p, q)| length(sub(*p, b)) <= tolerance && length(sub(*q, a)) <= tolerance);
         hole.swap_remove(i.unwrap_or_else(|| panic!("the volume ends at {a:?}, where the ground does not")));
     }
+    assert!(ragged * 10 < rim.len(), "{ragged} of {} vertices are off the opening's edge", rim.len());
     rim.len()
 }
 

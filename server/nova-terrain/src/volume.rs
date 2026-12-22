@@ -5,8 +5,10 @@
 //! columns stand on their vertices and its first layer hangs from the
 //! ground. Where the air reaches the ground a finest patch leaves out whole
 //! cells, and the volume's first layer has air under exactly those cells,
-//! so the walls begin at the very vertices the patch's hole ends at. There
-//! is no seam to fit: the join is the grid's.
+//! so the walls begin at the very vertices the patch's hole ends at. Those
+//! vertices leave the lattice, to lie where the air begins, or the
+//! edge would be a staircase; one function moves them for both sides
+//! (`Terrain::rim`). There is no seam to fit: the join is the grid's.
 //!
 //! The mesh is a surface net: one quad for each face between a rock and an
 //! air cell, its corners moved to the average of the places the rock ends
@@ -183,6 +185,32 @@ impl Volume {
     }
 }
 
+/// A finest vertex near a volume's opening.
+pub(crate) enum Rim {
+    /// The ground's, where the lattice has it.
+    Ground,
+    /// The ground's, moved to the hole's edge.
+    Edge(V),
+    /// In the hole: a cell with such a corner is left out.
+    Open,
+}
+
+/// Of a cell with a corner in the hole, the triangle of ground its other
+/// three make, anticlockwise from the sky: only if just the one is, and they
+/// are not in line. Corners go along x, then y; places are body-fixed. The
+/// patch has it as ground, and the volume, whose walls go round the cell,
+/// has the underside of it.
+pub(crate) fn corner_kept(places: [V; 4], open: [bool; 4]) -> Option<[usize; 3]> {
+    const ROUND: [usize; 4] = [0, 2, 3, 1];
+    if open.iter().filter(|o| **o).count() != 1 {
+        return None;
+    }
+    let gone = ROUND.iter().position(|c| open[*c])?;
+    let kept: [usize; 3] = std::array::from_fn(|i| ROUND[(gone + 1 + i) % 4]);
+    let [a, b, c] = kept.map(|c| places[c]);
+    (dot(cross(sub(b, a), sub(c, a)), normalize(a)) > 0.01).then_some(kept)
+}
+
 impl Terrain {
     pub fn volumes(&self) -> &[Volume] {
         &self.volumes
@@ -214,24 +242,42 @@ impl Terrain {
         }
         self.volumes.iter().any(|v| v.rock(p) < margin_m) || up - self.planet().radius_m > self.surface(scale(p, 1.0 / up), 0.0).height_m - margin_m
     }
-    /// Whether the finest patch has a hole where the ground would be.
+    /// Whether the finest patches have a hole where the ground would be: to
+    /// within a fraction of a cell at its edge.
     pub fn is_opening(&self, dir: V) -> bool {
-        let level = self.planet().max_level;
-        let key = PatchKey::containing(dir, level);
-        if !self.volumes.iter().any(|v| v.is_under(key)) {
-            return false;
-        }
-        let root = PatchKey { face: key.face, level, x: 0, y: 0 };
-        let [x, y] = PatchKey::on_lattice(key.face, level, dir).map(|c| c.floor() as i64);
-        [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().any(|(i, j)| {
-            let d = root.direction(x + i, y + j);
-            self.breaks_surface(d, self.surface(d, 0.0).height_m)
-        })
+        self.surface_rock(dir, self.surface(dir, 0.0).height_m) < 0.0
     }
-    /// Whether a volume's air is at the ground, `height_m` up in `dir`.
-    pub(crate) fn breaks_surface(&self, dir: V, height_m: f64) -> bool {
+    /// About how far inside rock the ground is, `height_m` up in `dir`, m;
+    /// below zero where a volume's air is at it.
+    pub(crate) fn surface_rock(&self, dir: V, height_m: f64) -> f64 {
         let p = scale(dir, self.planet().radius_m + height_m);
-        self.volumes.iter().any(|v| v.rock(p) < 0.0)
+        self.volumes.iter().map(|v| v.rock(p)).fold(f64::MAX, f64::min)
+    }
+    /// What becomes of a finest vertex near a hole. The hole's edge crosses
+    /// some of the lattice's sides; the nearer end of each goes to the
+    /// crossing, so no vertex moves more than half a cell and no triangle
+    /// folds over. `at` gives the direction and `surface_rock` of the vertex
+    /// and of its four neighbours.
+    ///
+    /// Patches and volumes both ask this, of the same numbers.
+    pub(crate) fn rim(&self, at: impl Fn(i64, i64) -> (V, f64)) -> Rim {
+        let (here, rock) = at(0, 0);
+        let (mut by, mut n) = ([0.0; 3], 0.0);
+        for (i, j) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
+            let (there, other) = at(i, j);
+            if (rock < 0.0) != (other < 0.0) {
+                let t = rock / (rock - other);
+                if t < 0.5 || (t == 0.5 && rock >= 0.0) {
+                    by = add(by, scale(sub(there, here), t));
+                    n += 1.0;
+                }
+            }
+        }
+        if n == 0.0 {
+            return if rock < 0.0 { Rim::Open } else { Rim::Ground };
+        }
+        let dir = normalize(add(here, scale(by, 1.0 / n)));
+        Rim::Edge(scale(dir, self.planet().radius_m + self.surface(dir, 0.0).height_m))
     }
 
     /// A volume's rock against its air, about the volume's centre: closed
@@ -255,8 +301,18 @@ struct Grid<'a> {
     /// The ground at each column's corner: its direction and height, where
     /// there may be air near.
     ground: Vec<Option<(V, f64)>>,
+    /// The ground's own `surface_rock` there.
+    top: Vec<f64>,
+    /// Whether the corner is in the hole there.
+    open: Vec<bool>,
     /// How far inside rock each cell's middle is.
     rock: Vec<f32>,
+}
+
+/// The direction and `surface_rock` of the corner `a`, `b` from `i`, `j`.
+fn lattice(v: &Volume, top: &[f64], nx: usize, i: usize, j: usize, a: i64, b: i64) -> (V, f64) {
+    let (i, j) = ((i as i64 + a) as usize, (j as i64 + b) as usize);
+    (v.corner(i, j), top[j * nx + i])
 }
 
 impl Grid<'_> {
@@ -265,7 +321,7 @@ impl Grid<'_> {
         let layers = (volume.down_m / volume.cell_m).ceil() as usize;
         let n = [cx + 1, cy + 1, layers + 1];
         let mut ground = vec![None; n[0] * n[1]];
-        let mut open = vec![false; n[0] * n[1]];
+        let mut top = vec![f64::MAX; n[0] * n[1]];
         for j in 0..n[1] {
             for i in 0..n[0] {
                 let dir = volume.corner(i, j);
@@ -273,11 +329,18 @@ impl Grid<'_> {
                 if (volume.shape.column)(l[0], l[1], 6.0 * volume.cell_m) {
                     let h = terrain.surface(dir, 0.0).height_m;
                     ground[j * n[0] + i] = Some((dir, h));
-                    open[j * n[0] + i] = terrain.breaks_surface(dir, h);
+                    top[j * n[0] + i] = terrain.surface_rock(dir, h);
                 }
             }
         }
-        let mut grid = Grid { terrain, volume, n, ground, rock: vec![DEEP; cx * cy * layers] };
+        let open: Vec<bool> = (0..n[0] * n[1])
+            .map(|c| {
+                let (i, j) = (c % n[0], c / n[0]);
+                // Nothing is open at the border.
+                i > 0 && j > 0 && i < n[0] - 1 && j < n[1] - 1 && matches!(terrain.rim(|a, b| lattice(volume, &top, n[0], i, j, a, b)), Rim::Open)
+            })
+            .collect();
+        let mut grid = Grid { terrain, volume, n, ground, top, open, rock: vec![DEEP; cx * cy * layers] };
         for j in 1..cy - 1 {
             for i in 1..cx - 1 {
                 let corners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| (j + b) * n[0] + i + a);
@@ -285,12 +348,14 @@ impl Grid<'_> {
                     continue;
                 }
                 // The rule a finest patch leaves out cells by.
-                let hole = corners.iter().any(|c| open[*c]);
+                let hole = corners.iter().any(|c| grid.open[*c]);
                 for k in 0..layers - 1 {
                     let l = volume.local(grid.middle(i, j, k));
                     let mut d = (volume.shape.rock)(l) as f32;
                     if k == 0 {
-                        d = if hole { d.min(-0.4) } else { d.max(0.4) };
+                        // Where the rule and the rock differ the edge is
+                        // as near this cell's middle as may be.
+                        d = if hole { d.min(-0.05) } else { d.max(0.05) };
                     }
                     grid.rock[(k * cy + j) * cx + i] = d;
                 }
@@ -319,7 +384,10 @@ impl Grid<'_> {
     fn vertex(&self, i: usize, j: usize, k: usize) -> V {
         if k == 0 {
             // The finest patches' own vertex.
-            return self.corner(i, j, 0.0);
+            return match self.terrain.rim(|a, b| lattice(self.volume, &self.top, self.n[0], i, j, a, b)) {
+                Rim::Edge(p) => p,
+                _ => self.corner(i, j, 0.0),
+            };
         }
         let cell = |c: usize| (i - 1 + (c & 1), j - 1 + (c >> 1 & 1), k - 1 + (c >> 2));
         let (d, p): ([f64; 8], [V; 8]) = (std::array::from_fn(|c| { let (i, j, k) = cell(c); self.rock(i, j, k) as f64 }), std::array::from_fn(|c| { let (i, j, k) = cell(c); self.middle(i, j, k) }));
@@ -339,6 +407,7 @@ impl Grid<'_> {
     fn mesh(&self) -> PatchMesh {
         let [nx, ny, nz] = self.n;
         let mut index = vec![u32::MAX; nx * ny * nz];
+        let place = |c: [usize; 3]| sub(self.vertex(c[0], c[1], c[2]), self.volume.centre);
         let mut corners: Vec<[usize; 3]> = Vec::new();
         let mut places: Vec<V> = Vec::new();
         let mut triangles: Vec<[u32; 3]> = Vec::new();
@@ -372,7 +441,7 @@ impl Grid<'_> {
                             let slot = &mut index[(c[2] * ny + c[1]) * nx + c[0]];
                             if *slot == u32::MAX {
                                 *slot = places.len() as u32;
-                                places.push(sub(self.vertex(c[0], c[1], c[2]), centre));
+                                places.push(place(c));
                                 corners.push(c);
                             }
                             *slot
@@ -400,7 +469,32 @@ impl Grid<'_> {
                 normals[*i as usize] = add(normals[*i as usize], n);
             }
         }
-        let normals: Vec<V> = normals.into_iter().map(normalize).collect();
+        let mut normals: Vec<V> = normals.into_iter().map(normalize).collect();
+        // The undersides of the ground's corners in the hole's edge, which
+        // are not part of the walls' roundness.
+        for j in 1..ny - 2 {
+            for i in 1..nx - 2 {
+                let four = [[i, j, 0], [i + 1, j, 0], [i, j + 1, 0], [i + 1, j + 1, 0]];
+                let open = four.map(|c| self.open[c[1] * nx + c[0]]);
+                if !open.contains(&true) {
+                    continue;
+                }
+                if let Some(kept) = corner_kept(four.map(|c| self.vertex(c[0], c[1], 0)), open) {
+                    let [a, b, c] = kept.map(|k| {
+                        let c = four[k];
+                        let slot = &mut index[c[1] * nx + c[0]];
+                        if *slot == u32::MAX {
+                            *slot = places.len() as u32;
+                            places.push(place(c));
+                            corners.push(c);
+                            normals.push(scale(self.volume.opening, -1.0));
+                        }
+                        *slot
+                    });
+                    triangles.push([a, c, b]);
+                }
+            }
+        }
         let material = corners.iter().zip(&places).zip(&normals).map(|((c, p), n)| self.material(*c, add(*p, centre), *n)).collect();
         let positions: Vec<[f32; 3]> = places.iter().map(|p| single(*p)).collect();
         PatchMesh {

@@ -3,6 +3,7 @@
 use crate::edit;
 use crate::math::{add, cross, dot, length, scale, sub, V};
 use crate::sample::{Sample, Terrain, MATERIALS};
+use crate::volume::{corner_kept, Rim};
 use crate::sphere::{PatchKey, CELLS};
 
 const N: usize = CELLS + 1;
@@ -10,7 +11,8 @@ const N: usize = CELLS + 1;
 /// A mesh in body-fixed axes about `centre`, metres. A surface patch has
 /// `CELLS + 1` vertices a side, vertex `(i, j)` at `j · (CELLS + 1) + i`, and
 /// two triangles a cell; a finest patch leaves out the cells a volume is
-/// open to the sky at, so its triangles are not every patch's.
+/// open to the sky at, so its triangles are not every patch's, and the
+/// vertices round such a hole are off the lattice by up to half a cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchMesh {
     pub centre: V,
@@ -50,15 +52,20 @@ impl Terrain {
         const M: usize = N + 2;
         let mut ring: Vec<V> = Vec::with_capacity(M * M);
         let mut material = Vec::with_capacity(N * N);
-        let mut open = Vec::with_capacity(if holed { M * M } else { 0 });
+        // Whole, not about the centre: the volume decides by the same bits.
+        let mut places = Vec::with_capacity(if holed { N * N } else { 0 });
+        let mut rock = Vec::with_capacity(if holed { M * M } else { 0 });
         let mut error = 0f64;
         for j in 0..M {
             for i in 0..M {
                 let dir = key.direction(i as i64 - 1, j as i64 - 1);
                 let s = ground(dir);
                 ring.push(sub(place(dir, &s), centre));
+                if holed && (1..=N).contains(&i) && (1..=N).contains(&j) {
+                    places.push(place(dir, &s));
+                }
                 if holed {
-                    open.push(self.breaks_surface(dir, s.height_m));
+                    rock.push(self.surface_rock(dir, s.height_m));
                 }
                 if (1..=N).contains(&i) && (1..=N).contains(&j) {
                     material.push(s.material);
@@ -73,16 +80,23 @@ impl Terrain {
         for v in self.volumes.iter().filter(|v| !finest && v.is_under(key)) {
             error = error.max(self.sample(v.opening, spacing).omitted_m);
         }
-        // Whether the cell up from a vertex of the ring is left out: any of
-        // its corners is in a volume's air.
-        let hole = |i: usize, j: usize| holed && [0, 1, M, M + 1].iter().any(|k| open[j * M + i + k]);
         let at = |i: usize, j: usize| ring[(j + 1) * M + i + 1];
         let mut positions = Vec::with_capacity(N * N);
         let mut normals = Vec::with_capacity(N * N);
+        let mut open = vec![false; if holed { N * N } else { 0 }];
         let mut bounds = 0f64;
         for j in 0..N {
             for i in 0..N {
-                let p = at(i, j);
+                let mut p = at(i, j);
+                if holed {
+                    let beside = |a: i64, b: i64| (key.direction(i as i64 + a, j as i64 + b), rock[(j as i64 + 1 + b) as usize * M + (i as i64 + 1 + a) as usize]);
+                    let rim = self.rim(beside);
+                    open[j * N + i] = matches!(rim, Rim::Open);
+                    if let Rim::Edge(q) = rim {
+                        p = sub(q, centre);
+                        places[j * N + i] = q;
+                    }
+                }
                 bounds = bounds.max(length(p));
                 positions.push(single(p));
                 let k = (j + 1) * M + i + 1;
@@ -97,11 +111,15 @@ impl Terrain {
         let mut triangles = Vec::with_capacity(CELLS * CELLS * 2);
         for j in 0..CELLS as u32 {
             for i in 0..CELLS as u32 {
-                if hole(i as usize + 1, j as usize + 1) {
-                    continue;
-                }
                 let v = j * N as u32 + i;
                 let up = v + N as u32;
+                let four = [v, v + 1, up, up + 1];
+                if holed && four.iter().any(|c| open[*c as usize]) {
+                    if let Some(kept) = corner_kept(four.map(|c| places[c as usize]), four.map(|c| open[c as usize])) {
+                        triangles.push(kept.map(|c| four[c]));
+                    }
+                    continue;
+                }
                 triangles.push([v, up, v + 1]);
                 triangles.push([v + 1, up, up + 1]);
             }
@@ -110,7 +128,8 @@ impl Terrain {
         if holed {
             for j in 0..N {
                 for i in 0..N {
-                    if hole(i, j) || hole(i + 1, j) || hole(i, j + 1) || hole(i + 1, j + 1) {
+                    // Any vertex of the hole's edge has air within a cell.
+                    if (0..9).any(|k| rock[(j + k / 3) * M + i + k % 3] < 0.0) {
                         morph[j * N + i] = positions[j * N + i];
                     }
                 }

@@ -124,6 +124,10 @@ fn finding_edits_by_place_misses_none() {
         let at = beside(&bare, places()[(i % 4) as usize], 4_500.0 * (u(0) - 0.5), 4_500.0 * (u(1) - 0.5));
         let here: Vec<Edit> = edits.iter().copied().filter(|e| apart(&bare, at, e.dir) < e.reach_m()).collect();
         met += here.len();
+        // Each by itself is found there, however near a patch's side.
+        for e in here.iter().filter(|e| apart(&bare, at, e.dir) < 0.9 * e.reach_m()) {
+            assert_ne!(mun(vec![*e]).height(at), bare.height(at), "{e:?} is not found {} m away", apart(&bare, at, e.dir));
+        }
         // Those that reach the place, each given to a terrain of its own
         // order: the same bits.
         for spacing in [0.0, 40.0] {
