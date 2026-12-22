@@ -3,203 +3,14 @@
 
 mod common;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
+use common::made::{data_dir, height, level, set_beside, Rig, LEVEL};
 use nova_physics::{Q, V3};
 use nova_proto::control as cp;
-use nova_server::catalog::Catalog;
-use nova_server::core::{Config, Core, Input, Output};
 use nova_server::made_ground::{meets_ground, surface_height};
 use nova_server::world::{Kinematics, Situation};
 use nova_terrain::{Planet, Surface, Terrain};
-
-const KSP: u64 = 1;
-
-struct Rig {
-    core: Core,
-    now: f64,
-    next: u32,
-    transcript: Vec<String>,
-}
-
-fn data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nova-made-ground-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-impl Rig {
-    fn new(name: &str, workers: usize) -> Rig {
-        Rig::open(data_dir(name), workers)
-    }
-
-    fn open(data_dir: PathBuf, workers: usize) -> Rig {
-        let config = Config {
-            data_dir,
-            dev: true,
-            dev_commands: true,
-            token: String::new(),
-            build: "b".into(),
-            instance: "i".into(),
-            topics_url: String::new(),
-            log_path: String::new(),
-            journal: false,
-            nova_terrain: true,
-            rules: Default::default(),
-        };
-        let mut core = Core::with_catalog(config, Catalog::builtin().clone());
-        core.set_sim_workers(workers);
-        let mut rig = Rig { core, now: 0.0, next: 1, transcript: Vec::new() };
-        rig.feed(Input::ControlOpened(KSP));
-        let out = rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
-        let told = out.control.iter().find_map(|(_, m)| match &m.kind {
-            Some(cp::server_to_client::Kind::Welcome(w)) => Some(w.made_ground.clone()),
-            _ => None,
-        });
-        assert_eq!(told, Some(nova_terrain::recipe::all().iter().map(|p| p.name.to_string()).collect()), "the client is told whose ground is Nova's");
-        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
-        rig
-    }
-
-    /// Every output is looked at: the server asks KSP for no ground.
-    fn feed(&mut self, input: Input) -> Output {
-        self.now += 0.001;
-        let out = self.core.handle(self.now, input);
-        for (_, m) in &out.control {
-            assert!(!matches!(&m.kind, Some(cp::server_to_client::Kind::TerrainWanted(_))), "KSP is asked for ground");
-        }
-        out
-    }
-
-    fn control(&mut self, kind: cp::client_to_server::Kind) -> Output {
-        self.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(kind) }))
-    }
-
-    fn command(&mut self, op: cp::command::Op) -> u32 {
-        let id = self.next;
-        self.next += 1;
-        let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
-        let r = out
-            .control
-            .iter()
-            .find_map(|(_, m)| match &m.kind {
-                Some(cp::server_to_client::Kind::Result(r)) => Some(r.clone()),
-                _ => None,
-            })
-            .expect("a result");
-        assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
-        r.vessel
-    }
-
-    fn tick(&mut self) -> Output {
-        self.feed(Input::Tick)
-    }
-
-    /// `craft` standing on the ground of `body`, in flight.
-    fn landed(&mut self, craft: &str, body: u32, lat: f64, lon: f64) -> u32 {
-        let place = cp::SurfacePlace { site: String::new(), body, latitude: lat, longitude: lon, altitude: 0.0 };
-        let v = self.command(cp::command::Op::DevPlace(cp::DevPlace { craft: craft.into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
-        self.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
-        v
-    }
-
-    fn in_orbit(&mut self, body: u32, el: nova_sim::OrbitalElements) -> u32 {
-        let orbit = cp::Orbit {
-            body,
-            semi_major_axis: el.semi_major_axis,
-            eccentricity: el.eccentricity,
-            inclination: el.inclination,
-            lan: el.lan,
-            argument_of_periapsis: el.arg_periapsis,
-            mean_anomaly_at_epoch: el.mean_anomaly_at_epoch,
-            epoch: el.epoch,
-        };
-        self.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: false }))
-    }
-
-    fn body(&self, name: &str) -> nova_sim::Body {
-        self.core.bodies().bodies().iter().find(|b| b.name == name).unwrap_or_else(|| panic!("{name}")).clone()
-    }
-
-    fn terrain(&self, body: u32) -> Arc<Terrain> {
-        self.core.physics().terrain(body).expect("made ground").clone()
-    }
-
-    fn kinematics(&self, v: u32) -> Kinematics {
-        self.core.world().vessels[&v].kinematics
-    }
-
-    /// A vessel's root, body-fixed.
-    fn fixed(&self, v: u32) -> V3 {
-        let k = self.kinematics(v);
-        let b = self.core.bodies().bodies().iter().find(|b| b.id.0 == k.body).unwrap();
-        Q::from_rotation_z(-nova_server::world::meridian(b, self.core.ut())) * V3::from_array(k.position)
-    }
-
-    /// How far its lowest collider point is above `Terrain::height`.
-    fn clearance(&self, v: u32) -> f64 {
-        let vessel = &self.core.world().vessels[&v];
-        let k = vessel.kinematics;
-        let b = self.core.bodies().bodies().iter().find(|b| b.id.0 == k.body).unwrap();
-        let terrain = self.terrain(k.body);
-        let back = Q::from_rotation_z(-nova_server::world::meridian(b, self.core.ut()));
-        let quat = |q: [f64; 4]| Q::from_xyzw(q[0], q[1], q[2], q[3]).normalize();
-        let mut lowest = f64::INFINITY;
-        for p in &vessel.parts {
-            let pose = nova_server::world::relative_pose(vessel, p.id).unwrap();
-            for shape in p.def().unwrap().colliders(nova_server::aero::shape_key(p)) {
-                for x in &shape.vertices {
-                    let in_root = V3::from_array(pose.offset) + quat(pose.rotation) * V3::new(x[0], x[2], x[1]);
-                    let at = back * (V3::from_array(k.position) + quat(k.rotation) * in_root);
-                    lowest = lowest.min(at.length() - b.radius - surface_height(&terrain, at.normalize()));
-                }
-            }
-        }
-        lowest
-    }
-
-    /// `v` set moving over the ground at `velocity` (east, north, up) at
-    /// `height_m` above it.
-    fn set_flying(&mut self, v: u32, lat: f64, lon: f64, height_m: f64, velocity: [f64; 3]) {
-        let k = self.kinematics(v);
-        let b = self.core.bodies().bodies().iter().find(|b| b.id.0 == k.body).unwrap().clone();
-        let dir = V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
-        let height = surface_height(&self.terrain(k.body), dir) + height_m;
-        let turn = Q::from_rotation_z(nova_server::world::meridian(&b, self.core.ut()));
-        let up = turn * dir;
-        let east = V3::Z.cross(up).normalize();
-        let north = up.cross(east);
-        let at = up * (b.radius + height);
-        let spin = V3::new(0.0, 0.0, nova_server::world::spin(&b));
-        let u = spin.cross(at) + east * velocity[0] + north * velocity[1] + up * velocity[2];
-        let q = Q::from_rotation_arc(V3::Z, up);
-        self.core.set_motion_for_test(
-            v,
-            Kinematics { position: at.to_array(), velocity: u.to_array(), rotation: [q.x, q.y, q.z, q.w], angular_velocity: spin.to_array(), situation: Situation::Flying, ..k },
-        );
-    }
-}
-
-/// Somewhere level near a place: the least of the ground's slope over some
-/// metres, looking about it.
-fn level(t: &Terrain, lat: f64, lon: f64) -> (f64, f64) {
-    let r = t.planet().radius_m;
-    let at = |lat: f64, lon: f64| t.height([lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]);
-    let mut best = (f64::INFINITY, lat, lon);
-    for i in 0..30 {
-        for j in 0..30 {
-            let (a, o) = (lat + i as f64 * 15.0 / r, lon + j as f64 * 15.0 / r);
-            let h = at(a, o);
-            let d = 3.0 / r;
-            let worst = [(d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)].iter().map(|(x, y)| (at(a + x, o + y) - h).abs()).fold(0.0, f64::max);
-            if h > 1.0 && worst < best.0 {
-                best = (worst, a, o);
-            }
-        }
-    }
-    (best.1, best.2)
-}
 
 /// Architecture §5.10 on Nova's own planets: a vessel let down a few metres
 /// comes to rest with its lowest point on the crate's ground, on each of
@@ -394,8 +205,6 @@ fn flat(height: fn(&Planet) -> f64) -> impl Fn(&Planet) -> Planet {
     move |p: &Planet| Planet { max_relief_m: height(p).abs() + 100.0, surface: LEVEL, ..p.clone() }
 }
 
-const LEVEL: fn(&Planet, [f64; 3], &mut nova_terrain::math::Detail) -> Surface = |p, _, _| Surface { height_m: p.max_relief_m - 100.0, material: [1.0; nova_terrain::MATERIALS], zone: 0 };
-
 /// A body's ground is replaced in one place, while a vessel stands on it
 /// (`Physics::set_terrain`): there is ground under it at every tick, and it
 /// comes to stand on the new. What the change did not reach is left as it
@@ -430,14 +239,6 @@ fn ground_replaced_under_a_vessel_is_there_at_the_next_step() {
     assert!((1.5..2.5).contains(&drop), "two metres down onto the new ground: {drop} m");
 }
 
-/// `v`'s height above the ground under its root.
-fn height(rig: &Rig, v: u32) -> f64 {
-    let b = rig.kinematics(v).body;
-    let radius = rig.core.bodies().bodies().iter().find(|x| x.id.0 == b).unwrap().radius;
-    let at = rig.fixed(v);
-    at.length() - radius - surface_height(&rig.terrain(b), at.normalize())
-}
-
 /// Ground has no thickness, and a part thinner than a step's fall can be
 /// above it at one step and wholly below it at the next: it has struck the
 /// ground all the same. Whatever the speed and wherever in the step it
@@ -470,11 +271,12 @@ fn a_thin_part_does_not_fall_through() {
 }
 
 /// Ground raised over a vessel leaves nothing under it: it does not fall
-/// to the middle of the planet, whether it stood there or flew.
+/// to the middle of the planet, whether it stood there or flew; nor does one
+/// that is under the ground however it came there.
 #[test]
 fn a_vessel_left_under_raised_ground_does_not_fall_for_ever() {
-    for flying in [false, true] {
-        let mut rig = Rig::new(&format!("raised-{flying}"), 0);
+    for (flying, under) in [(false, false), (true, false), (true, true)] {
+        let mut rig = Rig::new(&format!("raised-{flying}-{under}"), 0);
         let mun = rig.body("Mun").id.0;
         let planet = rig.terrain(mun).planet().clone();
         rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 50.0)(&planet), Vec::new())), None);
@@ -483,9 +285,11 @@ fn a_vessel_left_under_raised_ground_does_not_fall_for_ever() {
             rig.tick();
         }
         if flying {
-            rig.set_flying(v, 0.0, 0.3, 30.0, [0.0, 0.0, 0.0]);
+            rig.set_flying(v, 0.0, 0.3, if under { -70.0 } else { 30.0 }, [0.0, 0.0, 0.0]);
         }
-        rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 150.0)(&planet), Vec::new())), None);
+        if !under {
+            rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 150.0)(&planet), Vec::new())), None);
+        }
         for _ in 0..600 {
             rig.tick();
         }
@@ -505,15 +309,6 @@ fn sloping(t: &Terrain, lat: f64, lon: f64, wanted: f64) -> (f64, f64) {
         .map(|i| (lat + (i / 141) as f64 * 200.0 / r, lon + (i % 141) as f64 * 200.0 / r))
         .find(|&(a, o)| (wanted..wanted + 10.0).contains(&slope(a, o)))
         .unwrap_or_else(|| panic!("no slope of {wanted} degrees"))
-}
-
-/// `other` beside `v` in the physics, `apart` m away along the ground (or
-/// up, `on_top`), at the same motion and attitude.
-fn set_beside(rig: &mut Rig, other: u32, v: u32, apart: f64, on_top: bool) {
-    let k = rig.kinematics(v);
-    let at = V3::from_array(k.position);
-    let along = if on_top { at.normalize() } else { V3::Z.cross(at).normalize() };
-    rig.core.set_motion_for_test(other, Kinematics { position: (at + along * apart).to_array(), ..k });
 }
 
 /// Two that touch each other are held by nothing: they do not go through

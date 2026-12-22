@@ -41,6 +41,8 @@ pub struct Pool {
     /// The threads of [`Pool::start`], apart from the workers, so that a
     /// tick's fork-join never waits behind a long job.
     behind: OnceLock<Option<rayon::ThreadPool>>,
+    /// The threads of [`Pool::start_long`].
+    long: OnceLock<Option<rayon::ThreadPool>>,
 }
 
 /// A job handed to [`Pool::start`].
@@ -78,7 +80,7 @@ impl Pool {
     /// A pool of `workers` threads; 0 for one per physical core. With one worker
     /// everything runs on the calling thread and no thread is started.
     pub fn new(workers: usize) -> Pool {
-        Pool { workers: if workers == 0 { cores() } else { workers }, threads: OnceLock::new(), behind: OnceLock::new() }
+        Pool { workers: if workers == 0 { cores() } else { workers }, threads: OnceLock::new(), behind: OnceLock::new(), long: OnceLock::new() }
     }
 
     pub fn workers(&self) -> usize {
@@ -99,26 +101,14 @@ impl Pool {
         if self.workers <= 1 {
             return Started::Later(Box::new(f));
         }
-        let threads = self.behind.get_or_init(|| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads((self.workers / 2).clamp(1, 4))
-                .thread_name(|i| format!("nova-behind-{i}"))
-                .build()
-                .map_err(|e| log::error!(target: "resources", "no threads for work behind the tick ({e}): it is done in it"))
-                .ok()
-        });
-        match threads {
-            Some(threads) => {
-                let (tell, result) = std::sync::mpsc::channel();
-                // First come, first served: the patch needed soonest was
-                // ordered first. (No one listens for a job let go of.)
-                threads.spawn_fifo(move || {
-                    let _ = tell.send(f());
-                });
-                Started::Running(result)
-            }
-            None => Started::Later(Box::new(f)),
-        }
+        start_on(&self.behind, (self.workers / 2).clamp(1, 4), "nova-behind", f)
+    }
+
+    /// [`Pool::start`] for what takes seconds, apart from that too, so that
+    /// nothing started there waits behind it; on a thread whatever the
+    /// number of workers, since no tick has seconds to spare.
+    pub fn start_long<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> Started<R> {
+        start_on(&self.long, 2, "nova-long", f)
     }
 
     /// `f` on every task; the results in the order of `tasks`.
@@ -148,6 +138,30 @@ impl Pool {
             Some(threads) => threads.install(|| tasks.par_iter_mut().with_max_len(1).map(f).collect()),
             None => tasks.iter_mut().map(f).collect(),
         }
+    }
+}
+
+/// Start `f` on `threads`, made when first used.
+fn start_on<R: Send + 'static>(threads: &OnceLock<Option<rayon::ThreadPool>>, n: usize, name: &'static str, f: impl FnOnce() -> R + Send + 'static) -> Started<R> {
+    let threads = threads.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(move |i| format!("{name}-{i}"))
+            .build()
+            .map_err(|e| log::error!(target: "resources", "no threads for work behind the tick ({e}): it is done in it"))
+            .ok()
+    });
+    match threads {
+        Some(threads) => {
+            let (tell, result) = std::sync::mpsc::channel();
+            // First come, first served: the patch needed soonest was
+            // ordered first. (No one listens for a job let go of.)
+            threads.spawn_fifo(move || {
+                let _ = tell.send(f());
+            });
+            Started::Running(result)
+        }
+        None => Started::Later(Box::new(f)),
     }
 }
 

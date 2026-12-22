@@ -148,6 +148,8 @@ message Carried {
   optional double run = 10;
   // The client steps the clock (`--lockstep`).
   bool lockstep = 51;
+  // The revision of the last list of the ground's changes sent.
+  uint64 terrain_revision = 52;
 
   // The ground the world keeps, which a load merges into the new world's.
   repeated nova.v1.GroundQuad terrain = 11;

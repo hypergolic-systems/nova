@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod aero_flight;
+pub mod made;
 pub mod session;
 
 use std::path::{Path, PathBuf};
