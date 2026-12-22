@@ -400,6 +400,22 @@ impl TopicProbe {
 
     // ---- Reading values the way a view does --------------------------------
 
+    /// Wait until the server states the clock anew. With a lockstep clock
+    /// that nobody steps, that is what a client's leaving looks like: the
+    /// server holds the clock and says where. Call it once every frame of
+    /// the last step has been seen (after a `sync`).
+    pub fn wait_clock_restated(&mut self) -> Result<()> {
+        let stated = self.clock.map(|c| c.server_time);
+        for _ in 0..1000 {
+            self.sync()?;
+            if self.clock.map(|c| c.server_time) != stated {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        bail!("the server did not state its clock again")
+    }
+
     /// UT now, by the protocol's formula, given server monotonic time `now`.
     pub fn ut_at(&self, server_now: f64) -> Option<f64> {
         let c = self.clock?;

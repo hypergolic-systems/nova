@@ -10,7 +10,7 @@
 //! Carried:
 //! - `scenery`, `install_failure`; `physics`'s ground, requests, counters
 //!   and shapes (`Physics::carry`);
-//! - `epoch`, `clock`, `run`;
+//! - `epoch`, `clock`, `lockstep`, `run`;
 //! - the connections: `control_unwelcomed`, `control`, `control_client`,
 //!   `client_scene`, `client_active`, `topic_conns`, `debug_conns`,
 //!   `realtime_port`, `session_key`, `welcomes`, `control_sent`, `echo`,
@@ -107,6 +107,7 @@ impl Core {
             anchor_tick: c.anchor_tick,
             epoch: self.epoch,
             run: self.run,
+            lockstep: self.lockstep,
             terrain: terrain_to_proto(&self.world.terrain),
             launch_terrain: terrain_to_proto(&self.launch_terrain),
             scenery: self.scenery.values().map(crate::scenery_cache::SceneryRecord::to_proto).collect(),
@@ -207,6 +208,7 @@ impl Core {
         };
         self.epoch = c.epoch;
         self.run = c.run;
+        self.lockstep = c.lockstep;
         if let Some(bytes) = &c.world {
             let mut world = save::decode_with(&self.catalog, bytes).map_err(|e| format!("the world carried: {e}"))?;
             world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();

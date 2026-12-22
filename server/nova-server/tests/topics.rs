@@ -186,7 +186,7 @@ fn a_ui_quicksave_is_the_servers_world_and_a_ui_quickload_reaches_ksp() {
     assert_eq!(c.stale_frames, 0, "the control channel is in order: nothing of the old timeline after the new");
     c.run_for(1.0).unwrap();
     ui.sync().unwrap();
-    assert!(!ui.clock.unwrap().paused);
+    assert_eq!(ui.clock.unwrap().ut, c.ut, "the UI's clock went on from the save with KSP's");
     let flows = nova_server::catalog::part_def("boosterEngine").unwrap().engine.as_ref().unwrap().max_volume_flows();
     assert!(close(ui.amount(v, "RP-1", c.ut), saved_rp1 - flows[0].1 * (c.ut - save_ut), 1e-6));
 
@@ -204,17 +204,11 @@ fn with_no_ksp_connected_a_save_is_immediate_and_a_load_works() {
     let (server, mut c, v) = on_the_pad();
     c.run_for(1.0).unwrap();
     let ut = c.ut;
-    drop(c);
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Clock, 0).unwrap();
     ui.subscribe(TopicKind::Vessels, 0).unwrap();
-    for _ in 0..200 {
-        ui.sync().unwrap();
-        if ui.clock.unwrap().paused {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    drop(c);
+    ui.wait_clock_restated().unwrap();
     let (result, _) = ui.command(tp::command::Op::Quicksave(tp::Quicksave {})).unwrap();
     assert_eq!(result.status, tp::CommandStatus::Ok as i32, "{}", result.message);
     assert_eq!(nova_server::save::read(&server.quicksave_path()).unwrap().ut, ut);
@@ -266,16 +260,16 @@ fn ping_reports_the_servers_monotonic_clock_and_the_clock_topic_tracks_ksp() {
     assert!(t0 > 0.0 && t0 <= t1 && t1 <= t2 && t2 - t0 < 5.0, "{t0} {t1} {t2}");
 
     ui.subscribe(TopicKind::Clock, 0).unwrap();
-    // The scripted client runs far faster than real time while reporting
-    // rate 1, so the server has to keep correcting; each correction restates
-    // UT at a server time, and the formula gives KSP's UT back.
+    // The scripted client steps the server's clock, so the clock stands
+    // whenever nobody steps it, and the formula gives KSP's UT however long
+    // after the last step it is read (topic-protocol §6.1).
     c.run_for(2.0).unwrap();
     let now = ui.sync().unwrap();
     let clock = ui.clock.unwrap();
-    assert!(!clock.paused);
     assert!(clock.server_time <= now);
-    assert!(clock.ut <= c.ut && clock.ut > c.ut - 3.0 * DT, "{clock:?} vs {}", c.ut);
-    assert!(clock.rate > 0.0);
+    assert_eq!(ui.ut_at(now), Some(c.ut), "{clock:?}");
+    assert_eq!(ui.ut_at(now + 60.0), Some(c.ut), "{clock:?}");
+    assert_eq!(clock.rate, 1.0);
 
     assert_eq!(ui.states[&(TopicKind::Clock, 0)], TopicState::Live);
     let _ = server;
@@ -291,7 +285,7 @@ fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_ex
     c.stage().unwrap();
     c.run_for(1.0).unwrap();
     ui.sync().unwrap();
-    assert!(!ui.clock.unwrap().paused);
+    assert_eq!(ui.clock.unwrap().ut, c.ut);
     let flows = nova_server::catalog::part_def("boosterEngine").unwrap().engine.as_ref().unwrap().max_volume_flows();
     let ignition = ui.tank(v, part_named(&c, v, "boosterTank"), 0).unwrap().amount.unwrap().ut;
     let expect = |ut: f64| 1350.0 - flows[0].1 * (ut - ignition);
@@ -322,8 +316,7 @@ fn pause_and_physics_warp_reach_the_ui_through_the_clock_and_the_flight_stays_ex
     assert_eq!(c.warp_rate, 4.0);
     ui.sync().unwrap();
     let clock = ui.clock.unwrap();
-    assert!(!clock.paused && clock.rate == 4.0, "{clock:?}");
-    assert!(clock.ut <= c.ut && clock.ut > c.ut - 3.0 * 4.0 * DT, "{clock:?} vs {}", c.ut);
+    assert_eq!((clock.rate, clock.ut), (4.0, c.ut), "{clock:?}");
     assert!(close(ui.amount(v, "RP-1", c.ut), expect(c.ut), 1e-6));
 }
 

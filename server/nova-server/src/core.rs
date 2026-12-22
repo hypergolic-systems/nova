@@ -710,6 +710,8 @@ pub struct Core {
     /// Timeline epoch: changes whenever the world is replaced.
     epoch: u32,
     clock: Clock,
+    /// The client steps the clock (`set_lockstep`).
+    lockstep: bool,
     now: f64,
 
     /// Control connections that have opened but not said Hello.
@@ -959,6 +961,7 @@ impl Core {
             science_packets: BTreeMap::new(),
             epoch: 1,
             clock: Clock { ut: 0.0, time: 0.0, rate: 1.0, nominal: 1.0, paused: false, tick: 0, anchor_ut: 0.0, anchor_tick: 0 },
+            lockstep: false,
             now: 0.0,
             control_unwelcomed: BTreeSet::new(),
             control: None,
@@ -1375,6 +1378,19 @@ impl Core {
         self.samples.keys().next_back().is_some_and(|t| *t > self.clock.tick) && !self.physics.awaiting_ground()
     }
 
+    /// The client moves the clock, tick by tick (`net::Options::lockstep`),
+    /// and not real time: what the UI is told of it is that it stands, and
+    /// where, after each step.
+    pub fn set_lockstep(&mut self, lockstep: bool) {
+        self.lockstep = lockstep;
+    }
+
+    /// Whether the clock is moved by the client's samples. With no KSP it is
+    /// not, lockstep or no: a debug peer's clock runs at its rate.
+    fn clock_stepped(&self) -> bool {
+        self.lockstep && self.control.is_some()
+    }
+
     /// Whether ticks move the clock: a control client is connected (or,
     /// with none, a debug peer runs it) and the game is not paused.
     fn clock_runs(&self) -> bool {
@@ -1444,8 +1460,10 @@ impl Core {
         ClockFrame {
             ut: self.clock.ut,
             rate: self.clock.rate,
-            // With no KSP the clock stands, unless a debug peer runs it.
-            paused: !self.clock_runs(),
+            // With no KSP the clock stands, unless a debug peer runs it. One
+            // the client steps stands between its steps, however long they
+            // are apart, so nothing may be extrapolated from it.
+            paused: !self.clock_runs() || self.clock_stepped(),
             server_time: self.clock.time,
             epoch: self.epoch,
         }
@@ -5759,9 +5777,12 @@ impl Core {
         self.update_warp();
         // The UI extrapolates the clock at its rate from where it was last
         // told; a game that runs slower (or faster) than that is told again.
+        // A clock the client steps it does not extrapolate: it is told where
+        // each step leaves it, since any of them may be the last for a while.
+        let stepped = self.clock_stepped();
         let c = &mut self.clock;
         let predicted = c.ut + c.rate * (self.now - c.time);
-        if (predicted - self.world.ut).abs() > CLOCK_TOLERANCE * c.rate.max(1.0) {
+        if stepped || (predicted - self.world.ut).abs() > CLOCK_TOLERANCE * c.rate.max(1.0) {
             c.ut = self.world.ut;
             c.time = self.now;
             self.pending.clock = true;

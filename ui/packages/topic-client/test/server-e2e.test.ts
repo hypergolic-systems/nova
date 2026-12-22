@@ -215,9 +215,10 @@ describe.skipIf(!available)('client against the real nova-server', () => {
 
     // The burn: the level the UI shows moves, though almost nothing is sent.
     await until('the burn', () => total('RP-1') < rp1AtLaunch - 50 && total('RP-1') > 0);
-    // The pilot runs the server's clock in lockstep (as fast as the server
-    // computes, at a warp rate of 1): UT passes faster than the wall.
-    expect(client.clock.paused).toBe(false);
+    // The pilot steps the server's clock, so the clock says it stands
+    // between steps: all motion comes from its frames, none from the wall.
+    expect(client.clock.paused).toBe(true);
+    expect(client.clock.rate).toBe(1);
     const messagesAtBurn = tankEventsPerMessage.length;
     const tankFramesAtBurn = tankEventsPerMessage.filter((n) => n > 0).length;
     const before = total('RP-1');
@@ -277,7 +278,7 @@ describe.skipIf(!available)('client against the real nova-server', () => {
     expect(tankEventsPerMessage.length - messagesAtBurn).toBeGreaterThan(0);
 
     // KSP has gone: time stops, the world stays.
-    await until('clock paused', () => client.clock.paused === true);
+    expect(client.clock.paused).toBe(true);
     const frozen = total('Liquid Hydrogen');
     await new Promise((r) => setTimeout(r, 100));
     expect(total('Liquid Hydrogen')).toBe(frozen);
