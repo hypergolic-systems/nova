@@ -244,9 +244,14 @@ impl Edits {
 /// Whether an edit reaches a patch, or the ring of vertices round it that
 /// its normals are made from.
 pub(crate) fn reaches(e: &Edit, key: PatchKey, radius_m: f64) -> bool {
+    reaches_within(e, key, radius_m, 1)
+}
+
+/// Whether an edit reaches a patch or `cells` of its cells round it.
+pub(crate) fn reaches_within(e: &Edit, key: PatchKey, radius_m: f64, cells: i64) -> bool {
     // A hair over: what is just within reach must not be missed.
     let reach = (e.reach_m() + 1e-3) / radius_m;
-    dot(e.dir, key.centre()) > -0.5 && key.distance(e.dir, 1) <= reach
+    dot(e.dir, key.centre()) > -0.5 && key.distance(e.dir, cells) <= reach
 }
 
 /// The patches of a level an edit reaches.

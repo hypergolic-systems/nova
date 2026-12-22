@@ -19,23 +19,28 @@ mod globe;
 mod mesh;
 mod queue;
 
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use nova_terrain::bake::ROCK_SLOPE;
-use nova_terrain::{recipe, PatchKey, Terrain, MATERIALS};
+use nova_terrain::{recipe, Edit, PatchKey, Terrain, MATERIALS};
 
 pub use globe::*;
 pub use mesh::{Vertex, LEAN, WHOLE};
+use mesh::Job;
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub struct Handle {
     queue: Queue,
 }
 
+/// The face that says a key is of a volume: `x` is its number, the rest 0.
+pub const VOLUME: u32 = 6;
+
+/// A patch, or a volume of the planet's: a cave.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NtKey {
@@ -59,7 +64,19 @@ pub struct NtInfo {
     pub rock_slope: [f32; 2],
 }
 
-/// A built patch. With no vertices, the patch could not be built.
+/// A cave: what is not a height.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NtVolume {
+    /// Body-fixed, m; everything of it is within `half_m` of it.
+    pub centre: [f64; 3],
+    pub half_m: f64,
+    /// The direction of its opening, and how wide that is.
+    pub opening: [f64; 3],
+    pub opening_m: f64,
+}
+
+/// A built patch or volume. With no vertices, the patch could not be built.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MeshView {
@@ -68,9 +85,11 @@ pub struct MeshView {
     /// Body-fixed, m; the vertices are about it.
     pub centre: [f64; 3],
     pub vertices: *const Vertex,
-    pub indices: *const u16,
+    /// Of `index_bytes` each: 2, or 4 where there are too many vertices.
+    pub indices: *const c_void,
     pub vertex_count: u32,
     pub index_count: u32,
+    pub index_bytes: u32,
     /// Around the vertices, their places on the parent patch too, Unity's
     /// axes, m.
     pub bounds_min: [f32; 3],
@@ -99,6 +118,15 @@ impl From<PatchKey> for NtKey {
     }
 }
 
+impl From<Job> for NtKey {
+    fn from(job: Job) -> NtKey {
+        match job {
+            Job::Patch(k) => k.into(),
+            Job::Volume(i) => NtKey { face: VOLUME, level: 0, x: i, y: 0 },
+        }
+    }
+}
+
 fn guard<R>(refused: R, f: impl FnOnce() -> R) -> R {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(refused)
 }
@@ -115,9 +143,13 @@ where
     }
 }
 
-fn patch(queue: &Queue, k: NtKey) -> Option<PatchKey> {
+fn job(queue: &Queue, k: NtKey) -> Option<Job> {
+    let terrain = queue.terrain();
+    if k.face == VOLUME {
+        return ((k.x as usize) < terrain.volumes().len() && k.level == 0 && k.y == 0).then_some(Job::Volume(k.x));
+    }
     let key = PatchKey { face: u8::try_from(k.face).ok()?, level: u8::try_from(k.level).ok()?, x: k.x, y: k.y };
-    (key.is_valid() && key.level <= queue.terrain().planet().max_level).then_some(key)
+    (key.is_valid() && key.level <= terrain.planet().max_level).then_some(Job::Patch(key))
 }
 
 #[no_mangle]
@@ -150,7 +182,8 @@ pub unsafe extern "C" fn nt_open(planet: *const c_char, threads: u32) -> *mut Ha
 #[no_mangle]
 pub unsafe extern "C" fn nt_info(h: *const Handle, out: *mut NtInfo) -> bool {
     with(h, false, |h| {
-        let p = h.queue.terrain().planet();
+        let terrain = h.queue.terrain();
+        let p = terrain.planet();
         *out.as_mut()? = NtInfo { radius_m: p.radius_m, max_relief_m: p.max_relief_m, max_level: p.max_level as u32, sea: p.sea as u32, palette: p.palette, rock_slope: ROCK_SLOPE.map(|c| c as f32) };
         Some(true)
     })
@@ -169,7 +202,7 @@ pub unsafe extern "C" fn nt_request(h: *const Handle, key: NtKey, priority: f32)
         if priority.is_nan() {
             return None;
         }
-        h.queue.request(patch(&h.queue, key)?, priority);
+        h.queue.request(job(&h.queue, key)?, priority);
         Some(true)
     })
 }
@@ -181,7 +214,7 @@ pub unsafe extern "C" fn nt_request(h: *const Handle, key: NtKey, priority: f32)
 /// `h` as from `nt_open`.
 #[no_mangle]
 pub unsafe extern "C" fn nt_cancel(h: *const Handle, key: NtKey) -> bool {
-    with(h, false, |h| Some(h.queue.cancel(patch(&h.queue, key)?)))
+    with(h, false, |h| Some(h.queue.cancel(job(&h.queue, key)?)))
 }
 
 /// Collect a built patch, if there is one.
@@ -220,14 +253,83 @@ pub unsafe extern "C" fn nt_height(h: *const Handle, dir: *const f64) -> f64 {
     })
 }
 
-/// Change the ground. 0 when applied. The generator takes no edits yet:
-/// always -1.
+/// Give the ground its changes: `bytes` is every edit there is, `Edit::BYTES`
+/// each, one after the other, and those not among them are no more. Every
+/// mesh collected from now on has just these; heights have them once a worker
+/// has made the ground, some milliseconds later. False, and nothing changes,
+/// for bytes that are not edits.
+///
+/// Meshes collected before are the caller's to ask for again: [`nt_touches`].
 ///
 /// # Safety
-/// `h` as from `nt_open`; `bytes` null or `len` bytes.
+/// `h` as from `nt_open`; `bytes` null (no edits) or `len` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nt_edit(_h: *mut Handle, _bytes: *const u8, _len: usize) -> i32 {
-    -1
+pub unsafe extern "C" fn nt_edit(h: *const Handle, bytes: *const u8, len: usize) -> bool {
+    with(h, false, |h| {
+        let bytes = match bytes.is_null() {
+            true if len == 0 => &[][..],
+            true => return None,
+            false => std::slice::from_raw_parts(bytes, len),
+        };
+        if len % Edit::BYTES != 0 {
+            return None;
+        }
+        let edits = bytes.chunks_exact(Edit::BYTES).map(Edit::from_bytes).collect::<Option<Vec<Edit>>>()?;
+        h.queue.edit(edits);
+        Some(true)
+    })
+}
+
+/// What one edit (`Edit::BYTES` bytes) is to a patch or volume. 0: nothing,
+/// nor to any patch within it. 1: it is there and too small to show; only
+/// what the patch says it leaves out changes. 2: the mesh has it.
+///
+/// # Safety
+/// `h` as from `nt_open`; `edit` null or `Edit::BYTES` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn nt_touches(h: *const Handle, edit: *const u8, key: NtKey) -> u32 {
+    with(h, 0, |h| {
+        let edit = Edit::from_bytes(edit.cast::<[u8; Edit::BYTES]>().as_ref()?)?;
+        let terrain = h.queue.terrain();
+        Some(match job(&h.queue, key)? {
+            Job::Volume(i) => 2 * terrain.edit_touches_volume(&edit, i as usize) as u32,
+            Job::Patch(k) if terrain.edit_redraws(&edit, k) => 2,
+            Job::Patch(k) => terrain.edit_is_under(&edit, k) as u32,
+        })
+    })
+}
+
+/// The planet's volumes, up to `room` of them; answers how many there are.
+///
+/// # Safety
+/// `h` as from `nt_open`; `out` null or `room` writable.
+#[no_mangle]
+pub unsafe extern "C" fn nt_volumes(h: *const Handle, out: *mut NtVolume, room: u32) -> u32 {
+    with(h, 0, |h| {
+        let terrain = h.queue.terrain();
+        for (i, v) in terrain.volumes().iter().enumerate().take(if out.is_null() { 0 } else { room as usize }) {
+            out.add(i).write(NtVolume { centre: v.centre, half_m: v.half_m, opening: v.opening, opening_m: v.opening_m });
+        }
+        Some(terrain.volumes().len() as u32)
+    })
+}
+
+/// The finest patches a volume may be open to the sky within, of the ground
+/// the last volume collected was made of, or newer: up to `room`; answers how
+/// many there are. Such a patch has a hole there, where a coarser one has a
+/// pit: draw all of them or none, with the volume.
+///
+/// # Safety
+/// `h` as from `nt_open`; `out` null or `room` writable.
+#[no_mangle]
+pub unsafe extern "C" fn nt_openings(h: *const Handle, out: *mut NtKey, room: u32) -> u32 {
+    with(h, 0, |h| {
+        let terrain = h.queue.terrain();
+        for (i, k) in terrain.openings().iter().enumerate().take(if out.is_null() { 0 } else { room as usize }) {
+            out.add(i).write((*k).into());
+        }
+        Some(terrain.openings().len() as u32)
+    })
 }
 
 /// # Safety

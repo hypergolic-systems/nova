@@ -12,7 +12,9 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 3;
+    public const uint Version = 4;
+    // nova_terrain_ffi::VOLUME: the face of a key that is a cave's.
+    public const uint CaveFace = 6;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Info {
@@ -30,8 +32,9 @@ namespace Nova.Client.Planet {
       public PatchKey Key;
       public double CentreX, CentreY, CentreZ;
       public Vertex* Vertices;
-      public ushort* Indices;
-      public uint VertexCount, IndexCount;
+      // Of IndexBytes each: 2, or 4 where there are too many vertices.
+      public void* Indices;
+      public uint VertexCount, IndexCount, IndexBytes;
       public UnityEngine.Vector3 BoundsMin, BoundsMax;
       public float ErrorM, BuildMs;
     }
@@ -43,6 +46,12 @@ namespace Nova.Client.Planet {
       public uint Material0To3, Material4To7;
       public UnityEngine.Vector3 Morph;
       public uint Lean;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Volume {
+      public double CentreX, CentreY, CentreZ, Half;
+      public double OpeningX, OpeningY, OpeningZ, OpeningM;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -60,6 +69,10 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_poll(IntPtr h, out MeshView mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_release(IntPtr h, ulong mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_stats(IntPtr h, out Stats stats);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] static extern bool nt_edit(IntPtr h, byte[] edits, UIntPtr length);
+    [DllImport(Lib)] public static extern uint nt_touches(IntPtr h, byte[] edit, PatchKey key);
+    [DllImport(Lib)] public static extern uint nt_volumes(IntPtr h, out Volume first, uint room);
+    [DllImport(Lib)] static extern uint nt_openings(IntPtr h, [Out] PatchKey[] keys, uint room);
     [DllImport(Lib)] static extern double nt_height(IntPtr h, double* dir);
 
     // Why the library cannot be used, or null.
@@ -75,6 +88,19 @@ namespace Nova.Client.Planet {
 
     // Zero for a planet the library has no recipe for.
     public static IntPtr Open(string planet, uint threads) => nt_open(Encoding.UTF8.GetBytes(planet + "\0"), threads);
+
+    // nova_terrain::Edit::BYTES.
+    public const int EditBytes = 49;
+    // Every edit of a planet, end to end; false if one is no edit.
+    public static bool Edit(IntPtr h, byte[] edits) => nt_edit(h, edits, (UIntPtr)(uint)edits.Length);
+
+    // The finest patches a cave may be open to the sky within.
+    public static PatchKey[] Openings(IntPtr h) {
+      var keys = new PatchKey[nt_openings(h, null, 0)];
+      uint n = nt_openings(h, keys, (uint)keys.Length);
+      if (n < keys.Length) Array.Resize(ref keys, (int)n);
+      return keys;
+    }
 
     // The finest ground above the radius along a body-fixed direction (+Z
     // north), m; NaN for no direction.

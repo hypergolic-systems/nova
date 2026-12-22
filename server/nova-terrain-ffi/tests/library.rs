@@ -6,7 +6,7 @@ use std::mem::MaybeUninit;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
+use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain, CELLS};
 use nova_terrain_ffi::*;
 
 fn open(name: &str, threads: u32) -> *mut Handle {
@@ -39,7 +39,29 @@ fn vertices(m: &MeshView) -> &[Vertex] {
     unsafe { std::slice::from_raw_parts(m.vertices, m.vertex_count as usize) }
 }
 fn indices(m: &MeshView) -> &[u16] {
-    unsafe { std::slice::from_raw_parts(m.indices, m.index_count as usize) }
+    assert_eq!(m.index_bytes, 2);
+    unsafe { std::slice::from_raw_parts(m.indices.cast(), m.index_count as usize) }
+}
+fn long_indices(m: &MeshView) -> &[u32] {
+    assert_eq!(m.index_bytes, 4);
+    unsafe { std::slice::from_raw_parts(m.indices.cast(), m.index_count as usize) }
+}
+fn edit(h: *mut Handle, edits: &[Edit]) {
+    let bytes: Vec<u8> = edits.iter().flat_map(|e| e.to_bytes()).collect();
+    assert!(unsafe { nt_edit(h, bytes.as_ptr(), bytes.len()) });
+}
+/// A mesh as it is, whoever made it.
+type Mesh = (Vec<Vertex>, Vec<u32>, [f64; 3], f32);
+fn whole(m: &MeshView) -> Mesh {
+    let i = if m.index_bytes == 2 { indices(m).iter().map(|i| *i as u32).collect() } else { long_indices(m).to_vec() };
+    (vertices(m).to_vec(), i, m.centre, m.error_m)
+}
+fn build(h: *mut Handle, k: NtKey) -> Mesh {
+    assert!(unsafe { nt_request(h, k, 0.0) });
+    let m = wait(h);
+    let out = whole(&m);
+    assert!(unsafe { nt_release(h, m.mesh_id) });
+    out
 }
 
 #[test]
@@ -135,7 +157,9 @@ fn a_bad_argument_is_refused() {
         assert!(!nt_info(null(), null_mut()));
         assert!(!nt_stats(null(), null_mut()));
         assert!(nt_height(null(), null()).is_nan());
-        assert_eq!(nt_edit(null_mut(), null(), 0), -1);
+        assert!(!nt_edit(null(), null(), 0));
+        assert_eq!(nt_touches(null(), null(), key(0, 0, 0, 0)), 0);
+        assert_eq!(nt_volumes(null(), null_mut(), 1) + nt_openings(null(), null_mut(), 1), 0);
         nt_close(null_mut());
 
         let h = open("mun", 1);
@@ -151,7 +175,9 @@ fn a_bad_argument_is_refused() {
             i.max_level
         };
         for bad in [
-            key(6, 0, 0, 0),
+            key(VOLUME, 0, 9, 0),
+            key(VOLUME, 1, 0, 0),
+            key(7, 0, 0, 0),
             key(256, 0, 0, 0),
             key(0, 0, 1, 0),
             key(0, 3, 0, 8),
@@ -162,6 +188,10 @@ fn a_bad_argument_is_refused() {
             assert!(!nt_request(h, bad, 0.0), "{bad:?}");
         }
         assert!(!nt_request(h, key(0, 0, 0, 0), f32::NAN));
+        for bad in [&[0u8; 48][..], &[0u8; 49], &[9u8; 98]] {
+            assert!(!nt_edit(h, bad.as_ptr(), bad.len()));
+        }
+        assert!(!nt_edit(h, null(), 49));
         assert!(!nt_poll(h, null_mut()));
         assert!(!nt_release(h, 7));
         for bad in [[0.0; 3], [f64::NAN, 0.0, 1.0], [f64::INFINITY, 0.0, 0.0]] {
@@ -402,6 +432,166 @@ fn the_lean_leads_to_the_parents_normal() {
         assert!(most > 0.05, "nothing to lean to at level {level}");
         unsafe { nt_release(h, m.mesh_id) };
         unsafe { nt_release(h, p.mesh_id) };
+    }
+    unsafe { nt_close(h) };
+}
+
+fn crater(id: u64, dir: [f64; 3], radius_m: f64) -> Edit {
+    Edit { id, dir, shape: EditShape::Crater { radius_m, depth_m: radius_m * 0.3 } }
+}
+
+/// Lists come one after another while meshes are waiting, being built and
+/// ready: none collected after a list is of an older one, and each request is
+/// still answered once.
+#[test]
+fn no_mesh_is_older_than_the_last_list_of_edits() {
+    let dir = nova_terrain::math::direction(6.0, 20.0);
+    let level = recipe::mun().max_level;
+    let h = open("Mun", 3);
+    let keys: Vec<NtKey> = (0..=level).map(|l| PatchKey::containing(dir, l).into()).collect();
+    for round in 0..24u64 {
+        for k in &keys {
+            assert!(unsafe { nt_request(h, *k, k.level as f32) });
+        }
+        let mut list = Vec::new();
+        for n in 0..=round % 3 {
+            // At another moment of the work each round.
+            std::thread::sleep(Duration::from_millis(round * 3 % 40));
+            list = vec![crater(1, dir, 20.0 + round as f64 + 10.0 * n as f64)];
+            edit(h, &list);
+        }
+        let now = Terrain::new(recipe::mun(), list);
+        let mut left: HashSet<u32> = keys.iter().map(|k| k.level).collect();
+        while !left.is_empty() {
+            let m = wait(h);
+            assert!(left.remove(&m.key.level), "answered twice");
+            let mesh = now.patch(PatchKey::containing(dir, m.key.level as u8));
+            assert_eq!(m.centre, mesh.centre, "round {round}, level {}: older ground", m.key.level);
+            for (a, b) in vertices(&m).iter().zip(&mesh.positions) {
+                assert_eq!(a.position, [b[0], b[2], b[1]]);
+            }
+            unsafe { nt_release(h, m.mesh_id) };
+        }
+        assert!((unsafe { nt_height(h, dir.as_ptr()) } - now.height(dir)).abs() < 1e-6);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(poll(h).is_none());
+    assert_eq!(stats(h).bytes, 0);
+    unsafe { nt_close(h) };
+}
+
+/// What `nt_touches` says of an edit is what it does to the mesh KSP draws,
+/// its parent's shape and normals too: by 2 all of it may change, by 1 only
+/// what it is said to leave out and so how deep its skirts hang, by 0
+/// nothing, nor under it.
+#[test]
+fn what_an_edit_touches_is_what_changes() {
+    let (bare, changed) = (open("Mun", 6), open("Mun", 6));
+    let level = recipe::mun().max_level;
+    let r = recipe::mun().radius_m;
+    let surface = (CELLS + 1) * (CELLS + 1);
+    let mut seen = [0; 3];
+    for (n, size) in [12.0, 45.0, 400.0].into_iter().enumerate() {
+        let dir = nova_terrain::math::direction(-8.0 + n as f64, 60.0 + 3.3 * n as f64);
+        let e = crater(5, dir, size);
+        edit(changed, &[e]);
+        for l in [2, 6, 8, level - 2, level - 1, level] {
+            let side = 2.0 * r / (1u64 << l) as f64;
+            let step = (2.5 * size / 4.0).max(side / 20.0);
+            let mut keys = HashSet::new();
+            for i in -6..=6 {
+                for j in [-5, 0, 3] {
+                    let at = nova_terrain::math::normalize([dir[0], dir[1] + i as f64 * step / r, dir[2] + j as f64 * step / r]);
+                    keys.insert(PatchKey::containing(at, l));
+                }
+            }
+            for k in keys {
+                let says = |k: PatchKey| unsafe { nt_touches(changed, e.to_bytes().as_ptr(), k.into()) };
+                let (was, is) = (build(bare, k.into()), build(changed, k.into()));
+                match says(k) {
+                    2 => {}
+                    1 => assert!((&was.0[..surface], &was.1, was.2) == (&is.0[..surface], &is.1, is.2), "{k:?} and {size} m"),
+                    _ => {
+                        assert!(was == is, "{k:?} and {size} m");
+                        assert!(k.children().iter().all(|c| says(*c) == 0));
+                    }
+                }
+                seen[says(k) as usize] += 1;
+            }
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    unsafe { nt_close(bare) };
+    unsafe { nt_close(changed) };
+}
+
+fn openings(h: *mut Handle) -> Vec<NtKey> {
+    let mut keys = vec![key(0, 0, 0, 0); 256];
+    let n = unsafe { nt_openings(h, keys.as_mut_ptr(), 256) };
+    keys.truncate(n as usize);
+    keys
+}
+
+/// The cave as KSP is given it, with the patches round its opening: together
+/// they have no edge but the skirts' feet and the patches' own sides, on the
+/// ground as it was and as it is changed.
+#[test]
+fn a_cave_closes_with_the_patches_round_its_opening() {
+    let h = open("Mun", 6);
+    let mut v = MaybeUninit::uninit();
+    assert_eq!(unsafe { nt_volumes(h, v.as_mut_ptr(), 1) }, 1);
+    let v: NtVolume = unsafe { v.assume_init() };
+    let skylight = v.opening;
+    for list in [vec![], vec![crater(1, skylight, 30.0)], vec![crater(1, skylight, 30.0), crater(2, nova_terrain::math::direction(5.27, 31.5), 25.0)]] {
+        edit(h, &list);
+        let cave = key(VOLUME, 0, 0, 0);
+        for e in &list {
+            assert_eq!(unsafe { nt_touches(h, e.to_bytes().as_ptr(), cave) }, 2);
+        }
+        let cave = build(h, cave);
+        assert!(cave.0.len() > 1 << 16, "the test is of a mesh with many vertices");
+        let open = openings(h);
+        assert!(!open.is_empty());
+        // Places in whole millimetres, in Unity's axes about the volume.
+        let centre = v.centre;
+        let at = |m: &Mesh, i: u32| -> [i64; 3] {
+            let p = m.0[i as usize].position;
+            let c = [m.2[0], m.2[2], m.2[1]];
+            let o = [centre[0], centre[2], centre[1]];
+            std::array::from_fn(|a| ((c[a] - o[a] + p[a] as f64) * 200.0).round() as i64)
+        };
+        let near = |a: [i64; 3], b: [i64; 3]| (0..3).all(|c| (a[c] - b[c]).abs() <= 1);
+        // The cave's own open edges are its rim.
+        let edges = |m: &Mesh| {
+            let mut n = std::collections::HashMap::new();
+            for t in m.1.chunks(3) {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    *n.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                }
+            }
+            n.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect::<Vec<_>>()
+        };
+        let rim: Vec<[[i64; 3]; 2]> = edges(&cave).into_iter().map(|(a, b)| [at(&cave, a), at(&cave, b)]).collect();
+        assert!(rim.len() > 60, "{} edges", rim.len());
+        // Every one of them is a side of a triangle of a patch.
+        let patches: Vec<Mesh> = open.iter().map(|k| build(h, *k)).collect();
+        let mut sides = Vec::new();
+        for m in &patches {
+            let skirts = m.1.iter().position(|i| *i as usize >= (CELLS + 1) * (CELLS + 1)).unwrap_or(m.1.len()) / 3 * 3;
+            for t in m.1[..skirts].chunks(3) {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    sides.push([at(m, a), at(m, b)]);
+                }
+            }
+            // And nothing hangs across the hole: each skirt is under a side.
+            let ground: HashSet<(u32, u32)> = m.1[..skirts].chunks(3).flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).flat_map(|(a, b)| [(a, b), (b, a)]).collect();
+            for t in m.1[skirts..].chunks(6) {
+                assert!(ground.contains(&(t[0], t[1])), "a skirt under no ground");
+            }
+        }
+        for [a, b] in &rim {
+            assert!(sides.iter().any(|[c, d]| (near(*a, *c) && near(*b, *d)) || (near(*a, *d) && near(*b, *c))), "the edge {a:?} {b:?} is the cave's alone");
+        }
     }
     unsafe { nt_close(h) };
 }

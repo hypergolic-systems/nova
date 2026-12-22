@@ -384,7 +384,8 @@ namespace Nova.Client {
         if (v == null || v.state == Vessel.State.DEAD || !v.loaded || v.parts.Count == 0 || v.rootPart == null) continue;
         if (m.Body >= FlightGlobals.Bodies.Count || m.Position == null || m.Rotation == null) continue;
         CelestialBody body = FlightGlobals.Bodies[(int)m.Body];
-        if (body.pqsController == null) continue;
+        // The server makes this ground itself, caves and all.
+        if (body.pqsController == null || Planet.NovaTerrain.Of(body) != null) continue;
         double clearance = HighestClearance(body, v, m, snap.Ut);
         if (!(clearance < -BelowTerrainM)) {
           belowAtTick.Remove(m.Vessel);

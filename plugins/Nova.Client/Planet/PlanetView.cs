@@ -37,11 +37,18 @@ namespace Nova.Client.Planet {
 
     sealed class Node : PatchNode {
       public Patch Patch;
+      // Of the changed ground, to be drawn when its change is (GroundChanges).
+      public Patch Next;
+      public double NextErrorM;
     }
 
     sealed class Globe {
       public NovaTerrain.Ground Ground;
       public PatchTree Tree;
+      public GroundChanges Changes;
+      // The patches a cave is open within, of the ground drawn, and of the
+      // changed ground whose cave is made already.
+      public PatchKey[] Openings, NextOpenings;
       public Material Material;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
       public float LeftAt;
@@ -137,6 +144,7 @@ namespace Nova.Client.Planet {
       GroundMaterial.SetOpacity(globe.Material, opacity);
       Place();
       Collect(globe);
+      Swap(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
       double ms = clock.Elapsed.TotalMilliseconds;
@@ -144,6 +152,7 @@ namespace Nova.Client.Planet {
       figures.Samples[figures.Frames++ % figures.Samples.Length] = (float)ms;
       if (waitingFor > 0) figures.Coarser++;
       figures.MostDrawn = Math.Max(figures.MostDrawn, shown.Count);
+      record?.Frame(ms);
       figures.Ms += ms;
       figures.WorstMs = Math.Max(figures.WorstMs, ms);
       long more = GC.GetTotalMemory(false) - memory;
@@ -152,7 +161,7 @@ namespace Nova.Client.Planet {
 
     void OnApplicationQuit() {
       Open(null, null);
-      foreach (Globe g in globes) foreach (PatchNode n in g.Tree.Roots) Drop(g, n);
+      foreach (Globe g in globes) { foreach (PatchNode n in g.Tree.Roots) Drop(g, n); if (g.Tree.Cave != null) Drop(g, g.Tree.Cave); }
       globes.Clear();
       NovaTerrain.Close();
     }
@@ -177,7 +186,10 @@ namespace Nova.Client.Planet {
         };
         Fades(made);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
+        FindCave(made);
+        made.Changes = new GroundChanges(made.Tree, (edit, key) => Native.nt_touches(made.Ground.Handle, edit, key));
         globes.Add(made);
+        Change(made);
       }
     }
 
@@ -204,6 +216,7 @@ namespace Nova.Client.Planet {
     // A body not drawn: its roots as they come, and the rest let go in time.
     void Idle(Globe g) {
       if (g.Asked.Count > 0) Collect(g);
+      Swap(g);
       if (g.Trimmed || (globe == null && Time.realtimeSinceStartup - g.LeftAt < LeftS)) return;
       g.Trimmed = true;
       foreach (PatchNode n in g.Tree.Roots) Trim(g, n);
@@ -219,7 +232,7 @@ namespace Nova.Client.Planet {
       if (globe != null) {
         // The roots stay asked for: they are never let go.
         stale.Clear();
-        foreach (Node n in globe.Asked.Values) if (n.Key.Level > 0) stale.Add(n.Key);
+        foreach (Node n in globe.Asked.Values) if (n.Key.Level > 0 && !Changing(globe, n)) stale.Add(n.Key);
         foreach (PatchKey k in stale) Forget(globe, globe.Asked[k]);
         foreach (Patch p in shown) PatchPool.Show(p, false);
         shown.Clear();
@@ -232,7 +245,7 @@ namespace Nova.Client.Planet {
       covered = false;
       if (globe == null) return;
       eye = reference = InBody(to.Body, camera.transform.position);
-      foreach (PatchNode n in roots) Rebase(n);
+      RebaseAll();
       figures = new Figures { OpenedAt = Time.realtimeSinceStartup, Since = Time.realtimeSinceStartup };
       Log.Info("terrain: drawing " + to.Body.bodyName);
     }
@@ -243,15 +256,22 @@ namespace Nova.Client.Planet {
       double above = Math.Max(0.0, eye.magnitude - ground.Info.Radius);
       if ((eye - reference).sqrMagnitude > Math.Pow(Math.Max(1000.0, above * 0.1), 2)) {
         reference = eye;
-        foreach (PatchNode n in roots) Rebase(n);
+        RebaseAll();
       }
       Vector3 at = InWorld(ground.Body, reference);
       Quaternion turned = ground.Body.bodyTransform.rotation;
       if (root.position != at || root.rotation != turned) root.SetPositionAndRotation(at, turned);
     }
 
+    void RebaseAll() {
+      foreach (PatchNode n in roots) Rebase(n);
+      if (globe.Tree.Cave != null) Rebase(globe.Tree.Cave);
+    }
+
     void Rebase(PatchNode n) {
       Patch p = ((Node)n).Patch;
+      if (p != null) p.Transform.localPosition = p.Centre - reference;
+      p = ((Node)n).Next;
       if (p != null) p.Transform.localPosition = p.Centre - reference;
       if (n.Children != null) foreach (PatchNode c in n.Children) Rebase(c);
     }
@@ -265,14 +285,21 @@ namespace Nova.Client.Planet {
           node.Asked = false;
           if (view.VertexCount == 0) {
             node.Failed = true;
+            // What is there stays: nothing waits for it.
+            node.Fresh = node.Change != null;
             figures.Failed++;
             Log.Error("terrain: patch " + view.Key + " of " + of.Ground.Body.bodyName + " could not be built");
           } else {
-            node.Patch = PatchPool.Make(ref view, root, of.Material);
-            node.Patch.Transform.localPosition = node.Patch.Centre - reference;
-            node.Middle = V(node.Patch.Centre);
-            node.ErrorM = view.ErrorM;
-            node.Built = true;
+            Patch made = PatchPool.Make(ref view, root, of.Material);
+            made.Transform.localPosition = made.Centre - reference;
+            if (node == of.Tree.Cave) {
+              of.NextOpenings = Native.Openings(of.Ground.Handle);
+              if (node.Change != null) of.Tree.SetOpenings(of.Openings, of.NextOpenings);
+            }
+            node.Next = made;
+            node.NextErrorM = view.ErrorM;
+            if (node.Change != null) node.Fresh = true;
+            else Take(of, node);
             figures.Uploads++;
           }
         }
@@ -302,6 +329,12 @@ namespace Nova.Client.Planet {
         p.Kept = frame;
         shown.Add(p);
       }
+      if (tree.Opened) {
+        Patch p = ((Node)tree.Cave).Patch;
+        PatchPool.Show(p, true);
+        p.Kept = frame;
+        shown.Add(p);
+      }
       foreach (Patch p in before) if (p.Kept != frame) PatchPool.Show(p, false);
       waitingFor = tree.Settled ? 0 : Math.Max(1, tree.Wanted.Count);
       covered = tree.Whole;
@@ -311,7 +344,7 @@ namespace Nova.Client.Planet {
       // What was asked for and is no longer wanted.
       stale.Clear();
       foreach (KeyValuePair<PatchKey, Node> kv in globe.Asked)
-        if (kv.Key.Level > 0 && !tree.IsWanted(kv.Value) && Native.nt_cancel(ground.Handle, kv.Key)) stale.Add(kv.Key);
+        if (kv.Key.Level > 0 && !tree.IsWanted(kv.Value) && !Changing(globe, kv.Value) && Native.nt_cancel(ground.Handle, kv.Key)) stale.Add(kv.Key);
       foreach (PatchKey k in stale) { globe.Asked[k].Asked = false; globe.Asked.Remove(k); }
       if (frame % 30 == 0) foreach (PatchNode n in roots) Sweep(n);
     }
@@ -347,6 +380,9 @@ namespace Nova.Client.Planet {
       var node = (Node)n;
       Forget(g, node);
       if (n.Children != null) foreach (PatchNode c in n.Children) Drop(g, c);
+      if (node.Next != null) PatchPool.Free(node.Next);
+      node.Next = null;
+      node.Fresh = false;
       if (node.Patch == null) return;
       PatchPool.Free(node.Patch);
       node.Patch = null;
@@ -387,8 +423,9 @@ namespace Nova.Client.Planet {
           Vector3[] vertices = p.Mesh.vertices;
           int[] t = p.Mesh.triangles;
           Matrix4x4 m = p.Transform.localToWorldMatrix;
-          const int surface = 32 * 32 * 6;
-          for (int k = 0; k < surface; k += 3) {
+          for (int k = 0; k < t.Length; k += 3) {
+            // Not the skirts.
+            if (p.Level > 0 && Math.Max(t[k], Math.Max(t[k + 1], t[k + 2])) >= 33 * 33) continue;
             Vector3d A = (Vector3d)m.MultiplyPoint3x4(vertices[t[k]]) - body.position, B = (Vector3d)m.MultiplyPoint3x4(vertices[t[k + 1]]) - body.position, C = (Vector3d)m.MultiplyPoint3x4(vertices[t[k + 2]]) - body.position;
             double ax = Vector3d.Dot(A, x), ay = Vector3d.Dot(A, y), bx = Vector3d.Dot(B, x) - ax, by = Vector3d.Dot(B, y) - ay, cx = Vector3d.Dot(C, x) - ax, cy = Vector3d.Dot(C, y) - ay;
             double det = bx * cy - by * cx;

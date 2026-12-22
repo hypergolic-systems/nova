@@ -6,15 +6,23 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use nova_terrain::{PatchKey, Terrain};
+use nova_terrain::{Edit, Terrain};
 
-use crate::mesh::{build, Built};
+use crate::mesh::{build, Built, Job};
 use crate::{MeshView, NtStats};
 
-#[derive(Default)]
 struct State {
-    waiting: HashMap<PatchKey, f32>,
-    building: HashSet<PatchKey>,
+    /// The ground with the edits of `made`; `wanted` counts the lists given.
+    terrain: Arc<Terrain>,
+    edits: Vec<Edit>,
+    wanted: u64,
+    made: u64,
+    /// A worker is making the ground of a newer list.
+    making: bool,
+    waiting: HashMap<Job, f32>,
+    building: HashSet<Job>,
+    /// Being built of ground that has changed there since: to do again.
+    again: HashSet<Job>,
     ready: VecDeque<Built>,
     held: HashMap<u64, Built>,
     last_id: u64,
@@ -24,7 +32,6 @@ struct State {
 }
 
 struct Shared {
-    terrain: Terrain,
     state: Mutex<State>,
     work: Condvar,
 }
@@ -43,7 +50,23 @@ pub struct Queue {
 impl Queue {
     /// `None` when no thread can be started.
     pub fn new(terrain: Terrain, threads: usize) -> Option<Queue> {
-        let shared = Arc::new(Shared { terrain, state: Mutex::default(), work: Condvar::new() });
+        let state = State {
+            edits: terrain.edits().to_vec(),
+            terrain: Arc::new(terrain),
+            wanted: 0,
+            made: 0,
+            making: false,
+            waiting: HashMap::new(),
+            building: HashSet::new(),
+            again: HashSet::new(),
+            ready: VecDeque::new(),
+            held: HashMap::new(),
+            last_id: 0,
+            built: 0,
+            bytes: 0,
+            closing: false,
+        };
+        let shared = Arc::new(Shared { state: Mutex::new(state), work: Condvar::new() });
         let workers: Vec<_> = (0..threads)
             .filter_map(|_| {
                 let shared = shared.clone();
@@ -52,19 +75,48 @@ impl Queue {
             .collect();
         (!workers.is_empty()).then_some(Queue { shared, workers })
     }
-    pub fn terrain(&self) -> &Terrain {
-        &self.shared.terrain
+    /// The ground as it was last made: with the newest edits, or for a
+    /// moment after they were given the ones before.
+    pub fn terrain(&self) -> Arc<Terrain> {
+        self.shared.state().terrain.clone()
     }
-    pub fn request(&self, key: PatchKey, priority: f32) {
+    /// The ground has these edits and no others. No mesh collected from now
+    /// on is of older ground: what was built and not yet collected, or is
+    /// being built, is built again where the lists differ. Making the ground
+    /// is a worker's, since it can take a tenth of a second.
+    pub fn edit(&self, edits: Vec<Edit>) {
         let mut s = self.shared.state();
-        if s.building.contains(&key) || s.ready.iter().any(|b| b.key == key) {
+        let changed: Vec<Edit> = s.edits.iter().filter(|e| !edits.contains(e)).chain(edits.iter().filter(|e| !s.edits.contains(e))).copied().collect();
+        if changed.is_empty() {
+            return;
+        }
+        s.edits = edits;
+        s.wanted += 1;
+        let terrain = s.terrain.clone();
+        let stale = |job: Job| changed.iter().any(|e| under(&terrain, e, job));
+        for job in s.building.iter().copied().filter(|j| stale(*j)).collect::<Vec<_>>() {
+            s.again.insert(job);
+        }
+        for b in std::mem::take(&mut s.ready) {
+            if stale(b.job) {
+                s.bytes -= b.bytes();
+                s.waiting.insert(b.job, AGAIN);
+            } else {
+                s.ready.push_back(b);
+            }
+        }
+        self.shared.work.notify_all();
+    }
+    pub fn request(&self, key: Job, priority: f32) {
+        let mut s = self.shared.state();
+        if s.building.contains(&key) || s.ready.iter().any(|b| b.job == key) {
             return;
         }
         if s.waiting.insert(key, priority).is_none() {
             self.shared.work.notify_one();
         }
     }
-    pub fn cancel(&self, key: PatchKey) -> bool {
+    pub fn cancel(&self, key: Job) -> bool {
         self.shared.state().waiting.remove(&key).is_some()
     }
     pub fn poll(&self) -> Option<MeshView> {
@@ -73,12 +125,13 @@ impl Queue {
         s.last_id += 1;
         let view = MeshView {
             mesh_id: s.last_id,
-            key: b.key.into(),
+            key: b.job.into(),
             centre: b.centre,
             vertices: b.vertices.as_ptr(),
             indices: b.indices.as_ptr(),
             vertex_count: b.vertices.len() as u32,
             index_count: b.indices.len() as u32,
+            index_bytes: b.indices.bytes() as u32,
             bounds_min: b.bounds[0],
             bounds_max: b.bounds[1],
             error_m: b.error_m,
@@ -104,6 +157,17 @@ impl Queue {
             bytes: s.bytes,
             built: s.built,
         }
+    }
+}
+
+/// The priority of what is built again, above all that a view asks for.
+const AGAIN: f32 = 1e8;
+
+/// Whether an edit changes anything of a mesh.
+fn under(terrain: &Terrain, e: &Edit, job: Job) -> bool {
+    match job {
+        Job::Patch(key) => terrain.edit_is_under(e, key),
+        Job::Volume(i) => terrain.edit_touches_volume(e, i as usize),
     }
 }
 
@@ -134,29 +198,58 @@ pub fn stand_back() {
 fn work(shared: &Shared) {
     stand_back();
     loop {
-        let key = {
+        let (key, terrain) = {
             let mut s = shared.state();
             loop {
                 if s.closing {
                     return;
+                }
+                if s.made < s.wanted {
+                    if !s.making {
+                        s.making = true;
+                        s = make_ground(shared, s);
+                        continue;
+                    }
+                    s = shared.work.wait(s).unwrap_or_else(PoisonError::into_inner);
+                    continue;
                 }
                 // At most some hundreds wait: a scan is nothing beside a build.
                 let next = s.waiting.iter().max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(k, _)| *k);
                 if let Some(key) = next {
                     s.waiting.remove(&key);
                     s.building.insert(key);
-                    break key;
+                    break (key, s.terrain.clone());
                 }
                 s = shared.work.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
         };
         let start = Instant::now();
-        let mut made = catch_unwind(AssertUnwindSafe(|| build(&shared.terrain, key))).unwrap_or_else(|_| Built::failed(key));
+        let mut made = catch_unwind(AssertUnwindSafe(|| build(&terrain, key))).unwrap_or_else(|_| Built::failed(key));
         made.build_ms = start.elapsed().as_secs_f32() * 1e3;
         let mut s = shared.state();
         s.building.remove(&key);
         s.built += 1;
+        if s.again.remove(&key) {
+            s.waiting.insert(key, AGAIN);
+            shared.work.notify_one();
+            continue;
+        }
         s.bytes += made.bytes();
         s.ready.push_back(made);
     }
+}
+
+/// The newest list's ground, made with the state let go meanwhile.
+fn make_ground<'a>(shared: &'a Shared, s: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+    let (list, edits, was) = (s.wanted, s.edits.clone(), s.terrain.clone());
+    drop(s);
+    let made = catch_unwind(AssertUnwindSafe(|| Terrain::new(was.planet().clone(), edits)));
+    let mut s = shared.state();
+    if let Ok(terrain) = made {
+        s.terrain = Arc::new(terrain);
+    }
+    s.made = list;
+    s.making = false;
+    shared.work.notify_all();
+    s
 }

@@ -1,0 +1,266 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Nova.Client.Planet;
+using Nova.Client.Viewer;
+
+namespace Nova.ViewerCases {
+
+  // Changes to the ground while it is drawn (GroundChanges.cs) and the cave
+  // (PatchTree.cs), on a made-up planet whose meshes take a while to be built.
+  static class ChangeCases {
+    const double Radius = 200e3;
+    const uint Finest = 13;
+
+    static void Check(bool holds, string otherwise) {
+      if (!holds) throw new Exception(otherwise);
+    }
+
+    // An edit: a disc of ground.
+    sealed class Disc {
+      public byte[] Bytes;
+      public Vec3 Dir;
+      public double Reach;
+      public ulong Tick;
+      public string Name => Convert.ToBase64String(Bytes);
+    }
+
+    // A mesh: the edits it was made with, of those that show in it.
+    sealed class Mesh { public HashSet<string> Edits; }
+    sealed class Node : PatchNode { public Mesh Held, Next; }
+
+    // The library and the view (PlanetView.cs), without the drawing.
+    sealed class Ground {
+      public readonly PatchTree Tree;
+      public readonly GroundChanges Changes;
+      public List<Disc> List = new List<Disc>();
+      public readonly Dictionary<string, Disc> Ever = new Dictionary<string, Disc>();
+      readonly Dictionary<Node, int> due = new Dictionary<Node, int>();
+      readonly List<PatchNode> nodes = new List<PatchNode>();
+      readonly Random random = new Random(11);
+      public int Frames, Slowest, CaveTakes = 60;
+      public ulong Tick;
+      // Of the ground now, with a cave: which finest patches are open.
+      public Func<List<Disc>, List<PatchKey>> Openings;
+      List<PatchKey> open, nextOpen;
+      public HashSet<PatchKey> Open => new HashSet<PatchKey>(open);
+
+      public Ground(int slowest, Vec3? mouth = null, Func<List<Disc>, List<PatchKey>> openings = null) {
+        Slowest = slowest;
+        Openings = openings;
+        Tree = new PatchTree(Radius, 7e3, Finest, () => new Node());
+        if (mouth.HasValue) {
+          Tree.Cave = new Node { Key = new PatchKey(6, 0, 0, 0) };
+          Tree.Mouth = mouth.Value * Radius;
+          Tree.SetOpenings(open = openings(List), null);
+        }
+        Changes = new GroundChanges(Tree, (e, k) => Touches(Ever[Convert.ToBase64String(e)], k));
+        foreach (Node n in Tree.Roots) { n.Held = Make(n); n.Built = true; }
+      }
+
+      public uint Touches(Disc e, PatchKey k) {
+        if (k.Face == 6) return (e.Dir * Radius - Tree.Mouth).Length < e.Reach + 200 ? 2u : 0;
+        // The corners' middle is nowhere farther than this from the patch.
+        double side = 2.0 / (1u << (int)k.Level) * Radius, far = (Cube.Direction(k) - e.Dir).Length * Radius;
+        if (far > side * 0.75 + e.Reach) return 0;
+        return side / 32 < e.Reach ? 2u : 1;
+      }
+
+      public void Set(IEnumerable<Disc> edits) {
+        List = edits.ToList();
+        foreach (Disc e in List) Ever[e.Name] = e;
+        Changes.Set(List.Select(e => new KeyValuePair<byte[], ulong>(e.Bytes, e.Tick)), nodes);
+        foreach (Node n in nodes) {
+          n.Next = null;
+          if (n.Built || n == Tree.Cave) due[n] = Frames + Takes(n);
+          // Asked for and on its way: made again.
+          else if (due.ContainsKey(n)) due[n] = Frames + Takes(n);
+        }
+      }
+      int Takes(Node n) => n == Tree.Cave ? CaveTakes : 1 + random.Next(Slowest + 1);
+      Mesh Make(Node n) => new Mesh { Edits = new HashSet<string>(List.Where(e => Touches(e, n.Key) == 2).Select(e => e.Name)) };
+
+      public void Frame(Vec3 eye) {
+        foreach (Node n in due.Where(d => d.Value <= Frames).Select(d => d.Key).ToList()) {
+          due.Remove(n);
+          if (n.Change != null) {
+            n.Next = Make(n);
+            n.Fresh = true;
+            if (n == Tree.Cave) Tree.SetOpenings(open, nextOpen = Openings(List));
+          } else {
+            n.Held = Make(n);
+            n.Built = true;
+          }
+        }
+        Changes.Swap(Tick, nodes);
+        foreach (Node n in nodes) {
+          n.Held = n.Next; n.Next = null; n.Built = true;
+          if (n == Tree.Cave) { Tree.SetOpenings(open = nextOpen, null); nextOpen = null; }
+        }
+        Tree.Select(eye, eye * (-1 / eye.Length), Frames * 0.02f);
+        Frames++;
+        foreach (var w in Tree.Wanted) if (!due.ContainsKey((Node)w.Key)) due[(Node)w.Key] = Frames + Takes((Node)w.Key);
+        // Let go of what nobody wants, as the view does.
+        if (Frames % 30 == 0) foreach (PatchNode n in Tree.Roots) Sweep(n);
+      }
+      void Sweep(PatchNode n) {
+        if (n.Children == null) return;
+        foreach (PatchNode c in n.Children) Sweep(c);
+        if (n.Key.Level < 2 || n.Children.Any(c => Frames * 0.02f - c.WantedAt < 0.5f)) return;
+        void Forget(PatchNode m) { due.Remove((Node)m); if (m.Children != null) foreach (PatchNode c in m.Children) Forget(c); }
+        foreach (PatchNode c in n.Children) Forget(c);
+        Tree.Cut(n);
+      }
+
+      // What must hold of every frame.
+      public void Judge() {
+        string at = "frame " + Frames + ": ";
+        Check(Tree.Whole, at + "not whole");
+        Check(Tree.Drawn.All(n => n.Built && ((Node)n).Held != null), at + "a patch drawn that is not built");
+        Check(Tree.Steps() <= 2, at + "neighbours " + Tree.Steps() + " levels apart");
+        foreach (Disc e in Ever.Values) {
+          int with = 0, without = 0;
+          foreach (Node n in Tree.Drawn) if (Touches(e, n.Key) == 2) { if (n.Held.Edits.Contains(e.Name)) with++; else without++; }
+          if (Tree.Opened && Touches(e, Tree.Cave.Key) == 2) { if (((Node)Tree.Cave).Held.Edits.Contains(e.Name)) with++; else without++; }
+          Check(with == 0 || without == 0, at + "an edit is in " + with + " of the patches drawn and not in " + without);
+          Disc now = List.FirstOrDefault(l => l.Name == e.Name);
+          if (with > 0 && now != null) Check(now.Tick <= Tick, at + "drawn at tick " + Tick + ", and its tick is " + now.Tick);
+        }
+        if (Tree.Cave == null) return;
+        int finest = 0, rest = 0;
+        foreach (PatchKey k in open) {
+          PatchNode n = Tree.DrawnAt(Cube.Direction(k));
+          if (n != null && n.Key.Level == Finest) finest++; else rest++;
+        }
+        Check(finest == 0 || rest == 0, at + finest + " patches of the opening have the hole and " + rest + " a pit");
+        Check(Tree.Opened == (finest > 0), at + (finest > 0 ? "a hole with no cave" : "a cave with no hole"));
+      }
+      // Whether all that is drawn is of the newest list.
+      public bool Current => Tree.Drawn.All(n => ((Node)n).Held.Edits.SetEquals(Make((Node)n).Edits)) && Changes.Waiting == 0;
+    }
+
+    static Vec3 Above(double east, double north, double height) {
+      double a = (5 + north / Radius * 180 / Math.PI) * Math.PI / 180, o = (31 + east / Radius * 180 / Math.PI) * Math.PI / 180;
+      return new Vec3(Math.Cos(a) * Math.Cos(o), Math.Sin(a), Math.Cos(a) * Math.Sin(o)) * (Radius + height);
+    }
+    static Vec3 Direction(double east, double north) { Vec3 v = Above(east, north, 0); return v * (1 / v.Length); }
+
+    static uint made;
+    static Disc Make(double east, double north, double reach, ulong tick) {
+      var bytes = new byte[49];
+      BitConverter.GetBytes(++made).CopyTo(bytes, 0);
+      return new Disc { Bytes = bytes, Dir = Direction(east, north), Reach = reach, Tick = tick };
+    }
+
+    // Edits come, overlap, are undone and brought forward at any moment while
+    // the eye moves about over them, and the meshes take their time.
+    public static string Changes() {
+      int frames = 0, drawn = 0, late = 0;
+      foreach (int slowest in new[] { 0, 4, 40 }) for (int seed = 0; seed < 2; seed++) {
+        var random = new Random(seed);
+        var ground = new Ground(slowest);
+        for (int i = 0; i < 700; i++) {
+          double t = i * 0.01;
+          Vec3 eye = Above(900 * Math.Sin(t * 1.3) + 40 * t, 700 * Math.Cos(t), 30 + 3000 * Math.Pow(Math.Sin(t * 0.9), 4));
+          if (i > 60 && i < 560 && random.Next(12) == 0) {
+            var list = ground.List.ToList();
+            // One more, one fewer, all of them undone, or all in at once.
+            switch (random.Next(7)) {
+              case 0: if (list.Count > 0) list.RemoveAt(random.Next(list.Count)); break;
+              case 1: list.Clear(); break;
+              case 2: foreach (Disc e in list) if (e.Tick > ground.Tick) e.Tick = ground.Tick + 1; break;
+              default: list.Add(Make(1600 * (random.NextDouble() - 0.5), 1600 * (random.NextDouble() - 0.5), 8 * Math.Pow(60, random.NextDouble()), ground.Tick + (ulong)random.Next(60))); break;
+            }
+            ground.Set(list);
+          }
+          ground.Tick++;
+          ground.Frame(eye);
+          // The six roots are there from the first frame.
+          ground.Judge();
+          frames++;
+          drawn += ground.Tree.Drawn.Count(n => ((Node)n).Held.Edits.Count > 0) > 0 ? 1 : 0;
+          if (ground.Changes.Waiting > 0) late++;
+        }
+        Check(ground.Current, "not of the newest list " + (700 - 560) + " frames after the last change");
+      }
+      Check(drawn > frames / 4 && late > frames / 20, "the case tests little: " + drawn + " and " + late + " of " + frames);
+      return Say(frames + " frames, " + drawn + " of them with changed ground, " + late + " with changes on their way");
+    }
+
+    public static string Ticks() {
+      var ground = new Ground(3);
+      Vec3 eye = Above(0, 0, 200);
+      void Run(int frames) { for (int i = 0; i < frames; i++) { ground.Tick++; ground.Frame(eye); ground.Judge(); } }
+      bool Shows(Disc e) => ground.Tree.Drawn.Any(n => ((Node)n).Held.Edits.Contains(e.Name));
+      Run(300);
+      Disc far = Make(20, 10, 30, ground.Tick + 100);
+      ground.Set(new[] { far });
+      Run(90);
+      Check(!Shows(far), "drawn before its tick");
+      Run(11);
+      Check(Shows(far), "not drawn at its tick though it was ready");
+      // Brought forward by a save.
+      Disc soon = Make(-20, 10, 30, ground.Tick + 400);
+      ground.Set(new[] { far, soon });
+      Run(50);
+      soon.Tick = ground.Tick + 1;
+      ground.Set(new[] { far, soon });
+      Run(1);
+      Check(Shows(soon), "not drawn at the earlier tick");
+      // Undone by a load, one that is drawn and one on its way.
+      Disc never = Make(0, 40, 30, ground.Tick + 400);
+      ground.Set(new[] { far, soon, never });
+      Run(20);
+      ground.Set(new[] { far });
+      Run(10);
+      Check(ground.Current && !Shows(soon) && !Shows(never), "undone and still drawn");
+      // Somewhere nobody looks: nothing waits for ever.
+      ground.Set(new[] { far, Make(300e3, 0, 30, ground.Tick + 5) });
+      Run(40);
+      Check(ground.Current, "a change out of sight never ends");
+      return Say("ticks brought forward, changes undone");
+    }
+
+    public static string Cave() {
+      int opened = 0, frames = 0;
+      Vec3 mouth = Direction(0, 0);
+      List<PatchKey> Openings(List<Disc> edits) {
+        var open = new List<PatchKey>();
+        double reach = 40 + edits.Where(e => (e.Dir - mouth).Length * Radius < 200).Sum(e => e.Reach);
+        for (int i = -40; i <= 40; i++) for (int j = -40; j <= 40; j++) {
+          double x = i * 10, y = j * 10;
+          if (x * x + y * y > reach * reach) continue;
+          PatchKey k = Cube.Containing(Direction(x, y), Finest);
+          if (!open.Contains(k)) open.Add(k);
+        }
+        return open;
+      }
+      foreach (int slowest in new[] { 2, 40 }) {
+        var ground = new Ground(slowest, mouth, Openings);
+        bool ever = false;
+        for (int i = 0; i < 1500; i++) {
+          // Down to the opening, into the cave, out and away.
+          double height = i < 400 ? 4000 * Math.Pow(0.985, i) : i < 700 ? -50 : i < 1200 ? 60 : 60 * Math.Pow(1.03, i - 1200);
+          ground.Tick++;
+          if (i == 450 || i == 800) ground.Set(ground.List.Append(Make(30, i / 40, 60, ground.Tick + 62)).ToList());
+          if (i == 1000) ground.Set(new Disc[0]);
+          ground.Frame(Above(i < 700 ? 0 : 50, 0, height));
+          ground.Judge();
+          frames++;
+          if (ground.Tree.Opened) opened++;
+          // Once open it stays so while the eye is near, whatever changes.
+          ever |= ground.Tree.Opened;
+          if ((ever || i > 1000) && i < 1150) Check(ground.Tree.Opened, "frame " + i + ": the cave is a pit again");
+          if (i == 1499) Check(!ground.Tree.Opened, "a cave drawn from afar");
+        }
+        Check(ground.Current, "not of the newest list");
+      }
+      return Say(opened + " of " + frames + " frames with the cave open");
+    }
+
+    static string Say(string found) {
+      Console.WriteLine("     " + found);
+      return null;
+    }
+  }
+}

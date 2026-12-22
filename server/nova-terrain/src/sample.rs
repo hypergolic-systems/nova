@@ -118,6 +118,19 @@ impl Terrain {
     pub fn edit_touches(&self, edit: &Edit, key: PatchKey) -> bool {
         edit.is_valid() && edit.shown(self.spacing(key.level.min(self.planet.max_level))) > 0.0 && edit::reaches(edit, key, self.planet.radius_m)
     }
+    /// Whether an edit changes anything of a patch's mesh: what
+    /// [`Terrain::edit_touches`] says, and what the mesh holds of its
+    /// parent's, whose normals are made from two of its cells beyond it.
+    /// `error_m` alone changes wherever it [may lie under the
+    /// patch](Terrain::edit_is_under).
+    pub fn edit_redraws(&self, edit: &Edit, key: PatchKey) -> bool {
+        edit.shown(self.spacing(key.level.min(self.planet.max_level))) > 0.0 && self.edit_is_under(edit, key)
+    }
+    /// Whether an edit reaches a patch or the two cells round it, shown there
+    /// or not. If not, it reaches none of the patches within it either.
+    pub fn edit_is_under(&self, edit: &Edit, key: PatchKey) -> bool {
+        edit.is_valid() && edit::reaches_within(edit, key, self.planet.radius_m, 2)
+    }
     pub fn planet(&self) -> &Planet {
         &self.planet
     }

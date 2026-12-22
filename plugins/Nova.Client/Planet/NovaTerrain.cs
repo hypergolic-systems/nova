@@ -41,6 +41,8 @@ namespace Nova.Client.Planet {
         lastRadius[next] = r;
         return r;
       }
+      // The ground has changed.
+      public void Forget() { for (int i = 0; i < Kept; i++) lastDir[i] = Vector3d.zero; }
       const int Kept = 16;
       readonly Vector3d[] lastDir = new Vector3d[Kept];
       readonly double[] lastRadius = new double[Kept];

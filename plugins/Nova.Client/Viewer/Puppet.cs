@@ -109,6 +109,11 @@ namespace Nova.Client {
       realtime = null;
     }
 
+    // The server's tick (Snapshot.tick) that vessels are drawn at in this
+    // frame, all but one flown clear of the ground, which is drawn ahead of
+    // it. Before any snapshot, past every tick.
+    internal double ShownTick => double.IsNaN(playout.Tau) ? double.PositiveInfinity : playout.Tau / PlayoutSettings.Dt + 1e-6;
+
     // A body's μ by the snapshots' index (KSP's own, as the install
     // reported); negative for one KSP does not have.
     static double MuOf(uint body) =>

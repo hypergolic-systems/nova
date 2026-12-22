@@ -235,6 +235,11 @@ impl Terrain {
     pub fn volumes(&self) -> &[Volume] {
         &self.volumes
     }
+    /// The finest patches a volume may be open to the sky within: all that
+    /// are, and few that are not.
+    pub fn openings(&self) -> &[PatchKey] {
+        &self.openings
+    }
     /// The volumes that lie under a patch, of any level.
     pub fn volumes_under(&self, key: PatchKey) -> Vec<usize> {
         (0..self.volumes.len()).filter(|i| self.volumes[*i].is_under(key)).collect()

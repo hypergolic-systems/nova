@@ -19,13 +19,15 @@ namespace Nova.Client.Planet {
     double latitude, longitude, above, heading, pitch, fall, along, field;
     // Metres above the radius rather than the ground.
     bool level;
+    // Under the ground too: in a cave.
+    bool free;
     double height = double.NaN;
     // Filming: a frame shown is this much of the camera's time, s.
     string film;
     int shot, shots;
     double step;
 
-    public static object Look(double latitude, double longitude, double above, double heading, double pitch, double fall, double along, double field, bool level, bool on) {
+    public static object Look(double latitude, double longitude, double above, double heading, double pitch, double fall, double along, double field, bool level, bool free, bool on) {
       if (on && held == null) held = new GameObject("Nova held camera").AddComponent<HeldCamera>();
       if (!on) {
         if (held != null) Destroy(held.gameObject);
@@ -34,7 +36,7 @@ namespace Nova.Client.Planet {
         return true;
       }
       held.latitude = latitude; held.longitude = longitude; held.above = above; held.heading = heading; held.pitch = pitch;
-      held.fall = fall; held.along = along; held.field = field; held.level = level;
+      held.fall = fall; held.along = along; held.field = field; held.level = level; held.free = free;
       held.height = double.NaN;
       held.film = null;
       FlightCamera.fetch.DeactivateUpdate();
@@ -58,7 +60,7 @@ namespace Nova.Client.Planet {
       CelestialBody body = FlightGlobals.currentMainBody;
       const double rad = Math.PI / 180.0;
       double dt = film == null ? Time.unscaledDeltaTime : shot > 0 ? step : 0.0;
-      above = Math.Max(Math.Min(above, 2.0), above - fall * dt);
+      above = free ? above - fall * dt : Math.Max(Math.Min(above, 2.0), above - fall * dt);
       latitude += along * dt * Math.Cos(heading * rad) / body.Radius / rad;
       longitude += along * dt * Math.Sin(heading * rad) / body.Radius / rad / Math.Cos(latitude * rad);
       Vector3d up = body.GetRelSurfaceNVector(latitude, longitude);
@@ -67,7 +69,7 @@ namespace Nova.Client.Planet {
       // Flying along, it keeps its height and rises only over what is in the
       // way.
       if (double.IsNaN(height) || fall != 0.0) height = level ? body.Radius + above : ground + above;
-      height = Math.Max(height, ground + Math.Min(above, 2.0));
+      if (!free) height = Math.Max(height, ground + Math.Min(above, 2.0));
       Vector3d north = (Vector3d.up - up * up.y).normalized, east = new Vector3d(-Math.Sin(longitude * rad), 0.0, Math.Cos(longitude * rad));
       Vector3d ahead = (north * Math.Cos(heading * rad) + east * Math.Sin(heading * rad)) * Math.Cos(pitch * rad) + up * Math.Sin(pitch * rad);
       Quaternion turned = body.bodyTransform.rotation;

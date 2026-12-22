@@ -331,6 +331,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.TerrainWanted:
           OnTerrainWanted(message.TerrainWanted);
           break;
+        case P.ServerToClient.KindOneofCase.TerrainEdits:
+          Planet.PlanetView.OnEdits(message.TerrainEdits);
+          break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
           break;

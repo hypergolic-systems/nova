@@ -82,6 +82,11 @@ namespace Nova.Client.Planet {
     // The most the finest ground differs from the patch, m; once built.
     public double ErrorM;
     public bool Built, Failed, Asked;
+    // The change to the ground it waits for, or null, and whether its mesh of
+    // the changed ground is there (GroundChanges). Until then it is drawn as
+    // it was, or, if it had no mesh before, not.
+    public GroundChange Change;
+    public bool Fresh;
     public float WantedAt = float.MinValue;
     // The share of its parent's shape it is drawn with.
     public float Morph;
@@ -102,6 +107,9 @@ namespace Nova.Client.Planet {
   //   with, also while patches are being built: skirts cover no more
   //   (nova-terrain-ffi's tests). A patch that would be waits, and what is
   //   too coarse beside it is split for its sake.
+  // - The finest patches round a cave's opening have a hole, where coarser
+  //   ones have a pit. Near the cave all of them are drawn, and the cave with
+  //   them, or none is: in one frame it is a pit, in the next a cave.
   public sealed class PatchTree {
     // A patch is split when nearer than this many of its sides whatever its
     // ground is like,
@@ -120,6 +128,9 @@ namespace Nova.Client.Planet {
     // A patch's reach is no more than this share of its parent's: it is then
     // drawn in its own shape before it is split, and the swap is unseen.
     public const double UnderParentAt = 0.6;
+    // A cave is one, and not a pit, within this distance of its opening, m.
+    // (The Mun's is 70 m across: 2 degrees.)
+    public const double CaveAt = 2000.0;
     // The textures repeat this often, m (Terrain.shader).
     public const double TexturePeriodM = 12500.0;
 
@@ -142,6 +153,46 @@ namespace Nova.Client.Planet {
     public double Finest = RoughAt, UnderParent = UnderParentAt;
     readonly Func<PatchNode> make;
     readonly Dictionary<PatchKey, PatchNode> all = new Dictionary<PatchKey, PatchNode>();
+
+    // Told of each place added to the tree and taken out of it.
+    public Action<PatchNode> Added, Removed;
+
+    // The planet's cave, if it has one: no place of the tree, but built and
+    // wanted as they are; where its opening is, about the planet's centre;
+    // and whether the last Select has it drawn.
+    public PatchNode Cave;
+    public Vec3 Mouth;
+    public bool Opened;
+    bool near;
+    // Those above the opening's patches, which are split near the cave: of
+    // the ground drawn, and of the changed ground that is being made ready.
+    readonly HashSet<PatchKey> way = new HashSet<PatchKey>(), holed = new HashSet<PatchKey>(), nextHoled = new HashSet<PatchKey>();
+    readonly List<PatchNode> mouths = new List<PatchNode>();
+
+    // The finest patches that may have a hole, and those of the changed ground
+    // that is to be drawn next (null: none is).
+    public void SetOpenings(IEnumerable<PatchKey> openings, IEnumerable<PatchKey> next) {
+      way.Clear(); holed.Clear(); nextHoled.Clear();
+      void Way(IEnumerable<PatchKey> finest, HashSet<PatchKey> parents) {
+        foreach (PatchKey k in finest) {
+          parents.Add(k.Parent);
+          for (PatchKey up = k; up.Level > 0; ) { up = up.Parent; way.Add(up); }
+        }
+      }
+      Way(openings, holed);
+      if (next != null) Way(next, nextHoled);
+    }
+
+    // Whether, once `change` is drawn, the cave and its opening can be too:
+    // else a cave would be a pit again for a while.
+    internal bool OpeningReady(GroundChange change) {
+      if (!near) return true;
+      foreach (PatchKey k in nextHoled) {
+        if (!all.TryGetValue(k, out PatchNode n) || n.Children == null) return false;
+        foreach (PatchNode c in n.Children) if (!c.Failed && !(c.Fresh || (c.Built && c.Change != change))) return false;
+      }
+      return true;
+    }
 
     // What the last Select chose, and what it would rather have drawn, with
     // how urgent each is.
@@ -171,13 +222,14 @@ namespace Nova.Client.Planet {
       n.Side = 2.0 / (1u << (int)key.Level) * Radius;
       n.WantedAt = now;
       all[key] = n;
+      Added?.Invoke(n);
       return n;
     }
 
     // Forgets what is under a node.
     public void Cut(PatchNode n) {
       if (n.Children == null) return;
-      foreach (PatchNode c in n.Children) { Cut(c); all.Remove(c.Key); }
+      foreach (PatchNode c in n.Children) { Cut(c); all.Remove(c.Key); Removed?.Invoke(c); }
       n.Children = null;
     }
 
@@ -195,14 +247,30 @@ namespace Nova.Client.Planet {
         n.ReachedIn = frame;
         if (Hidden(n)) n.HiddenIn = frame;
         else if (n.Built) { n.Morph = 0f; next.Add(n); }
-        else { Whole = Settled = false; if (!n.Failed) Want(n, 1e9f); }
+        else { Whole = Settled = false; if (!n.Failed && !n.Fresh) Want(n, 1e9f); }
+      }
+      Opened = false;
+      near = Cave != null && holed.Count > 0 && !Cave.Failed && (eye - Mouth).Length < CaveAt * (near ? JoinMore : 1.0);
+      if (near && !Cave.Built) {
+        Settled = false;
+        if (!Cave.Fresh) Want(Cave, 1e6f);
       }
       // Level by level, so that what is reached of the coarser ones is known.
       while (next.Count > 0) {
         List<PatchNode> t = level; level = next; next = t;
         next.Clear();
+        mouths.Clear();
         foreach (PatchNode n in level) Visit(n);
+        if (mouths.Count > 0) Open();
       }
+    }
+
+    // The patches the opening is in, all of them split or none.
+    void Open() {
+      bool all = near && Cave.Built && mouths.Count == holed.Count;
+      if (near) foreach (PatchNode n in mouths) all &= Prepared(n, (eye - n.Middle).Length) & Besides(n);
+      foreach (PatchNode n in mouths) if (all) Split(n, (eye - n.Middle).Length); else Drawn.Add(n);
+      Opened = all;
     }
 
     // Whether all of a patch is beyond the horizon.
@@ -223,9 +291,14 @@ namespace Nova.Client.Planet {
       double d = (eye - n.Middle).Length;
       n.WantedAt = now;
       n.Reach = ReachOf(n.Side, n.Key.Level, n.ErrorM, n.Parent != null ? n.Parent.Reach * UnderParent : double.MaxValue, Finest);
+      if (n.Key.Level + 1 == MaxLevel && holed.Contains(n.Key)) { mouths.Add(n); return; }
       bool split = n.Key.Level < MaxLevel
-        && (n.Key.Level < 2 || n.ForcedIn >= frame - 1 || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
-      if (!split || !Prepared(n, d) | !Besides(n)) { Drawn.Add(n); return; }
+        && (n.Key.Level < 2 || (near && way.Contains(n.Key)) || n.ForcedIn >= frame - 1 || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
+      if (!split || !Prepared(n, d) | !Besides(n)) Drawn.Add(n);
+      else Split(n, d);
+    }
+
+    void Split(PatchNode n, double d) {
       n.SplitIn = frame;
       // The first levels' middles are farther than their nearest ground.
       float morph = n.Key.Level < Curved ? MorphOf(d / n.Side - 0.5, SplitAt) : MorphOf(d, n.Reach);
@@ -249,7 +322,8 @@ namespace Nova.Client.Planet {
         if (Hidden(c)) { c.HiddenIn = frame; continue; }
         if (c.Built) continue;
         all = Settled = false;
-        if (c.Failed) continue;
+        // Fresh: it comes with its change.
+        if (c.Failed || c.Fresh) continue;
         Vec3 v = c.Middle - eye;
         double away = v.Length;
         // The largest on the screen first, those behind the camera last.

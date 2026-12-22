@@ -57,8 +57,13 @@ namespace Nova.Client.Planet {
       int vertices = (int)view.VertexCount, indices = (int)view.IndexCount;
       mesh.SetVertexBufferParams(vertices, Layout);
       mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Native.Vertex>(view.Vertices, vertices, Allocator.None), 0, 0, vertices, 0, Quiet);
-      mesh.SetIndexBufferParams(indices, IndexFormat.UInt16);
-      mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>(view.Indices, indices, Allocator.None), 0, 0, indices, Quiet);
+      if (view.IndexBytes == 2) {
+        mesh.SetIndexBufferParams(indices, IndexFormat.UInt16);
+        mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>(view.Indices, indices, Allocator.None), 0, 0, indices, Quiet);
+      } else {
+        mesh.SetIndexBufferParams(indices, IndexFormat.UInt32);
+        mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<uint>(view.Indices, indices, Allocator.None), 0, 0, indices, Quiet);
+      }
       var bounds = new Bounds();
       bounds.SetMinMax(view.BoundsMin, view.BoundsMax);
       mesh.subMeshCount = 1;
@@ -69,9 +74,11 @@ namespace Nova.Client.Planet {
       p.Filter.sharedMesh = mesh;
       p.Centre = new Vector3d(view.CentreX, view.CentreZ, view.CentreY);
       p.Triangles = indices / 3;
-      p.Bytes = vertices * (long)sizeof(Native.Vertex) + indices * 2L;
+      p.Bytes = vertices * (long)sizeof(Native.Vertex) + indices * (long)view.IndexBytes;
       p.Level = view.Key.Level;
       p.Renderer.sharedMaterial = material;
+      // The ground casts none; a cave's roof keeps the Sun off its floor.
+      p.Renderer.shadowCastingMode = view.Key.Face == Native.CaveFace ? ShadowCastingMode.TwoSided : ShadowCastingMode.Off;
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
       SetMorph(p, 0f);

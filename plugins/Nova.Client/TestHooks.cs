@@ -63,7 +63,28 @@ namespace Nova.Client {
         // Holds the flight camera over a place of the ground, for pictures.
         case "planet_look":
           return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),
-            Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "on", "true") == "true");
+            Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "free", "false") == "true", Text(args, "on", "true") == "true");
+        // Asks the server for a change to the ground of `body` at `latitude`,
+        // `longitude` (degrees): `shape` crater, mound or flatten, `radius`
+        // and `height` (a crater's depth), m.
+        case "terrain_edit": {
+          var edit = new P.DevTerrainEdit { Body = (uint)Number(args, "body", FlightGlobals.currentMainBody.flightGlobalsIndex), Latitude = Number(args, "latitude", 0) * Math.PI / 180.0, Longitude = Number(args, "longitude", 0) * Math.PI / 180.0 };
+          double radius = Number(args, "radius", 30), height = Number(args, "height", 8);
+          switch (Text(args, "shape", "crater")) {
+            case "crater": edit.Crater = new P.TerrainCrater { RadiusM = radius, DepthM = height }; break;
+            case "mound": edit.Mound = new P.TerrainMound { RadiusM = radius, HeightM = height }; break;
+            case "flatten": edit.Flatten = new P.TerrainFlatten { RadiusM = radius, HeightM = height }; break;
+            default: throw new ArgumentException("no such shape");
+          }
+          Planet.PlanetView.HookAsked();
+          Send("terrain_edit", new P.Command { DevTerrainEdit = edit });
+          return true;
+        }
+        // What became of the changes since the last call: how long each took
+        // from the command (else from the list) to be drawn.
+        case "terrain_changes": return Planet.PlanetView.HookChanges();
+        // How far the active vessel is above the ground as it is drawn.
+        case "planet_stand": return Planet.PlanetView.HookStand(FlightGlobals.ActiveVessel);
         // How long frames have taken since the last call.
         case "frame_times": return Planet.FrameTimes.Read(Text(args, "on", "true") == "true");
         // From there on, `frames` pictures `step` s apart into `directory`;
