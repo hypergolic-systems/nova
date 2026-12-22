@@ -38,6 +38,7 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
+nova-autopilot = { path = "../nova-autopilot" }
 nova-scripted-client = { path = "../../tools/scripted-client" }
 tungstenite.workspace = true
 

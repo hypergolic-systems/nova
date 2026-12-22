@@ -16,6 +16,7 @@ pub mod comms;
 pub mod components;
 pub mod ephem;
 pub mod fixtures;
+pub mod kepler;
 pub mod math;
 pub mod orbit;
 pub mod resource;
