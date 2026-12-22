@@ -104,7 +104,7 @@ namespace Nova.Client.Planet {
       p.Renderer.SetPropertyBlock(block);
     }
 
-    public static void Fade(Patch p, Material[] materials) {
+    public static void Draw(Patch p, Material[] materials) {
       if (p.Drawn == materials) return;
       p.Drawn = materials;
       p.Renderer.sharedMaterials = materials;

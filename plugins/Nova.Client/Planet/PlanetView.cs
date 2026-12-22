@@ -43,9 +43,9 @@ namespace Nova.Client.Planet {
       public NovaTerrain.Ground Ground;
       public PatchTree Tree;
       public Material Material;
-      // A patch's materials: near the ground, while it fades, and once it
-      // has gone but still hides the sea beneath it.
-      public Material[] Whole, Fading, Hiding;
+      // A patch's materials: the ground and its depth, and its depth alone
+      // once it has faded but still hides the sea beneath it.
+      public Material[] Drawing, Hiding;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
       public float LeftAt;
       public bool Trimmed = true;
@@ -184,9 +184,8 @@ namespace Nova.Client.Planet {
           Ground = g, Material = GroundMaterial.Make(g),
           Tree = new PatchTree(g.Info.Radius, g.Info.MaxRelief, g.Info.MaxLevel, () => new Node()),
         };
-        made.Whole = new[] { made.Material };
-        made.Fading = GroundMaterial.Fading(made.Material);
-        made.Hiding = made.Fading.Length > 1 ? new[] { made.Fading[1] } : made.Fading;
+        made.Drawing = GroundMaterial.Drawing(made.Material);
+        made.Hiding = made.Drawing.Length > 1 ? new[] { made.Drawing[1] } : made.Drawing;
         Fades(made);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
         globes.Add(made);
@@ -312,7 +311,7 @@ namespace Nova.Client.Planet {
       foreach (PatchNode n in tree.Drawn) {
         Patch p = ((Node)n).Patch;
         PatchPool.SetMorph(p, n.Morph);
-        PatchPool.Fade(p, opacity >= 1f ? globe.Whole : opacity > 0f ? globe.Fading : globe.Hiding);
+        PatchPool.Draw(p, opacity > 0f ? globe.Drawing : globe.Hiding);
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);

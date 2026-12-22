@@ -57,9 +57,9 @@ namespace Nova.Client.Planet {
       return null;
     }
 
-    // What a patch is drawn with: the ground, and while it fades its depth
-    // before it (TerrainDepth.shader).
-    public static Material[] Fading(Material ground) =>
+    // What a patch is drawn with: the ground, and before it its depth
+    // (TerrainDepth.shader).
+    public static Material[] Drawing(Material ground) =>
       depth == null ? new[] { ground } : new[] { ground, new Material(depth) { name = ground.name + ", its depth" } };
 
     public static unsafe Material Make(NovaTerrain.Ground ground) {
