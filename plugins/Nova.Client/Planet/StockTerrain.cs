@@ -15,8 +15,9 @@ namespace Nova.Client.Planet {
   //      full depth round the camera by itself, and stock gives quads of
   //      that depth colliders: it stops at the sphere's least level.
   //  T3. PQ.SetVisible, PQ.SetMasterVisible: those few are not drawn.
-  //  T4. ScaledSpaceFader.Update: the globe in scaled space is hidden while
-  //      Nova's surface covers all of the body that can be seen.
+  //  T4. ScaledSpaceFader.Update: the globe in scaled space (Globe.cs) is
+  //      hidden while Nova's surface covers all of the body that can be seen,
+  //      and is whole behind it once it begins to fade.
   //
   // With Nova's planets off, none of these is made. The sea is a PQS of its own and is left alone.
   static class StockTerrain {
@@ -72,11 +73,9 @@ namespace Nova.Client.Planet {
     }
 
     [HarmonyPatch(typeof(ScaledSpaceFader), "Update")]
-    static class Globe {
+    static class Fader {
       static bool Prepare() => NovaTerrain.On;
-      static void Postfix(ScaledSpaceFader __instance) {
-        if (__instance.r != null && PlanetView.Covers(__instance.celestialBody)) __instance.r.enabled = false;
-      }
+      static void Postfix(ScaledSpaceFader __instance) => Globes.Fade(__instance);
     }
   }
 }

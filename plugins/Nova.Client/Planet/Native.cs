@@ -12,7 +12,7 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 1;
+    public const uint Version = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Key : IEquatable<Key> {

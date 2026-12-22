@@ -15,6 +15,7 @@
 //! patch that panics comes back with no vertices. A handle must not be used
 //! after it is closed.
 
+mod globe;
 mod mesh;
 mod queue;
 
@@ -23,11 +24,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use nova_terrain::{recipe, PatchKey, Terrain};
 
+pub use globe::*;
 pub use mesh::{Vertex, WHOLE};
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub struct Handle {
     queue: Queue,
