@@ -48,6 +48,12 @@ const PAD_CLEARANCE_M: f64 = 0.001;
 /// stands on, so this is well clear of rest and well short of what a
 /// building or a pad standing above the terrain puts a vessel into.
 const SCENERY_PENETRATION_M: f64 = 0.005;
+/// Made ground's flat triangles are nowhere this far above its height at a
+/// point, m; and nothing that a vessel stands under is so low.
+const OVER_GROUND_M: f64 = 1.0;
+/// Two vessels this near each other touch, m: at rest the physics leaves
+/// some millimetres between them, or takes some.
+const RESTING_M: f64 = 0.02;
 
 /// A centre of mass that goes through the ground moving farther than this
 /// over it in a step (50 m/s), m, struck it, whatever its colliders did.
@@ -822,8 +828,8 @@ impl Physics {
     /// one place a body's ground changes: it may be called while vessels
     /// stand on it, and what is held of it (within `within`, a direction
     /// and metres along the surface about it, if the change is no wider) is
-    /// made again and its colliders replaced at the next
-    /// [`Physics::sync`], before the next step.
+    /// made again and its colliders replaced by [`Physics::settle_ground`],
+    /// or else at the next [`Physics::sync`], before the next step.
     pub fn set_terrain(&mut self, body: u32, terrain: std::sync::Arc<nova_terrain::Terrain>, within: Option<(V3, f64)>) {
         match self.made.get_mut(&body) {
             Some(m) => m.replace(terrain, within),
@@ -835,67 +841,130 @@ impl Physics {
 
     /// The making of `body`'s ground with `edits`, of which `edit` is new
     /// (`crate::made_ground::MadeGround::prepare`). `None`: it is KSP's.
-    pub fn prepare_ground(&self, body: u32, edits: Vec<nova_terrain::Edit>, edit: &nova_terrain::Edit) -> Option<crate::made_ground::Preparation> {
-        self.made.get(&body).map(|m| m.prepare(edits, edit))
+    pub fn prepare_ground(&mut self, world: &World, bodies: &nova_sim::Ephemeris, body: u32, edits: Vec<nova_terrain::Edit>, edit: &nova_terrain::Edit) -> Option<crate::made_ground::Preparation> {
+        let near = self.near_change(world, bodies, body, crate::made_ground::within(edit));
+        let m = self.made.get(&body)?;
+        let standing = near.iter().filter(|n| world.vessels.get(&n.id).is_some_and(|v| v.on_rails()));
+        Some(m.prepare(edits, edit, standing.flat_map(|n| m.under(n.at, n.bound_m)).collect()))
     }
 
-    /// The meshes made ready of the ground `body` has now been given.
-    pub fn ground_ready(&mut self, body: u32, made: crate::made_ground::Prepared) {
-        if let Some(m) = self.made.get_mut(&body) {
-            m.ready(made);
-        }
-    }
-
-    /// `body`'s ground was `was` until now. A vessel the new ground has risen
-    /// into, on it or low over it, is moved up by as much as the ground did
-    /// under its root, with its motion, and one that stood stands again; one
-    /// whose ground has sunk is left to fall, and one in a cave, or on what
-    /// stands high above the ground, where it is. Those moved on rails.
-    pub fn rise_with_ground(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, body: u32, was: &nova_terrain::Terrain) -> Vec<VesselId> {
-        use crate::made_ground::{in_cave, surface_height};
+    /// The vessels on `body` not in orbit, over the ground `within` a
+    /// direction (or any of it) by their bounds, where they are now.
+    fn near_change(&mut self, world: &World, bodies: &nova_sim::Ephemeris, body: u32, within: Option<(V3, f64)>) -> Vec<Near> {
+        let Some(b) = crate::trajectory::body(bodies, body) else { return Vec::new() };
+        let back = planet(b, world.ut).0.inverse();
         let mut out = Vec::new();
-        let (Some(b), Some(now)) = (crate::trajectory::body(bodies, body), self.terrain(body).cloned()) else { return out };
-        let ut = world.ut;
-        let (turn, _) = planet(b, ut);
-        let ids: Vec<VesselId> = world.vessels.values().filter(|v| v.orbit.is_none() && v.kinematics.body == body).map(|v| v.id).collect();
-        for id in ids {
-            let Some(v) = world.vessels.get(&id) else { continue };
-            let k = v.rails_kinematics(bodies, ut).unwrap_or(v.kinematics);
-            let at = turn.inverse() * v3(k.position);
-            let Some(up) = at.try_normalize() else { continue };
-            let (old, new) = (surface_height(was, up), surface_height(&now, up));
-            let rise = new - old;
-            // Some of it may be risen into where its root is not.
-            let bound = self.shape(v, ut, world.kerbal_mass_kg).bound_m.unwrap_or(0.0);
-            let east = V3::Z.cross(up).try_normalize().unwrap_or(V3::X);
-            let north = up.cross(east);
-            let risen = rise > 0.0
-                || (0..8).any(|i| {
-                    let (s, c) = (i as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
-                    let dir = (up + (east * c + north * s) * (bound / b.radius)).normalize();
-                    surface_height(&now, dir) > surface_height(was, dir)
-                });
-            if !risen || at.length() - b.radius - new > 1.5 * bound || in_cave(was, at) {
-                continue;
+        for v in world.vessels.values().filter(|v| v.orbit.is_none()) {
+            let k = v.rails_kinematics(bodies, world.ut).unwrap_or(v.kinematics);
+            let at = back * v3(k.position);
+            let Some(up) = at.try_normalize().filter(|_| k.body == body) else { continue };
+            let Some(bound_m) = self.shape(v, world.ut, world.kerbal_mass_kg).bound_m else { continue };
+            if within.is_none_or(|(dir, reach_m)| (up - dir.normalize_or_zero()).length() * b.radius <= reach_m + bound_m) {
+                let state = RigidState { position: v3(k.position), velocity: v3(k.velocity), rotation: quat(k.rotation), angular_velocity: v3(k.angular_velocity) };
+                out.push(Near { id: v.id, at, bound_m, state });
             }
-            let rise = rise.max(0.0);
-            log::info!(target: "physics", "vessel {id} ({}): the ground rose {rise:.2} m under it, and it with the ground", v.name);
-            let Some(v) = world.vessels.get_mut(&id) else { continue };
-            if let Some(s) = &mut v.surface {
-                s.position = arr(v3(s.position) + up * rise);
-                v.placed = true;
-                v.dirty = true;
-                out.push(id);
-                continue;
-            }
-            v.kinematics.position = arr(v3(v.kinematics.position) + turn * up * rise);
-            v.carried = None;
-            if v.landed() {
-                self.lift_on_entry.insert(id);
-            }
-            self.forget(id);
         }
         out
+    }
+
+    /// `body`'s ground was `was` until now ([`Physics::set_terrain`], with the
+    /// same `within`): the new is put under what stands on it, and a vessel
+    /// it has risen into, standing or in the air, is moved straight up out of
+    /// it by what its colliders need ([`Physics::ground_lift`]), with its
+    /// motion. One it does not reach stays where it is (a launch pad stands
+    /// above the ground), and so does one in a cave; one whose ground has
+    /// sunk is left to fall. Those that touch one another move together: what
+    /// rests on a vessel goes on resting on it. All of it is done when this
+    /// returns, so that the world can be saved. `made`: what was made ready.
+    /// The vessels moved on rails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_ground(
+        &mut self,
+        world: &mut World,
+        bodies: &nova_sim::Ephemeris,
+        body: u32,
+        was: &nova_terrain::Terrain,
+        within: Option<(V3, f64)>,
+        made: Option<crate::made_ground::Prepared>,
+        pool: &crate::pool::Pool,
+    ) -> Vec<VesselId> {
+        use crate::made_ground::{in_cave, surface_height};
+        let mut on_rails = Vec::new();
+        let (Some(b), Some(now)) = (crate::trajectory::body(bodies, body), self.terrain(body).cloned()) else { return on_rails };
+        let mut near = self.near_change(world, bodies, body, within);
+        near.retain(|n| {
+            // No need to ask of one well above the ground about it: the
+            // ground between two of these places is not that much higher.
+            let up = n.at.normalize();
+            let east = V3::Z.cross(up).try_normalize().unwrap_or(V3::X);
+            let north = up.cross(east);
+            let ground = (0..17).map(|i| {
+                let (s, c) = (i as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                let d = [0.0, 0.5, 1.0][(i + 7) / 8] * n.bound_m / b.radius;
+                surface_height(&now, (up + (east * c + north * s) * d).normalize())
+            });
+            n.at.length() - 2.0 * n.bound_m <= b.radius + ground.fold(f64::MIN, f64::max) && !in_cave(was, n.at)
+        });
+        let Some(m) = self.made.get_mut(&body) else { return on_rails };
+        let under = near.iter().flat_map(|n| m.under(n.at, n.bound_m)).collect();
+        let new = m.settle(under, made, pool);
+        let gone: Vec<u64> = new.iter().filter_map(|(k, _)| m.held.remove(k)).collect();
+        let ids: Vec<u64> = new.iter().map(|_| self.ground.next_ground_id()).collect();
+        m.held.extend(new.iter().map(|(k, _)| *k).zip(ids.iter().copied()));
+        let w = self.world(body);
+        gone.into_iter().for_each(|id| w.remove_ground(id));
+        for (id, mesh) in ids.into_iter().zip(new) {
+            if let (_, Some(mesh)) = mesh {
+                w.add_ground(id, &mesh);
+            }
+        }
+        // How far each must go by itself.
+        let (ut, kerbal_kg) = (world.ut, world.kerbal_mass_kg);
+        let mut lifts: BTreeMap<VesselId, V3> = BTreeMap::new();
+        for n in &near {
+            let Some(parts) = world.vessels.get(&n.id).and_then(|v| part_specs(v, ut, kerbal_kg)) else { continue };
+            if let Some((up, m)) = self.ground_lift(b, &n.state, &parts, ut).filter(|&(_, m)| m - PAD_CLEARANCE_M > SCENERY_PENETRATION_M) {
+                lifts.insert(n.id, up * m);
+            }
+        }
+        if lifts.is_empty() {
+            return on_rails;
+        }
+        // And with those it touches: as far as the one that must go farthest.
+        let mut left: Vec<(Near, Vec<PartSpec>)> = Vec::new();
+        for n in self.near_change(world, bodies, body, None) {
+            if let Some(parts) = world.vessels.get(&n.id).and_then(|v| part_specs(v, ut, kerbal_kg)).filter(|_| !in_cave(was, n.at)) {
+                left.push((n, parts));
+            }
+        }
+        while let Some(i) = left.iter().position(|(n, _)| lifts.contains_key(&n.id)) {
+            let mut group = vec![left.remove(i)];
+            let mut looked = 0;
+            while let Some((n, parts)) = group.get(looked) {
+                let touches = |(o, other): &(Near, Vec<PartSpec>)| {
+                    (o.at - n.at).length() <= o.bound_m + n.bound_m + RESTING_M && nova_physics::touching((parts, &n.state), (other, &o.state), RESTING_M)
+                };
+                let (with, rest) = left.into_iter().partition(touches);
+                left = rest;
+                group.extend::<Vec<_>>(with);
+                looked += 1;
+            }
+            let lift = group.iter().filter_map(|(n, _)| lifts.get(&n.id)).copied().max_by(|a, b| a.length().total_cmp(&b.length())).unwrap_or(V3::ZERO);
+            for (n, _) in group {
+                let Some(v) = world.vessels.get_mut(&n.id) else { continue };
+                log::info!(target: "physics", "vessel {} ({}): the ground rose into it or what it touches: lifted {:.3} m", n.id, v.name, lift.length());
+                if let Some(s) = &mut v.surface {
+                    s.position = arr(v3(s.position) + planet(b, ut).0.inverse() * lift);
+                    v.dirty = true;
+                    on_rails.push(n.id);
+                } else {
+                    v.kinematics.position = arr(v3(v.kinematics.position) + lift);
+                    v.carried = None;
+                    self.forget(n.id);
+                }
+            }
+        }
+        on_rails
     }
 
     /// The bodies whose ground is made, and what of.
@@ -1424,8 +1493,8 @@ impl Physics {
     /// one deepest in it (or nearest above it) is [`PAD_CLEARANCE_M`] above
     /// it: each hull point's ground is the first ground a ray meets going
     /// down from the craft's own top over that point, so that a roof over
-    /// it is never taken for its ground; or from above the made ground
-    /// there, where that has risen over the craft. `None` with no ground
+    /// it is never taken for its ground; or from [`OVER_GROUND_M`] above the
+    /// made ground there, where that has risen over the craft. `None` with no ground
     /// under any point, or no collider.
     fn ground_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<(V3, f64)> {
         let (turn, _) = planet(b, ut);
@@ -1442,7 +1511,7 @@ impl Physics {
             .collect();
         let mut top = points.iter().map(|x| x.dot(up)).max_by(f64::total_cmp)?;
         if let Some(terrain) = self.terrain(b.id.0).filter(|t| !crate::made_ground::in_cave(t, back * state.position)) {
-            let ground = |x: &V3| x.try_normalize().map(|d| (d * (b.radius + crate::made_ground::surface_height(terrain, d))).dot(up));
+            let ground = |x: &V3| x.try_normalize().map(|d| (d * (b.radius + crate::made_ground::surface_height(terrain, d) + OVER_GROUND_M)).dot(up));
             top = points.iter().filter_map(ground).fold(top, f64::max);
         }
         let mut need: Option<f64> = None;
@@ -2027,6 +2096,15 @@ pub fn vessel_flow(state: &RigidState, com: V3, spin: V3) -> AirFlow {
         angular_velocity: axial_swap(arr(back * (state.angular_velocity - spin))),
         com: swap(arr(back * (com - state.position))),
     }
+}
+
+/// A vessel the ground may have risen into: where its root is, body-fixed,
+/// its reach from there, and its state.
+struct Near {
+    id: VesselId,
+    at: V3,
+    bound_m: f64,
+    state: RigidState,
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

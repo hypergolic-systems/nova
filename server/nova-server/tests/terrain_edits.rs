@@ -4,15 +4,17 @@
 
 mod common;
 
-use common::made::{data_dir, height, in_cave, level, Rig};
-use nova_physics::V3;
+use std::sync::Arc;
+
+use common::made::{data_dir, height, in_cave, level, set_beside, Rig, LEVEL};
+use nova_physics::{Q, V3};
 use nova_proto::control as cp;
 use nova_proto::control::command::Op;
 use nova_proto::control::dev_terrain_edit::Shape;
 use nova_server::made_ground::surface_height;
 use nova_server::trajectory::PatchEnd;
-use nova_server::world::Situation;
-use nova_terrain::Edit;
+use nova_server::world::{Kinematics, Situation};
+use nova_terrain::{Edit, Planet, Terrain};
 
 fn crater(radius_m: f64, depth_m: f64) -> Shape {
     Shape::Crater(cp::TerrainCrater { radius_m, depth_m })
@@ -38,14 +40,19 @@ fn changes(rig: &Rig) -> usize {
     rig.core.world().terrain_edits.values().map(Vec::len).sum()
 }
 
+/// The tick by which every change the client was last told of is there.
+fn due(rig: &Rig) -> u64 {
+    rig.lists.last().expect("the client was told").edits.iter().map(|e| e.tick).max().unwrap_or(0)
+}
+
 /// Tick until every change asked for is there; how many ticks it took.
 fn arrive(rig: &mut Rig) -> u64 {
-    let due = rig.lists.last().expect("the client was told").tick;
+    let due = due(rig);
     let from = rig.core.tick();
     while rig.core.tick() < due {
         rig.tick();
     }
-    due - from
+    due.saturating_sub(from)
 }
 
 /// The changes a list tells of, by body.
@@ -90,7 +97,7 @@ fn a_vessel_over_a_new_crater_falls_into_it() {
     let whole = rig.parts(v);
     let stood = rig.fixed(v);
     rig.command(edit(mun, at, crater(40.0, 6.0)));
-    let due = rig.lists.last().unwrap().tick;
+    let due = due(&rig);
     while rig.core.tick() + 1 < due {
         rig.tick();
         assert!((rig.fixed(v) - stood).length() < 0.01, "it stands until the ground is gone");
@@ -155,7 +162,7 @@ fn a_vessel_in_the_air_is_over_the_ground_that_rises() {
     let whole = rig.parts(v);
     for (up, moved) in [(4.0, true), (200.0, false)] {
         rig.command(edit(mun, at, mound(60.0, 25.0)));
-        let due = rig.lists.last().unwrap().tick;
+        let due = due(&rig);
         while rig.core.tick() + 1 < due {
             rig.tick();
         }
@@ -205,6 +212,231 @@ fn a_vessel_standing_on_rails_rises_with_the_ground() {
     let rose = rig.fixed(v).length() - before;
     assert!((rose - 19.0).abs() < 1.5, "it stands {rose} m from where it did");
     assert!(rig.clearance(v).abs() < 0.1 && rig.core.world().vessels[&v].landed());
+}
+
+/// How far a vessel in the physics is above the ground's colliders, which
+/// between their vertices are not quite at the ground's height.
+fn on_mesh(rig: &Rig, v: u32) -> f64 {
+    rig.core.physics().ground_clearance(rig.core.world(), rig.core.bodies(), v).expect("it is over ground").0
+}
+
+/// A place `north` and `east` metres from another on the Mun or Kerbin.
+fn beside((lat, lon): (f64, f64), radius: f64, north: f64, east: f64) -> (f64, f64) {
+    (lat + north / radius, lon + east / (radius * lat.cos()))
+}
+
+/// A craft on a launch pad stands on the pad, above the ground: ground
+/// raised round the pad does nothing to it until it is higher than the pad,
+/// at once or in steps, and then lifts it by what it is higher.
+#[test]
+fn ground_raised_at_a_launch_pad_lifts_a_craft_only_when_it_reaches_it() {
+    for (what, mounds) in [("under the pad's top", vec![8.0]), ("over it", vec![20.0]), ("in steps", vec![3.0, 3.0, 3.0, 3.0, 3.0])] {
+        let mut rig = Rig::new(&format!("edit-pad-{}", mounds.len() as f64 * mounds[0]), 0);
+        let v = rig.command(Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+        ticks(&mut rig, 100);
+        let whole = rig.parts(v);
+        let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+        let at = (site.latitude, site.longitude);
+        let ground = |rig: &Rig| surface_height(&rig.terrain(site.body), direction(at));
+        assert!((site.altitude - ground(&rig) - 10.0).abs() < 1.0, "the pad stands 10 m above the ground");
+        let stood = rig.fixed(v).length();
+        for up in mounds {
+            rig.command(edit(site.body, at, mound(300.0, up)));
+            arrive(&mut rig);
+            let over = (ground(&rig) - site.altitude).max(0.0);
+            for i in 0..100 {
+                let rose = rig.fixed(v).length() - stood;
+                assert!((rose - over).abs() < 0.05, "{what}, tick {i} with the ground {over} m over the pad: it rose {rose} m");
+                assert_eq!(rig.parts(v), whole, "{what}");
+                rig.tick();
+            }
+        }
+        assert!(rig.core.world().vessels[&v].landed(), "{what}");
+    }
+}
+
+/// A vessel resting on another goes on resting on it when the ground rises
+/// under them, in sight or on rails, reaching the upper one or not.
+#[test]
+fn a_vessel_resting_on_another_goes_on_resting_on_it() {
+    for (what, up, off, on_rails) in [("a little", 0.3, 0.0, false), ("much", 20.0, 0.0, false), ("beside", 20.0, 60.0, false), ("on rails", 20.0, 0.0, true), ("a little, on rails", 0.3, 0.0, true)] {
+        let mut rig = Rig::new(&format!("edit-stacked-{up}-{off}-{on_rails}"), 0);
+        let mun = rig.body("Mun");
+        let (mun, radius) = (mun.id.0, mun.radius);
+        let planet = Planet { max_relief_m: 600.0, surface: LEVEL, ..rig.terrain(mun).planet().clone() };
+        rig.core.set_terrain(mun, Arc::new(Terrain::new(planet, Vec::new())), None);
+        let at = (0.0, 0.3);
+        let v = rig.landed("probe", mun, at.0, at.1);
+        let other = rig.landed("probe", mun, at.0, at.1 + 1e-4);
+        rig.tick();
+        rig.set_flying(v, at.0, at.1, 0.3, [0.0; 3]);
+        set_beside(&mut rig, other, v, 0.42, true);
+        ticks(&mut rig, 500);
+        let apart = |rig: &Rig| rig.fixed(other) - rig.fixed(v);
+        let (stood, rested) = (rig.fixed(v).length(), apart(&rig));
+        let upper = rested.dot(rig.fixed(v).normalize());
+        assert!(upper > 0.35, "{what}: one is on the other, {upper} m up");
+        if on_rails {
+            scene(&mut rig, cp::Scene::SpaceCenter);
+            rig.tick();
+        }
+        rig.command(edit(mun, beside(at, radius, off, 0.0), mound(300.0, up)));
+        arrive(&mut rig);
+        let rose = rig.fixed(v).length() - stood;
+        assert!(rose > 0.2 && rose < up + 0.1, "{what}: it rose {rose} m");
+        assert!((apart(&rig) - rested).length() < 0.01, "{what}: {:?} apart, not {rested:?}", apart(&rig));
+        if on_rails {
+            scene(&mut rig, cp::Scene::Flight);
+        }
+        for i in 0..200 {
+            rig.tick();
+            assert_eq!((rig.parts(v), rig.parts(other)), (1, 1), "{what}, tick {i}");
+            let now = apart(&rig).dot(rig.fixed(v).normalize());
+            assert!((now - upper).abs() < 0.03, "{what}, tick {i}: {now} m up, not {upper}");
+        }
+    }
+}
+
+/// A save made while a change is on its way has the vessel on the new
+/// ground, not in it: under the middle of a mound and off it.
+#[test]
+fn a_save_that_brings_a_change_in_has_its_vessels_on_the_ground() {
+    for (north, east) in [(0.0, 0.0), (20.0, 0.0), (0.0, 35.0), (-30.0, -30.0)] {
+        let mut rig = Rig::new(&format!("edit-saved-early-{north}-{east}"), 0);
+        let (v, mun, at) = standing(&mut rig, "dart");
+        let whole = rig.parts(v);
+        let radius = rig.body("Mun").radius;
+        rig.command(edit(mun, beside(at, radius, north, east), mound(60.0, 50.0)));
+        rig.command(Op::Quicksave(cp::Quicksave::default()));
+        assert_eq!(changes(&rig), 1);
+        let saved = rig.fixed(v);
+        rig.command(Op::Quickload(cp::Quickload::default()));
+        assert!((rig.fixed(v) - saved).length() < 1e-6 && changes(&rig) == 1);
+        for i in 0..20 {
+            rig.tick();
+            let clear = on_mesh(&rig, v);
+            assert!(clear > -0.01 && clear < 0.05, "{north}, {east}, tick {i}: {clear} m above the ground");
+        }
+        assert_eq!(rig.parts(v), whole);
+    }
+}
+
+/// So have the worlds a launch is reverted to, for another vessel that
+/// stood where the ground was changed as the craft was launched.
+#[test]
+fn a_revert_has_other_vessels_on_the_ground_of_the_launch() {
+    for on_rails in [false, true] {
+        let mut rig = Rig::new(&format!("edit-reverted-{on_rails}"), 0);
+        let (v, mun, at) = standing(&mut rig, "dart");
+        let whole = rig.parts(v);
+        let radius = rig.body("Mun").radius;
+        if on_rails {
+            scene(&mut rig, cp::Scene::SpaceCenter);
+            rig.tick();
+        }
+        rig.command(edit(mun, beside(at, radius, 0.0, 30.0), mound(60.0, 50.0)));
+        rig.command(Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+        ticks(&mut rig, 5);
+        for (what, op) in [("launch", Op::RevertToLaunch(cp::RevertToLaunch::default())), ("editor", Op::RevertToEditor(cp::RevertToEditor::default()))] {
+            rig.command(op);
+            assert_eq!(changes(&rig), 1, "{what}");
+            rig.command(Op::SwitchTo(cp::SwitchTo { vessel: v }));
+            scene(&mut rig, cp::Scene::Flight);
+            for i in 0..20 {
+                rig.tick();
+                let clear = on_mesh(&rig, v);
+                assert!(clear > -0.01 && clear < 0.05, "{what}, tick {i}: {clear} m above the ground");
+            }
+            assert_eq!(rig.parts(v), whole, "{what}");
+        }
+    }
+}
+
+/// A vessel low in the air, upright or tipping over, is clear of ground that
+/// rises into it, wherever the middle of the mound is.
+#[test]
+fn a_vessel_low_in_the_air_is_clear_of_the_ground_that_rises() {
+    let mut rig = Rig::new("edit-low", 0);
+    let radius = rig.body("Mun").radius;
+    let mun = rig.body("Mun").id.0;
+    let mut n = 0;
+    for tipped in [0.0f64, 0.7, 1.4] {
+        for (up, east) in [(0.2, 0.0), (0.2, 30.0), (0.6, -40.0), (1.2, 20.0)] {
+            // Each on ground of its own.
+            n += 1;
+            let at = level(&rig.terrain(mun), 0.3 + 0.01 * n as f64, 0.7);
+            let v = rig.landed("dart", mun, at.0, at.1);
+            ticks(&mut rig, 20);
+            rig.command(edit(mun, beside(at, radius, 0.0, east), mound(60.0, 50.0)));
+            let due = due(&rig);
+            while rig.core.tick() + 1 < due {
+                rig.tick();
+            }
+            // As near the ground as is asked, however it lies.
+            for _ in 0..3 {
+                let height = height(&rig, v) - rig.clearance(v) + up;
+                rig.set_flying(v, at.0, at.1, height, [0.0; 3]);
+                let k = rig.kinematics(v);
+                let q = Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]) * Q::from_rotation_x(tipped);
+                rig.core.set_motion_for_test(v, Kinematics { rotation: [q.x, q.y, q.z, q.w], ..k });
+            }
+            assert!((rig.clearance(v) - up).abs() < 0.3, "it is {} m up", rig.clearance(v));
+            for i in 0..10 {
+                rig.tick();
+                assert!(on_mesh(&rig, v) > -0.02, "{up} m up, {east} m off, tipped {tipped}, tick {i}: {} m above the ground", on_mesh(&rig, v));
+            }
+        }
+    }
+}
+
+/// A change is judged by the ground there will be with those before it, not
+/// the ground they have not come to yet.
+#[test]
+fn a_change_is_judged_with_those_on_their_way() {
+    let mut rig = Rig::new("edit-in-a-row", 0);
+    let mun = rig.body("Mun").id.0;
+    let at = level(&rig.terrain(mun), 0.12, 0.56);
+    let was = surface_height(&rig.terrain(mun), direction(at));
+    rig.command(edit(mun, at, mound(1_000.0, 1_200.0)));
+    let level_it = || edit(mun, at, flatten(50.0, was));
+    let r = rig.ask(level_it());
+    assert_eq!(r.status, cp::Status::Refused as i32, "a pit 1200 m deep and 50 wide: {}", r.message);
+    arrive(&mut rig);
+    assert_eq!(rig.ask(level_it()).status, cp::Status::Refused as i32, "and when it has come");
+    // And one that is only good on what is coming.
+    rig.command(Op::NewGame(cp::NewGame::default()));
+    rig.command(edit(mun, at, mound(1_000.0, 1_200.0)));
+    rig.command(edit(mun, at, flatten(50.0, was + 1_195.0)));
+    arrive(&mut rig);
+    assert_eq!(changes(&rig), 2);
+}
+
+/// Each change in the list has its own tick, the newest list's being right:
+/// ahead while it is on its way, sooner if something brought it in, and none
+/// once it is there.
+#[test]
+fn each_change_has_the_tick_it_comes_at() {
+    let mut rig = Rig::new("edit-ticks", 0);
+    let (_, mun, at) = standing(&mut rig, "probe");
+    let own = |rig: &Rig| rig.lists.last().unwrap().edits.iter().map(|e| e.tick).collect::<Vec<_>>();
+    rig.command(edit(mun, at, crater(40.0, 3.0)));
+    rig.command(edit(mun, (at.0 + 0.1, at.1), crater(40.0, 3.0)));
+    let two = own(&rig);
+    assert!(rig.core.tick() < two[0] && two[0] < two[1], "{two:?}");
+    let lists = rig.lists.len();
+    while rig.core.tick() < two[1] {
+        rig.tick();
+        assert_eq!(changes(&rig), two.iter().filter(|t| **t <= rig.core.tick()).count(), "each comes at its tick");
+    }
+    assert_eq!(rig.lists.len(), lists, "nothing more to tell");
+    rig.command(edit(mun, at, mound(40.0, 3.0)));
+    let three = own(&rig);
+    assert!(three[..2] == [0, 0] && three[2] > rig.core.tick() + 1, "{three:?}");
+    rig.command(Op::Quicksave(cp::Quicksave::default()));
+    let sooner = own(&rig);
+    assert_eq!(sooner, [0, 0, rig.core.tick() + 1], "it was {three:?}");
+    rig.command(Op::Quickload(cp::Quickload::default()));
+    assert_eq!(own(&rig), [0, 0, 0]);
 }
 
 /// What is done to the plain does nothing to a vessel in the cave under it,
@@ -323,7 +555,7 @@ fn the_client_is_told_of_every_change() {
     rig.command(edit(mun, at, crater(40.0, 3.0)));
     let first = told(rig.lists.last().unwrap());
     assert_eq!(first.len(), 1);
-    assert!(rig.lists.last().unwrap().tick > rig.core.tick() && changes(&rig) == 0, "it is told before it is there");
+    assert!(due(&rig) > rig.core.tick() && changes(&rig) == 0, "it is told before it is there");
     arrive(&mut rig);
     assert_eq!(there(&rig), first);
     rig.command(Op::Quicksave(cp::Quicksave::default()));
@@ -404,8 +636,8 @@ fn a_save_has_its_ground() {
     assert_eq!(changes(&rig), 1);
     rig.command(Op::Quicksave(cp::Quicksave::default()));
     assert_eq!(changes(&rig), 2);
-    let list = rig.lists.last().unwrap();
-    assert!(told(list) == there(&rig) && list.tick <= rig.core.tick(), "the client is told it came sooner");
+    assert_eq!(told(rig.lists.last().unwrap()), there(&rig));
+    assert!(due(&rig) <= rig.core.tick() + 1, "the client is told it came sooner");
     let mut other = Rig::open(dir, 0);
     other.command(Op::Quickload(cp::Quickload::default()));
     assert_eq!(there(&other), there(&rig));
@@ -431,8 +663,8 @@ fn a_save_of_no_ground_is_refused() {
     world.terrain_edits.insert(3, vec![e(1, 50.0)]);
     let good = nova_server::save::to_proto(&world);
     assert_eq!(nova_server::save::from_proto(&good).unwrap().terrain_edits, world.terrain_edits);
-    let spoilt: [fn(&mut Vec<nova_proto::save::TerrainEdit>); 4] =
-        [|e| e[0].edit.truncate(20), |e| e[0].edit[0] = 9, |e| e.swap(0, 1), |e| e[1] = e[0].clone()];
+    let spoilt: [fn(&mut Vec<nova_proto::save::TerrainEdit>); 5] =
+        [|e| e[0].edit.truncate(20), |e| e[0].edit[0] = 9, |e| e.swap(0, 1), |e| e[1] = e[0].clone(), |e| e[1].edit[1..9].copy_from_slice(&u64::MAX.to_le_bytes())];
     for (i, spoil) in spoilt.iter().enumerate() {
         let mut bad = good.clone();
         spoil(&mut bad.terrain_edits);
@@ -527,7 +759,7 @@ fn how_long_a_change_takes() {
         let t = std::time::Instant::now();
         rig.command(op);
         let asked = ms(t);
-        let due = rig.lists.last().unwrap().tick;
+        let due = due(rig);
         let delay = due - rig.core.tick();
         let (mut before, mut then, mut after) = (0.0f64, 0.0, 0.0f64);
         while rig.core.tick() < due + 40 {

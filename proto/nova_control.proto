@@ -876,14 +876,25 @@ message BelowTerrain {
 // compared by their bytes: a timeline gone back to may give an id to
 // another). A mesh finished against an older list than the last that changed
 // it is dropped and made again; the old one is drawn until the new is ready.
+//
+// Each edit's tick is the newest list's, whatever an older one said: a list
+// may differ from the last in ticks alone (a save or a launch brought a
+// change in sooner). None is sent when an edit's tick comes.
 message TerrainEdits {
-  // Larger with every list a server sends.
+  // Larger with every list of a connection. The client forgets the last one
+  // at each Welcome: a server started again counts anew.
   uint64 revision = 1;
-  // The server's vessels stand on this ground from this tick on
-  // (nova_realtime.proto Snapshot.tick): some ticks ahead for a change just
-  // accepted, whose ground the server makes behind its ticks.
-  uint64 tick = 2;
-  repeated nova.v1.TerrainEdit edits = 3;  // by body, then in id order
+  repeated GroundChange edits = 2;  // by body, then in id order
+}
+
+message GroundChange {
+  uint32 body = 1;
+  bytes edit = 2;  // as nova.v1.TerrainEdit.edit
+  // The server's vessels stand on ground with this edit in it from this tick
+  // on (nova_realtime.proto Snapshot.tick). 0: it is in the ground already.
+  // Else some ticks ahead, each edit's its own: the server makes the ground
+  // of a change just accepted behind its ticks.
+  uint64 tick = 3;
 }
 
 // DEVELOPMENT AND TESTS ONLY. Change the ground the server makes of a body,

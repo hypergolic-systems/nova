@@ -84,6 +84,22 @@ impl GroundMesh {
     }
 }
 
+/// Whether two vessels, held by a world or not, come within `margin_m` of
+/// each other, by their parts' hulls.
+pub fn touching(a: (&[PartSpec], &RigidState), b: (&[PartSpec], &RigidState), margin_m: f64) -> bool {
+    use rapier3d_f64::parry::query;
+    let shapes = |(parts, state): (&[PartSpec], &RigidState)| -> Vec<(Pose, SharedShape)> {
+        parts
+            .iter()
+            .flat_map(|p| hull_shapes(&p.hulls).into_iter().map(move |s| (p, s)))
+            // About the first one's root: a planet's radius is too much.
+            .map(|(p, s)| (Pose::from_parts(state.position - a.1.position + state.rotation * p.pose.0, state.rotation * p.pose.1), s))
+            .collect()
+    };
+    let (of_a, of_b) = (shapes(a), shapes(b));
+    of_a.iter().any(|(pa, sa)| of_b.iter().any(|(pb, sb)| query::distance(pa, &*sa.0, pb, &*sb.0).is_ok_and(|d| d.distance <= margin_m)))
+}
+
 impl World {
     pub fn new(params: Params) -> World {
         let mut rapier = PhysicsWorld::new();

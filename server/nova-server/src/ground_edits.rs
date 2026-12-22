@@ -89,6 +89,9 @@ pub fn check(terrain: &Terrain, others: &[Edit], edit: &Edit) -> Result<(), Refu
                 let d = [0.0, 0.6, 0.8, 1.0][i / 8] * radius_m / terrain.planet().radius_m;
                 (up + (east * c + north * s) * d).normalize()
             });
+            // On the ground there will be: those on their way change it too.
+            let coming = (terrain.edits() != others).then(|| Terrain::new(terrain.planet().clone(), others.to_vec()));
+            let terrain = coming.as_ref().unwrap_or(terrain);
             3.75 * places.map(|p| (surface_height(terrain, p) - height_m).abs()).fold(0.0, f64::max) / radius_m
         }
         _ => steepness(edit),
@@ -143,8 +146,15 @@ mod tests {
                         .map(|p| with.height(p) - t.height(p))
                         .collect();
                     let steepest = adds.windows(2).map(|w| (w[1] - w[0]).abs() / step).fold(0.0, f64::max);
-                    // The ground's own slope is in it where it is levelled.
-                    assert!(steepest < MAX_STEEPNESS + 1.0, "{shape:?}: {steepest}");
+                    // Beyond the slope that was there, which is part of what
+                    // is added where it is levelled.
+                    let heights = |t: &Terrain| (0..=400).map(|i| t.height((dir + along * (i as f64 * step / r)).normalize().to_array())).collect::<Vec<_>>();
+                    let beyond = heights(&with)
+                        .windows(2)
+                        .zip(heights(&t).windows(2))
+                        .map(|(new, old)| ((new[1] - new[0]).abs() - (old[1] - old[0]).abs()) / step)
+                        .fold(0.0, f64::max);
+                    assert!(beyond <= MAX_STEEPNESS * 1.02, "{shape:?}: {beyond}");
                     if !matches!(shape, EditShape::Flatten { .. }) {
                         assert!(steepest <= steepness(&edit) * 1.02 + 0.01, "{shape:?}: {steepest}, not {}", steepness(&edit));
                     }

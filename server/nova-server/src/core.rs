@@ -1219,10 +1219,21 @@ impl Core {
     /// ([`crate::physics::Physics::set_terrain`]). Where a trajectory that
     /// comes down to where ground can be on `body` ends was found from the
     /// ground there was: it is worked out anew, and looked at against the
-    /// new ground in the ticks that follow. Vessels the ground rises into
-    /// rise with it ([`crate::physics::Physics::rise_with_ground`]): those
-    /// of them on rails.
-    pub fn set_terrain(&mut self, body: u32, terrain: std::sync::Arc<nova_terrain::Terrain>, within: Option<(nova_physics::V3, f64)>) -> Vec<VesselId> {
+    /// new ground in the ticks that follow. A vessel the ground rises into
+    /// is lifted out of it ([`crate::physics::Physics::settle_ground`]).
+    pub fn set_terrain(&mut self, body: u32, terrain: std::sync::Arc<nova_terrain::Terrain>, within: Option<(nova_physics::V3, f64)>) {
+        self.settle_terrain(body, terrain, within, None);
+    }
+
+    /// [`Core::set_terrain`], with what was `made` ready of the new ground:
+    /// the vessels lifted that are on rails.
+    fn settle_terrain(
+        &mut self,
+        body: u32,
+        terrain: std::sync::Arc<nova_terrain::Terrain>,
+        within: Option<(nova_physics::V3, f64)>,
+        made: Option<crate::made_ground::Prepared>,
+    ) -> Vec<VesselId> {
         let was = self.physics.terrain(body).cloned();
         self.physics.set_terrain(body, terrain, within);
         let (ut, bodies) = (self.world.ut, &self.bodies);
@@ -1234,7 +1245,8 @@ impl Core {
             v.trajectory = trajectory::Trajectory::new(bodies, orbit, ut);
             self.pending.orbit.insert(v.id);
         }
-        was.map(|was| self.physics.rise_with_ground(&mut self.world, &self.bodies, body, &was)).unwrap_or_default()
+        let Some(was) = was else { return Vec::new() };
+        self.physics.settle_ground(&mut self.world, &self.bodies, body, &was, within, made, self.sims.pool())
     }
 
     // ---- Changes to the ground (`crate::ground_edits`) ----------------------
@@ -1278,7 +1290,7 @@ impl Core {
             return refused("The ground is still being changed: try again in a moment");
         }
         edits.push(edit);
-        let Some(making) = self.physics.prepare_ground(e.body, edits, &edit) else { return refused("the ground is not made here") };
+        let Some(making) = self.physics.prepare_ground(&self.world, &self.bodies, e.body, edits, &edit) else { return refused("the ground is not made here") };
         // In the order they were asked for.
         let last = self.ground_changes.back().map_or(0, |c| c.due);
         let due = self.clock.tick.max(last) + crate::ground_edits::delay(making.patches, making.cave);
@@ -1295,16 +1307,20 @@ impl Core {
     /// the whole world), waited for.
     fn change_ground(&mut self, all: bool) {
         let tick = self.clock.tick;
-        let (mut early, mut moved) = (false, false);
+        let (mut resend, mut moved) = (false, false);
+        let mut sooner = BTreeSet::new();
         while let Some(c) = self.ground_changes.pop_front() {
             if !all && c.due > tick {
                 self.ground_changes.push_front(c);
                 break;
             }
-            early |= c.due > tick;
+            if c.due > tick {
+                resend = true;
+                sooner.insert((c.body, c.edit.id));
+            }
             let Some(made) = c.ground.wait() else {
                 log::error!(target: "physics", "the ground could not be made with {:?}: it is left out", c.edit);
-                early = true;
+                resend = true;
                 continue;
             };
             let edits = self.world.terrain_edits.entry(c.body).or_default();
@@ -1312,13 +1328,10 @@ impl Core {
             // Not what was reckoned with, if one before it was left out.
             let good = made.terrain.edits() == &edits[..];
             let terrain = if good { made.terrain.clone() } else { std::sync::Arc::new(nova_terrain::Terrain::new(made.terrain.planet().clone(), edits.clone())) };
-            moved |= !self.set_terrain(c.body, terrain, crate::made_ground::within(&c.edit)).is_empty();
-            if good {
-                self.physics.ground_ready(c.body, made);
-            }
+            moved |= !self.settle_terrain(c.body, terrain, crate::made_ground::within(&c.edit), good.then_some(made)).is_empty();
         }
-        if early {
-            self.send_terrain_edits();
+        if resend {
+            self.send_terrain_edits_with(&sooner);
         }
         if moved {
             self.send_desired_world(false);
@@ -1344,19 +1357,27 @@ impl Core {
     /// Tell the client of every change to the ground there is, those on
     /// their way too.
     fn send_terrain_edits(&mut self) {
+        self.send_terrain_edits_with(&BTreeSet::new());
+    }
+
+    /// [`Core::send_terrain_edits`], of which `sooner` (by body and id) have
+    /// just come into the world before the tick told of them.
+    fn send_terrain_edits_with(&mut self, sooner: &BTreeSet<(u32, u64)>) {
         if !self.cfg.nova_terrain {
             return;
         }
         self.terrain_revision += 1;
-        let mut edits = self.world.terrain_edits.clone();
-        for c in &self.ground_changes {
-            edits.entry(c.body).or_default().push(c.edit);
+        let mut all: BTreeMap<u32, Vec<(nova_terrain::Edit, u64)>> = BTreeMap::new();
+        for (body, edits) in &self.world.terrain_edits {
+            // The next tick is the first that steps on it.
+            let tick = |e: &nova_terrain::Edit| if sooner.contains(&(*body, e.id)) { self.clock.tick + 1 } else { 0 };
+            all.insert(*body, edits.iter().map(|e| (*e, tick(e))).collect());
         }
-        self.send_control(cp::server_to_client::Kind::TerrainEdits(cp::TerrainEdits {
-            revision: self.terrain_revision,
-            tick: self.ground_changes.back().map_or(self.clock.tick, |c| c.due),
-            edits: save::terrain_edits_to_proto(&edits),
-        }));
+        for c in &self.ground_changes {
+            all.entry(c.body).or_default().push((c.edit, c.due));
+        }
+        let edits = all.iter().flat_map(|(body, edits)| edits.iter().map(|(e, tick)| cp::GroundChange { body: *body, edit: e.to_bytes().to_vec(), tick: *tick })).collect();
+        self.send_control(cp::server_to_client::Kind::TerrainEdits(cp::TerrainEdits { revision: self.terrain_revision, edits }));
     }
 
     /// The materialised vessels' aerodynamic models.

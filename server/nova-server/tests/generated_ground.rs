@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::made::{data_dir, height, level, Rig};
+use common::made::{data_dir, height, level, set_beside, Rig, LEVEL};
 use nova_physics::{Q, V3};
 use nova_proto::control as cp;
 use nova_server::made_ground::{meets_ground, surface_height};
@@ -205,8 +205,6 @@ fn flat(height: fn(&Planet) -> f64) -> impl Fn(&Planet) -> Planet {
     move |p: &Planet| Planet { max_relief_m: height(p).abs() + 100.0, surface: LEVEL, ..p.clone() }
 }
 
-const LEVEL: fn(&Planet, [f64; 3], &mut nova_terrain::math::Detail) -> Surface = |p, _, _| Surface { height_m: p.max_relief_m - 100.0, material: [1.0; nova_terrain::MATERIALS], zone: 0 };
-
 /// A body's ground is replaced in one place, while a vessel stands on it
 /// (`Physics::set_terrain`): there is ground under it at every tick, and it
 /// comes to stand on the new. What the change did not reach is left as it
@@ -311,15 +309,6 @@ fn sloping(t: &Terrain, lat: f64, lon: f64, wanted: f64) -> (f64, f64) {
         .map(|i| (lat + (i / 141) as f64 * 200.0 / r, lon + (i % 141) as f64 * 200.0 / r))
         .find(|&(a, o)| (wanted..wanted + 10.0).contains(&slope(a, o)))
         .unwrap_or_else(|| panic!("no slope of {wanted} degrees"))
-}
-
-/// `other` beside `v` in the physics, `apart` m away along the ground (or
-/// up, `on_top`), at the same motion and attitude.
-fn set_beside(rig: &mut Rig, other: u32, v: u32, apart: f64, on_top: bool) {
-    let k = rig.kinematics(v);
-    let at = V3::from_array(k.position);
-    let along = if on_top { at.normalize() } else { V3::Z.cross(at).normalize() };
-    rig.core.set_motion_for_test(other, Kinematics { position: (at + along * apart).to_array(), ..k });
 }
 
 /// Two that touch each other are held by nothing: they do not go through

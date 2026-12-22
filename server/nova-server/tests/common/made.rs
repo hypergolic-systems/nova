@@ -10,7 +10,7 @@ use nova_server::catalog::Catalog;
 use nova_server::core::{Config, Core, Input, Output};
 use nova_server::made_ground::surface_height;
 use nova_server::world::{Kinematics, Situation};
-use nova_terrain::Terrain;
+use nova_terrain::{Planet, Surface, Terrain};
 
 pub const KSP: u64 = 1;
 
@@ -282,4 +282,16 @@ impl Rig {
     pub fn parts(&self, v: u32) -> usize {
         self.core.world().vessels.get(&v).map_or(0, |v| v.parts.len())
     }
+}
+
+/// A planet's surface 100 m below its highest, everywhere.
+pub const LEVEL: fn(&Planet, [f64; 3], &mut nova_terrain::math::Detail) -> Surface = |p, _, _| Surface { height_m: p.max_relief_m - 100.0, material: [1.0; nova_terrain::MATERIALS], zone: 0 };
+
+/// `other` beside `v` in the physics, `apart` m away along the ground (or
+/// up, `on_top`), at the same motion and attitude.
+pub fn set_beside(rig: &mut Rig, other: u32, v: u32, apart: f64, on_top: bool) {
+    let k = rig.kinematics(v);
+    let at = V3::from_array(k.position);
+    let along = if on_top { at.normalize() } else { V3::Z.cross(at).normalize() };
+    rig.core.set_motion_for_test(other, Kinematics { position: (at + along * apart).to_array(), ..k });
 }
