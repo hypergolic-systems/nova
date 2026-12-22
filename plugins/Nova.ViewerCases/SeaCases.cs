@@ -60,9 +60,9 @@ namespace Nova.ViewerCases {
       return null;
     }
 
-    // Each tile repeats on itself, and with the period the client wraps
-    // places to: where a wrapped place starts again nothing shows. And its
-    // texture has room for its shortest wave.
+    // The sea repeats with the period the client wraps places to: where a
+    // wrapped place starts again nothing shows. And a tile's texture has room
+    // for its shortest wave.
     public static string Repeats() {
       var rng = new Random(5);
       const double P = PatchTree.TexturePeriodM;
@@ -71,21 +71,16 @@ namespace Nova.ViewerCases {
           if (Math.Max(Math.Abs(w.X), Math.Abs(w.Y)) * 4 > tile.Pixels) return Program.F("a wave of a tile of {0:F0} m has under four pixels", tile.SizeM);
         if (tile.Twice && Math.Abs(Math.Sqrt((double)tile.BX * tile.BX + (double)tile.BY * tile.BY) / Math.Sqrt((double)tile.AX * tile.AX + (double)tile.AY * tile.AY) - 1) > 0.02) return "a tile laid twice is of two sizes: its waves have the wrong speed";
       }
+      // Near a pole and near the equator, so that one plane has it all and
+      // which way is up does not count: a period on, there is the same sea.
       for (int i = 0; i < 300; i++) {
-        double x = rng.NextDouble() * 1000, y = R, z = rng.NextDouble() * 1000, t = rng.NextDouble() * 100;
-        // On the plane only: y is up here.
-        double a = SeaWaves.At(x, y, z, 100, t);
-        foreach (SeaWaves.Tile tile in SeaWaves.Tiles) {
-          double u = rng.NextDouble(), v = rng.NextDouble();
-          double h = SeaWaves.Height(tile, u, v, t, out _, out _), k = SeaWaves.Height(tile, u + 3, v - 2, t, out _, out _);
-          if (Math.Abs(h - k) > 1e-9) return "a tile does not repeat";
-          foreach (var (cx, cy) in new[] { (tile.AX, tile.AY), (tile.BX, tile.BY) }) {
-            // P times a whole complex number, over P.
-            double du = (cx * P) / P, dv = (cy * P) / P;
-            if (du != Math.Round(du) || dv != Math.Round(dv)) return "a tile does not repeat with the period";
-          }
+        double a = rng.NextDouble() * 1000, b = rng.NextDouble() * 1000, t = rng.NextDouble() * 100;
+        for (int up = 0; up < 3; up++) for (int along = 0; along < 2; along++) {
+          double a1 = a + (along == 0 ? P : 0), b1 = b - (along == 1 ? P : 0);
+          double here = up == 0 ? SeaWaves.At(R, a, b, 100, t) : up == 1 ? SeaWaves.At(b, R, a, 100, t) : SeaWaves.At(a, b, R, 100, t);
+          double there = up == 0 ? SeaWaves.At(R, a1, b1, 100, t) : up == 1 ? SeaWaves.At(b1, R, a1, 100, t) : SeaWaves.At(a1, b1, R, 100, t);
+          if (!(Math.Abs(here - there) < 1e-6)) return Program.F("where a wrapped place starts again the sea steps {0:F3} m", there - here);
         }
-        if (double.IsNaN(a)) return "no height";
       }
       return null;
     }
