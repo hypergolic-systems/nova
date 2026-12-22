@@ -120,11 +120,14 @@ impl Terrain {
     }
     /// Whether an edit changes anything of a patch's mesh: what
     /// [`Terrain::edit_touches`] says, and what the mesh holds of its
-    /// parent's, whose normals are made from two of its cells beyond it.
+    /// parent's, whose normals are made from two of its cells beyond it; and
+    /// its skirts ([`Terrain::drops`]), which hang below what finer patches
+    /// show at its sides of an edit too small for it.
     /// `error_m` alone changes wherever it [may lie under the
     /// patch](Terrain::edit_is_under).
     pub fn edit_redraws(&self, edit: &Edit, key: PatchKey) -> bool {
-        edit.shown(self.spacing(key.level.min(self.planet.max_level))) > 0.0 && self.edit_is_under(edit, key)
+        let shown = |level: u8| edit.shown(self.spacing(level.min(self.planet.max_level))) > 0.0;
+        self.edit_is_under(edit, key) && (shown(key.level) || shown(key.level + 2) && edit::reaches_a_side(edit, key, self.planet.radius_m))
     }
     /// Whether an edit reaches a patch or the two cells round it, shown there
     /// or not. If not, it reaches none of the patches within it either.

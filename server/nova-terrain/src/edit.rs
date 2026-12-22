@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::math::{dot, length, lerp, smoothstep, sub, Detail, V};
 use crate::sample::ROCK;
-use crate::sphere::PatchKey;
+use crate::sphere::{PatchKey, CELLS};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edit {
@@ -252,6 +252,13 @@ pub(crate) fn reaches_within(e: &Edit, key: PatchKey, radius_m: f64, cells: i64)
     // A hair over: what is just within reach must not be missed.
     let reach = (e.reach_m() + 1e-3) / radius_m;
     dot(e.dir, key.centre()) > -0.5 && key.distance(e.dir, cells) <= reach
+}
+
+/// Whether an edit that reaches a patch may reach one of its sides.
+pub(crate) fn reaches_a_side(e: &Edit, key: PatchKey, radius_m: f64) -> bool {
+    // A cell is at least half as wide on the sphere as on the cube.
+    let cells = (e.reach_m() / (PatchKey::side(key.level) * radius_m / CELLS as f64 * 0.5)).ceil();
+    cells * 2.0 >= CELLS as f64 || key.distance(e.dir, -(cells as i64)) > 0.0
 }
 
 /// The patches of a level an edit reaches.

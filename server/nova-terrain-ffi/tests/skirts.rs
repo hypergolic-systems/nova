@@ -10,7 +10,7 @@ use std::ffi::CString;
 use std::mem::MaybeUninit;
 
 use nova_terrain::math::{dot, sub, V};
-use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
+use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain, CELLS};
 use nova_terrain_ffi::*;
 
 const N: usize = CELLS + 1;
@@ -117,6 +117,33 @@ fn open_by(t: &Terrain, h: *mut Handle, k: PatchKey) -> [f64; 2] {
     worst
 }
 
+/// How far the ground of the patches `by` levels finer over side `s` is
+/// under this one's skirt, m, at worst.
+fn open_beside_finer(t: &Terrain, k: PatchKey, e: &Edges, up: V, about: V, s: usize, by: u8) -> f64 {
+    let cells = 1i64 << by;
+    let f = PatchKey { face: k.face, level: k.level + by, x: k.x << by, y: k.y << by };
+    let mut open = f64::MIN;
+    for i in 0..CELLS * cells as usize {
+        let (a, part) = (i / cells as usize, (i % cells as usize) as f64 / cells as f64);
+        let c = if s % 2 == 0 { 0 } else { CELLS as i64 * cells };
+        let d = if s < 2 { f.direction(c, i as i64) } else { f.direction(i as i64, c) };
+        let low = dot(sub(d.map(|c| c * (t.planet().radius_m + t.sample(d, t.spacing(k.level + by)).height_m)), about), up);
+        for foot in &e.foot[s] {
+            open = open.max(foot[a] * (1.0 - part) + foot[a + 1] * part - low);
+        }
+    }
+    open
+}
+
+/// The same places as [`open_by`], for a finer patch over any side.
+fn open_by_finer(t: &Terrain, h: *mut Handle, k: PatchKey) -> f64 {
+    let up = k.centre();
+    let about = up.map(|c| c * (t.planet().radius_m + t.sample(up, 0.0).height_m));
+    let e = build(h, k, up, about);
+    let finer = t.planet().max_level.saturating_sub(k.level).min(2);
+    (1..=finer).flat_map(|by| (0..4).map(move |s| (s, by))).map(|(s, by)| open_beside_finer(t, k, &e, up, about, s, by)).fold(f64::MIN, f64::max)
+}
+
 /// A cheap guess at how far apart the shapes of a side's ground are, m.
 fn step(t: &Terrain, k: PatchKey, s: usize) -> f64 {
     let mut most = 0f64;
@@ -175,6 +202,66 @@ fn skirts_reach_below_a_coarser_neighbour_at_the_worst_cliffs() {
     });
 }
 
+/// Where a cliff lies between a patch's vertices and those two levels finer
+/// find it: the worst of some tens of thousands of random patches.
+#[test]
+fn skirts_reach_below_finer_neighbours_at_cliffs() {
+    for (planet, face, level, x, y) in [("Kerbin", 0, 11, 1408, 1766), ("Duna", 4, 11, 348, 562)] {
+        let (t, h) = open(planet);
+        let open = open_by_finer(&t, h, PatchKey { face, level, x, y });
+        assert!(open < 0.0, "{planet} {face}/{level}/{x}/{y}: open by {open:.1} m");
+        unsafe { nt_close(h) };
+    }
+}
+
+/// Where the ground is edited, a patch hides the gap to its neighbours, to
+/// coarser ones and to finer ones that show an edit too small for it: made
+/// again if `nt_touches` says it is another, and else as it was. The edits are the
+/// steepest the server takes, up to four in one place (`ground_edits.rs`).
+#[test]
+fn no_gap_opens_beside_a_patch_when_the_ground_is_edited() {
+    std::thread::scope(|all| {
+        for planet in ["Kerbin", "Mun"] {
+            all.spawn(move || {
+                let ((bare, was), (_, is)) = (open(planet), open(planet));
+                let mut random = Random(11);
+                let (mut left, mut worst) = (0, [(f64::MIN, String::new()), (f64::MIN, String::new())]);
+                for n in 0..800 {
+                    let level = bare.planet().max_level - (n % 3) as u8;
+                    let k = random.patch(level);
+                    let s = (random.next() * 4.0) as usize;
+                    let cell = bare.spacing(level);
+                    // Beyond a corner, in line with a side; or on the side.
+                    let beyond = n % 2 == 0;
+                    let along = if beyond { CELLS as i64 + 2 + (random.next() * 30.0) as i64 } else { (random.next() * CELLS as f64) as i64 };
+                    let c = if s % 2 == 0 { 0 } else { CELLS as i64 };
+                    let dir = if s < 2 { k.direction(c, along) } else { k.direction(along, c) };
+                    let radius_m = (cell * if beyond { 8.0 * random.next() } else { 0.25 + 0.8 * random.next() }).max(bare.least_edit_radius_m());
+                    let edits: Vec<Edit> = (0..1 + n as u64 / 6 % 4)
+                        .map(|id| Edit { id, dir, shape: EditShape::Crater { radius_m, depth_m: radius_m * 0.83 } })
+                        .collect();
+                    let again = edits.iter().any(|e| unsafe { nt_touches(was, e.to_bytes().as_ptr(), k.into()) } == 2);
+                    left += !again as i32;
+                    let bytes: Vec<u8> = edits.iter().flat_map(Edit::to_bytes).collect();
+                    assert!(unsafe { nt_edit(is, bytes.as_ptr(), bytes.len()) });
+                    let h = if again { is } else { was };
+                    let t = Terrain::new(bare.planet().clone(), edits.clone());
+                    let [one, two] = open_by(&t, h, k);
+                    for (i, open) in [one.max(two), open_by_finer(&t, h, k)].into_iter().enumerate() {
+                        if open > worst[i].0 {
+                            worst[i] = (open, format!("{k:?}, side {s}, {along} cells along: {} of {:?}", edits.len(), edits[0].shape));
+                        }
+                    }
+                }
+                assert!((100..700).contains(&left), "{left} left as they were: the test is of few");
+                assert!(worst.iter().all(|w| w.0 < 0.0), "{planet}: open beside a coarser and beside finer ones, m: {worst:.1?}");
+                unsafe { nt_close(was) };
+                unsafe { nt_close(is) };
+            });
+        }
+    });
+}
+
 /// The figures behind the skirts' depth, printed:
 /// `cargo test --release -p nova-terrain-ffi --test skirts -- --ignored --nocapture`.
 #[test]
@@ -204,18 +291,7 @@ fn how_many_sides_are_open() {
                             }
                             // Finer patches beside it, whose ground may be lower.
                             for by in 1..=2u8.min(part as u8) {
-                                let cells = 1i64 << by;
-                                let mut open = f64::MIN;
-                                for i in 0..CELLS * cells as usize {
-                                    let (a, part) = (i / cells as usize, (i % cells as usize) as f64 / cells as f64);
-                                    let f = PatchKey { face: k.face, level: k.level + by, x: k.x << by, y: k.y << by };
-                                    let c = if s % 2 == 0 { 0 } else { CELLS as i64 * cells };
-                                    let d = if s < 2 { f.direction(c, i as i64) } else { f.direction(i as i64, c) };
-                                    let low = dot(sub(d.map(|c| c * (t.planet().radius_m + t.sample(d, t.spacing(k.level + by)).height_m)), about), up);
-                                    for foot in &e.foot[s] {
-                                        open = open.max(foot[a] * (1.0 - part) + foot[a + 1] * part - low);
-                                    }
-                                }
+                                let open = open_beside_finer(&t, k, &e, up, about, s, by);
                                 fine[by as usize - 1] += (open > 0.0) as i32;
                                 fine_worst[by as usize - 1] = fine_worst[by as usize - 1].max(open);
                             }
