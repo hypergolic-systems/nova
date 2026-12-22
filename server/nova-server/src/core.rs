@@ -2790,8 +2790,7 @@ impl Core {
         if let Some(v) = self.world.vessels.get(&vessel) {
             log::info!(target: "control", "terminated {} (vessel {vessel})", v.name);
             // Its kerbals are lost with it (CREW-5).
-            let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.iter().flatten().cloned()).collect();
-            self.world.crew_die(&aboard);
+            self.world.lose_crew(vessel);
         }
         let outcome = self.remove_vessel(vessel, "was terminated");
         if outcome.status == cp::Status::Ok {
@@ -3666,6 +3665,8 @@ impl Core {
             };
             let body = trajectory::body(&self.bodies, body).map_or("the ground".to_string(), |b| b.name.clone());
             let was_active = self.world.active_vessel == id;
+            // Its kerbals are lost with it (CREW-5).
+            self.world.lose_crew(id);
             let _ = self.world.remove_vessel(id);
             self.forget_vessel(id, tp::AbsentReason::Destroyed, 0);
             self.pending.session = true;

@@ -1881,8 +1881,16 @@ impl World {
         Ok(())
     }
 
+    /// `vessel` is lost with all aboard (terminated, or it reached the
+    /// ground on rails); taking it out of the world is the caller's.
+    pub fn lose_crew(&mut self, vessel: VesselId) {
+        let Some(v) = self.vessels.get(&vessel) else { return };
+        let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.iter().flatten().cloned()).collect();
+        self.crew_die(&aboard);
+    }
+
     /// The kerbals of these parts die with them (CREW-5).
-    pub fn crew_die(&mut self, names: &[String]) {
+    fn crew_die(&mut self, names: &[String]) {
         for k in self.roster.iter_mut().filter(|k| names.contains(&k.name)) {
             k.fate = Fate::Dead;
         }

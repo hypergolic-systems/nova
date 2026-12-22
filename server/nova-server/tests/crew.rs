@@ -911,3 +911,22 @@ fn stage_29_a_vessel_with_no_authority_has_figures_and_its_engine_no_throttle() 
     assert!(engine.ignited);
     assert_eq!(nova_server::world::engine_demand(vessel, engine, &w.roster, w.ut), 0.0);
 }
+
+#[test]
+fn crew_5_a_kerbal_whose_vessel_reaches_the_ground_on_rails_dies() {
+    let mut s = common::session::Session::new("rails-loss", catalog());
+    let crew = vec![cp::LaunchSeatPick { slot: 0, part: 1, seat: 0, kerbal: "Jebediah Kerman".into() }];
+    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: "lander".into(), site: String::new(), crew })).vessel;
+    let mut k = s.core.world().vessels[&v].kinematics;
+    k.position = [900_000.0, 0.0, 0.0];
+    k.velocity = [0.0, 1_500.0, 0.0];
+    k.situation = nova_server::world::Situation::Flying;
+    s.core.set_motion_for_test(v, k);
+    s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+    let end = s.core.world().vessels[&v].trajectory.patches[0].end;
+    s.command(cp::command::Op::SetWarp(cp::SetWarp { rate: 1_000.0 }));
+    s.tick_to(end + 100.0);
+    assert!(!s.core.world().vessels.contains_key(&v));
+    let jeb = s.core.world().roster.iter().find(|k| k.name == "Jebediah Kerman").unwrap();
+    assert_eq!(jeb.fate, Fate::Dead);
+}
