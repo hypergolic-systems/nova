@@ -49,6 +49,8 @@ cp "$src/plugins/Nova.Client/build/Mono.CSharp.dll" "$nova/0Mono.CSharp.dll"
 cp "$src/target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib" "$nova/libNovaTerrain.dylib"
 cp "$src/target/x86_64-apple-darwin/release/nova-server" "$nova/bin/"
 cp "$src/target/terrain-shaders/bundles/macos/nova-terrain" "$nova/"
+# The sea's bundle, where the commit has a sea.
+if [ -f "$src/tools/terrain-shaders/unity/Assets/Nova/Sea.shader" ]; then cp "$src/target/terrain-shaders/bundles/macos/nova-sea" "$nova/"; fi
 cp -R "$src/data" "$nova/Data"
 for d in "$src"/parts/*/; do
   case $(basename "$d") in build | defs | nova_parts | tests) ;; *) cp -R "$d" "$nova/Parts/" ;; esac
