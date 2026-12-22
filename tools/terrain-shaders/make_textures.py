@@ -277,27 +277,34 @@ def sand():
 
 
 def rock():
-    # Blocks broken along joints, each face its own way, over ridged noise.
+    # Ribs and gullies with broken faces between them. No closed outlines:
+    # drawn kilometres wide on a mountain, they are a jigsaw.
+    x, y = grid()
     out, face = 0, 0
-    for k, (count, amp) in enumerate([(26, 1.0), (150, 0.42), (900, 0.16)]):
-        d, i, pts = cells(50 + 5 * k, count, 2, 0.02 / (k + 1))
+    for k, (count, amp) in enumerate([(40, 0.5), (260, 0.42), (1500, 0.2)]):
+        d, i, pts = cells(50 + 5 * k, count, 2, 0.045 / (k + 1))
         r = rng(90 + k)
         tilt, lift = r.normal(0, 1.0, (count, 2)), r.normal(0, 1, count)
-        x, y = grid()
         dx = (x - pts[i[..., 0], 0] + 0.5) % 1 - 0.5
         dy = (y - pts[i[..., 0], 1] + 0.5) % 1 - 0.5
         s = np.sqrt(count)
-        plane = (dx * tilt[i[..., 0], 0] + dy * tilt[i[..., 0], 1]) * s + 0.55 * lift[i[..., 0]]
-        gap = np.clip((d[..., 1] - d[..., 0]) * s / 0.10, 0, 1)
-        out = out + amp * (plane - 0.7 * (1 - gap) ** 2)
+        out = out + amp * ((dx * tilt[i[..., 0], 0] + dy * tilt[i[..., 0], 1]) * s + 0.4 * lift[i[..., 0]])
         face = face + amp * lift[i[..., 0]]
-    out = blur(out, 0.8)
-    rough = ridged(70, 6, 5, 0.55)
+    out = blur(out, 1.2)
+    # Ridged noise draws nets; this is rough at every size, leaning over.
+    rib = noise(70, 4, 500, 1.1)
+    rib = unit(rib - 0.35 * np.abs(noise(71, 6, 300, 1.0)))
+    crack = np.zeros((N, N))
+    for k, waves in enumerate([7, 17, 41]):
+        n = noise(170 + k, waves, waves * 8, 0.9)
+        # Broken off here and there, so that none closes.
+        crack -= (1 - np.clip(np.abs(n) / 0.10, 0, 1)) * step(-0.1, 0.8, noise(180 + k, waves / 2, waves * 2, 0.6)) / (k + 1)
+    crack = blur(crack, 0.8)
     fine = noise(77, 60, 600, 0.4)
-    h = 0.055 * out + 0.030 * rough + 0.004 * fine
-    dip = h - blur(h, 14)
-    light = 0.055 * unit(face) + 0.13 * np.clip(unit(dip), -2.5, 1.5) + 0.05 * noise(78, 4, 40, 0.8) + 0.04 * fine
-    return h, light, 0.03 * noise(79, 3, 20, 0.7)
+    h = 0.060 * out + 0.055 * rib + 0.030 * crack + 0.004 * fine
+    dip = h - blur(h, 18)
+    light = 0.03 * unit(face) + 0.11 * np.clip(unit(dip), -2.8, 1.2) + 0.06 * noise(78, 4, 200, 0.8) + 0.05 * crack + 0.04 * fine
+    return h, light, 0.02 * noise(79, 3, 20, 0.7)
 
 
 def snow():
