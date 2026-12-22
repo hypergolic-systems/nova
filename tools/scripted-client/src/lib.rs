@@ -22,6 +22,8 @@
 //!   [`recording`]: the real-time stream written to a file.
 //! - [`math`], [`geometry`], [`ground`]: vectors and bodies, the parts'
 //!   actuators and meshes as KSP measures them, the synthetic ground.
+//! - [`autopilot`]: Nova's autopilot flying the vessel: a snapshot as its
+//!   state, its command as a `ControlSample`.
 //! - [`editor`]: [`editor::Editor`], the stand-in for KSP's editor: assembly,
 //!   reported to the server after each change.
 //! - [`editor_session`]: a craft built in that editor and held open, for UI
@@ -34,6 +36,7 @@
 //! - [`scenario`]: the looping demonstration flight the binary plays for UI
 //!   development.
 
+pub mod autopilot;
 pub mod client;
 pub mod control;
 pub mod debug;

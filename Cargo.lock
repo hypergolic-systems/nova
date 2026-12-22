@@ -760,6 +760,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-autopilot"
+version = "0.0.0"
+dependencies = [
+ "nova-sim",
+]
+
+[[package]]
 name = "nova-dbg"
 version = "0.0.0"
 dependencies = [
@@ -817,6 +824,7 @@ dependencies = [
  "anyhow",
  "clap",
  "nova-aero",
+ "nova-autopilot",
  "nova-physics",
  "nova-proto",
  "nova-server",
@@ -837,6 +845,7 @@ dependencies = [
  "ksp-mu",
  "log",
  "nova-aero",
+ "nova-autopilot",
  "nova-highs",
  "nova-physics",
  "nova-proto",
