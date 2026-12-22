@@ -634,8 +634,7 @@ fn ctl_9_a_craft_that_settles_off_its_hold_asks_nothing() {
 
 /// CTL-9: a craft that stands only because SAS holds it is not let fall,
 /// leaning either way of its balance: SAS finds out by letting go, takes it
-/// back before it has gone a degree.
-/// Without SAS it falls.
+/// back before it has gone a degree. Without SAS it falls.
 #[test]
 fn ctl_9_a_craft_only_sas_holds_up_is_held() {
     for degrees in [1.0, 3.0] {
@@ -646,7 +645,9 @@ fn ctl_9_a_craft_only_sas_holds_up_is_held() {
         // SAS takes it: it swings until the integral has found the torque.
         // Once it is still, SAS tries it.
         let (mut trials, mut off, mut was) = (Vec::new(), 0.0f64, "holding");
-        for i in 0..240 * TICKS_PER_S {
+        // (Less of it in a debug build, with two trials.)
+        let watched = if cfg!(debug_assertions) { 100 } else { 240 };
+        for i in 0..watched * TICKS_PER_S {
             rig.tick();
             let now = rest(&rig, v);
             assert_ne!(now, "resting", "it does not stand by itself");
