@@ -4,8 +4,11 @@
 //!   terrain-view globe <planet> [--lat --lon] -o out.png
 //!   terrain-view view <planet> --lat --lon --alt [--heading --pitch --sun-lat --sun-lon --fov] -o out.png
 //!     --grain lays on a stand-in for ground textures; --no-shadows
+//!     lava glows; --cold draws only the ground it is on
 //!   terrain-view map <planet> [--zones] -o out.png
 //!   terrain-view find <planet>     (the most rugged places of each zone)
+//!   terrain-view lava <planet> [--step]   (its streams, down the flow)
+//!   terrain-view lava-bench <planet>
 //!   terrain-view at <planet> --lat --lon [--count]   (along --heading, every --step m)
 //!   terrain-view bench <planet> [--lat --lon]
 //! --split and --rough change how finely the ground is split for a picture
@@ -15,8 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use nova_terrain::math::{add, cross, direction, dot, length, noise, normalize, scale, smoothstep, sub, V};
-use nova_terrain::{recipe, PatchKey, PatchMesh, Terrain, CELLS};
+use nova_terrain::math::{add, cross, direction, dot, length, lerp, noise, normalize, scale, smoothstep, sub, V};
+use nova_terrain::{recipe, Molten, PatchKey, PatchMesh, Terrain, CELLS};
 
 struct Args(Vec<String>);
 impl Args {
@@ -158,6 +161,20 @@ fn grain(p: V, far: f64) -> f64 {
     out
 }
 
+/// A stand-in for the look of lava KSP will have: what it gives off, and how
+/// much of the ground it hides. `edge` is in metres, `far` to the eye.
+fn glow(l: &Molten, edge: f64, far: f64) -> (V, f64) {
+    let pixel = far * 0.0012;
+    let there = smoothstep(-pixel, pixel, edge) * l.share;
+    // Plates of crust carried along, drawn out as they go.
+    let plates = |k: f64, seed: u64| noise(seed, [l.along_m / (8.0 * k), l.across_m / (3.2 * k), 0.5]);
+    let crack = 1.0 - (2.2 * (plates(1.0, 91) + 0.5 * plates(0.4, 92))).abs().min(1.0);
+    let fine = smoothstep(500.0, 60.0, far);
+    let bare = ((1.0 - l.crust) * lerp(0.8, 0.5 + 0.7 * plates(2.3, 93), fine) + 0.75 * crack * crack * fine * (1.0 - 0.6 * l.crust)).clamp(0.02, 1.0);
+    let melt = [2.6 * bare, 0.95 * bare * bare, 0.22 * bare * bare * bare];
+    (scale(melt, there), there)
+}
+
 fn picture(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V> {
     // Twice as fine, then averaged.
     let big = draw(t, c, sun, w * 2, h * 2, a);
@@ -184,6 +201,15 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
         let both: Vec<(PatchKey, &PatchMesh)> = keys.iter().copied().zip(&meshes).collect();
         if a.0.iter().any(|x| x == "--no-shadows") { meshes.iter().map(|m| vec![1.0; m.positions.len()]).collect() } else { parallel(&both, |(k, m)| sunlit(t, *k, m, sun)) }
     };
+    let lava: Vec<Option<Vec<Option<Molten>>>> = {
+        let cold = t.lava().is_none() || a.0.iter().any(|x| x == "--cold");
+        let both: Vec<(PatchKey, &PatchMesh)> = keys.iter().copied().zip(&meshes).collect();
+        parallel(&both, |(k, m)| {
+            let of = |p: &[f32; 3]| t.lava()?.at(normalize(add(m.centre, p.map(|x| x as f64))), t.spacing(k.level));
+            let all: Vec<Option<Molten>> = if cold { Vec::new() } else { m.positions.iter().map(of).collect() };
+            all.iter().flatten().any(|l| l.edge_m > 0.0).then_some(all)
+        })
+    };
     // A curtain hung from each patch's rim hides the cracks between levels,
     // as the client's does.
     let rim: Vec<[u32; 2]> = {
@@ -206,7 +232,7 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
         let (y0, y1) = rows(b);
         let mut depth = vec![f64::MAX; w * (y1 - y0)];
         let mut out = vec![[0.0; 3]; w * (y1 - y0)];
-        for ((m, lit), key) in meshes.iter().zip(&shade).zip(&keys) {
+        for (((m, lit), key), lava) in meshes.iter().zip(&shade).zip(&keys).zip(&lava) {
             let base = sub(m.centre, c.at);
             let mut seen: Vec<V> = m
                 .positions
@@ -270,6 +296,14 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
                         };
                         // The sky lights what faces it.
                         out[i] = scale(ground_colour(t, &mat, n, up), rough * (1.7 * light + (0.03 + 0.16 * air * smoothstep(-0.1, 0.2, dot(up, sun))) * (0.5 + 0.5 * dot(n, up))));
+                        let hot: Option<[Molten; 3]> = lava.as_ref().and_then(|l| Some([l[(tri[0] % count) as usize]?, l[(tri[1] % count) as usize]?, l[(tri[2] % count) as usize]?]));
+                        if let Some(hot) = hot {
+                            let w = [k0 * z, k1 * z, k2 * z];
+                            let of = |f: &dyn Fn(&Molten) -> f64| (0..3).map(|i| w[i] * f(&hot[i])).sum::<f64>();
+                            let l = Molten { share: of(&|l| l.share), crust: of(&|l| l.crust), along_m: of(&|l| l.along_m), across_m: of(&|l| l.across_m), speed_m_s: of(&|l| l.speed_m_s), ..hot[0] };
+                            let (light, hides) = glow(&l, of(&|l| l.edge_m), z);
+                            out[i] = add(scale(out[i], 1.0 - hides), light);
+                        }
                     }
                 }
             }
@@ -481,6 +515,38 @@ fn bench(t: &Terrain, a: &Args) {
     }
 }
 
+/// What the lava costs: `made` is how long the terrain took, lava and all.
+fn lava_bench(t: &Terrain, made: std::time::Duration) {
+    let l = t.lava().expect("a planet with lava");
+    let p = t.planet();
+    println!("the route and all else a terrain is made with: {:.0} ms", made.as_secs_f64() * 1e3);
+    // In turn, best of many: others use this machine too.
+    let per = |n: usize, f: &dyn Fn(usize)| {
+        let once = || {
+            let s = Instant::now();
+            (0..n).for_each(f);
+            s.elapsed().as_secs_f64() * 1e6 / n as f64
+        };
+        (0..25).map(|_| once()).fold(f64::MAX, f64::min)
+    };
+    let on: Vec<V> = l.streams().iter().flat_map(|s| s.nodes.iter()).map(|n| l.direction([n.at[0] + 40.0, n.at[1] - 25.0])).collect();
+    let far: Vec<V> = (0..400).map(|i| direction(-30.0 + 0.1 * i as f64, 7.0 + 0.3 * i as f64)).collect();
+    for (name, places) in [("far from it", &far), ("on it", &on)] {
+        let bare = |i: usize| {
+            std::hint::black_box((p.surface)(p, places[i], &mut nova_terrain::math::Detail::new(t.spacing(p.max_level))));
+        };
+        let whole = |i: usize| {
+            std::hint::black_box(t.sample(places[i], 0.0));
+        };
+        let (a, b, c) = (per(places.len(), &bare), per(places.len(), &whole), per(places.len(), &|i| { std::hint::black_box(l.at(places[i], 0.0)); }));
+        println!("a height {name}: the recipe {a:.2} us, with everything {b:.2} us; what flows there {c:.3} us");
+    }
+    for level in [6, 10, 12, 14] {
+        let k = PatchKey::containing(on[on.len() / 2], level);
+        println!("a patch on it, level {level}: {:.2} ms, its lava {:.2} ms", per(1, &|_| { std::hint::black_box(t.patch(k)); }) / 1e3, per(1, &|_| { std::hint::black_box(t.patch_lava(k)); }) / 1e3);
+    }
+}
+
 fn main() {
     let a = Args(std::env::args().skip(1).collect());
     let (Some(what), Some(name)) = (a.0.first(), a.0.get(1)) else {
@@ -488,13 +554,26 @@ fn main() {
         std::process::exit(2);
     };
     let planet = recipe::by_name(name).expect("Kerbin, Mun or Duna");
+    let s = Instant::now();
     let t = Terrain::new(planet, Vec::new());
+    let made = s.elapsed();
     match what.as_str() {
         "globe" => globe(&t, &a),
         "view" => view(&t, &a),
         "map" => map(&t, &a),
         "bench" => bench(&t, &a),
         "find" => find(&t),
+        "lava" => {
+            // Every --step points of each stream, down the flow.
+            for (i, s) in t.lava().expect("a planet with lava").streams().iter().enumerate() {
+                println!("{i} {:?}{}", s.age, if s.to_sea { ", into the sea" } else { "" });
+                for n in s.nodes.iter().step_by(a.number("--step", 10.0) as usize) {
+                    let d = t.lava().unwrap().direction(n.at);
+                    println!("  {:.4} {:.4}  level {:6.1} wide {:4.0} sheet {:4.0} {:4.1} m/s crust {:.2} along {:5.0} {:5.0} s", d[2].asin().to_degrees(), d[1].atan2(d[0]).to_degrees(), n.level_m, n.wide_m, n.sheet_m, n.speed_m_s, n.crust, n.along_m, n.travel_s);
+                }
+            }
+        }
+        "lava-bench" => lava_bench(&t, made),
         "at" => {
             // What is along a line, every `--step` metres (100).
             let (turn, r) = (a.number("--heading", 90.0).to_radians(), t.planet().radius_m);
