@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 39;
+  PROTOCOL_VERSION_CURRENT = 40;
 }
 
 // ---------------------------------------------------------------------------
@@ -453,6 +453,20 @@ message PartOutput {
   // both drop below 0.1 (the client hides the gauge). Unset for a part
   // whose joint is under 0.1 or that has none.
   JointGauge gauge = 12;
+  // Engines: what the engine is doing (engines.md ENG-20), sent when it
+  // changes. For its sounds (ENG-23): the thrust alone does not say
+  // whether an engine that stopped was shut down or ran dry, nor when one
+  // is staged with the throttle shut. Unset for a part with no engine.
+  EngineState engine_state = 13;
+}
+
+// An engine's state (engines.md ENG-20), as VESSEL_PROPULSION's.
+enum EngineState {
+  ENGINE_STATE_UNSPECIFIED = 0;  // not an engine
+  ENGINE_STATE_OFF = 1;          // not ignited, or shut down
+  ENGINE_STATE_IDLE = 2;         // ignited, no thrust asked
+  ENGINE_STATE_BURNING = 3;      // giving thrust
+  ENGINE_STATE_FLAMED_OUT = 4;   // thrust asked and none given (ENG-16)
 }
 
 // A joint's force and torque, each a share of its strength (1: it breaks).

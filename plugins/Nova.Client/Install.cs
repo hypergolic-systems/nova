@@ -460,6 +460,9 @@ namespace Nova.Client {
           Log.Error("could not describe the meshes of " + info.name + ": " + e);
         }
 
+        // The part's engine and thruster sounds, which its modules name.
+        Sounds.Read(prefab, info);
+
         // Every stock module comes off but Waterfall's: its effects are
         // how an engine or a thruster is drawn, and Nova.Client.Waterfall
         // feeds them from the server's output instead of stock's modules.
