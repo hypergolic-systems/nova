@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use nova_terrain::landform::CraterLaw;
-use nova_terrain::math::{Detail, add, cross, direction, length, noise, normalize, scale, sub, V};
+use nova_terrain::math::{Detail, add, cross, direction, normalize, scale, V};
 use nova_terrain::{recipe, Terrain};
 
 fn terrain(name: &str) -> Terrain {
@@ -154,19 +154,154 @@ fn the_muns_maria_join() {
     assert!(largest * 2 > all, "the largest mare is {largest} of {all}");
 }
 
-/// Within a vertex or two there is no hole or spike: the ground between two
-/// points two metres apart rises by no more than a sheer cliff would.
+/// Walks `steps` steps of `step_m` through `middle`, on a bearing, and halves
+/// every steep step down to a hundredth of a millimetre. What still rises
+/// `TEAR_M` there is no slope, however steep: the ground is torn.
+fn tear(t: &Terrain, middle: V, bearing_deg: f64, step_m: f64, steps: usize) -> Option<String> {
+    const TEAR_M: f64 = 0.05;
+    let r = t.planet().radius_m;
+    let east = normalize(cross([0.0, 0.0, 1.0], middle));
+    let north = cross(middle, east);
+    let (s, c) = bearing_deg.to_radians().sin_cos();
+    let along = add(scale(east, s), scale(north, c));
+    let at = |m: f64| add(scale(middle, (m / r).cos()), scale(along, (m / r).sin()));
+    let start = -0.5 * step_m * steps as f64;
+    let (mut x, mut h) = (start, t.height(at(start)));
+    for i in 1..=steps {
+        let (y, k) = (start + step_m * i as f64, t.height(at(start + step_m * i as f64)));
+        if (k - h).abs() > 0.15 * step_m {
+            let (mut a, mut ha, mut b, mut hb) = (x, h, y, k);
+            while b - a > 1e-5 && (hb - ha).abs() > TEAR_M {
+                let m = 0.5 * (a + b);
+                let hm = t.height(at(m));
+                if (hm - ha).abs() > (hb - hm).abs() { (b, hb) = (m, hm) } else { (a, ha) = (m, hm) }
+            }
+            if (hb - ha).abs() > TEAR_M {
+                let d = at(a);
+                let (lat, lon) = (d[2].asin().to_degrees(), d[1].atan2(d[0]).to_degrees());
+                return Some(format!("{}: torn by {:.2} m at ({lat:.4}, {lon:.4}), {}", t.planet().name, (hb - ha).abs(), t.planet().zones[t.sample(d, 0.0).zone as usize]));
+            }
+        }
+        (x, h) = (y, k);
+    }
+    None
+}
+/// Every tear found on these walks: a middle, a bearing, a step and how many.
+fn no_tears(name: &str, walks: &[(V, f64, f64, usize)]) {
+    let t = terrain(name);
+    let hands = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut found: Vec<String> = std::thread::scope(|scope| {
+        let work = || {
+            let mut mine = Vec::new();
+            while let Some(&(d, bearing, step, n)) = walks.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                mine.extend(tear(&t, d, bearing, step, n));
+            }
+            mine
+        };
+        let hands: Vec<_> = (0..hands).map(|_| scope.spawn(work)).collect();
+        hands.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    found.sort();
+    assert!(!walks.is_empty());
+    assert!(found.is_empty(), "{} of {} walks cross a tear:\n{}", found.len(), walks.len(), found.join("\n"));
+}
+/// Walks of 400 m at places of one zone.
+fn in_zone(name: &str, zone: &str, most: usize) -> Vec<(V, f64, f64, usize)> {
+    let t = terrain(name);
+    let zone = t.planet().zones.iter().position(|z| *z == zone).unwrap() as u16;
+    spread(60_000).filter(|d| t.sample(*d, 500.0).zone == zone).step_by(3).take(most).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect()
+}
+
 #[test]
-fn ground_has_no_jumps() {
-    for p in recipe::all() {
-        let t = Terrain::new(p, Vec::new());
-        let r = t.planet().radius_m;
-        for (i, d) in spread(20_000).enumerate() {
-            let side = normalize(cross(d, [noise(1, [i as f64 * 0.37, 0.2, 0.7]), 0.3, 0.9]));
-            let near = normalize(add(d, scale(side, 0.01 / r)));
-            let rise = (t.height(near) - t.height(d)).abs();
-            let across = length(sub(near, d)) * r;
-            assert!(rise < 40.0 * across, "{}: {rise} m up in {across} m at {d:?}", t.planet().name);
+fn kerbin_has_no_tears() {
+    no_tears("Kerbin", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+}
+#[test]
+fn the_mun_has_no_tears() {
+    no_tears("Mun", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+}
+#[test]
+fn duna_has_no_tears() {
+    no_tears("Duna", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+}
+/// Where gullies meet crests, and where tears of up to 104 m once stood.
+#[test]
+fn mountain_belts_are_not_torn() {
+    let mut walks = in_zone("Kerbin", "Mountains", 500);
+    for (lat, lon) in [(-22.4506, -101.9917), (67.594, 140.409), (49.408, -88.618)] {
+        walks.extend((0..4).map(|k| (direction(lat, lon), k as f64 * 45.0, 2.0, 300)));
+    }
+    no_tears("Kerbin", &walks);
+}
+#[test]
+fn islands_are_not_torn() {
+    no_tears("Kerbin", &in_zone("Kerbin", "Archipelago", 500));
+}
+#[test]
+fn dunes_are_not_torn() {
+    no_tears("Duna", &in_zone("Duna", "Dune Sea", 300));
+    no_tears("Kerbin", &in_zone("Kerbin", "Desert", 300));
+}
+/// Over the lip of the summit craters, where a flank meets a rim.
+#[test]
+fn summit_craters_are_not_torn() {
+    let across = |lat, lon, wide: f64| (0..24).map(move |k| (direction(lat, lon), k as f64 * 7.5, 2.0, (wide * 1.5) as usize));
+    no_tears("Kerbin", &across(11.0, -92.0, 1_500.0).chain(across(24.0, 31.0, 1_900.0)).collect::<Vec<_>>());
+    no_tears("Duna", &across(11.0, -104.0, 5_500.0).collect::<Vec<_>>());
+}
+/// Soft shores and hard ones, and where one turns into the other.
+#[test]
+fn coasts_are_not_torn() {
+    no_tears("Kerbin", &in_zone("Kerbin", "Coast", 2_000));
+}
+/// Down each river to the sea: across the shore wherever a valley meets it.
+#[test]
+fn river_mouths_are_not_torn() {
+    let t = terrain("Kerbin");
+    let r = t.planet().radius_m;
+    let wet = |d: V| t.sample(d, 500.0).zone == 0;
+    let river = t.planet().zones.iter().position(|z| *z == "River Valley").unwrap() as u16;
+    let mut walks: Vec<_> = (0..4).map(|k| (direction(-35.057, 118.774), k as f64 * 45.0, 2.0, 600)).collect();
+    for d in spread(60_000).filter(|d| t.sample(*d, 500.0).zone == river) {
+        for k in 0..8 {
+            let (east, north) = (normalize([-d[1], d[0], 0.0]), k as f64 * 45.0);
+            let go = add(scale(east, north.to_radians().sin()), scale(cross(d, east), north.to_radians().cos()));
+            let far = normalize(add(d, scale(go, 6_000.0 / r)));
+            if wet(far) && walks.len() < 300 {
+                walks.push((normalize(add(d, scale(go, 3_000.0 / r))), north, 4.0, 1_600));
+                break;
+            }
+        }
+    }
+    no_tears("Kerbin", &walks);
+}
+/// Along and across the great canyon, over the insides of its bends.
+#[test]
+fn canyon_bends_are_not_torn() {
+    let mut walks = Vec::new();
+    for (lat, lon) in [(-8.0, -80.0), (-11.94, -80.88), (-12.0, -66.0), (-10.0, -50.0), (-6.0, -50.0)] {
+        for k in 0..12 {
+            walks.push((direction(lat + k as f64 * 0.31 - 1.7, lon), 90.0, 10.0, 3_000));
+            walks.push((direction(lat, lon + k as f64 * 0.31 - 1.7), 0.0, 10.0, 5_000));
+        }
+    }
+    no_tears("Duna", &walks);
+}
+
+/// Rock that only shows once the gullies that lay it bare do is left out of a
+/// coarse sample too.
+#[test]
+fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
+    for (name, zones) in [("Kerbin", ["Mountains", "Highlands", "Coast"]), ("Mun", ["Basin Rim", "Rayed Crater", "Highlands"]), ("Duna", ["Great Canyon", "Shield Volcano", "Southern Highlands"])] {
+        let t = terrain(name);
+        for d in zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
+            let fine = t.height(d);
+            for spacing in [8.0, 20.0, 45.0, 90.0, 180.0, 400.0, 900.0, 2_000.0] {
+                let s = t.sample(d, spacing);
+                let off = (s.height_m - fine).abs();
+                assert!(off <= s.omitted_m + 1e-6, "{name} at {d:?}, spacing {spacing}: {off} m off, {} m left out", s.omitted_m);
+            }
         }
     }
 }

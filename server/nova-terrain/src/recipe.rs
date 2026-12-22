@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use crate::landform::{away_from, cliff, craters, scattered, Crater, CraterLaw, Craters, Volcano};
-use crate::math::{add, direction, dot, length, lerp, mask, mask_field, noise, noise_field, normalize, ranges, scale, smoothstep, sub, unit, warp, warp_field, Detail, Field, V};
+use crate::math::{add, direction, dot, length, lerp, mask, mask_field, noise, noise_field, normalize, ranges, scale, smoothstep, sub, unit, warp, warp_field, Detail, Field, Highest, V};
 use crate::sample::{Planet, Surface};
 
 pub fn all() -> Vec<Planet> {
@@ -32,6 +32,17 @@ impl Cover {
     fn weights(self) -> [f32; 8] {
         self.0.map(|m| m as f32)
     }
+}
+
+/// Broken rock on steep ground, up to `amplitude_m` in its widest blocks.
+/// `finest` is how steep the finest ground may be here
+/// ([`Detail::steepest`]).
+fn broken_where_steep(seed: u64, p: V, amplitude_m: f64, steep: f64, finest: f64, detail: &mut Detail) -> f64 {
+    let bare = |steep: f64| smoothstep(0.35, 0.8, steep);
+    if finest > steep {
+        detail.omitted_m += bare(finest) * amplitude_m / (1.0 - 0.56);
+    }
+    if bare(steep) > 0.0 { bare(steep) * detail.broken(seed, p, 78.0, amplitude_m, 5, 0.56) } else { 0.0 }
 }
 
 // ---- Kerbin ----
@@ -90,6 +101,10 @@ fn kerbin_river(s: u64, p: V) -> Field {
     };
     (run + bend(24, 7_000.0, 1_900.0) + bend(25, 2_300.0, 500.0)).abs()
 }
+
+/// The most beds of rock and broken blocks move the ground, m.
+const BEDS_M: f64 = 0.9 * 230.0 / std::f64::consts::TAU * 0.77;
+const BLOCKS_M: f64 = 28.0 / (1.0 - 0.55);
 
 fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
@@ -158,13 +173,12 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         if run.v < wide {
             let bed = run.step(420.0, wide) * 26.0 + belt * 750.0 + 8.0;
             let down = run.step(wide, 520.0) * c.step(0.0, 0.004);
-            quiet = smoothstep(900.0, 350.0, run.v) * (1.0 - belt.v);
-            if bed.v < h.v {
-                let cut = smoothstep(0.0, 30.0, h.v - bed.v);
-                h = h.towards(bed, down);
-                // The channel's own banks are too small to start gullies.
-                h.v -= 60.0 * cut * down.v * smoothstep(420.0, 230.0, run.v);
-            }
+            quiet = smoothstep(900.0, 350.0, run.v) * (1.0 - belt.v) * smoothstep(0.0, 0.004, c.v);
+            // Only down, and without a crease where the two meet.
+            let cut = (h - bed).step(0.0, 30.0);
+            h = h.towards(bed, down * cut);
+            // The channel's own banks are too small to start gullies.
+            h.v -= 60.0 * cut.v * down.v * smoothstep(420.0, 230.0, run.v);
             river = down.v;
             bank = 4.0 - 64.0 * smoothstep(420.0, 230.0, run.v) - 3_000.0 * smoothstep(0.35, 0.15, river) - 200.0 * smoothstep(0.012, 0.004, c.v);
         }
@@ -180,13 +194,15 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let isles = smoothstep(0.0, 0.14, mask(s + 10, p, 760_000.0, 2)) * smoothstep(-0.01, -0.05, c.v);
     if isles > 0.0 {
         let mut top = ranges(s + 30, p, 31_000.0, 4) * 2_500.0 + mask_field(s + 31, p, 75_000.0, 3, 0.5) * 2_600.0 + -1_750.0;
+        let mut cones = Highest::default();
         for (class, cell) in [(0, 118_000.0), (1, 47_000.0)] {
             scattered(s + 32 + class, dir, r, cell, |centre, k| {
                 let radius_m = cell * (0.13 + 0.14 * unit(k, 4));
                 let v = Volcano { centre, radius_m, height_m: radius_m * (0.15 + 0.06 * unit(k, 5)), caldera_m: radius_m * 0.09, caldera_depth_m: radius_m * 0.016, hollow: 1.75, seed: k >> 8 };
-                top = top.max(v.field(dir, r).0 + -260.0);
+                cones.add(v.field(dir, r).0);
             });
         }
+        top = top.over(cones.get() + -260.0, 120.0);
         h = h.towards(top, (top - h).step(0.0, 60.0) * isles);
     }
 
@@ -219,15 +235,24 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
             h += cut;
         }
         let steep = length(slope);
-        let bare = calm * smoothstep(lerp(0.3, 0.12, walls), 0.8, steep);
+        let bare = |steep: f64| calm * land * smoothstep(lerp(0.3, 0.12, walls), 0.8, steep);
+        // Gullies too fine for this spacing may make it steeper, and barer:
+        // what beds and blocks could then move it by.
+        let finest = detail.steepest(detail.steepest(steep, 3_800.0, 5, wear), 118.75, 2, 0.16 * faces);
+        if finest > steep {
+            detail.omitted_m = 1.9 * detail.omitted_m + bare(finest) * (BEDS_M + BLOCKS_M);
+        }
+        let bare = bare(steep);
         if bare > 0.0 {
             // Beds of rock stand out as ledges, level in the plateaus and
             // tilted where mountains were pushed up. The face between them
             // is broken; the steeper it is the farther a block stands out
             // of it, measured upward.
-            let hard = bare * smoothstep(0.0, 0.35, walls).max(0.75 * belt.v);
+            // Between the two there are none, so that they need not agree.
+            let tilted = belt.v > 0.3;
+            let hard = bare * if tilted { 0.75 * smoothstep(0.3, 0.7, belt.v) } else { smoothstep(0.0, 0.35, walls) * smoothstep(0.3, 0.1, belt.v) };
             if hard > 0.0 {
-                let lie = 110.0 * mask(s + 24, p, 5_200.0, 3) + belt.v * dot(p, [0.21, -0.17, 0.26]);
+                let lie = 110.0 * mask(s + 24, p, 5_200.0, 3) + if tilted { dot(p, [0.21, -0.17, 0.26]) } else { 0.0 };
                 (h, ledge) = detail.beds(h, lie, 230.0, 0.9 * hard);
             }
             h += bare * detail.broken(s + 19, p, 230.0, 15.0 + 13.0 * smoothstep(0.7, 1.8, steep), 7, 0.55);
@@ -246,9 +271,12 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     }
 
     // The shallows and the strand, where the sea levels the ground.
-    if h.abs() < 40.0 && hard < 0.9 {
-        let soft = 1.0 - hard;
+    let soft = 1.0 - hard;
+    if h.abs() - detail.omitted_m < 40.0 {
+        // The finest ground may be in it though this is not.
         detail.omitted_m *= 1.0 + soft;
+    }
+    if h.abs() < 40.0 {
         h = lerp(h, h * (h.abs() + 5.0) / 45.0, soft);
     }
 
@@ -375,7 +403,7 @@ fn mun_crust(seed: u64, dir: V, r: f64) -> (Field, f64, f64) {
     let ragged = mask_field(seed + 40, p, 60_000.0, 6, 0.5);
     // Rings are ranges with gaps, worn more in some places than others.
     let standing = mask_field(seed + 41, p, 55_000.0, 3, 0.5).step(-0.3, 0.25);
-    let (mut low, mut rings, mut rim) = (Field::flat(0.0), Field::flat(0.0), 0.0f64);
+    let (mut low, mut rings, mut rim) = (Highest::default(), Field::flat(0.0), 0.0f64);
     for b in MUN_BASINS.iter() {
         if dot(dir, b.centre) < 1.0 - 2.0 * (b.radius_m / r) * (b.radius_m / r) {
             continue;
@@ -388,14 +416,15 @@ fn mun_crust(seed: u64, dir: V, r: f64) -> (Field, f64, f64) {
         // ring beyond it.
         let y = away + ragged * 0.2;
         let wall = y.step(0.93, 1.02) * y.step(1.3, 1.02) * standing * b.ring;
-        low = low.min(y.step(1.04, 0.70) * -2_300.0);
+        low.add(y.step(1.04, 0.70) * 2_300.0);
         rings = rings + wall * 1_300.0 + (y + -1.47).abs().step(0.13, 0.0) * standing * (420.0 * b.ring);
         rim = rim.max(wall.v.min(1.0));
     }
     // One wide shallow sag joins the plains of the near side.
     let sag = away_from(p, *MUN_SAG, r) + ragged * 70_000.0;
+    low.add(sag.step(185_000.0, 95_000.0) * 1_500.0);
     let swell = mask_field(seed + 1, p, 85_000.0, 3, 0.5);
-    let crust = Field { v: 420.0 - 620.0 * dir[0], g: [-620.0 / r, 0.0, 0.0] } + low.min(sag.step(185_000.0, 95_000.0) * -1_500.0) + rings + swell * 1_050.0;
+    let crust = Field { v: 420.0 - 620.0 * dir[0], g: [-620.0 / r, 0.0, 0.0] } + low.get() * -1.0 + rings + swell * 1_050.0;
     // Lava found its way up on the near side, where the crust is thin.
     let lava = -1_420.0 - 2_600.0 * smoothstep(0.15, -0.55, dir[0]) + 60.0 * swell.v;
     (crust, rim, lava)
@@ -457,8 +486,8 @@ fn mun_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         if deep > 0.0 {
             let channel = mask_field(s + 7, warp(s + 8, p, 11_000.0, 4_200.0, 3), 70_000.0, 2, 0.5).distance(5e-6);
             let rille = smoothstep(620.0, 170.0, channel.v.abs()) * deep * smoothstep(0.02, 0.2, mask(s + 9, p, 80_000.0, 2));
-            mare -= 240.0 * rille;
-            if rille > 0.3 {
+            mare -= 240.0 * rille * k;
+            if rille * k > 0.3 {
                 flooded = 2.0;
             }
         }
@@ -494,8 +523,9 @@ fn mun_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     }
     // Steep ground sheds: chutes and spurs down the walls of large craters
     // and ranges, and broken rock in them. Flat ground is left alone.
-    let (cut, slope) = detail.erode(s + 40, p, dir, shape.g, 640.0, 3, 0.10 * smoothstep(0.12, 0.45, length(shape.g)));
-    h += cut + smoothstep(0.35, 0.8, length(slope)) * detail.broken(s + 41, p, 78.0, 7.0, 5, 0.56);
+    let wear = 0.10 * smoothstep(0.12, 0.45, length(shape.g));
+    let (cut, slope) = detail.erode(s + 40, p, dir, shape.g, 640.0, 3, wear);
+    h += cut + broken_where_steep(s + 41, p, 7.0, length(slope), detail.steepest(length(slope), 640.0, 3, wear), detail);
 
     // Small craters are everywhere, whatever is under them.
     let (small, small_fresh) = craters(s + 11, dir, r, MUN_LAW, 1_200.0, 9.0, detail, |_, _| 0.55);
@@ -563,22 +593,25 @@ static DUNA_BULGE: LazyLock<V> = LazyLock::new(|| direction(3.0, -112.0));
 const DUNA_LAW: CraterLaw = CraterLaw { complex_m: 7_000.0, wear: 0.9 };
 
 /// Metres from the great canyon's course, and how far along it, 0 to 1.
+/// Within a bend it is as near one leg as the next: there the two are run
+/// together, and how far along is told by the canyon's whole length, not by
+/// the leg.
 fn duna_course(p: V, r: f64) -> (Field, f64) {
     const LEGS: [(f64, f64); 5] = [(-6.0, -97.0), (-8.0, -80.0), (-12.0, -66.0), (-10.0, -50.0), (0.0, -36.0)];
     static POINTS: LazyLock<[V; 5]> = LazyLock::new(|| LEGS.map(|(a, o)| direction(a, o)));
     let q = scale(p, 1.0 / r);
-    let (mut best, mut away, mut along) = (f64::MAX, [0.0; 3], 0.0);
+    let mut away = Field::flat(f64::MAX);
     for i in 0..4 {
         let (a, b) = (POINTS[i], POINTS[i + 1]);
         let ab = sub(b, a);
         let t = (dot(sub(q, a), ab) / dot(ab, ab)).clamp(0.0, 1.0);
         let off = sub(q, normalize(add(a, scale(ab, t))));
         let d = length(off);
-        if d < best {
-            (best, away, along) = (d, off, (i as f64 + t) / 4.0);
-        }
+        let leg = Field { v: d * r, g: scale(off, 1.0 / d.max(1e-12)) };
+        away = if i == 0 { leg } else { away.under(leg, 5_000.0) };
     }
-    (Field { v: best * r, g: scale(away, 1.0 / best.max(1e-12)) }, along)
+    let whole = sub(POINTS[4], POINTS[0]);
+    (away, dot(sub(q, POINTS[0]), whole) / dot(whole, whole))
 }
 
 /// Above 0 in the young northern lowlands, below in the old highlands. The
@@ -605,7 +638,7 @@ fn dunes(seed: u64, p: V, length_m: f64, tall_m: f64, detail: &mut Detail) -> f6
     let row = phase.floor();
     let t = phase - row;
     const BRINK: f64 = 0.80;
-    let crest = if t < BRINK { let u = t / BRINK; u * u * (1.6 - 0.6 * u) } else { 1.0 - smoothstep(BRINK - 0.06, 1.0, t) };
+    let crest = if t < BRINK { let u = t / BRINK; u * u * (1.6 - 0.6 * u) } else { 1.0 - smoothstep(BRINK, 1.0, t) };
     // The crest line sinks and rises along its length, so rows break up into
     // crescents, their horns downwind.
     let along = noise(seed + 9, scale(p, 1.0 / (length_m * 2.6)));
@@ -638,7 +671,7 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let width = 24_000.0 * smoothstep(-0.05, 0.3, along) * smoothstep(1.15, 0.7, along) + 5_000.0;
     let mut canyon = 0.0;
     if away.v < width * 1.05 {
-        let bite = mask_field(s + 8, p, 24_000.0, 5, 0.5).abs() * 0.5;
+        let bite = mask_field(s + 8, p, 24_000.0, 5, 0.5).rounded(0.02) * 0.5;
         // Metres inside the brink.
         let inside = (away * (-1.0 / width) + bite * -1.0 + 1.0) * width;
         let depth = 5_200.0 * smoothstep(-0.02, 0.18, along) * smoothstep(1.1, 0.8, along) + 700.0;
@@ -677,11 +710,17 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     // Gullies in canyon and crater walls, lava's long flows down the shields.
     let hard = 0.05 + 0.085 * canyon.max(fretted).min(1.0) + 0.02 * lava;
     let (cut, slope) = detail.erode(s + 40, p, dir, shape.g, 2_600.0, 5, hard);
-    h += cut + smoothstep(0.35, 0.8, length(slope)) * detail.broken(s + 41, p, 78.0, 9.0, 5, 0.56);
+    h += cut + broken_where_steep(s + 41, p, 9.0, length(slope), detail.steepest(length(slope), 2_600.0, 5, hard), detail);
     // Beds of rock laid bare in the walls.
     let beds = smoothstep(0.0, 0.05, canyon).max(0.7 * fretted) * smoothstep(0.1, 0.4, length(shape.g));
     if beds > 0.0 {
-        (h, _) = detail.beds(h, 160.0 * mask(s + 25, p, 9_000.0, 4), 190.0, 0.8 * beds);
+        // They stand out on the ribs; in the gullies between, debris has
+        // buried them.
+        if detail.shown(81.0) < 1.0 {
+            detail.omitted_m += beds * 0.8 * 190.0 / std::f64::consts::TAU * 0.77;
+        }
+        let laid_bare = smoothstep(-60.0, 40.0, cut);
+        (h, _) = detail.beds(h, 160.0 * mask(s + 25, p, 9_000.0, 4), 190.0, 0.8 * beds * laid_bare);
     }
 
     // The northern plain: wrinkle ridges, ground cracked into polygons by

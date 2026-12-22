@@ -144,13 +144,19 @@ impl CraterLaw {
                 slump = Slump { steps: noise(h + 3, scale(q, 2.3)), floor: noise(h + 4, scale(q, 4.7)) };
             }
         }
-        let x = away.v / radius_m * lobes;
+        let out = away.v / radius_m;
+        // However ragged, its blanket ends within the 2.5 radii it is looked
+        // for in.
+        let ends = smoothstep(2.0, 2.5, out);
+        let x = out * lobes + (2.5 - out * lobes) * ends;
         let v = self.profile(x, radius_m, age, slump);
         // Small ones start no gullies.
         if radius_m < 350.0 {
             return (Field::flat(v), x);
         }
-        let rise = (self.profile(x + 1e-4, radius_m, age, slump) - v) * 1e4 * lobes / radius_m;
+        // Over a little way, so that it does not leap at the rim.
+        const ROUND: f64 = 0.03;
+        let rise = (self.profile(x + ROUND, radius_m, age, slump) - self.profile(x - ROUND, radius_m, age, slump)) / (2.0 * ROUND) * lobes * (1.0 - ends) / radius_m;
         (Field { v, g: scale(away.g, rise) }, x)
     }
 }
@@ -267,7 +273,7 @@ impl Volcano {
     pub fn field(&self, dir: V, planet_m: f64) -> (Field, f64) {
         let p = scale(dir, planet_m);
         let away = away_from(p, self.centre, planet_m);
-        if away.v >= self.radius_m * 1.1 || dot(dir, self.centre) <= 0.0 {
+        if away.v >= self.radius_m * 1.15 || dot(dir, self.centre) <= 0.0 {
             return (Field::flat(0.0), 0.0);
         }
         // Flanks built up more on one side than another, and a rim with
@@ -279,7 +285,7 @@ impl Volcano {
         }
         let notch = noise_field(self.seed + 1, scale(p, 2.1 / self.caldera_m));
         let rim = d + notch.map(notch.v * 0.16 * self.caldera_m, 0.16 * 2.1);
-        let x = d.max(Field::flat(self.caldera_m)) * (1.0 / self.radius_m);
+        let x = d.over(Field::flat(self.caldera_m), 0.3 * self.caldera_m) * (1.0 / self.radius_m);
         let left = 1.0 - x.v;
         let flank = x.map(self.height_m * libm::pow(left, self.hollow), -self.height_m * self.hollow * libm::pow(left, self.hollow - 1.0));
         let h = flank * x.step(1.0, 0.9);

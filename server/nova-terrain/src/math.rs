@@ -179,11 +179,28 @@ impl Field {
     pub fn abs(self) -> Field {
         if self.v < 0.0 { self * -1.0 } else { self }
     }
+    /// [`Field::abs`] with its crease rounded, about `round` to either side.
+    pub fn rounded(self, round: f64) -> Field {
+        let v = (self.v * self.v + round * round).sqrt();
+        self.map(v, self.v / v)
+    }
+    /// The greater. Its gradient leaps where they cross, so not for ground
+    /// gullies are cut in ([`Detail::erode`]): [`Field::over`] is.
     pub fn max(self, o: Field) -> Field {
         if self.v >= o.v { self } else { o }
     }
     pub fn min(self, o: Field) -> Field {
         if self.v <= o.v { self } else { o }
+    }
+    /// The greater, with the crease filled where they are within `round` of
+    /// each other, by a quarter of that at most.
+    pub fn over(self, o: Field, round: f64) -> Field {
+        let t = (0.5 + 0.5 * (self.v - o.v) / round).clamp(0.0, 1.0);
+        Field { v: lerp(o.v, self.v, t) + round * t * (1.0 - t), g: add(o.g, scale(sub(self.g, o.g), t)) }
+    }
+    /// The less, with the crease rounded off likewise.
+    pub fn under(self, o: Field, round: f64) -> Field {
+        (self * -1.0).over(o * -1.0, round) * -1.0
     }
     /// [`smoothstep`] of it.
     pub fn step(self, a: f64, b: f64) -> Field {
@@ -199,6 +216,31 @@ impl Field {
     pub fn distance(self, least: f64) -> Field {
         let k = 1.0 / (dot(self.g, self.g) + least * least).sqrt();
         self.map(self.v * k, k)
+    }
+}
+/// About the highest of any number of heights, none of them below 0, with no
+/// crease where they meet. The order does not matter, nor does adding a 0,
+/// so things scattered about can come and go where they are nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct Highest(Field);
+impl Default for Highest {
+    fn default() -> Highest {
+        Highest(Field::flat(0.0))
+    }
+}
+impl Highest {
+    /// The eighth root of the sum of eighth powers.
+    pub fn add(&mut self, h: Field) {
+        let v2 = h.v * h.v;
+        let v7 = v2 * v2 * v2 * h.v;
+        self.0 = self.0 + h.map(v7 * h.v, 8.0 * v7);
+    }
+    pub fn get(self) -> Field {
+        if self.0.v < 1e-100 {
+            return Field::flat(0.0);
+        }
+        let v = self.0.v.sqrt().sqrt().sqrt();
+        self.0.map(v, v / (8.0 * self.0.v))
     }
 }
 impl std::ops::Add for Field {
@@ -313,6 +355,11 @@ impl Detail {
     /// is always worked out in full or is at least twice `wavelength_m`
     /// wide. (An octave shown at all has all the wider ones wholly shown.)
     ///
+    /// The slope must also be continuous over the ground. Where it leaps, the
+    /// gullies on either side are cut to other depths and the ground is torn
+    /// from top to bottom, by up to their depth. So the ground it is taken
+    /// from may have no crease: [`Field::over`], not [`Field::max`].
+    ///
     /// After Rune Skovbo Johansen's erosion filter: a wave across the slope
     /// whose phase is blended between lattice corners. Water does not flow
     /// in it: a gully knows the slope at its place and nothing upstream.
@@ -344,6 +391,19 @@ impl Detail {
             l *= 0.5;
         }
         (sum, slope)
+    }
+    /// The steepest that [`Detail::erode`], given the same, may leave ground
+    /// of this steepness at the finest, when here it is `steep` with the
+    /// gullies shown at this spacing in it.
+    pub fn steepest(&self, mut steep: f64, wavelength_m: f64, octaves: u32, depth: f64) -> f64 {
+        let mut l = wavelength_m;
+        for _ in 0..octaves {
+            if self.shown(l) <= 0.0 {
+                steep += depth * 0.9 * std::f64::consts::TAU * steep / (steep * steep + 0.81).sqrt();
+            }
+            l *= 0.5;
+        }
+        steep
     }
     /// Broken rock: creases both ways, sharp crests and sharp clefts.
     pub fn broken(&mut self, seed: u64, p: V, wavelength_m: f64, amplitude_m: f64, octaves: u32, gain: f64) -> f64 {
@@ -441,7 +501,7 @@ pub fn ranges(seed: u64, p: V, wavelength_m: f64, octaves: u32) -> Field {
         let n = n.map(1.03 - round, -k * n.v / round);
         let n = n * n * weight;
         sum = sum + n * a;
-        weight = if n.v * 1.6 < 1.0 { n * 1.6 } else { Field::flat(1.0) };
+        weight = (n * 1.6).under(Field::flat(1.0), 0.4);
         k *= 2.0;
         a *= 0.42;
     }
