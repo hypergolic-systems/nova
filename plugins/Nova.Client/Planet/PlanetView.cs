@@ -96,6 +96,7 @@ namespace Nova.Client.Planet {
       clock.Restart();
       long memory = GC.GetTotalMemory(false);
       Camera camera = Eye();
+      if (camera != null) HoldCamera();
       NovaTerrain.Ground at = camera != null && FlightGlobals.fetch != null ? NovaTerrain.Of(FlightGlobals.currentMainBody) : null;
       if (at != null) {
         Vector3d from = InBody(at.Body, camera.transform.position);
@@ -325,7 +326,29 @@ namespace Nova.Client.Planet {
       figures.Released++;
     }
 
-    // ---- TEST HOOKS ONLY (op=planet) ----------------------------------------
+    // ---- TEST HOOKS ONLY (op=planet, op=planet_look) --------------------------
+
+    // Holds the flight camera at a place over the ground: latitude,
+    // longitude, metres above the ground, heading and pitch, degrees.
+    static double[] look;
+    internal static object HookLook(double latitude, double longitude, double above, double heading, double pitch, bool on) {
+      look = on ? new[] { latitude, longitude, above, heading, pitch } : null;
+      if (on) FlightCamera.fetch.DeactivateUpdate(); else FlightCamera.fetch.ActivateUpdate();
+      return true;
+    }
+
+    static void HoldCamera() {
+      if (look == null || !HighLogic.LoadedSceneIsFlight) return;
+      CelestialBody body = FlightGlobals.currentMainBody;
+      const double rad = Math.PI / 180.0;
+      Vector3d up = new Vector3d(Math.Cos(look[0] * rad) * Math.Cos(look[1] * rad), Math.Sin(look[0] * rad), Math.Cos(look[0] * rad) * Math.Sin(look[1] * rad));
+      double r = body.pqsController.GetSurfaceHeight(up) + look[2];
+      Vector3d north = (Vector3d.up - up * up.y).normalized, east = new Vector3d(-Math.Sin(look[1] * rad), 0.0, Math.Cos(look[1] * rad));
+      Vector3d ahead = (north * Math.Cos(look[3] * rad) + east * Math.Sin(look[3] * rad)) * Math.Cos(look[4] * rad) + up * Math.Sin(look[4] * rad);
+      Vector3d at = InWorld(body, up * r);
+      Quaternion turned = body.bodyTransform.rotation;
+      FlightCamera.fetch.transform.SetPositionAndRotation(at, Quaternion.LookRotation(turned * (Vector3)ahead, turned * (Vector3)up));
+    }
 
     internal static object Hook(bool reset) {
       PlanetView v = instance;

@@ -52,6 +52,9 @@ namespace Nova.Client {
         case "snapshot": return HookSnapshot();
         // What drawing Nova's planets costs, since the last reset.
         case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true");
+        // Holds the flight camera over a place of the ground, for pictures.
+        case "planet_look":
+          return Planet.PlanetView.HookLook(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Text(args, "on", "true") == "true");
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
         // what was recorded and clears it.
