@@ -103,6 +103,9 @@ namespace Nova.Client {
       public double LastMs;
       public int LastFrames, LastQuads;
       public double LongestFrameMs;
+      // The frames that built quads, and all their time.
+      public int BuildingFrames;
+      public double TotalMs;
       public string LastScenery = "";
     }
     internal readonly TerrainStats terrainStats = new TerrainStats();
@@ -148,6 +151,8 @@ namespace Nova.Client {
     void TerrainUpdate() {
       if (State != Link.Up || !HighLogic.LoadedSceneHasPlanetarium) return;
       var clock = Stopwatch.StartNew();
+      bool building = terrainJobs.Count > 0;
+      long heights = Planet.NovaTerrain.HeightCalls, heightTicks = Planet.NovaTerrain.HeightTicks;
       while (terrainJobs.Count > 0 && clock.Elapsed.TotalMilliseconds < BuildBudgetMs) {
         TerrainJob job = terrainJobs[0];
         job.Frames++;
@@ -176,6 +181,12 @@ namespace Nova.Client {
       }
       double spent = clock.Elapsed.TotalMilliseconds;
       if (spent > terrainStats.LongestFrameMs) terrainStats.LongestFrameMs = spent;
+      if (building) {
+        terrainStats.BuildingFrames++;
+        terrainStats.TotalMs += spent;
+        Planet.NovaTerrain.QuadHeightCalls += Planet.NovaTerrain.HeightCalls - heights;
+        Planet.NovaTerrain.QuadHeightTicks += Planet.NovaTerrain.HeightTicks - heightTicks;
+      }
       if (HighLogic.LoadedSceneIsFlight && FlightGlobals.ready) {
         LookForScenery();
         CheckBelowTerrain();

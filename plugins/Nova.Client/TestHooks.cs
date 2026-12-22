@@ -52,6 +52,9 @@ namespace Nova.Client {
         case "snapshot": return HookSnapshot();
         // What drawing Nova's planets costs, since the last reset.
         case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true");
+        // Every frame judged for ground that ought to be drawn and is not,
+        // from `on=true` until `on=false`; answers what was found so far.
+        case "planet_watch": return Planet.PlanetView.HookWatch(Text(args, "on", "true") == "true", Text(args, "reset", "false") == "true");
         // The surface as Unity draws it against the generator's ground.
         case "planet_check": return Planet.PlanetView.HookCheck((int)Number(args, "places", 100), Number(args, "within", 50));
         // Holds the flight camera over a place of the ground, for pictures.
@@ -424,6 +427,8 @@ namespace Nova.Client {
         ["last_frames"] = t.LastFrames,
         ["last_quads"] = t.LastQuads,
         ["longest_frame_ms"] = t.LongestFrameMs,
+        ["building_frames"] = t.BuildingFrames,
+        ["total_ms"] = t.TotalMs,
         ["scenery_looks"] = t.SceneryLooks,
         ["scenery_sent"] = t.ScenerySent,
         ["last_scenery"] = t.LastScenery,

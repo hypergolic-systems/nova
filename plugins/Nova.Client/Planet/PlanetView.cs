@@ -12,6 +12,9 @@ namespace Nova.Client.Planet {
   // drawn until all four of its children that can be seen are built: a
   // place is drawn coarsely, never not at all. So what is held is the
   // patches drawn, all their ancestors, and those not used for a while.
+  // The six roots of every body are built as soon as KSP has its bodies, and
+  // a body once drawn keeps its coarsest patches: whatever scene is entered,
+  // there is ground to draw in its first frame.
   //
   // Every patch is an object under one root, placed about a reference point
   // near the camera. Each frame only the root is placed, from doubles about
@@ -21,7 +24,7 @@ namespace Nova.Client.Planet {
   // It runs after everything else of a frame (the floating origin, the
   // flight camera, both in LateUpdate).
   [DefaultExecutionOrder(10000)]
-  sealed class PlanetView : MonoBehaviour {
+  sealed partial class PlanetView : MonoBehaviour {
     // A patch is split when nearer than this many of its sides, and joined
     // again a little farther off.
     const double SplitAt = 1.7, JoinAt = 1.85;
@@ -32,6 +35,11 @@ namespace Nova.Client.Planet {
     const double UploadBudgetMs = 2.0;
     // A patch not wanted for this long is let go, s.
     const float KeepS = 4f;
+    // Patches to this level are never let go (12 MB a body at most), nor any
+    // of a body left less than this long ago, s, unless another is drawn: a
+    // new scene is mostly entered where the last was left.
+    const uint KeptLevel = 2;
+    const float LeftS = 60f;
     // Farther than this nothing is drawn: a little inside the far plane of
     // KSP's cameras (750 km). Above it the globe is seen.
     const double FarthestM = 700000.0;
@@ -49,13 +57,24 @@ namespace Nova.Client.Planet {
       public int AskedIn;
     }
 
+    sealed class Globe {
+      public NovaTerrain.Ground Ground;
+      public readonly Node[] Roots = new Node[6];
+      public readonly Dictionary<Native.Key, Node> Asked = new Dictionary<Native.Key, Node>();
+      public float LeftAt;
+      public bool Trimmed = true;
+    }
+
     static PlanetView instance;
 
-    NovaTerrain.Ground ground;
+    readonly List<Globe> globes = new List<Globe>();
+    // The one drawn, or null.
+    Globe globe;
+    NovaTerrain.Ground ground => globe?.Ground;
+    Node[] roots => globe != null ? globe.Roots : none;
+    static readonly Node[] none = new Node[6];
     Transform root;
     Vector3d reference;
-    readonly Node[] roots = new Node[6];
-    readonly Dictionary<Native.Key, Node> asked = new Dictionary<Native.Key, Node>();
     readonly List<Native.Key> stale = new List<Native.Key>();
     List<Patch> shown = new List<Patch>(), before = new List<Patch>();
     Material material;
@@ -75,6 +94,7 @@ namespace Nova.Client.Planet {
       public long Garbage;
       public readonly float[] Samples = new float[4096];
       public long HeightCalls = NovaTerrain.HeightCalls, HeightTicks = NovaTerrain.HeightTicks;
+      public long QuadHeightCalls = NovaTerrain.QuadHeightCalls, QuadHeightTicks = NovaTerrain.QuadHeightTicks;
       public int Coarser, MostDrawn, MostHeld;
       public float Since, FirstViewS = -1f, OpenedAt;
     }
@@ -107,11 +127,17 @@ namespace Nova.Client.Planet {
         if (d * d - r * r > FarthestM * FarthestM) at = null;
         else if (at == ground) eye = from;
       }
+      Prepare();
       if (at != ground) Open(at, camera);
-      if (ground == null || MapView.MapIsEnabled) return;
+      foreach (Globe g in globes) if (g != globe) Idle(g);
+      if (ground != null && !MapView.MapIsEnabled) Draw(camera, memory);
+      watch?.Frame(this, camera, at);
+    }
+
+    void Draw(Camera camera, long memory) {
       Look(camera);
       Place();
-      Collect();
+      Collect(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select();
       double ms = clock.Elapsed.TotalMilliseconds;
@@ -127,6 +153,8 @@ namespace Nova.Client.Planet {
 
     void OnApplicationQuit() {
       Open(null, null);
+      foreach (Globe g in globes) foreach (Node n in g.Roots) Drop(g, n);
+      globes.Clear();
       NovaTerrain.Close();
     }
 
@@ -135,25 +163,51 @@ namespace Nova.Client.Planet {
     static Vector3d InBody(CelestialBody body, Vector3d world) => body.BodyFrame.WorldToLocal((world - body.position).xzy).xzy;
     static Vector3d InWorld(CelestialBody body, Vector3d local) => body.BodyFrame.LocalToWorld(local.xzy).xzy + body.position;
 
+    // Every body's roots, asked for once.
+    void Prepare() {
+      if (globes.Count > 0 || NovaTerrain.Grounds.Count == 0) return;
+      material = GroundMaterial.Make();
+      root = new GameObject("Nova terrain").transform;
+      DontDestroyOnLoad(root.gameObject);
+      foreach (NovaTerrain.Ground g in NovaTerrain.Grounds.Values) {
+        var made = new Globe { Ground = g };
+        for (uint f = 0; f < 6; f++) Request(made, made.Roots[f] = At(g, new Native.Key { Face = f }), 1e9f);
+        globes.Add(made);
+      }
+    }
+
+    // A body not drawn: its roots as they come, and the rest let go in time.
+    void Idle(Globe g) {
+      if (g.Asked.Count > 0) Collect(g);
+      if (g.Trimmed || (globe == null && Time.realtimeSinceStartup - g.LeftAt < LeftS)) return;
+      g.Trimmed = true;
+      foreach (Node n in g.Roots) Trim(g, n);
+    }
+
+    void Trim(Globe g, Node n) {
+      if (n.Children == null) return;
+      foreach (Node c in n.Children) if (n.Key.Level < KeptLevel) Trim(g, c); else Drop(g, c);
+      if (n.Key.Level >= KeptLevel) n.Children = null;
+    }
+
     void Open(NovaTerrain.Ground to, Camera camera) {
-      if (ground != null) {
-        foreach (Node n in asked.Values) Native.nt_cancel(ground.Handle, n.Key);
-        asked.Clear();
+      if (globe != null) {
+        // The roots stay asked for: they are never let go.
+        stale.Clear();
+        foreach (Node n in globe.Asked.Values) if (n.Key.Level > 0) stale.Add(n.Key);
+        foreach (Native.Key k in stale) Forget(globe, globe.Asked[k]);
+        foreach (Patch p in shown) PatchPool.Show(p, false);
         shown.Clear();
         before.Clear();
-        for (int f = 0; f < 6; f++) { Drop(roots[f]); roots[f] = null; }
+        globe.LeftAt = Time.realtimeSinceStartup;
+        globe.Trimmed = false;
         Log.Info("terrain: " + ground.Body.bodyName + " is no longer drawn");
       }
-      ground = to;
+      globe = globes.Find(g => g.Ground == to);
       covered = false;
-      if (to == null) return;
-      if (material == null) material = GroundMaterial.Make();
-      if (root == null) {
-        root = new GameObject("Nova terrain").transform;
-        DontDestroyOnLoad(root.gameObject);
-      }
+      if (globe == null) return;
       eye = reference = InBody(to.Body, camera.transform.position);
-      for (uint f = 0; f < 6; f++) roots[f] = At(new Native.Key { Face = f });
+      foreach (Node n in roots) Rebase(n);
       figures = new Figures { OpenedAt = Time.realtimeSinceStartup, Since = Time.realtimeSinceStartup };
       Log.Info("terrain: drawing " + to.Body.bodyName);
     }
@@ -163,7 +217,7 @@ namespace Nova.Client.Planet {
     static readonly Vector3d[] FaceX = { new Vector3d(0, 0, 1), new Vector3d(0, 0, -1), new Vector3d(1, 0, 0), new Vector3d(-1, 0, 0), new Vector3d(0, 1, 0), new Vector3d(0, -1, 0) };
     static readonly Vector3d[] FaceY = { new Vector3d(0, -1, 0), new Vector3d(0, -1, 0), new Vector3d(0, 0, -1), new Vector3d(0, 0, -1), new Vector3d(-1, 0, 0), new Vector3d(-1, 0, 0) };
 
-    Node At(Native.Key k) {
+    static Node At(NovaTerrain.Ground ground, Native.Key k) {
       double n = 1u << (int)k.Level;
       double u = (2.0 * k.X + 1.0) / n - 1.0, v = (2.0 * k.Y + 1.0) / n - 1.0;
       return new Node {
@@ -202,16 +256,16 @@ namespace Nova.Client.Planet {
     }
 
     // Built meshes into Unity, as many as the budget allows, one at least.
-    void Collect() {
+    void Collect(Globe of) {
       double start = clock.Elapsed.TotalMilliseconds, spent = 0.0;
-      while (spent < UploadBudgetMs && Native.nt_poll(ground.Handle, out Native.MeshView view)) {
-        if (asked.TryGetValue(view.Key, out Node node)) {
-          asked.Remove(view.Key);
+      while (spent < UploadBudgetMs && Native.nt_poll(of.Ground.Handle, out Native.MeshView view)) {
+        if (of.Asked.TryGetValue(view.Key, out Node node)) {
+          of.Asked.Remove(view.Key);
           node.Asked = false;
           if (view.VertexCount == 0) {
             node.Failed = true;
             figures.Failed++;
-            Log.Error("terrain: patch " + view.Key + " of " + ground.Body.bodyName + " could not be built");
+            Log.Error("terrain: patch " + view.Key + " of " + of.Ground.Body.bodyName + " could not be built");
           } else {
             node.Patch = PatchPool.Make(ref view, root, material);
             node.Patch.Transform.localPosition = node.Patch.Centre - reference;
@@ -222,7 +276,7 @@ namespace Nova.Client.Planet {
         figures.Built++;
         figures.BuildMs += view.BuildMs;
         figures.WorstBuildMs = Math.Max(figures.WorstBuildMs, view.BuildMs);
-        Native.nt_release(ground.Handle, view.MeshId);
+        Native.nt_release(of.Ground.Handle, view.MeshId);
         double t = clock.Elapsed.TotalMilliseconds - start;
         figures.WorstUploadMs = Math.Max(figures.WorstUploadMs, t - spent);
         spent = t;
@@ -241,7 +295,7 @@ namespace Nova.Client.Planet {
       foreach (Node n in roots) {
         n.WantedAt = now;
         if (Hidden(n)) continue;
-        if (n.Patch == null) { Ask(n, 1e9f); whole = false; continue; }
+        if (n.Patch == null) { if (!n.Failed) Ask(n, 1e9f); whole = false; continue; }
         Visit(n, (eye - n.Middle).magnitude, 0f);
       }
       // Shown before the old are hidden: a frame never has neither.
@@ -251,9 +305,9 @@ namespace Nova.Client.Planet {
       if (waitingFor == 0 && whole && figures.FirstViewS < 0f) figures.FirstViewS = now - figures.OpenedAt;
       // What was asked for and is no longer wanted.
       stale.Clear();
-      foreach (KeyValuePair<Native.Key, Node> kv in asked)
-        if (kv.Value.AskedIn != frame && Native.nt_cancel(ground.Handle, kv.Key)) stale.Add(kv.Key);
-      foreach (Native.Key k in stale) { asked[k].Asked = false; asked.Remove(k); }
+      foreach (KeyValuePair<Native.Key, Node> kv in globe.Asked)
+        if (kv.Value.AskedIn != frame && kv.Key.Level > 0 && Native.nt_cancel(ground.Handle, kv.Key)) stale.Add(kv.Key);
+      foreach (Native.Key k in stale) { globe.Asked[k].Asked = false; globe.Asked.Remove(k); }
       if (sweep) foreach (Node n in roots) Sweep(n);
     }
 
@@ -272,8 +326,8 @@ namespace Nova.Client.Planet {
         if (n.Children == null) {
           uint x = n.Key.X * 2, y = n.Key.Y * 2, l = n.Key.Level + 1, f = n.Key.Face;
           n.Children = new[] {
-            At(new Native.Key { Face = f, Level = l, X = x, Y = y }), At(new Native.Key { Face = f, Level = l, X = x + 1, Y = y }),
-            At(new Native.Key { Face = f, Level = l, X = x, Y = y + 1 }), At(new Native.Key { Face = f, Level = l, X = x + 1, Y = y + 1 }),
+            At(ground, new Native.Key { Face = f, Level = l, X = x, Y = y }), At(ground, new Native.Key { Face = f, Level = l, X = x + 1, Y = y }),
+            At(ground, new Native.Key { Face = f, Level = l, X = x, Y = y + 1 }), At(ground, new Native.Key { Face = f, Level = l, X = x + 1, Y = y + 1 }),
           };
         }
         bool all = true;
@@ -304,11 +358,21 @@ namespace Nova.Client.Planet {
       waitingFor++;
       n.AskedIn = frame;
       // The queue is told again now and then: the camera moves.
-      if (n.Asked && frame % 10 != 0) return;
-      if (!Native.nt_request(ground.Handle, n.Key, priority)) { n.Failed = true; return; }
-      if (n.Asked) return;
+      if (!n.Asked || frame % 10 == 0) Request(globe, n, priority);
+    }
+
+    static void Request(Globe g, Node n, float priority) {
+      if (!Native.nt_request(g.Ground.Handle, n.Key, priority)) { n.Failed = true; return; }
       n.Asked = true;
-      asked[n.Key] = n;
+      g.Asked[n.Key] = n;
+    }
+
+    // No longer asked for: a mesh of it that comes all the same is given back.
+    static void Forget(Globe g, Node n) {
+      if (!n.Asked) return;
+      Native.nt_cancel(g.Ground.Handle, n.Key);
+      n.Asked = false;
+      g.Asked.Remove(n.Key);
     }
 
     // Lets go of children nobody wanted for a while.
@@ -316,14 +380,15 @@ namespace Nova.Client.Planet {
       if (n.Children == null) return;
       bool wanted = false;
       foreach (Node c in n.Children) { Sweep(c); wanted |= now - c.WantedAt < KeepS || c.Asked; }
-      if (wanted) return;
-      foreach (Node c in n.Children) Drop(c);
+      if (wanted || n.Key.Level < KeptLevel) return;
+      foreach (Node c in n.Children) Drop(globe, c);
       n.Children = null;
     }
 
-    void Drop(Node n) {
+    void Drop(Globe g, Node n) {
       if (n == null) return;
-      if (n.Children != null) foreach (Node c in n.Children) Drop(c);
+      Forget(g, n);
+      if (n.Children != null) foreach (Node c in n.Children) Drop(g, c);
       n.Children = null;
       if (n.Patch == null) return;
       PatchPool.Free(n.Patch);
@@ -447,16 +512,23 @@ namespace Nova.Client.Planet {
         if (n.Children != null) foreach (Node c in n.Children) Walk(c);
       }
       foreach (Node n in v.roots) Walk(n);
+      int kept = held;
+      long drawnBytes = bytes;
+      foreach (Globe g in v.globes) if (g != v.globe) foreach (Node n in g.Roots) Walk(n);
+      kept = held - kept;
       double frames = Math.Max(1, f.Frames), seconds = Math.Max(1e-3, Time.realtimeSinceStartup - f.Since);
       var answer = new Dictionary<string, object> {
         ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["waiting_for"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
-        ["drawn"] = v.shown.Count, ["held"] = held, ["triangles"] = triangles, ["mesh_mb"] = bytes / 1e6,
+        ["drawn"] = v.shown.Count, ["held"] = held - kept, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
+        ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,
         ["levels"] = string.Join(" ", Array.ConvertAll(levels, l => l.ToString())),
         ["seconds"] = seconds, ["frames"] = f.Frames, ["ms_a_frame"] = f.Ms / frames, ["worst_ms"] = f.WorstMs,
         ["median_ms"] = Share(f, 0.5), ["ms_95"] = Share(f, 0.95), ["most_drawn"] = f.MostDrawn, ["frames_waiting"] = f.Coarser,
-        ["height_calls_a_frame"] = (NovaTerrain.HeightCalls - f.HeightCalls) / frames,
-        ["height_ms_a_frame"] = (NovaTerrain.HeightTicks - f.HeightTicks) * 1e3 / Stopwatch.Frequency / frames,
+        // Outside this class: heights stock's callers ask for (those the last
+        // few answers do not hold), apart from those for the server's quads.
+        ["height_calls_a_frame"] = (NovaTerrain.HeightCalls - f.HeightCalls - (NovaTerrain.QuadHeightCalls - f.QuadHeightCalls)) / frames,
+        ["height_ms_a_frame"] = (NovaTerrain.HeightTicks - f.HeightTicks - (NovaTerrain.QuadHeightTicks - f.QuadHeightTicks)) * 1e3 / Stopwatch.Frequency / frames,
         ["select_ms_a_frame"] = f.SelectMs / frames, ["upload_ms_a_mesh"] = f.UploadMs / Math.Max(1, f.Uploads), ["worst_upload_ms"] = f.WorstUploadMs,
         ["uploads"] = f.Uploads, ["built"] = f.Built, ["released"] = f.Released, ["failed"] = f.Failed,
         ["build_ms_a_patch"] = f.BuildMs / Math.Max(1, f.Built), ["worst_build_ms"] = f.WorstBuildMs,

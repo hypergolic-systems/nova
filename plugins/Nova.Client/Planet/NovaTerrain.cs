@@ -18,6 +18,8 @@ namespace Nova.Client.Planet {
 
     // For the test hooks: the heights asked for on the main thread.
     public static long HeightCalls, HeightTicks;
+    // Of these, for the quads a server is sent (NovaClient.TerrainUpdate).
+    public static long QuadHeightCalls, QuadHeightTicks;
 
     public sealed class Ground {
       public CelestialBody Body;
@@ -52,13 +54,14 @@ namespace Nova.Client.Planet {
     // bodies.
     public static Dictionary<PQS, Ground> Grounds {
       get {
-        if (On && !opened && FlightGlobals.Bodies != null && FlightGlobals.Bodies.Count > 0) {
+        if (On && !opened && FlightGlobals.fetch != null && FlightGlobals.Bodies != null && FlightGlobals.Bodies.Count > 0) {
           opened = true;
           uint.TryParse(Environment.GetEnvironmentVariable("NOVA_TERRAIN_THREADS"), out uint threads);
           foreach (CelestialBody body in FlightGlobals.Bodies) {
             if (body.pqsController == null) continue;
             IntPtr h = Native.Open(body.bodyName, threads);
-            if (h == IntPtr.Zero || !Native.nt_info(h, out Native.Info info)) continue;
+            if (h == IntPtr.Zero) continue;
+            if (!Native.nt_info(h, out Native.Info info)) { Native.nt_close(h); continue; }
             if (Math.Abs(info.Radius - body.Radius) > 1e-6) {
               Log.Error("terrain: " + body.bodyName + "'s radius is " + body.Radius + " m in KSP and " + info.Radius + " m in Nova's recipe; stock's terrain is kept");
               Native.nt_close(h);

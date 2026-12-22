@@ -453,7 +453,10 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     # whose reference is not loaded yet; the library has to sort first.
     cp plugins/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
     # Nova's terrain, by the name Mono looks for (Planet/Native.cs).
-    cp target/release/libnova_terrain_ffi.so "$ksp/GameData/Nova/libNovaTerrain.so"
+    case "$(uname -s)" in
+        Darwin) cp target/release/libnova_terrain_ffi.dylib "$ksp/GameData/Nova/libNovaTerrain.dylib" ;;
+        *) cp target/release/libnova_terrain_ffi.so "$ksp/GameData/Nova/libNovaTerrain.so" ;;
+    esac
     # Mono's C# evaluator, for development commands only (DevEval.cs).
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$ksp/GameData/Nova/0Mono.CSharp.dll"
     cp target/release/nova-server "$ksp/GameData/Nova/bin/"
