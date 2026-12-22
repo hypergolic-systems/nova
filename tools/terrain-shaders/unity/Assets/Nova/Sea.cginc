@@ -10,7 +10,7 @@ float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
 float4 _Sun, _Rough, _TexOffset, _Up, _HazeColour;
 float3 _Deep, _Shallow, _Clear, _Sky, _Below;
-float _NearEnds, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
+float _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 #define PERIOD 12500.0
 
@@ -223,10 +223,18 @@ float4 frag (v2f i) : SV_Target {
   clip(min(depth, _Opacity < 1 ? -i.bed.z : 1));
   // Where the camera for what is near draws over this one's picture, the sea
   // is that camera's: drawn by both it would be twice as thick over a bed
-  // that only this one sees. A pixel the join runs through is drawn by both:
-  // the near one has only its samples this side of the join.
-  float wide_as = fwidth(i.bed.w);
-  if (_ProjectionParams.y > 10) clip(i.bed.w + wide_as - _NearEnds * 0.9998);
+  // that only this one sees. Where a pixel has several samples and the join
+  // runs through it, the near one draws only those this side of the join, and
+  // both draw it: this one by as much as lies beyond where the water is
+  // clear, for it would be twice as thick, and all of it where it is not, for
+  // the bed would be bare.
+  float beyond = 1;
+  if (_ProjectionParams.y > 10) {
+    float past = i.bed.w - _NearEnds * 0.9998, astride = _Samples > 1 ? fwidth(i.bed.w) : 0;
+    clip(past + 0.5 * astride);
+    beyond = saturate(0.5 + past / max(astride, 1e-4));
+    if (_Samples <= 1) beyond = 1;
+  }
 
   float3 share = shares(-i.bed.x);
   Waves w = (Waves)0;
@@ -348,8 +356,8 @@ float4 frag (v2f i) : SV_Target {
   c = lerp(c, 0.92 * light, foam);
   solid = lerp(solid, 1, foam);
   c *= edge;
-  // Sand it has just left is darker.
-  solid = lerp(0.22 * saturate(depth / 0.02), solid, edge);
+  // Sand it has just left is darker; no line from farther off.
+  solid = lerp(0.22 * smoothstep(0, 5, shore) * smoothstep(2000, 400, away), solid, edge);
 
   [branch] if (_HazeDensity > 0) {
     float high = altitude(eye);
@@ -359,6 +367,6 @@ float4 frag (v2f i) : SV_Target {
 #ifdef NOVA_COUNT
   return float4(samples / 32, 0, 0, 1);
 #endif
-  return float4(c, solid) * _Opacity;
+  return float4(c, solid) * (_Opacity * lerp(beyond, 1, solid));
 }
 #endif
