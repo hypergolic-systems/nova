@@ -77,6 +77,10 @@ trait Link {
     fn stage(&mut self) -> Result<()>;
     /// Switch SAS or RCS on or off.
     fn switch(&mut self, what: Helper, on: bool) -> Result<()>;
+    /// Ask for the vessel's landing legs out or in, as the gear key does.
+    fn legs(&mut self, out: bool) -> Result<()>;
+    /// Its landing legs as they are now.
+    fn legs_now(&mut self) -> Result<Vec<Leg>>;
     /// Put the vessel somewhere: for a probe, never in a flight that is
     /// judged.
     fn put(&mut self, m: cp::DevSetMotion) -> Result<()>;
@@ -93,6 +97,25 @@ trait Link {
     fn drawn_off(&mut self) -> Result<Option<[f64; 3]>>;
     /// The flight is over: the server's data directory and its executable.
     fn files(&mut self) -> Result<(PathBuf, PathBuf)>;
+}
+
+/// A landing leg.
+#[derive(Clone, Debug, Default)]
+pub struct Leg {
+    /// How far out its motor has it, 0..1, as the server says.
+    pub out: f64,
+    /// How KSP draws it.
+    pub drawn: Option<DrawnLeg>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DrawnLeg {
+    pub out: f64,
+    /// How far in its strut is, and its sole above the ground KSP draws, m.
+    pub pressed: f64,
+    pub gap: Option<f64>,
+    /// How often each of its sounds has begun, and which loops now.
+    pub sounds: Vec<(String, u64, bool)>,
 }
 
 /// What a flight scenario gets to work with.
@@ -147,14 +170,19 @@ impl<'a> Flight<'a> {
         self.vessel = self.link.to_pad(craft)?;
         self.report.metric("ground", self.link.ground());
         let (home, pad) = self.link.home()?;
-        let body = Body::of(&home);
         let mut surface = Surface::new(&home, pad)?;
         for s in self.link.scenery()? {
             surface.add_scenery(&s);
         }
         self.surface = Some(surface);
         self.learn(pad, 0.0)?;
+        self.stand_still()
+    }
 
+    /// Wait until the vessel stands still, and take where it stands for what
+    /// it stands on: also after its legs came out or in. Returns the place.
+    fn stand_still(&mut self) -> Result<Place> {
+        let body = self.site.map_or_else(|| self.link.home().map(|(home, _)| Body::of(&home)), |s| Ok(s.body))?;
         let mut last = None;
         let mut still = 0;
         for _ in 0..100 {
@@ -175,6 +203,34 @@ impl<'a> Flight<'a> {
             self.wait(0.5)?;
         }
         bail!("the vessel does not come to rest on the pad");
+    }
+
+    /// The landing legs asked out or in, and waited for: at most `within` s.
+    pub fn legs(&mut self, out: bool, within: f64) -> Result<Vec<Leg>> {
+        self.link.legs(out)?;
+        let end = if out { 1.0 } else { 0.0 };
+        let until = self.ut()? + within;
+        loop {
+            self.wait(0.2)?;
+            let legs = self.link.legs_now()?;
+            if legs.iter().all(|l| l.out == end) {
+                return Ok(legs);
+            }
+            if self.ut()? > until {
+                bail!("the legs are not {} within {within} s: {legs:?}", if out { "out" } else { "in" });
+            }
+        }
+    }
+
+    /// How high the vessel stands: its root part above the ground, m.
+    pub fn standing_height(&mut self) -> Result<f64> {
+        let (_, under, _) = self.standing()?;
+        let radius = self.site()?.body.radius;
+        Ok(self.vessel_state()?.position.norm() - radius - under.height)
+    }
+
+    pub fn legs_now(&mut self) -> Result<Vec<Leg>> {
+        self.link.legs_now()
     }
 
     /// Stock's read-back differs from the server's pose by a constant (#249):

@@ -2,7 +2,7 @@
 //! snapshots and input passing through KSP (`nova op=fly`), and what KSP
 //! draws read back.
 
-use super::{Helper, Link};
+use super::{DrawnLeg, Helper, Leg, Link};
 use crate::nova::{base64, command_ok, f, new_game, nova, stands_on_scenery, status, vessel, wait_status, wait_vessels, in_physics};
 use crate::nova_viewer::{placement_of, read_back_error};
 use crate::scenario::Ctx;
@@ -112,6 +112,25 @@ impl Link for InKsp<'_, '_> {
             Helper::Rcs => "RCS",
         };
         crate::nova::switch(self.ctx, self.vessel, group, on).map(drop)
+    }
+
+    fn legs(&mut self, out: bool) -> Result<()> {
+        self.ctx.call("action_group", json!({"group": "Gear", "on": out})).map(drop)
+    }
+
+    fn legs_now(&mut self) -> Result<Vec<Leg>> {
+        let v = nova(self.ctx, "vessels", json!({}))?;
+        let parts = vessel(&v, self.vessel)?["parts"].as_array().cloned().unwrap_or_default();
+        Ok(parts
+            .iter()
+            .filter(|p| !p["leg_pressed"].is_null())
+            .map(|p| {
+                let sounds = p["sounds"].as_array().cloned().unwrap_or_default();
+                let sounds = sounds.iter().map(|s| (s["role"].as_str().unwrap_or("").to_string(), f(&s["starts"]) as u64, s["playing"] == true)).collect();
+                let drawn = DrawnLeg { out: f(&p["deploy"]), pressed: f(&p["leg_pressed"]), gap: p["leg_gap"].as_f64(), sounds };
+                Leg { out: f(&p["leg_out"]), drawn: Some(drawn) }
+            })
+            .collect())
     }
 
     fn put(&mut self, _: cp::DevSetMotion) -> Result<()> {

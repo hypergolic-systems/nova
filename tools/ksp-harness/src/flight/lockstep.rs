@@ -1,7 +1,7 @@
 //! A flight with no KSP: a `nova-server` of its own in lockstep with the
 //! scripted client, over ground kept from a real KSP or the synthetic one.
 
-use super::{kept_dir, Helper, Kept, Link, Over, Settings};
+use super::{kept_dir, Helper, Kept, Leg, Link, Over, Settings};
 use crate::install::repository;
 use anyhow::{bail, Context, Result};
 use nova_autopilot::{Command, Place};
@@ -78,7 +78,7 @@ impl Link for Lockstep {
     fn to_pad(&mut self, craft: &str) -> Result<u32> {
         let c = &mut self.client;
         c.new_game()?;
-        if c.kept.as_ref().is_none_or(|k| k.geometry.is_none()) && [nova_server::crafts::ATTITUDE_STOCK, nova_server::crafts::POD_HOPPER].contains(&craft) {
+        if c.kept.as_ref().is_none_or(|k| k.geometry.is_none()) && [nova_server::crafts::ATTITUDE_STOCK, nova_server::crafts::POD_HOPPER, nova_server::crafts::POD_LANDER].contains(&craft) {
             c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
         }
         let v = c.launch(craft)?;
@@ -131,6 +131,19 @@ impl Link for Lockstep {
             Helper::Rcs => cp::command::Op::SetRcs(cp::SetRcs { vessel, on }),
         };
         self.client.command_ok(op).map(drop)
+    }
+
+    fn legs(&mut self, extended: bool) -> Result<()> {
+        let vessel = self.client.active_vessel;
+        self.client.command_ok(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended })).map(drop)
+    }
+
+    fn legs_now(&mut self) -> Result<Vec<Leg>> {
+        let c = &self.client;
+        let ut = c.last_snapshot.as_ref().map_or(0.0, |s| s.ut);
+        let parts = &c.active().context("no vessel is flown")?.parts;
+        let ramps = parts.iter().filter(|p| p.name.to_lowercase().contains("landingleg")).filter_map(|p| c.outputs.get(&p.id)?.deploy.as_ref());
+        Ok(ramps.map(|r| Leg { out: (r.value + r.rate * (ut - r.ut)).clamp(0.0, 1.0), drawn: None }).collect())
     }
 
     fn put(&mut self, m: cp::DevSetMotion) -> Result<()> {
