@@ -366,7 +366,12 @@ message VesselControl {
   uint32 sas_mode = 2;       // 0 hold
   bool rcs = 3;
   uint32 control_point = 4;  // part id; 0: the default
-  QuatD hold = 5;            // the attitude SAS holds, inertial; null: none
+  // The attitude SAS holds, in the axes that turn with `hold_body`
+  // (inertial for none); null: none.
+  QuatD hold = 5;
+  uint32 frame = 6;          // CTL-25: 0 surface, 1 orbit
+  bool high = 7;             // on the orbit side of its switch with altitude
+  optional uint32 hold_body = 8;
 }
 
 message Stage {

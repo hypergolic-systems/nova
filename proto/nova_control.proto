@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 42;
+  PROTOCOL_VERSION_CURRENT = 43;
 }
 
 // ---------------------------------------------------------------------------
@@ -401,9 +401,10 @@ message VesselOutput {
   // for the vessel is replaced. false: merge by part id.
   bool full = 2;
   repeated PartOutput parts = 3;
-  // The vessel's SAS and RCS switches and control point: sent when one
-  // changes, and with `full`. KSP mirrors the lamps and takes the control
-  // point's transform as its reference.
+  // The vessel's SAS and RCS switches, control point and reference frame:
+  // sent when one changes, and with `full`. KSP mirrors the lamps, takes the
+  // control point's transform as its reference, and shows the flown vessel's
+  // speed and navball in the frame.
   VesselControlState control = 4;
 }
 
@@ -411,6 +412,13 @@ message VesselControlState {
   bool sas = 1;
   bool rcs = 2;
   uint32 control_point = 3;  // part id; 0: none
+  ReferenceFrame frame = 4;
+}
+
+// What SAS and the navball measure against (specs/design/control.md CTL-25).
+enum ReferenceFrame {
+  REFERENCE_FRAME_SURFACE = 0;  // turns with the body below
+  REFERENCE_FRAME_ORBIT = 1;    // does not turn
 }
 
 message PartOutput {
@@ -562,6 +570,8 @@ message Command {
     // KSP's SAS and RCS keys; vessel 0 is the active one.
     SetSas set_sas = 27;
     SetRcs set_rcs = 28;
+    // A click on KSP's speed display; vessel 0 is the active one.
+    SetReferenceFrame set_reference_frame = 29;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
@@ -615,6 +625,15 @@ message SetSas {
 message SetRcs {
   uint32 vessel = 1;
   bool on = 2;
+}
+
+// The player clicked KSP's speed display: the reference frame they want for
+// `vessel` (specs/design/control.md CTL-25), a state for SetSas's reason.
+// UNKNOWN_TARGET if there is no such vessel. The mode shown changes when
+// the server says so (VesselControlState).
+message SetReferenceFrame {
+  uint32 vessel = 1;  // 0: the active vessel
+  ReferenceFrame frame = 2;
 }
 
 message NewGame {

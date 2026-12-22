@@ -401,22 +401,33 @@ namespace Nova.Client {
     // done what it was asked; `lamp` is what KSP shows, for a vessel the
     // server has said nothing of yet.
     internal bool SwitchExpected(uint vessel, Switches.Which which, bool lamp) {
-      if (controlStates.TryGetValue(vessel, out P.VesselControlState served)) lamp = which == Switches.Which.Sas ? served.Sas : served.Rcs;
+      if (controlStates.TryGetValue(vessel, out P.VesselControlState served)) lamp = Served(served, which);
       return switches.Expected(vessel, which, lamp);
     }
 
+    static bool Served(P.VesselControlState s, Switches.Which which) =>
+      which == Switches.Which.Sas ? s.Sas : which == Switches.Which.Rcs ? s.Rcs : s.Frame == P.ReferenceFrame.ReferenceFrameOrbit;
+
     internal void SetSwitch(uint vessel, Switches.Which which, bool on) {
-      bool sas = which == Switches.Which.Sas;
-      var command = sas
-        ? new P.Command { SetSas = new P.SetSas { Vessel = vessel, On = on } }
-        : new P.Command { SetRcs = new P.SetRcs { Vessel = vessel, On = on } };
+      P.ReferenceFrame frame = on ? P.ReferenceFrame.ReferenceFrameOrbit : P.ReferenceFrame.ReferenceFrameSurface;
+      string name;
+      P.Command command;
+      switch (which) {
+        case Switches.Which.Sas: name = "set_sas"; command = new P.Command { SetSas = new P.SetSas { Vessel = vessel, On = on } }; break;
+        case Switches.Which.Rcs: name = "set_rcs"; command = new P.Command { SetRcs = new P.SetRcs { Vessel = vessel, On = on } }; break;
+        default: name = "set_reference_frame"; command = new P.Command { SetReferenceFrame = new P.SetReferenceFrame { Vessel = vessel, Frame = frame } }; break;
+      }
       uint id = 0;
-      id = Send(sas ? "set_sas" : "set_rcs", command, r => {
+      id = Send(name, command, r => {
         switches.Answered(vessel, which, id);
         // Done: the server's state is this, though its PartUpdates that says
         // so may be a moment behind the answer.
         if (r.Status != P.Status.StatusOk || !controlStates.TryGetValue(vessel, out P.VesselControlState served)) return;
-        if (sas) served.Sas = on; else served.Rcs = on;
+        switch (which) {
+          case Switches.Which.Sas: served.Sas = on; break;
+          case Switches.Which.Rcs: served.Rcs = on; break;
+          default: served.Frame = frame; break;
+        }
       });
       if (id != 0) switches.Ask(vessel, which, on, id);
     }

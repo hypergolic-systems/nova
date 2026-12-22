@@ -303,7 +303,8 @@ namespace Nova.ViewerCases {
       return whole < n;
     }
 
-    // SAS and RCS presses ask for a state (CTL-7, CTL-11).
+    // SAS and RCS presses, and clicks on the speed display, ask for a state
+    // (CTL-7, CTL-11, CTL-25).
     public static string SwitchPresses() {
       const Switches.Which Sas = Switches.Which.Sas, Rcs = Switches.Which.Rcs;
       var s = new Switches();
@@ -320,7 +321,7 @@ namespace Nova.ViewerCases {
       s.Answered(1, Sas, 1);
       if (!Press(1, Sas, true)) return "a third press during the second's trip is not on";
       // Other switches and vessels are their own.
-      if (Press(1, Rcs, true) || !Press(2, Sas, false)) return "a switch answered for another";
+      if (Press(1, Rcs, true) || !Press(2, Sas, false) || !Press(1, Switches.Which.OrbitFrame, false)) return "a switch answered for another";
       // Answered (or refused), what the server says is what counts, also
       // when the UI changed it meanwhile.
       s.Answered(1, Sas, 3);

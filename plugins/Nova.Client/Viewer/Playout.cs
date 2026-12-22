@@ -106,6 +106,9 @@ namespace Nova.Client.Viewer {
     public ulong Revision;
     // The body its position is relative to (VesselMotion.body).
     public uint Body;
+    // The correction in Pose's rotation, still decaying: a rotation vector,
+    // inertial frame, radians (the tests take it out again).
+    public Vec3 Correction;
   }
 
   // A snapshot and when it arrived, on the client's clock.
@@ -747,6 +750,7 @@ namespace Nova.Client.Viewer {
         Drawn drawn = raw;
         drawn.Pose.Position = raw.Pose.Position + c.Position;
         drawn.Pose.Rotation = (Quat.Exp(c.Rotation) * raw.Pose.Rotation).Normalized();
+        drawn.Correction = c.Rotation;
         result[id] = drawn;
       }
       shown.Clear();

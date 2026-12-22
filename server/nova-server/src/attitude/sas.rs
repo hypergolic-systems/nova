@@ -18,7 +18,14 @@
 //! them is only the inertia and the authority, which the law reads. The
 //! rate loop's time constant is ten steps; it acts in the physics step it
 //! is worked out for, with no latency (D23).
+//!
+//! The target is fixed in the vessel's reference frame (CTL-25,
+//! [`super::frame`]), and every rate above is relative to that frame's: in
+//! *surface* the rate wanted at the target is the body's own rotation, so a
+//! vessel that turns with the ground asks for nothing, and one that hovers
+//! follows it with no lag for the integral to make up.
 
+use super::frame::Axes;
 use super::mass::MassProps;
 use super::Authority;
 use crate::world::{quat_conj, quat_mul, quat_rotate, quat_unit};
@@ -183,7 +190,8 @@ pub fn predict(state: &State, mass: &MassProps, in_flight: &[(f64, [f64; 3])], e
     }
 }
 
-/// The torque SAS asks for to hold `target` (CTL-9, CTL-10), in root axes,
+/// The torque SAS asks for to hold `target`, inertial and not turning
+/// (CTL-9, CTL-10: the orbit frame), in root axes,
 /// within `authority` each way on each control axis. `integral` is the
 /// loop's memory, one per control axis, kept by the caller from one step to
 /// the next; `dt` the step. Zero for a vessel with nothing to act with or
@@ -200,7 +208,13 @@ pub fn hold_torque(
     if !finite(&target) {
         return [0.0; 3];
     }
-    control(state, Some(quat_unit(target)), [false; 3], [0.0; 3], mass, authority, axes, integral, dt)
+    control(state, Some(quat_unit(target)), [0.0; 3], [false; 3], [0.0; 3], mass, authority, axes, integral, dt)
+}
+
+/// The angle between two attitudes, rad.
+pub fn angle_between(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let v = turn(quat_unit(a), quat_unit(b));
+    dot(v, v).sqrt()
 }
 
 /// The turn from `state`'s attitude to `target`, a rotation vector in root
@@ -221,7 +235,10 @@ pub fn released(input: &[f64; 6]) -> bool {
 /// input there is no target, the axes with input are left alone and the
 /// others steadied; once every rotation axis is let go the target is the
 /// attitude `predicted` then, and held. `hold` and `integral` are the
-/// vessel's ([`crate::world::Attitude`]).
+/// vessel's ([`crate::world::Attitude`]); `frame` is the axes `hold` is
+/// fixed in, now ([`super::frame::axes`]): the target turns with them, and
+/// an axis steadied is brought to their rate, not to rest against the
+/// stars.
 ///
 /// `foreseen` is the torque the server works out the vessel will feel at
 /// `predicted` besides its actuators' (the aerodynamic moment), root axes:
@@ -232,6 +249,7 @@ pub fn released(input: &[f64; 6]) -> bool {
 pub fn sas_torque(
     hold: &mut Option<[f64; 4]>,
     integral: &mut [f64; 3],
+    frame: &Axes,
     predicted: &State,
     input: &[f64; 6],
     mass: &MassProps,
@@ -242,14 +260,14 @@ pub fn sas_torque(
 ) -> [f64; 3] {
     if released(input) {
         if hold.is_none() && finite(&predicted.rotation) {
-            *hold = Some(predicted.rotation);
+            *hold = Some(frame.within(predicted.rotation));
         }
         match *hold {
             Some(target) => {
                 if !finite(&target) {
                     return [0.0; 3];
                 }
-                control(predicted, Some(quat_unit(target)), [false; 3], foreseen, mass, authority, axes, integral, dt)
+                control(predicted, Some(quat_unit(frame.out(target))), frame.angular_velocity, [false; 3], foreseen, mass, authority, axes, integral, dt)
             }
             None => [0.0; 3],
         }
@@ -257,8 +275,35 @@ pub fn sas_torque(
         *hold = None;
         *integral = [0.0; 3];
         let free = [0, 1, 2].map(|i| input[i].is_finite() && input[i] != 0.0);
-        control(predicted, None, free, foreseen, mass, authority, axes, integral, dt)
+        control(predicted, None, frame.angular_velocity, free, foreseen, mass, authority, axes, integral, dt)
     }
+}
+
+/// The linear loop's gains for steps of `dt`: of the rate (1/s), and of the
+/// error to the rate wanted (1/s), critically damped.
+fn gains(dt: f64) -> (f64, f64) {
+    let k_v = 1.0 / (RATE_STEPS * dt);
+    (k_v, k_v / 4.0)
+}
+
+/// What the hold has to spare ([`super::rest::Strength`]) when it asks for
+/// `torque` (root axes).
+pub fn strength(torque: [f64; 3], mass: &MassProps, authority: &Authority, axes: &[[f64; 3]; 3], dt: f64) -> super::rest::Strength {
+    let (k_v, k) = gains(dt);
+    let mut s = super::rest::Strength { asked: 0.0, reach: f64::INFINITY };
+    for (i, a) in axes.iter().enumerate() {
+        let (pos, neg) = (authority.torque_pos[i], authority.torque_neg[i]);
+        let t = dot(*a, torque);
+        let limit = if t > 0.0 { pos } else { neg };
+        if t != 0.0 && limit > 0.0 {
+            s.asked = s.asked.max(t.abs() / limit);
+        }
+        let i_c = dot(*a, mat_vec(&mass.inertia, *a));
+        if pos.min(neg) > 0.0 && i_c > 0.0 {
+            s.reach = s.reach.min(pos.min(neg) / (4.0 * i_c * k_v * k));
+        }
+    }
+    s
 }
 
 /// Whether the rows of `axes` are orthonormal.
@@ -268,13 +313,15 @@ fn orthonormal(axes: &[[f64; 3]; 3]) -> bool {
 }
 
 /// The hold law. With a target, turn to it and hold it; without one, stop
-/// turning. Axes marked `free` get no torque. `foreseen` (root axes) is
+/// turning; either against axes that turn at `spin` (rad/s, inertial axes),
+/// which the target turns with. Axes marked `free` get no torque. `foreseen` (root axes) is
 /// taken out on the other axes, within their authority; one that is not
 /// numbers is none.
 #[allow(clippy::too_many_arguments)]
 fn control(
     state: &State,
     target: Option<[f64; 4]>,
+    spin: [f64; 3],
     free: [bool; 3],
     foreseen: [f64; 3],
     mass: &MassProps,
@@ -302,12 +349,12 @@ fn control(
     let pos = authority.torque_pos.map(limit);
     let neg = authority.torque_neg.map(limit);
 
-    let k_v = 1.0 / (RATE_STEPS * dt);
-    let k = k_v / 4.0; // critical damping of the linear loop
+    let (k_v, k) = gains(dt);
     let k_i = k_v * k_v * k / 16.0; // a sixteenth of the integral gain that would make it oscillate
 
     let q = quat_unit(state.rotation);
     let w_root = quat_rotate(quat_conj(q), state.angular_velocity);
+    let spin_root = if finite(&spin) { quat_rotate(quat_conj(q), spin) } else { [0.0; 3] };
     let e_root = target.map(|t| quat_rotate(quat_conj(q), turn(q, t)));
 
     // The angular acceleration wanted about each control axis.
@@ -320,7 +367,8 @@ fn control(
             integral[i] = 0.0;
             continue;
         }
-        let w = dot(a, w_root);
+        // The rate against the frame.
+        let w = dot(a, w_root) - dot(a, spin_root);
         let wanted = match e_root {
             Some(e) => {
                 let e = dot(a, e);
@@ -708,7 +756,7 @@ mod tests {
         let still = State { rotation: IDENTITY, angular_velocity: [0.0; 3] };
         let ask = |foreseen: [f64; 3], input: [f64; 6]| {
             let (mut hold, mut integral) = (Some(IDENTITY), [0.0; 3]);
-            sas_torque(&mut hold, &mut integral, &still, &input, &mass, &authority, &IDENTITY_AXES, DT, foreseen)
+            sas_torque(&mut hold, &mut integral, &Axes::INERTIAL, &still, &input, &mass, &authority, &IDENTITY_AXES, DT, foreseen)
         };
         assert_eq!(ask([50.0, -30.0, 20.0], [0.0; 6]), [-50.0, 30.0, -20.0]);
         assert_eq!(ask([1000.0, -30.0, -900.0], [0.0; 6]), [-authority.torque_neg[0], 30.0, authority.torque_pos[2]]);
@@ -741,7 +789,7 @@ mod tests {
                 let in_flight: Vec<(f64, [f64; 3])> = queue.iter().map(|t| (DT, *t)).collect();
                 let predicted = predict(&state, &mass, &in_flight, &push);
                 let foreseen = if foresee { push(&predicted, mass.com) } else { [0.0; 3] };
-                let t = sas_torque(&mut hold, &mut integral, &predicted, &[0.0; 6], &mass, &authority, &IDENTITY_AXES, DT, foreseen);
+                let t = sas_torque(&mut hold, &mut integral, &Axes::INERTIAL, &predicted, &[0.0; 6], &mass, &authority, &IDENTITY_AXES, DT, foreseen);
                 queue.push_back(t);
                 state = predict(&state, &mass, &[(DT, queue.pop_front().unwrap())], &push);
                 worst = worst.max(deg(norm(rotvec(IDENTITY, state.rotation))));
@@ -777,7 +825,7 @@ mod tests {
         for step in 0..((11.0 / DT) as usize) {
             let pitch = if step < (1.0 / DT) as usize { 1.0 } else { 0.0 };
             let input = [pitch, 0.0, 0.0, 0.0, 0.0, 0.0];
-            let sas = sas_torque(&mut hold, &mut integral, &state, &input, &mass, &authority, &IDENTITY_AXES, DT, [0.0; 3]);
+            let sas = sas_torque(&mut hold, &mut integral, &Axes::INERTIAL, &state, &input, &mass, &authority, &IDENTITY_AXES, DT, [0.0; 3]);
             if pitch != 0.0 {
                 assert_eq!(hold, None, "no target while the player turns");
                 assert_eq!(sas[0], 0.0, "SAS leaves the pitch axis alone");
