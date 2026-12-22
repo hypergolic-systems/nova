@@ -9,12 +9,13 @@
 mod ksp;
 pub mod landing;
 mod lockstep;
+pub mod probe;
 pub mod surface;
 pub mod touchdown;
 
 use crate::scenario::{keep_server_files, Ctx, Finished, Job, Report, Run, Verdict};
 use anyhow::{bail, Context, Result};
-use nova_autopilot::{Autopilot, Body, Command, Inertia, Limits, Place, Program, Status, Vec3d};
+use nova_autopilot::{Autopilot, Body, Command, Inertia, Limits, Place, Program, Status, Vec3d, VesselState};
 use nova_proto::{control as cp, realtime as rp};
 use nova_scripted_client::autopilot::{standing_foot, vessel_state, Site};
 use nova_scripted_client::kept::KeptGround;
@@ -41,6 +42,22 @@ pub struct Settings {
     /// The base install, whose models the server reads if it is there.
     pub base: PathBuf,
     pub over: Over,
+    /// What of a kept world to fly without, to see which of it matters.
+    pub without: Vec<Kept>,
+}
+
+/// The parts of a kept world. Without one, the synthetic world's is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Kept {
+    Quads,
+    Scenery,
+    Shapes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Helper {
+    Sas,
+    Rcs,
 }
 
 /// The two ways to fly: what a flight needs of whatever stands between it
@@ -57,6 +74,11 @@ trait Link {
     /// to be had.
     fn quad(&mut self, key: &cp::QuadKey) -> Result<Option<cp::TerrainQuad>>;
     fn stage(&mut self) -> Result<()>;
+    /// Switch SAS or RCS over.
+    fn toggle(&mut self, what: Helper) -> Result<()>;
+    /// Put the vessel somewhere: for a probe, never in a flight that is
+    /// judged.
+    fn put(&mut self, m: cp::DevSetMotion) -> Result<()>;
     /// Whether SAS and RCS are on.
     fn helpers(&mut self) -> Result<(bool, bool)>;
     /// The parts of the vessel.
@@ -248,6 +270,17 @@ impl<'a> Flight<'a> {
     /// program's hands stay off the controls once it is done if it is a
     /// landing; otherwise the next leg takes over at the same state.
     pub fn fly(&mut self, programs: Vec<Program>, limits: Limits, over: Below) -> Result<Status> {
+        Ok(self.steered(programs, limits, over, |_| false)?.0)
+    }
+
+    fn vessel_state(&mut self) -> Result<VesselState> {
+        let (site, vessel) = (self.site()?, self.vessel);
+        vessel_state(&self.state()?.0, vessel, &site).context("the server's physics does not hold the vessel")
+    }
+
+    /// The same, up to the first state `there` is true of if that is sooner;
+    /// and the last command, not yet given then.
+    fn steered(&mut self, programs: Vec<Program>, limits: Limits, over: Below, there: impl Fn(&VesselState) -> bool) -> Result<(Status, Command)> {
         let mut autopilot = Autopilot::new(programs, limits);
         let mut site = self.site()?;
         let (started, mut said, mut n) = (self.ut()?, 0.0, 0usize);
@@ -272,11 +305,14 @@ impl<'a> Flight<'a> {
             if let Some(fault) = status.fault {
                 bail!("the autopilot is in trouble, {fault:?}: {status:?}");
             }
+            if there(&state) {
+                return Ok((status, command));
+            }
             if status.finished {
                 if status.touchdown.is_some() {
                     self.link.give(&command)?;
                 }
-                return Ok(status);
+                return Ok((status, command));
             }
             self.link.give(&command)?;
             n += 1;

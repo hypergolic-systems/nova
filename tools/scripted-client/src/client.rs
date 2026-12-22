@@ -402,12 +402,16 @@ impl ScriptedClient {
             client.bodies = nova_sim::Ephemeris::new(kept.bodies()?);
             // The parts' shapes follow it (send_command).
             client.command_ok(command::Op::ReportInstall(kept.install.clone().unwrap_or_default()))?;
+            client.sites = kept.sites();
             for s in kept.scenery.values() {
                 client.send_unwaited(command::Op::Scenery(s.clone()), "scenery")?;
             }
-            return Ok(client);
+            if !kept.scenery.is_empty() {
+                return Ok(client);
+            }
+        } else {
+            client.send_unwaited(command::Op::ReportPartGeometry(client.geometry()), "geometry")?;
         }
-        client.send_unwaited(command::Op::ReportPartGeometry(client.geometry()), "geometry")?;
         for site in client.sites.clone() {
             let Some(body) = client.bodies.bodies().iter().find(|b| b.id.0 == site.body) else { continue };
             let scenery = crate::ground::site_scenery(body, &site);
@@ -541,8 +545,8 @@ impl ScriptedClient {
             Some(Kind::TerrainWanted(w)) => {
                 if self.answer_terrain {
                     let answer = match &self.kept {
-                        Some(kept) => Some(kept.answer(&w)?),
-                        None => crate::ground::quads(&w, &self.bodies, &self.sites),
+                        Some(kept) if !kept.quads.is_empty() => Some(kept.answer(&w)?),
+                        _ => crate::ground::quads(&w, &self.bodies, &self.sites),
                     };
                     if let Some(q) = answer {
                         self.send_unwaited(command::Op::TerrainQuads(q), "terrain")?;

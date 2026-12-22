@@ -97,7 +97,8 @@ fn land(flight: &mut Flight, craft: &str) -> Result<()> {
     let report = &mut *flight.report;
     let (mut table, mut unfair) = (Vec::new(), Vec::new());
     for (n, t) in flown.iter().enumerate() {
-        let f = traced.touchdown(t.from, t.until)?.figures(&t.inertia, &t.ground)?;
+        let landing = traced.touchdown(t.from, t.until)?;
+        let (f, stood) = (landing.figures(&t.inertia, &t.ground)?, landing.stood(&t.ground));
         report.step(format!("touchdown {}, {}, at UT {:.2}", n + 1, t.asked.what, f.contact_ut));
         let at = |what: &str| format!("touchdown {} ({}): {what}", n + 1, t.asked.what);
         let fair = at(&format!("1. a fair landing: {:.3} m/s down of {} asked, {:.3} m/s sideways, {:.3} degrees of lean, {:.2} m off its place", f.down, t.asked.speed, f.sideways, f.lean, t.status.touchdown.map_or(f64::NAN, |d| d.off_place)));
@@ -110,6 +111,10 @@ fn land(flight: &mut Flight, craft: &str) -> Result<()> {
         report.judge(lost.is_empty(), at(&format!("2. no part or joint is lost {}", lost.join("; "))));
         for (ok, what) in f.judged() {
             report.judge(ok, at(&what));
+        }
+        report.metric(&format!("touchdown_{}_swing", n + 1), &stood);
+        if !lost.is_empty() {
+            report.metric(&format!("touchdown_{}_lost", n + 1), format!("whole for {:.2} s after contact, leaning {:.1} degrees when it first lost something", stood.whole_for, stood.lean_at_last));
         }
         table.push(row(&f));
     }

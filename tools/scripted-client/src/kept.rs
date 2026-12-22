@@ -14,7 +14,8 @@ use nova_proto::journal as pj;
 use nova_server::ground::QuadKey;
 use prost::Message as _;
 
-/// What a KSP sent of its world.
+/// What a KSP sent of its world. A client flying over one with no quads, no
+/// scenery or no shapes uses the synthetic world's for them.
 #[derive(Clone, Debug, Default)]
 pub struct KeptGround {
     /// Each body's quads. Of several versions of one, the first: the one
@@ -146,6 +147,12 @@ impl KeptGround {
     pub fn bodies(&self) -> Result<Vec<nova_sim::Body>> {
         let install = self.install.as_ref().context("the kept ground has no install report")?;
         nova_server::catalog::bodies_from_proto(&install.bodies).map_err(anyhow::Error::msg)
+    }
+
+    /// The launch sites it reported.
+    pub fn sites(&self) -> Vec<nova_server::catalog::LaunchSite> {
+        let sites = self.install.iter().flat_map(|i| &i.launch_sites);
+        sites.map(|s| nova_server::catalog::LaunchSite { name: s.name.clone(), body: s.body, latitude: s.latitude, longitude: s.longitude, altitude: s.altitude }).collect()
     }
 
     /// KSP's answer to `w`, if every quad of it was kept.

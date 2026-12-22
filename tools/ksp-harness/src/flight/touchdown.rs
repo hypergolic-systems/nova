@@ -30,7 +30,7 @@ pub struct Step {
     pub thrust_moment: Vec3d,
     /// What the ground did, N, and the points it was touched at. (The
     /// points' own impulses are always zero in the trace.)
-    pub push: f64,
+    pub push: Vec3d,
     pub contacts: Vec<Vec3d>,
 }
 
@@ -51,7 +51,7 @@ pub fn rotate(q: [f64; 4], v: Vec3d) -> Vec3d {
 }
 
 /// The quaternion product: `a` after `b`.
-fn after(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+pub fn after(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
     [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]
 }
@@ -78,13 +78,13 @@ impl Step {
             mass: r["mass_kg"].as_f64().context("a step with no mass")?,
             thrust: turned(vec(&force["force"])?, back),
             thrust_moment: turned(vec(&force["moment"])?, back),
-            push: vec(&r["forces"]["contact"]["force"])?.norm(),
+            push: turned(vec(&r["forces"]["contact"]["force"])?, back),
             contacts: contacts.iter().filter(|c| c["depth_m"].as_f64().unwrap_or(f64::MIN) > -TOUCHING_M).map(|c| Ok(turned(vec(&c["point"])?, back))).collect::<Result<_>>()?,
         })
     }
 
     fn touches(&self) -> bool {
-        self.push > 0.0
+        self.push.norm() > 0.0
     }
 
     fn acted_on(&self) -> bool {
@@ -158,6 +158,73 @@ pub struct Ground {
     pub spin: f64,
     /// Unit, body-fixed.
     pub normal: Vec3d,
+}
+
+/// How a vessel stood after a touchdown, whatever was done at it: for
+/// studying one, where [`Figures`] judges.
+#[derive(Clone, Debug)]
+pub struct Stood {
+    /// The most it leaned from square to the ground in each of [`SPANS`],
+    /// degrees; `None` for a span it was not whole through.
+    pub lean: Vec<Option<f64>>,
+    /// Over the first second: its centre of mass's fastest speed along the
+    /// ground and how far it got, and how far the point of its foot that
+    /// first touched did.
+    pub sideways: f64,
+    pub went: f64,
+    pub slid: f64,
+    /// Over that second, what the ground pushed along itself as a share of
+    /// what it pushed square to itself: friction's coefficient bounds it.
+    pub friction: f64,
+    /// From contact to the last step it was whole in, s, and its lean then.
+    pub whole_for: f64,
+    pub lean_at_last: f64,
+}
+
+/// Seconds after contact.
+pub const SPANS: [(f64, f64); 7] = [(0.0, 1.0), (1.0, 2.0), (2.0, 5.0), (5.0, 10.0), (10.0, 20.0), (20.0, 40.0), (40.0, 65.0)];
+
+impl Landing<'_> {
+    pub fn stood(&self, ground: &Ground) -> Stood {
+        let up = ground.normal;
+        let t0 = self.before[1].ut;
+        let lean = |s: &Step| degrees_between(rotate(s.rotation, Vec3d::new(0.0, 0.0, 1.0)), up);
+        let across = |v: Vec3d| v - up * v.dot(up);
+        let first: Vec<&Step> = std::iter::once(&self.before[1]).chain(self.after).take_while(|s| s.ut <= t0 + 1.0).collect();
+        // The point of the vessel that touched, in its own axes.
+        let foot = self.after.iter().find(|s| !s.contacts.is_empty()).map(|s| {
+            let [x, y, z, w] = s.rotation;
+            (s.ut, rotate([-x, -y, -z, w], s.contacts[0] - s.root))
+        });
+        let slid = foot.map_or(0.0, |(from, foot)| {
+            let at = |s: &Step| s.root + rotate(s.rotation, foot);
+            let on: Vec<Vec3d> = first.iter().filter(|s| s.ut >= from).map(|s| at(s)).collect();
+            on.iter().map(|p| across(*p - on[0]).norm()).fold(0.0, f64::max)
+        });
+        let (along, square) = first.iter().fold((0.0, 0.0), |(a, q), s| (a + across(s.push).norm(), q + s.push.dot(up)));
+        let last = self.after.last().unwrap_or(&self.before[1]);
+        let most_lean = |from: f64, to: f64| self.after.iter().filter(|s| s.ut > t0 + from && s.ut <= t0 + to).map(lean).fold(0.0, f64::max);
+        Stood {
+            lean: SPANS.iter().map(|(from, to)| (last.ut > t0 + to - 0.05).then(|| most_lean(*from, *to))).collect(),
+            sideways: first.windows(2).map(|w| across((w[1].com - w[0].com) / (w[1].ut - w[0].ut)).norm()).fold(0.0, f64::max),
+            went: first.iter().map(|s| across(s.com - first[0].com).norm()).fold(0.0, f64::max),
+            slid,
+            friction: if square > 0.0 { along / square } else { 0.0 },
+            whole_for: last.ut - t0,
+            lean_at_last: lean(last),
+        }
+    }
+}
+
+impl std::fmt::Display for Stood {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let spans: Vec<String> = SPANS.iter().zip(&self.lean).filter_map(|((a, b), l)| l.map(|l| format!("{a:.0}-{b:.0} s {l:.3}"))).collect();
+        write!(
+            f,
+            "most lean, degrees: {}; in the first second its centre of mass reached {:.3} m/s sideways and went {:.0} mm, its foot slid {:.1} mm, friction {:.2} of the load",
+            spans.join(", "), self.sideways, self.went * 1e3, self.slid * 1e3, self.friction
+        )
+    }
 }
 
 /// The design's limits. They are what a rigid craft on flat ground must do;
@@ -522,6 +589,23 @@ mod tests {
         let cut = f(&t);
         assert!(cut.energy_above < 0.0 && cut.sideways_after < 1e-6, "{cut:?}");
         assert!(failing(&cut).contains(&6), "it did not stand for the time asked: {cut:?}");
+    }
+
+    /// A swing that grows is told from one that dies down.
+    #[test]
+    fn a_growing_swing_shows_in_its_leans() {
+        let swing = |grow: f64| flown(move |t| (0.0, 0.0, 0.01 * (grow * t).exp() * (t * 6.0).sin()), 0.0).touchdown(0.0, 69.0).unwrap().stood(&ground());
+        let leans = |s: &Stood| s.lean.iter().map(|l| l.unwrap()).collect::<Vec<_>>();
+        let (grows, dies) = (swing(0.05), swing(-0.05));
+        assert!(leans(&grows).windows(2).all(|w| w[1] > w[0]), "{grows:?}");
+        assert!(leans(&dies).windows(2).all(|w| w[1] < w[0]), "{dies:?}");
+    }
+
+    /// Sliding and leaning are told apart: the foot is where it touches.
+    #[test]
+    fn a_slide_moves_the_foot() {
+        let s = flown(|t| (0.2 * t.min(0.5), 0.0, 0.0), 0.0).touchdown(0.0, 69.0).unwrap().stood(&ground());
+        assert!((s.slid - 0.1).abs() < 0.005 && (s.went - 0.1).abs() < 0.005 && (s.sideways - 0.2).abs() < 1e-6, "{s:?}");
     }
 
     /// Tipping can give no more than the fall and the drop to flat hold.

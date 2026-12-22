@@ -96,6 +96,21 @@ enum Command {
         #[arg(long)]
         boot_profile: bool,
     },
+    /// One touchdown on level ground with no KSP, with one thing about it
+    /// changed, and what the ground then does: for finding what makes it
+    /// misbehave. It judges nothing (`landing/flat` does).
+    Touchdown {
+        #[command(flatten)]
+        touch: ksp_harness::flight::probe::Touch,
+        #[arg(long, value_enum, default_value = "any")]
+        ground: Over,
+        /// Fly without these of the kept world: with the synthetic one's.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        without: Vec<ksp_harness::flight::Kept>,
+        /// A new directory for the server's files and the trace.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Keep the real ground a KSP run's journals hold, for flights with no
     /// KSP (stock's data: it stays under target/), and say what is there.
     KeepGround {
@@ -223,6 +238,10 @@ fn real_main() -> Result<bool> {
         }
     };
     match cli.command {
+        Command::Touchdown { touch, ground, without, out } => {
+            ksp_harness::flight::probe::run(&Settings { base: cli.ksp_dir.clone(), over: ground, without }, &touch, out)?;
+            Ok(true)
+        }
         Command::KeepGround { journals } => {
             ksp_harness::flight::keep_ground(&journals)?;
             Ok(true)
@@ -257,7 +276,7 @@ fn real_main() -> Result<bool> {
                     repeat: repeat.into(),
                     no_install,
                     allow_log_errors,
-                    flight: Settings { base: cli.ksp_dir.clone(), over: ground },
+                    flight: Settings { base: cli.ksp_dir.clone(), over: ground, without: Vec::new() },
                 },
             )
         }

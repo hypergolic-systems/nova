@@ -2,7 +2,7 @@
 //! snapshots and input passing through KSP (`nova op=fly`), and what KSP
 //! draws read back.
 
-use super::Link;
+use super::{Helper, Link};
 use crate::nova::{base64, command_ok, f, new_game, nova, stands_on_scenery, status, vessel, wait_status, wait_vessels, in_physics};
 use crate::nova_viewer::{placement_of, read_back_error};
 use crate::scenario::Ctx;
@@ -104,6 +104,19 @@ impl Link for InKsp<'_, '_> {
 
     fn stage(&mut self) -> Result<()> {
         command_ok(self.ctx, "stage", "stage", json!({})).map(drop)
+    }
+
+    fn toggle(&mut self, what: Helper) -> Result<()> {
+        let (sas, rcs) = self.helpers()?;
+        let (group, on) = match what {
+            Helper::Sas => ("SAS", !sas),
+            Helper::Rcs => ("RCS", !rcs),
+        };
+        crate::nova::switch(self.ctx, self.vessel, group, on).map(drop)
+    }
+
+    fn put(&mut self, _: cp::DevSetMotion) -> Result<()> {
+        bail!("probes are flown without KSP")
     }
 
     fn helpers(&mut self) -> Result<(bool, bool)> {

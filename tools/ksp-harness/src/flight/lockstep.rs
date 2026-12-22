@@ -1,7 +1,7 @@
 //! A flight with no KSP: a `nova-server` of its own in lockstep with the
 //! scripted client, over ground kept from a real KSP or the synthetic one.
 
-use super::{kept_dir, Link, Over, Settings};
+use super::{kept_dir, Helper, Kept, Link, Over, Settings};
 use crate::install::repository;
 use anyhow::{bail, Context, Result};
 use nova_autopilot::{Command, Place};
@@ -32,6 +32,16 @@ impl Lockstep {
                 kept
             }
         };
+        let kept = kept.map(|mut k| {
+            for w in &settings.without {
+                match w {
+                    Kept::Quads => k.quads.clear(),
+                    Kept::Scenery => k.scenery.clear(),
+                    Kept::Shapes => k.geometry = None,
+                }
+            }
+            k
+        });
         let root = repository();
         let server = root.join("target/release/nova-server");
         std::fs::create_dir_all(data)?;
@@ -57,7 +67,10 @@ impl Lockstep {
 impl Link for Lockstep {
     fn ground(&self) -> String {
         match &self.client.kept {
-            Some(k) => format!("KSP's own, kept from an earlier run ({} quads, {} scenery), with KSP's part shapes", k.quads.len(), k.scenery.len()),
+            Some(k) => {
+                let of = |none: bool| if none { "synthetic" } else { "KSP's own" };
+                format!("kept from a KSP run: {} terrain, {} scenery, {} part shapes", of(k.quads.is_empty()), of(k.scenery.is_empty()), of(k.geometry.is_none()))
+            }
             None => "synthetic: a plateau and a slab for a pad, with stand-in part shapes".into(),
         }
     }
@@ -65,7 +78,7 @@ impl Link for Lockstep {
     fn to_pad(&mut self, craft: &str) -> Result<u32> {
         let c = &mut self.client;
         c.new_game()?;
-        if c.kept.is_none() && craft == nova_server::crafts::ATTITUDE_STOCK {
+        if c.kept.as_ref().is_none_or(|k| k.geometry.is_none()) && craft == nova_server::crafts::ATTITUDE_STOCK {
             c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
         }
         let v = c.launch(craft)?;
@@ -87,8 +100,8 @@ impl Link for Lockstep {
     fn scenery(&mut self) -> Result<Vec<cp::Scenery>> {
         let c = &self.client;
         Ok(match &c.kept {
-            Some(k) => k.scenery.values().cloned().collect(),
-            None => c.sites.iter().filter_map(|s| c.bodies.bodies().iter().find(|b| b.id.0 == s.body).map(|b| ground::site_scenery(b, s))).collect(),
+            Some(k) if !k.scenery.is_empty() => k.scenery.values().cloned().collect(),
+            _ => c.sites.iter().filter_map(|s| c.bodies.bodies().iter().find(|b| b.id.0 == s.body).map(|b| ground::site_scenery(b, s))).collect(),
         })
     }
 
@@ -97,14 +110,27 @@ impl Link for Lockstep {
         let wanted = cp::TerrainWanted { request_id: 0, body, quads: vec![key.clone()] };
         let c = &self.client;
         let answer = match &c.kept {
-            Some(k) => k.answer(&wanted).ok(),
-            None => ground::quads(&wanted, &c.bodies, &c.sites),
+            Some(k) if !k.quads.is_empty() => k.answer(&wanted).ok(),
+            _ => ground::quads(&wanted, &c.bodies, &c.sites),
         };
         Ok(answer.and_then(|a| a.quads.into_iter().next()))
     }
 
     fn stage(&mut self) -> Result<()> {
         self.client.stage()
+    }
+
+    fn toggle(&mut self, what: Helper) -> Result<()> {
+        let vessel = self.client.active_vessel;
+        let op = match what {
+            Helper::Sas => cp::command::Op::ToggleSas(cp::ToggleSas { vessel }),
+            Helper::Rcs => cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel }),
+        };
+        self.client.command_ok(op).map(drop)
+    }
+
+    fn put(&mut self, m: cp::DevSetMotion) -> Result<()> {
+        self.client.command_ok(cp::command::Op::DevSetMotion(m)).map(drop)
     }
 
     fn helpers(&mut self) -> Result<(bool, bool)> {
