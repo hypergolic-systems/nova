@@ -1095,6 +1095,7 @@ namespace Nova.Client {
                 ["server_mass_rate"] = output != null && output.Mass != null ? output.Mass.Rate : 0.0,
                 ["thrust"] = output != null ? output.Thrust : 0.0,
                 ["drawn_thrust"] = nova != null ? nova.DrawnThrust : 0.0,
+                ["engine_state"] = output != null ? output.EngineState.ToString() : P.EngineState.EngineStateUnspecified.ToString(),
                 // Where the deploy animation is posed, 0..1; -1 if none.
                 ["deploy"] = nova != null ? nova.DeployPosed : -1.0,
                 // Attitude control's settings, as the server last sent them.
@@ -1107,6 +1108,8 @@ namespace Nova.Client {
                 // its state, as the server sent them.
                 ["chute"] = output != null && output.Chute != null ? output.Chute.Value + output.Chute.Rate * (ut - output.Chute.Ut) : 0.0,
                 ["chute_state"] = output != null ? output.ChuteState.ToString() : P.ChuteState.ChuteStateUnspecified.ToString(),
+                // The AudioSources behind its sounds (Sounds.cs).
+                ["sounds"] = nova != null && nova.Sound != null ? nova.Sound.Describe() : null,
                 ["modules"] = modules,
                 ["resources"] = part.Resources.Count,
                 ["state"] = part.State.ToString(),

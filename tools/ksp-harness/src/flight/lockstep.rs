@@ -120,11 +120,11 @@ impl Link for Lockstep {
         self.client.stage()
     }
 
-    fn toggle(&mut self, what: Helper) -> Result<()> {
+    fn switch(&mut self, what: Helper, on: bool) -> Result<()> {
         let vessel = self.client.active_vessel;
         let op = match what {
-            Helper::Sas => cp::command::Op::ToggleSas(cp::ToggleSas { vessel }),
-            Helper::Rcs => cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel }),
+            Helper::Sas => cp::command::Op::SetSas(cp::SetSas { vessel, on }),
+            Helper::Rcs => cp::command::Op::SetRcs(cp::SetRcs { vessel, on }),
         };
         self.client.command_ok(op).map(drop)
     }

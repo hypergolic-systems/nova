@@ -36,12 +36,12 @@ fn in_orbit(server: &TestServer) -> (ScriptedClient, u32) {
     (c, v)
 }
 
-fn toggle_sas(c: &mut ScriptedClient, v: u32) {
-    c.command_ok(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v })).unwrap();
+fn sas_on(c: &mut ScriptedClient, v: u32) {
+    c.command_ok(cp::command::Op::SetSas(cp::SetSas { vessel: v, on: true })).unwrap();
 }
 
-fn toggle_rcs(c: &mut ScriptedClient, v: u32) {
-    c.command_ok(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v })).unwrap();
+fn rcs_on(c: &mut ScriptedClient, v: u32) {
+    c.command_ok(cp::command::Op::SetRcs(cp::SetRcs { vessel: v, on: true })).unwrap();
 }
 
 fn norm(a: [f64; 3]) -> f64 {
@@ -86,7 +86,7 @@ fn turn_deg(from: [f64; 4], to: [f64; 4]) -> [f64; 3] {
 fn kick(seconds: f64) -> Vec<(f64, f64, [f64; 3])> {
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
-    toggle_sas(&mut c, v);
+    sas_on(&mut c, v);
     c.run_for(0.5).unwrap();
     let held = c.vessels[&v].rotation;
     assert!(norm(c.vessels[&v].angular_velocity) < 1e-6, "still before the kick: {:?}", c.vessels[&v].angular_velocity);
@@ -132,7 +132,7 @@ fn rcs_turn_and_translate() {
     // probe core is the root: its +x), the positive way.
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
-    toggle_rcs(&mut c, v);
+    rcs_on(&mut c, v);
     let tank = part_named(&c, v, "monoTank")[0];
     let hydrazine = part_mass(&c, tank);
     let start = c.vessels[&v].rotation;
@@ -158,7 +158,7 @@ fn rcs_turn_and_translate() {
     assert_eq!(c.request_scene(cp::Scene::Flight).unwrap().status, cp::Status::Ok as i32);
     c.run_until(5.0, |c| [v, twin].iter().all(|id| c.vessels.get(id).is_some_and(|s| !s.packed) && c.mass(&c.vessels[id]).is_some())).unwrap();
     c.run_for(0.2).unwrap();
-    toggle_rcs(&mut c, v);
+    rcs_on(&mut c, v);
     let relative = |c: &ScriptedClient| sub(c.vessels[&v].velocity, c.vessels[&twin].velocity);
     let before = relative(&c);
     let mass = c.mass(&c.vessels[&v]).unwrap();
@@ -190,7 +190,7 @@ fn gimbal_burn_straight() {
     // RCS is on, and never fires to cancel.
     let server = TestServer::start(&["--dev-commands"]);
     let (mut c, v) = in_orbit(&server);
-    toggle_rcs(&mut c, v);
+    rcs_on(&mut c, v);
     let start = c.vessels[&v].rotation;
     c.throttle = 1.0;
     c.stage().unwrap();
@@ -265,7 +265,7 @@ fn sas_holds_against_an_aerodynamic_moment() {
     put(&mut c, v, position, velocity, IDENTITY);
     let hold = |c: &mut ScriptedClient| set_motion(c, v, position, velocity, None);
 
-    toggle_sas(&mut c, v);
+    sas_on(&mut c, v);
     for _ in 0..(10.0 / DT) as usize {
         c.step().unwrap();
         hold(&mut c);

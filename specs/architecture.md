@@ -70,7 +70,7 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 | D34 | Joints are loaded and break by the rigid vessel's model: each tick the server works out every joint's force and moment from the motion of the parts beyond it and the known forces on them, splits the vessel's contact load among its touching parts by least complementary energy, and breaks a joint whose smoothed load passes its strength (KJR's rule, from each part's strength in its definition). A part that meets something faster than its crash tolerance is destroyed. Joint stress is shown to the player (§5.9). | Decided (2026-12-17) |
 | D35 | Nova's physics engine is its own, evolved from the Rapier fork into an engine for spacecraft: it keeps what Nova's vessels need and is specialised where they differ from the general case (one rigid body per vessel, contacts of a vessel's hulls against its body's ground, scenery, the sea and other vessels, a body's rotating ground as a frame of its own, planet-scale f64 positions, gravity per body, joint loads worked out beside the motion), and drops general machinery Nova does not use. It changes by replacing pieces behind `nova-physics`'s interface, each held to the same invariants (rest, loads, splits, determinism) as what it replaces. | Decided (2026-12-18) |
 | D36 | The client predicts the flown vessel with the server's own physics code, built as a native library and called from KSP's Mono, so prediction and the server's step are one source and agree bit for bit for the same inputs (§5.11). | Decided (2026-12-18) |
-| D37 | Engines and thrusters are drawn by Waterfall, which Nova requires (with an effects pack for the parts installed, WaterfallRestock with ReStock); stock's own engine effects are not driven. Waterfall's controllers that read stock's engine, RCS and gimbal modules or KSP's air are Nova's on every part Nova draws, fed from the server's output and its air (§5.12). | Decided (2026-12-18) |
+| D37 | Engines and thrusters are drawn by Waterfall, which Nova requires (with an effects pack for the parts installed, WaterfallRestock with ReStock); stock's own engine effects are not driven. Waterfall's controllers that read stock's engine, RCS and gimbal modules or KSP's air are Nova's on every part Nova draws, fed from the server's output and its air (§5.12). Waterfall plays no sound: Nova.Client plays the clips the parts' configs name, from the same output. | Decided (2026-12-18) |
 
 ## 3. Ownership
 
@@ -120,6 +120,8 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 It is apart from the development commands (`--dev-commands`): those add tools and change no rule, so that tests which use them play by the real rules; `--debug` changes rules and adds no tool. Neither switches the other on. The rules are part of the server's configuration, given when the core is made: a black-box journal holds them and its replay follows them. They are not part of a save, which is the same kind of save whichever rules it was played by.
 
 **Control channel (KSP ↔ server).** TCP on 127.0.0.1 (not a Unix-domain socket: Unity's Mono has plain sockets on every platform KSP runs on). Each message is a 4-byte little-endian length followed by that many bytes of protobuf (protobuf-net's `PrefixStyle.Fixed32`); a length above 16 MiB closes the connection. It carries everything that must arrive: commands, client reports, directives (reconcile, structure changes) and the parts' state as it changes. [`proto/nova_control.proto`](../proto/nova_control.proto) is the normative definition; §5 is a summary of it.
+
+What the player does goes ahead of what is being uploaded: a command reaches the server about as soon as the link allows, whatever else is being sent. The client sends in four lanes, the first that has anything first, in order within each: commands and everything not named here; terrain; logs and development answers; the parts' geometry and scenery. A large message goes in pieces, and the client keeps the socket's send buffer small, since what the system has been handed cannot be overtaken either. What a command depends on is never overtaken by it: the commands that make a vessel or a craft wait for the parts' geometry reported before them. The rule, message by message, is `proto/nova_control.proto`, "What may overtake what". Pieces are put together in the network layer; the core and the black box have whole messages only.
 
 **Real-time channel (KSP ↔ server, D32).** UDP, carrying protobuf ([`proto/nova_realtime.proto`](../proto/nova_realtime.proto), its normative definition): snapshots of motion from the server every tick, the player's input from the client every frame (§5.1). The client's first datagram names the session key `Welcome` gave; a datagram with another key, from another timeline (epoch), or that does not parse is dropped. Nothing on it needs to arrive: a lost snapshot is covered by the next, and every input packet repeats the samples before it. One lost packet never holds up the ones behind it, as it would on TCP. The key travels in clear, as the control channel's token does: anyone who can see the traffic can send input and redirect the snapshots, so the channel is trusted only on loopback or a private tunnel (#221).
 
@@ -175,13 +177,13 @@ Carried on the control channel. Each is answered with a status.
 
 ### 5.3 Commands (client → server)
 
-Each is answered by exactly one result, in order.
+Each is answered by exactly one result, in the order they come.
 
 Game: `NewGame`, `LoadGame(name)`, `Quicksave`, `Quickload`, `SaveAs(name)`, and `RequestScene(scene)`: the player asked to change scene, and the server grants it with `EnterScene` and `Reconcile`.
 
 Clock: `SetWarp(rate)`, `SetPaused(paused)`. Stock's warp keys and warp controls, in every scene, are patched into them; the server sets its own rate (§6) and the client follows it.
 
-Flight: `Launch(craft, site, crew)` (crew seat by seat; none: the server's suggestion, `design/crew.md` CREW-14), `RevertToLaunch`, `RevertToEditor`, `Recover(vessel)`, `Terminate(vessel)`, `SwitchTo(vessel)`, `Stage`, `ToggleSas(vessel)`, `ToggleRcs(vessel)` (stock's SAS and RCS keys, patched into commands as the editor's undo keys are).
+Flight: `Launch(craft, site, crew)` (crew seat by seat; none: the server's suggestion, `design/crew.md` CREW-14), `RevertToLaunch`, `RevertToEditor`, `Recover(vessel)`, `Terminate(vessel)`, `SwitchTo(vessel)`, `Stage`, `SetSas(vessel, on)`, `SetRcs(vessel, on)` (stock's SAS and RCS keys, patched into commands as the editor's undo keys are; a press names the state the player wants, the opposite of what the last press not yet answered asked for or else of what the server last said, so one that comes late or twice cannot invert it).
 
 - `Recover`: the vessel must be standing (landed, splashed, on its launch site) on the body the launch sites are on; it is removed, and the answer says what came back (parts, dry mass, each resource). What it is worth is open (§13 item 8). Anything else is refused. `Terminate` removes any vessel.
 
@@ -336,7 +338,7 @@ KSP draws the server's world and simulates nothing (D31).
 - **Playout.** Snapshots are stamped as they arrive, on a receive thread. A playout clock in server time runs behind the newest snapshot by one snapshot interval plus the 99th percentile of their lateness over the last 3 s, plus 1 ms; it trims its rate by up to 2 % (gain 2 per second) to keep that delay, and snaps past 250 ms. At physics warp the server runs more ticks a second, so server time passes at the warp rate times real time and the clock runs at that pace; a change of warp restarts its statistics as a pause does. Position is a Hermite curve through the snapshots' positions and velocities, attitude a Hermite curve in rotation vectors through their attitudes and spins; across a `cut` nothing is interpolated. A late snapshot is made up by extrapolation, for at most 0.5 s; when it arrives, only what was drawn is corrected, decaying with a 60 ms half-life.
 - **Prediction** of the flown vessel. From the newest snapshot the client integrates the vessel's rotation (Euler's equations, the gyroscopic term included, stepped as the server's physics steps them: `proto/nova_realtime.proto`, `ResponseModel`) and translation with its response model (§5.1) and its own gravity, over the inputs it has sent after the last tick the server applied, to the present plus its lead, and draws that. While the response model says the vessel is in contact with anything or an actuator's supply limits it, and while SAS is on and a sample crosses zero on a rotation axis against the model's controls (SAS leaves an axis alone while it has input and steadies it when it has none, which no derivative follows), it is drawn from the playout instead. Corrections decay with a 60 ms half-life.
 - **KSP's UT** is set to the render UT each frame, so the bodies, the map view and the navball follow the server's clock. The orbit KSP shows for a puppet is the server's (D16).
-- **What stays in KSP**: parts' effects drawn from the server's state (plumes and sounds by Waterfall, §5.12; deploy animations, parachutes), the editor, ghosts, the map view, input, and the reports of the install, the parts' geometry and the ground.
+- **What stays in KSP**: parts' effects drawn from the server's state (plumes by Waterfall, engines' and thrusters' sounds from the parts' own configs, §5.12; deploy animations, parachutes), the editor, ghosts, the map view, input, and the reports of the install, the parts' geometry and the ground.
 
 ### 5.12 Effects
 
@@ -346,6 +348,13 @@ Engines and thrusters are drawn by Waterfall (D37). Nova keeps Waterfall's part 
 - RCS from each nozzle's throttle (`PartOutput.rcs_throttles`, nozzles in the order of `Install.RcsNozzles`);
 - gimbal from the server's deflection as a share of the engine's range (`SimulatedPart.gimbal_range_deg`);
 - air density and Mach from the server's air at the vessel (`VesselMotion.air_density`, `mach`, each tick), never KSP's.
+
+Waterfall draws and plays no sound; an effects pack that brings sounds writes them into the part's `EFFECTS` for stock's engine and RCS modules to play, and those modules are gone. Nova.Client plays them itself (`Sounds.cs`):
+
+- The clip, its volume and pitch against power, and KSP's volume setting it is under are the part's config as the install has it: the `AUDIO` nodes of the effects its stock engine and RCS modules name, read before the modules come off, or the older `sound_<clip> = <group>` keys. The particles beside them are never played. A part whose config has no such sound has none.
+- The running sound follows the share of full thrust, a thruster's the hardest its nozzles fire. Both are functions of the latest output, so nothing is left sounding after a quickload, a change of scene or a vessel going on rails.
+- Ignition, shutdown and flameout are changes of the engine's state (`PartOutput.engine_state`, ENG-20) on one timeline: off to anything is ignition, anything to off is shutdown, burning to flamed out is flameout. The first state seen, and the first of a new timeline, sounds nothing.
+- Paused, all of it is still.
 
 Nova.Client loads without Waterfall and refuses to run, saying so, when Waterfall or the bridge is missing.
 

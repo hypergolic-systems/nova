@@ -17,6 +17,8 @@ namespace Nova.Client {
   // - Thrust: the server's newtons, as an engine's effects are drawn from.
   // - Attitude control (specs/design/control.md §4): the gimbal posed at
   //   the server's deflection.
+  // - Sounds: an engine's and its thrusters', from the thrust and the state
+  //   the server gives (Sounds.cs).
   // - Control: a command part reports itself as a control source, which is
   //   what stock derives "controllable" from.
   // - A panel's deploy animation and a parachute's canopy, drawn from the
@@ -63,6 +65,9 @@ namespace Nova.Client {
     // effects show.
     public double DrawnThrust { get; private set; }
 
+    // The part's sounds in flight; null for a part with none.
+    public PartSounds Sound { get; private set; }
+
     public override void OnStart(StartState state) {
       if (!string.IsNullOrEmpty(deployAnimation)) {
         Animation[] found = part.FindModelAnimators(deployAnimation);
@@ -77,6 +82,7 @@ namespace Nova.Client {
       fullAnim = Animator(fullAnimation);
       if (!HighLogic.LoadedSceneIsFlight) return;
       Register();
+      Sound = Sounds.For(part);
       if (!string.IsNullOrEmpty(gimbalTransformName)) {
         gimbalTransforms = part.FindModelTransforms(gimbalTransformName);
         gimbalRest = new Quaternion[gimbalTransforms.Length];
@@ -140,6 +146,7 @@ namespace Nova.Client {
       DrawnThrust = output != null && IsNumber(output.Thrust) ? output.Thrust : 0.0;
       PoseGimbal(output);
       DrawCanopy(output);
+      Sound?.Update(output);
       if (deployAnim == null || output == null || output.Deploy == null) return;
       P.Ramp r = output.Deploy;
       double at = r.Value + r.Rate * Math.Max(0.0, Planetarium.GetUniversalTime() - r.Ut);

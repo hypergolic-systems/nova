@@ -107,7 +107,7 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
         let from = flight.ut()?;
         let to = if asked.on == On::Grass { grass } else { slab };
         if flight.helpers()?.0 {
-            flight.toggle(Helper::Sas)?;
+            flight.switch(Helper::Sas, false)?;
         }
         flight.cut_after = asked.cut_after;
         flight.sas_below = asked.sas.then_some(asked.speed * SAS_BEFORE_S);

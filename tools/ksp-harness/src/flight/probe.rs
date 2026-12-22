@@ -122,10 +122,10 @@ pub fn run(settings: &Settings, touch: &Touch, dir: PathBuf) -> Result<()> {
     let down = vec![Program::Descend { speed: touch.speed, onto: Some(place) }];
     let last = flight.steered(down, Limits::default(), Below::Real, |s| s.height() < touch.speed * JUST_ABOVE_S)?.1;
     if touch.sas {
-        flight.link.toggle(Helper::Sas)?;
+        flight.link.switch(Helper::Sas, true)?;
     }
     if touch.rcs {
-        flight.link.toggle(Helper::Rcs)?;
+        flight.link.switch(Helper::Rcs, true)?;
     }
     let s = flight.vessel_state()?;
     if touch.sideways != 0.0 || touch.lean != 0.0 {

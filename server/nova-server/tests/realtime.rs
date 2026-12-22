@@ -582,10 +582,10 @@ fn response_model_predicts_next_tick() {
     for (craft, sas, rcs) in [("wheel", false, false), ("wheel", true, false), ("attitude", false, true)] {
         let (mut rig, v) = Rig::in_orbit(&format!("predict-{craft}-{sas}"), craft);
         if sas {
-            rig.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
+            rig.command(cp::command::Op::SetSas(cp::SetSas { vessel: v, on: true }));
         }
         if rcs {
-            rig.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
+            rig.command(cp::command::Op::SetRcs(cp::SetRcs { vessel: v, on: true }));
         }
         let plan: Vec<[f64; 6]> = if sas {
             (0..40)

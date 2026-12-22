@@ -44,7 +44,7 @@
 //!   `remote_broadcasts`, `science_packets`, `split_from`, `bubble`,
 //!   `active_position`, `end_flight`, `warp_limit`, `lagging`,
 //!   `osculating`, `pending`, `out_full`, `out_parts`, `out_control`,
-//!   the bodies `physics` held, `input`, `samples`, `sample`,
+//!   `out_engines`, the bodies `physics` held, `input`, `samples`, `sample`,
 //!   `input_vessel`, `last_velocity`, `gauges`, `gauges_now`, `told`,
 //!   `history`, `unsaved_at`.
 //! - Set by each input before it is read: `now`.

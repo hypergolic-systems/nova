@@ -57,6 +57,10 @@ namespace Nova.ViewerCases {
       Run("the quad lattice: keys, places, the quad a direction is in, seams", TerrainCases.Lattice);
       Run("stock's triangulation of a quad", TerrainCases.Triangles);
       Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
+      Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
+      Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
+      Run("what is sent overtakes only what it may", ConnectionCases.Order);
+      Run("a press of SAS or RCS asks for a state", ConnectionCases.SwitchPresses);
       if (failures > 0) {
         Console.Error.WriteLine(failures + " case(s) failed");
         return 1;

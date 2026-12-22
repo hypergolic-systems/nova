@@ -49,6 +49,7 @@ pub mod orbit;
 pub mod ground;
 pub mod journal;
 pub mod physics;
+pub mod pieces;
 pub mod pool;
 pub mod preview;
 pub mod resources;

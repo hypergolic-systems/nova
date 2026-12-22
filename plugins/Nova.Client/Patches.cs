@@ -181,9 +181,10 @@ namespace Nova.Client {
   //    30-31. ActionGroupList.ToggleGroup / SetGroup, for the SAS and RCS
   //         groups of a vessel the server knows, in flight: the one funnel
   //         under stock's T and R keys, the F key's hold, and the lamps'
-  //         buttons. They become the ToggleSas and ToggleRcs commands (SetGroup
-  //         only when it would change the group) and the group stays as it
-  //         is; the server's answer comes back in VesselOutput.control, which
+  //         buttons. They become the SetSas and SetRcs commands, which name
+  //         the state wanted (Switches.cs; SetGroup only when it would change
+  //         it), and the group stays as it is; the server's answer comes
+  //         back in VesselOutput.control, which
   //         the client writes straight into the group states
   //         (FrameExchange.MirrorControl), not through these.
   //    32.  VesselAutopilot.Update: stock's SAS switches itself on from the
@@ -634,23 +635,26 @@ namespace Nova.Client {
     // H. Attitude control is the server's.
     static bool IsSwitch(KSPActionGroup group) => group == KSPActionGroup.SAS || group == KSPActionGroup.RCS;
 
-    // The player flipped SAS or RCS on `list`'s vessel: the server is asked.
-    static void AskToggle(ActionGroupList list, KSPActionGroup group) {
+    // The player flipped SAS or RCS on `list`'s vessel, or set it to `to`:
+    // the server is asked for the state that comes to, unless it is in it.
+    static void AskSwitch(ActionGroupList list, KSPActionGroup group, bool? to = null) {
       NovaClient nova = NovaClient.Instance;
       uint id = list.v != null ? nova.ServerIdOf(list.v) : 0;
       if (id == 0) {
         Log.Info(group + " switched on a vessel the server does not know; ignored");
         return;
       }
-      if (group == KSPActionGroup.SAS) nova.ToggleSas(id);
-      else nova.ToggleRcs(id);
+      Switches.Which which = group == KSPActionGroup.SAS ? Switches.Which.Sas : Switches.Which.Rcs;
+      bool expected = nova.SwitchExpected(id, which, list[group]);
+      bool on = to ?? !expected;
+      if (on != expected) nova.SetSwitch(id, which, on);
     }
 
     [HarmonyPatch(typeof(ActionGroupList), nameof(ActionGroupList.ToggleGroup))]
     static class ToggleGroup {
       static bool Prefix(ActionGroupList __instance, KSPActionGroup group) {
         if (!InCharge || !HighLogic.LoadedSceneIsFlight || !IsSwitch(group)) return true;
-        AskToggle(__instance, group);
+        AskSwitch(__instance, group);
         return false;
       }
     }
@@ -659,7 +663,7 @@ namespace Nova.Client {
     static class SetGroup {
       static bool Prefix(ActionGroupList __instance, KSPActionGroup group, bool active) {
         if (!InCharge || !HighLogic.LoadedSceneIsFlight || !IsSwitch(group)) return true;
-        if (__instance[group] != active) AskToggle(__instance, group);
+        AskSwitch(__instance, group, active);
         return false;
       }
     }

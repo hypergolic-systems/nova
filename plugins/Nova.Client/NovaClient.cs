@@ -272,6 +272,7 @@ namespace Nova.Client {
           UiHandoff.Publish(welcome);
           OpenRealtime(welcome);
           TerrainConnected();
+          switches.Clear();
           break;
         case P.ServerToClient.KindOneofCase.Reject:
           Fail("nova-server refused the connection: " + message.Reject.Message);
@@ -383,9 +384,33 @@ namespace Nova.Client {
 
     // The player's SAS and RCS switches (specs/design/control.md CTL-7,
     // CTL-11): the server's. KSP's lamps change when the server's answer
-    // says the switch changed (VesselOutput.control, MirrorControl).
-    public void ToggleSas(uint vessel) => Send("toggle_sas", new P.Command { ToggleSas = new P.ToggleSas { Vessel = vessel } });
-    public void ToggleRcs(uint vessel) => Send("toggle_rcs", new P.Command { ToggleRcs = new P.ToggleRcs { Vessel = vessel } });
+    // says the switch changed (VesselOutput.control, MirrorControl). What is
+    // asked for is a state, not a change (Switches.cs).
+    readonly Switches switches = new Switches();
+
+    // The state the player's switch is in, or will be once the server has
+    // done what it was asked; `lamp` is what KSP shows, for a vessel the
+    // server has said nothing of yet.
+    internal bool SwitchExpected(uint vessel, Switches.Which which, bool lamp) {
+      if (controlStates.TryGetValue(vessel, out P.VesselControlState served)) lamp = which == Switches.Which.Sas ? served.Sas : served.Rcs;
+      return switches.Expected(vessel, which, lamp);
+    }
+
+    internal void SetSwitch(uint vessel, Switches.Which which, bool on) {
+      bool sas = which == Switches.Which.Sas;
+      var command = sas
+        ? new P.Command { SetSas = new P.SetSas { Vessel = vessel, On = on } }
+        : new P.Command { SetRcs = new P.SetRcs { Vessel = vessel, On = on } };
+      uint id = 0;
+      id = Send(sas ? "set_sas" : "set_rcs", command, r => {
+        switches.Answered(vessel, which, id);
+        // Done: the server's state is this, though its PartUpdates that says
+        // so may be a moment behind the answer.
+        if (r.Status != P.Status.StatusOk || !controlStates.TryGetValue(vessel, out P.VesselControlState served)) return;
+        if (sas) served.Sas = on; else served.Rcs = on;
+      });
+      if (id != 0) switches.Ask(vessel, which, on, id);
+    }
 
     public void Quicksave() =>
       Send("quicksave", new P.Command { Quicksave = new P.Quicksave() },

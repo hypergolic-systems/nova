@@ -29,6 +29,7 @@ use crate::core::{Core, Input, Output};
 use crate::journal::{FileSink, Recorder};
 use crate::ksp_log::KspLogFile;
 use crate::meshes::{resolve_report, MeshLibrary};
+use crate::pieces::Assembler;
 use crate::topics::ConnId;
 
 /// Path of the topic channel on the topics listener.
@@ -225,6 +226,7 @@ async fn control_conn(id: ConnId, stream: TcpStream, events: mpsc::Sender<Event>
 
     let reader_events = events.clone();
     let reader = tokio::spawn(async move {
+        let mut pieces = Assembler::default();
         loop {
             let mut head = [0u8; 4];
             if r.read_exact(&mut head).await.is_err() {
@@ -241,14 +243,19 @@ async fn control_conn(id: ConnId, stream: TcpStream, events: mpsc::Sender<Event>
             if r.read_exact(&mut body).await.is_err() {
                 break;
             }
-            match cp::ClientToServer::decode(body.as_slice()) {
-                Ok(msg) => {
+            let taken = match cp::ClientToServer::decode(body.as_slice()) {
+                Ok(msg) => pieces.take(msg),
+                Err(e) => Err(format!("undecodable message: {e}")),
+            };
+            match taken {
+                Ok(Some(msg)) => {
                     if reader_events.send(Event::Input(Input::Control(id, msg))).await.is_err() {
                         break;
                     }
                 }
+                Ok(None) => {}
                 Err(e) => {
-                    log::warn!(target: "control", "connection {id}: undecodable message: {e}");
+                    log::warn!(target: "control", "connection {id}: {e}");
                     break;
                 }
             }

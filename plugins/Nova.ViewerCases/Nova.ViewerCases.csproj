@@ -6,9 +6,10 @@
     real nova-server through a lossy network (`just viewer-cases`; the
     stream is written by tools/scripted-client/tests/prediction.rs, format in
     tools/scripted-client/src/recording.rs), and against made-up streams
-    for cuts and bad datagrams. It compiles the plain-.NET files of
-    plugins/Nova.Client/Viewer and the generated bindings of
-    proto/nova_realtime.proto directly, so the code checked is the code KSP
+    for cuts and bad datagrams; and the control channel's sending side
+    (Connection.cs, Outbox.cs, Switches.cs) against a stand-in
+    for the server behind a slow link. It compiles those plain-.NET files and
+    the generated bindings directly, so the code checked is the code KSP
     runs; those files use no UnityEngine.
   -->
 
@@ -31,6 +32,11 @@
     <Compile Include="../Nova.Client/Viewer/Prediction.cs" Link="Client/Prediction.cs" />
     <Compile Include="../Nova.Client/Viewer/Warp.cs" Link="Client/Warp.cs" />
     <Compile Include="../Nova.Client/Viewer/QuadLattice.cs" Link="Client/QuadLattice.cs" />
+    <Compile Include="../Nova.Client/Connection.cs" Link="Client/Connection.cs" />
+    <Compile Include="../Nova.Client/Outbox.cs" Link="Client/Outbox.cs" />
+    <Compile Include="../Nova.Client/Switches.cs" Link="Client/Switches.cs" />
+    <Compile Include="../Nova.Client/Generated/nova.cs" Link="Client/nova.cs" />
+    <Compile Include="../Nova.Client/Generated/nova_control.cs" Link="Client/nova_control.cs" />
     <Compile Include="../Nova.Client/Generated/nova_realtime.cs" Link="Client/nova_realtime.cs" />
   </ItemGroup>
 
