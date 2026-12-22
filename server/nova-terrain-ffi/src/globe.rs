@@ -1,5 +1,5 @@
-//! A planet's globe as Unity draws it: `nova-terrain`'s globe maps as DXT5
-//! textures with all their mips, a mesh with the relief in it, and both kept
+//! A planet's globe as Unity draws it: `nova-terrain`'s globe maps as
+//! compressed textures with all their mips, a mesh with the relief in it, and both kept
 //! on disk, because they take some seconds to make.
 
 use std::ffi::{c_char, CStr};
@@ -12,10 +12,11 @@ use std::time::Instant;
 use nova_terrain::bake::{srgb, FINGERPRINT, ROCK_SLOPE};
 use nova_terrain::{recipe, GlobeMaps, Planet, Terrain, MATERIALS};
 
+use crate::queue::stand_back;
 use crate::{guard, with, Handle};
 
 /// Changes with what this file makes of the maps.
-const KEPT_VERSION: u64 = 1;
+const KEPT_VERSION: u64 = 2;
 /// Quads round the mesh, and half as many from pole to pole: the most with
 /// 16-bit indices.
 const ROUND: usize = 360;
@@ -38,9 +39,10 @@ pub struct GlobeVertex {
 #[repr(C)]
 #[derive(Debug)]
 pub struct NtGlobe {
-    /// DXT5, `width` by half of it, largest mip first, down to 1 by 1.
+    /// BC7, `width` by half of it, largest mip first, down to 1 by 1; sRGB,
+    /// with the share of open sea in alpha.
     pub colour: *const u8,
-    /// The same, as Unity packs a normal map: x in alpha, y in green.
+    /// DXT5, as Unity packs a normal map: x in alpha, y in green.
     pub normal: *const u8,
     pub vertices: *const GlobeVertex,
     pub indices: *const u16,
@@ -66,8 +68,8 @@ struct Globe {
 /// Make a planet's globe, `width` pixels round (a power of two, 256 to
 /// 16384), or read it back from the directory `keep` (null: nowhere) if it was
 /// made there by this version of the planet. Seconds of work on `threads`
-/// threads (0: the library's choice): call it off the main thread. Null for
-/// no such planet or a bad width. A globe that cannot be kept is given all
+/// threads (0: the library's choice): call it on a thread of its own, which
+/// it puts below the game's. Null for no such planet or a bad width. A globe that cannot be kept is given all
 /// the same.
 ///
 /// # Safety
@@ -84,6 +86,7 @@ pub unsafe extern "C" fn nt_globe(planet: *const c_char, width: u32, threads: u3
             0 => std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 8),
             n => n.min(64) as usize,
         };
+        stand_back();
         let start = Instant::now();
         let mut globe = Box::new(make(planet, width as usize, threads, text(keep).map(Path::new)));
         globe.view.ms = start.elapsed().as_secs_f32() * 1e3;
@@ -124,10 +127,10 @@ fn make(planet: Planet, width: usize, threads: usize, keep: Option<&Path>) -> Gl
     let kept = read.is_some();
     let (colour, normal, vertices) = read.unwrap_or_else(|| {
         let maps = Terrain::new(planet.clone(), Vec::new()).bake(width, threads);
-        let colour = mips(width, threads, |i| { let c = maps.colour[i]; [linear(c[0]), linear(c[1]), linear(c[2]), c[3] as f32 / 255.0] }, |[r, g, b, a]| [srgb(r), srgb(g), srgb(b), byte(a)]);
+        let colour = mips(width, threads, |i| { let c = maps.colour[i]; [linear(c[0]), linear(c[1]), linear(c[2]), c[3] as f32 / 255.0] }, |[r, g, b, a]| [srgb(r), srgb(g), srgb(b), byte(a)], bc7);
         // Unity's packing: x in alpha, y in green, and red at its most, by
         // which some of its shaders multiply alpha.
-        let normal = mips(width, threads, |i| [1.0, maps.normal[i][1] as f32 / 255.0, 1.0, maps.normal[i][0] as f32 / 255.0], |c| c.map(byte));
+        let normal = mips(width, threads, |i| [1.0, maps.normal[i][1] as f32 / 255.0, 1.0, maps.normal[i][0] as f32 / 255.0], |c| c.map(byte), dxt5);
         let vertices = vertices(&maps, &planet);
         if let Some(f) = &file {
             // Not kept: made again the next time.
@@ -204,9 +207,12 @@ fn sizes(width: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..=width.ilog2()).map(move |k| (width >> k, (width / 2 >> k).max(1)))
 }
 
-/// Every mip of a map as DXT5. Averages are of what `pixel` gives; `store`
-/// makes one into its bytes.
-fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, store: impl Fn([f32; 4]) -> [u8; 4] + Sync) -> Vec<u8> {
+type Pixels = [[u8; 4]; 16];
+
+/// Every mip of a map, compressed. Averages are of what `pixel` gives; `store`
+/// makes one into its bytes, and `pack` sixteen of those, four by four, into
+/// a block's.
+fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, store: impl Fn([f32; 4]) -> [u8; 4] + Sync, pack: fn(&Pixels) -> [u8; 16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(map_bytes(width));
     // The mip above the one being made; none beside the first, which is
     // `pixel`'s.
@@ -233,7 +239,7 @@ fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, 
                     let Some(line) = lines.get(j) else { break };
                     let mut line = line.lock().unwrap_or_else(PoisonError::into_inner);
                     for (i, block) in line.chunks_mut(16).enumerate() {
-                        block.copy_from_slice(&dxt5(&std::array::from_fn(|p| store(at((j * 4 + p / 4).min(h - 1) * w + (i * 4 + p % 4).min(w - 1))))));
+                        block.copy_from_slice(&pack(&std::array::from_fn(|p| store(at((j * 4 + p / 4).min(h - 1) * w + (i * 4 + p % 4).min(w - 1))))));
                     }
                 });
             }
@@ -244,9 +250,84 @@ fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, 
     out
 }
 
-/// Four pixels by four as DXT5: alpha between its least and most, colour
-/// between the ends of the line it spreads most along.
-fn dxt5(pixels: &[[u8; 4]; 16]) -> [u8; 16] {
+/// The ends of a block's pixels on the line they spread most along.
+fn spread(pixels: &[[f32; 4]; 16]) -> ([f32; 4], [f32; 4]) {
+    let mean: [f32; 4] = std::array::from_fn(|c| pixels.iter().map(|p| p[c]).sum::<f32>() / 16.0);
+    let mut of = [[0f32; 4]; 4];
+    for p in pixels {
+        for a in 0..4 {
+            for b in 0..4 {
+                of[a][b] += (p[a] - mean[a]) * (p[b] - mean[b]);
+            }
+        }
+    }
+    // The column that says most, turned toward the greatest spread.
+    let start = (0..4).max_by(|a, b| of[*a][*a].total_cmp(&of[*b][*b])).unwrap_or(0);
+    let mut axis = of[start];
+    for _ in 0..6 {
+        let most = axis.iter().fold(0f32, |m, v| m.max(v.abs()));
+        if most < 1e-6 {
+            return (mean, mean);
+        }
+        let unit = axis.map(|v| v / most);
+        axis = std::array::from_fn(|a| (0..4).map(|b| of[a][b] * unit[b]).sum());
+    }
+    let square: f32 = axis.iter().map(|a| a * a).sum();
+    let along = pixels.map(|p| (0..4).map(|c| (p[c] - mean[c]) * axis[c]).sum::<f32>() / square);
+    let (first, last) = along.iter().fold((f32::MAX, f32::MIN), |(a, b), t| (a.min(*t), b.max(*t)));
+    let end = |t: f32| std::array::from_fn(|c| (mean[c] + axis[c] * t).clamp(0.0, 255.0));
+    (end(first), end(last))
+}
+
+/// Where a pixel is along the line from `a` to `b`, 0 to 1.
+fn along(p: &[f32; 4], a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let square: f32 = (0..4).map(|c| (b[c] - a[c]) * (b[c] - a[c])).sum();
+    if square <= 0.0 { 0.0 } else { ((0..4).map(|c| (p[c] - a[c]) * (b[c] - a[c])).sum::<f32>() / square).clamp(0.0, 1.0) }
+}
+
+/// BC7's mode 6: two ends of eight bits a channel, and sixteen steps between
+/// them.
+fn bc7(pixels: &Pixels) -> [u8; 16] {
+    let pixels = pixels.map(|p| p.map(|c| c as f32));
+    let (a, b) = spread(&pixels);
+    // Seven bits a channel, and one lowest bit that all four share.
+    let store = |e: [f32; 4]| {
+        let with = |low: u32| e.map(|c| (((c - low as f32) * 0.5 + 0.5).max(0.0) as u32).min(127) << 1 | low);
+        let off = |q: &[u32; 4]| (0..4).map(|c| (q[c] as f32 - e[c]).powi(2)).sum::<f32>();
+        let (even, odd) = (with(0), with(1));
+        if off(&odd) < off(&even) { odd } else { even }
+    };
+    let (mut a, mut b) = (store(a), store(b));
+    let steps = |a: [u32; 4], b: [u32; 4]| {
+        let (a, b) = (a.map(|c| c as f32), b.map(|c| c as f32));
+        pixels.map(|p| (along(&p, &a, &b) * 15.0 + 0.5) as u128)
+    };
+    let mut step = steps(a, b);
+    // The first pixel's step has one bit less: it is in the nearer half.
+    if step[0] > 7 {
+        std::mem::swap(&mut a, &mut b);
+        step = step.map(|s| 15 - s);
+    }
+    let (mut out, mut at) = (1u128 << 6, 7);
+    let mut put = |v: u128, bits: u32| {
+        out |= v << at;
+        at += bits;
+    };
+    for c in 0..4 {
+        put(a[c] as u128 >> 1, 7);
+        put(b[c] as u128 >> 1, 7);
+    }
+    put(a[0] as u128 & 1, 1);
+    put(b[0] as u128 & 1, 1);
+    for (i, s) in step.into_iter().enumerate() {
+        put(s, if i == 0 { 3 } else { 4 });
+    }
+    out.to_le_bytes()
+}
+
+/// DXT5: alpha between its least and most, colour between the ends of the
+/// line it spreads most along.
+fn dxt5(pixels: &Pixels) -> [u8; 16] {
     let mut out = [0u8; 16];
     let (low, high) = pixels.iter().fold((255u8, 0u8), |(a, b), p| (a.min(p[3]), b.max(p[3])));
     out[0] = high;
@@ -266,49 +347,16 @@ fn dxt5(pixels: &[[u8; 4]; 16]) -> [u8; 16] {
         }
         out[2..8].copy_from_slice(&bits.to_le_bytes()[..6]);
     }
-
-    let colour = pixels.map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]);
-    let mean: [f32; 3] = std::array::from_fn(|c| colour.iter().map(|p| p[c]).sum::<f32>() / 16.0);
-    let mut spread = [[0f32; 3]; 3];
-    for p in &colour {
-        for a in 0..3 {
-            for b in 0..3 {
-                spread[a][b] += (p[a] - mean[a]) * (p[b] - mean[b]);
-            }
-        }
-    }
-    let mut axis = [1f32; 3];
-    for _ in 0..6 {
-        let next: [f32; 3] = std::array::from_fn(|a| (0..3).map(|b| spread[a][b] * axis[b]).sum());
-        let most = next.iter().fold(0f32, |m, v| m.max(v.abs()));
-        if most < 1e-6 {
-            break;
-        }
-        axis = next.map(|v| v / most);
-    }
-    let square: f32 = axis.iter().map(|a| a * a).sum();
-    let along = colour.map(|p| (0..3).map(|c| (p[c] - mean[c]) * axis[c]).sum::<f32>() / square);
-    let (first, last) = along.iter().fold((f32::MAX, f32::MIN), |(a, b), t| (a.min(*t), b.max(*t)));
-    let pack = |t: f32| {
-        let c: [f32; 3] = std::array::from_fn(|k| (mean[k] + axis[k] * t).clamp(0.0, 255.0) / 255.0);
-        ((c[0] * 31.0 + 0.5) as u16) << 11 | ((c[1] * 63.0 + 0.5) as u16) << 5 | (c[2] * 31.0 + 0.5) as u16
-    };
-    let (mut a, mut b) = (pack(last), pack(first));
-    if a < b {
-        std::mem::swap(&mut a, &mut b);
-    }
+    let colour = pixels.map(|p| [p[0] as f32, p[1] as f32, p[2] as f32, 0.0]);
+    let pack = |c: [f32; 4]| ((c[0] * 31.0 / 255.0 + 0.5) as u16) << 11 | ((c[1] * 63.0 / 255.0 + 0.5) as u16) << 5 | (c[2] * 31.0 / 255.0 + 0.5) as u16;
+    let (a, b) = spread(&colour);
+    let (a, b) = (pack(a).max(pack(b)), pack(a).min(pack(b)));
     out[8..10].copy_from_slice(&a.to_le_bytes());
     out[10..12].copy_from_slice(&b.to_le_bytes());
     if a > b {
-        let open = |v: u16| [(v >> 11) as f32 * 255.0 / 31.0, (v >> 5 & 63) as f32 * 255.0 / 63.0, (v & 31) as f32 * 255.0 / 31.0];
+        let open = |v: u16| [(v >> 11) as f32 * 255.0 / 31.0, (v >> 5 & 63) as f32 * 255.0 / 63.0, (v & 31) as f32 * 255.0 / 31.0, 0.0];
         let (a, b) = (open(a), open(b));
-        let line: [f32; 3] = std::array::from_fn(|c| b[c] - a[c]);
-        let square: f32 = line.iter().map(|v| v * v).sum();
-        let mut bits = 0u32;
-        for (i, p) in colour.iter().enumerate() {
-            let t = (0..3).map(|c| (p[c] - a[c]) * line[c]).sum::<f32>() / square;
-            bits |= [0u32, 2, 3, 1][(t.clamp(0.0, 1.0) * 3.0 + 0.5) as usize] << (2 * i);
-        }
+        let bits = colour.iter().enumerate().fold(0u32, |bits, (i, p)| bits | [0u32, 2, 3, 1][(along(p, &a, &b) * 3.0 + 0.5) as usize] << (2 * i));
         out[12..16].copy_from_slice(&bits.to_le_bytes());
     }
     out

@@ -36,7 +36,21 @@ fn pixel(data: &[u8], wide: usize, x: usize, y: usize) -> [f64; 4] {
     [c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, alpha]
 }
 
-/// What Unity unpacks is what was baked, but for what DXT5 loses.
+/// A pixel of a BC7 image whose blocks are all of mode 6, by its rules.
+fn pixel7(data: &[u8], wide: usize, x: usize, y: usize) -> [f64; 4] {
+    let b = u128::from_le_bytes(data[(y / 4 * (wide / 4) + x / 4) * 16..][..16].try_into().unwrap());
+    assert_eq!(b & 127, 64, "mode 6");
+    let bits = |at: usize, n: u32| (b >> at & ((1 << n) - 1)) as u32;
+    let i = y % 4 * 4 + x % 4;
+    let step = if i == 0 { bits(65, 3) } else { bits(64 + 4 * i, 4) } as usize;
+    let w = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64][step];
+    std::array::from_fn(|c| {
+        let (e0, e1) = (bits(7 + 14 * c, 7) << 1 | bits(63, 1), bits(14 + 14 * c, 7) << 1 | bits(64, 1));
+        (((64 - w) * e0 + w * e1 + 32) >> 6) as f64
+    })
+}
+
+/// What Unity unpacks is what was baked, but for what the formats lose.
 #[test]
 fn the_textures_are_the_maps() {
     const W: usize = 1024;
@@ -47,7 +61,7 @@ fn the_textures_are_the_maps() {
         let made: GlobeMaps = Terrain::new(p.clone(), Vec::new()).bake(W, 6);
         let mut off = [0.0f64; 6];
         for i in 0..W * W / 2 {
-            let (c, n) = (pixel(colour, W, i % W, i / W), pixel(normal, W, i % W, i / W));
+            let (c, n) = (pixel7(colour, W, i % W, i / W), pixel(normal, W, i % W, i / W));
             for k in 0..4 {
                 off[k] += (c[k] - made.colour[i][k] as f64).abs();
             }
@@ -56,7 +70,7 @@ fn the_textures_are_the_maps() {
         }
         let off = off.map(|o| o / (W * W / 2) as f64);
         println!("{}: mean off, of 255: {off:.2?}", p.name);
-        assert!(off.iter().all(|o| *o < 4.0), "{}: {off:?}", p.name);
+        assert!(off.iter().all(|o| *o < 2.0), "{}: {off:?}", p.name);
         // Down to one pixel, and nothing after it.
         let all: usize = (0..=10).map(|k| (W >> k).div_ceil(4) * (W / 2 >> k).max(1).div_ceil(4) * 16).sum();
         assert_eq!(view.map_bytes as usize, all);

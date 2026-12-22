@@ -161,7 +161,7 @@ namespace Nova.Client.Planet {
 
     void Take(Globe g, View v) {
       var clock = Stopwatch.StartNew();
-      Texture2D colour = Map(g.Name + " colour", v.Colour, v), normal = Map(g.Name + " normal", v.Normal, v);
+      Texture2D colour = Map(g.Name + " colour", TextureFormat.BC7, v.Colour, v), normal = Map(g.Name + " normal", TextureFormat.DXT5, v.Normal, v);
       double maps = clock.Elapsed.TotalMilliseconds;
       var mesh = new Mesh { name = "Nova's " + g.Name };
       int n = (int)v.VertexCount;
@@ -190,8 +190,8 @@ namespace Nova.Client.Planet {
     // scale and offset turn the one into the other (Dress).
     static Vector2 StockUv(Vector2 east) => new Vector2(0.75f - east.x, east.y);
 
-    static Texture2D Map(string name, IntPtr data, View v) {
-      var t = new Texture2D((int)v.Width, (int)v.Width / 2, TextureFormat.DXT5, true, true) { name = "Nova's " + name, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 9 };
+    static Texture2D Map(string name, TextureFormat format, IntPtr data, View v) {
+      var t = new Texture2D((int)v.Width, (int)v.Width / 2, format, true, true) { name = "Nova's " + name, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 9 };
       t.LoadRawTextureData(data, (int)v.MapBytes);
       t.Apply(false, true);
       return t;
