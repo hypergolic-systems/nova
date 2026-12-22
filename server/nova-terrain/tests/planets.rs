@@ -239,6 +239,10 @@ fn islands_are_not_torn() {
     no_tears("Kerbin", &in_zone("Kerbin", "Archipelago", 500));
 }
 #[test]
+fn steppes_are_not_torn() {
+    no_tears("Kerbin", &in_zone("Kerbin", "Steppe", 1_000));
+}
+#[test]
 fn dunes_are_not_torn() {
     no_tears("Duna", &in_zone("Duna", "Dune Sea", 300));
     no_tears("Kerbin", &in_zone("Kerbin", "Desert", 300));
@@ -289,6 +293,47 @@ fn canyon_bends_are_not_torn() {
     no_tears("Duna", &walks);
 }
 
+/// Walks of 6 km across the edge of a zone, wherever it is met.
+fn across_the_edge(name: &str, zone: &str, most: usize) -> Vec<(V, f64, f64, usize)> {
+    let t = terrain(name);
+    let zone = t.planet().zones.iter().position(|z| *z == zone).unwrap() as u16;
+    let inside = |d: V| t.sample(d, 500.0).zone == zone;
+    let mut walks = Vec::new();
+    for d in spread(60_000).filter(|d| inside(*d)) {
+        for k in 0..4 {
+            let north = k as f64 * 90.0;
+            let east = normalize([-d[1], d[0], 0.0]);
+            let go = add(scale(east, north.to_radians().sin()), scale(cross(d, east), north.to_radians().cos()));
+            let off = |m: f64| normalize(add(d, scale(go, m / t.planet().radius_m)));
+            if !inside(off(5_000.0)) {
+                walks.push((off(2_500.0), north, 4.0, 1_500));
+                break;
+            }
+        }
+    }
+    // From pole to pole, not the first that are met.
+    let every = walks.len().div_ceil(most).max(1);
+    walks.into_iter().step_by(every).collect()
+}
+/// Where lava laps the highlands and the walls of its basins.
+#[test]
+fn shores_of_the_maria_are_not_torn() {
+    no_tears("Mun", &across_the_edge("Mun", "Mare", 300));
+}
+/// The scarp between Duna's highlands and lowlands, wall and slope and where
+/// one turns into the other; the canyon's ends; the edges of its ice.
+#[test]
+fn dunas_edges_are_not_torn() {
+    let mut walks = across_the_edge("Duna", "Northern Lowlands", 300);
+    walks.extend(across_the_edge("Duna", "Polar Cap", 100));
+    for (lat, lon) in [(-6.0, -97.0), (0.0, -36.0)] {
+        for k in 0..8 {
+            walks.push((direction(lat, lon), k as f64 * 22.5, 10.0, 6_000));
+        }
+    }
+    no_tears("Duna", &walks);
+}
+
 /// Two centimetres a step, straight over a place: random walks never cross a
 /// point, and there every slope that does not come to nothing leaps.
 fn over_the_middle(d: V) -> impl Iterator<Item = (V, f64, f64, usize)> {
@@ -312,7 +357,7 @@ fn crater_middles(craters: &Craters, radius_m: f64, simple: usize) -> Vec<V> {
 #[test]
 fn middles_of_the_muns_craters_are_not_torn() {
     let mun = recipe::mun();
-    let mut middles = crater_middles(&recipe::mun_since(&mun), mun.radius_m, 300);
+    let mut middles: Vec<V> = recipe::mun_since(&mun).iter().flat_map(|c| crater_middles(c, mun.radius_m, 300)).collect();
     middles.extend(crater_middles(&recipe::mun_before(&mun), mun.radius_m, 0));
     // Two of the rayed ones.
     middles.extend([direction(-43.0, -11.0), direction(9.0, -20.0)]);
@@ -361,7 +406,7 @@ fn slopes_vanish_in_the_middle_of_round_things() {
 /// coarse sample too.
 #[test]
 fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
-    for (name, zones) in [("Kerbin", &["Mountains", "Highlands", "Coast"][..]), ("Mun", &["Basin Rim", "Rayed Crater", "Highlands", "Rille"]), ("Duna", &["Great Canyon", "Shield Volcano", "Southern Highlands"])] {
+    for (name, zones) in [("Kerbin", &["Mountains", "Highlands", "Coast", "Archipelago", "Steppe"][..]), ("Mun", &["Basin Rim", "Rayed Crater", "Highlands", "Rille", "Mare"]), ("Duna", &["Great Canyon", "Shield Volcano", "Southern Highlands", "Northern Lowlands", "Dune Sea", "Polar Cap"])] {
         let t = terrain(name);
         for d in zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
             let fine = t.height(d);

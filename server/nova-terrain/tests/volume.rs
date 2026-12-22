@@ -328,9 +328,13 @@ fn what_is_left_out_of_a_changed_skylight_is_counted() {
 fn deep_rock_is_not_open_and_the_sky_is() {
     let t = mun(vec![]);
     let f = Frame::new(&t);
-    for (p, open) in [([0.0, 0.0, 30.0], true), ([0.0, 0.0, -30.0], true), ([100.0, 0.0, -45.0], true), ([100.0, 0.0, -8.0], false), ([0.0, 0.0, -90.0], false), ([0.0, 150.0, -45.0], false), ([5_000.0, 0.0, 200.0], true), ([5_000.0, 0.0, -300.0], false)] {
+    for (p, open) in [([0.0, 0.0, 30.0], true), ([0.0, 0.0, -30.0], true), ([100.0, 0.0, -45.0], true), ([100.0, 0.0, -8.0], false), ([0.0, 0.0, -90.0], false), ([0.0, 150.0, -45.0], false)] {
         assert_eq!(t.is_open(f.at(p), 0.0), open, "{p:?}");
     }
+    // Far from the cave the ground is all that counts, wherever it lies.
+    let away = normalize(f.at([5_000.0, 0.0, 0.0]));
+    let ground = t.planet().radius_m + t.height(away);
+    assert!(t.is_open(scale(away, ground + 1.0), 0.0) && !t.is_open(scale(away, ground - 1.0), 0.0) && !t.is_open(scale(away, ground - 300.0), 0.0));
     assert!(!t.is_open([0.0; 3], 0.0) && !t.is_open(scale(f.up, -100.0), 0.0));
 }
 
