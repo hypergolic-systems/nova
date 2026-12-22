@@ -802,7 +802,7 @@ impl World {
                 contact: Contact { point: pose * t.body, normal: t.normal },
                 other: Other::Ground,
                 touching: t.near && t.gap <= TOUCH_M,
-                pressed: t.impulse > 0.0,
+                pressed: t.pressed,
                 depth: -t.gap,
                 impulse: t.impulse,
             }));

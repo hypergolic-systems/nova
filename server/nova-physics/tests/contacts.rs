@@ -321,6 +321,124 @@ fn a_level_landing_is_not_thrown_sideways() {
     assert!(failed.is_empty(), "thrown about by a level landing: {failed:?}");
 }
 
+/// Points that would strike within the time an impact takes strike together
+/// (#229), so what a landing does to a craft follows smoothly from how it
+/// leans: a craft that lands a hair off level is not thrown to the side as
+/// one that lands on an edge is. Up to a degree of lean, at speeds up to 3
+/// m/s and wherever in a step it lands, it goes sideways no faster than it
+/// gets from falling flat from that lean, and it never gains energy.
+#[test]
+fn a_small_lean_makes_a_small_kick() {
+    // Of the hopper about its rim: the pull of gravity on it is g·b per
+    // radian, its inertia k² + b² + h².
+    let (b, h, k2) = (0.45, 2.02, 1.88);
+    let fall = |lean: f64| (2.0 * G0 * b * lean / (k2 + b * b + h * h)).sqrt() * h;
+    let mut failed = Vec::new();
+    for down in [0.5, 2.0, 3.0] {
+        for gap in [0.05, 0.0563, 0.0634] {
+            let scenes: Vec<(String, Scene)> = (0..=20)
+                .map(|i| {
+                    let lean = f64::to_radians(i as f64 * 0.05);
+                    (format!("{:.2} degrees, {down} m/s from {gap} m", lean.to_degrees()), Scene { slope: (0.0, 0.0), eased: false, down, gap, lean: (lean, 0.4), parts: hopper(), seconds: 20.0, ..slender(4) })
+                })
+                .collect();
+            let mut last: Option<(f64, f64)> = None;
+            for ((name, s), r) in scenes.iter().zip(run_all(&scenes)) {
+                let most = fall(s.lean.0);
+                let jump = last.map_or(0.0, |(kick, fell)| (r.sideways - kick).abs() - (most - fell));
+                println!("{name}: {:.4} m/s sideways of {most:.4}, {jump:.4} beyond the step in lean, gain {:.1e}", r.sideways, r.gain);
+                if !(r.sideways <= most * 1.05 + 1e-6 && jump < 0.04 && r.gain < 1e-8 && r.lean < 1e-3 && r.creep < 1e-6) {
+                    failed.push(name.clone());
+                }
+                last = Some((r.sideways, most));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "kicked: {failed:?}");
+}
+
+/// A craft that lands well over on one edge, its other side too high to
+/// strike with it, turns about that edge as one impact without a bounce
+/// turns it: its angular momentum about the edge is what it was.
+#[test]
+fn a_landing_on_an_edge_turns_the_craft_about_it() {
+    for (degrees, down) in [(4.0f64, 1.0), (7.0, 3.0), (-7.0, 3.0), (12.0, 5.0)] {
+        let mut world = World::new(params());
+        ground(&mut world, Mesh::One, (0.0, 0.0));
+        // A slab 2 m by 2 m by 1 m, leaning about the north axis.
+        let (half, tall) = (1.0, 1.0);
+        let slab: Vec<V3> = (0..8).map(|i| V3::new(if i & 1 == 0 { -half } else { half }, if i & 2 == 0 { 0.0 } else { tall }, if i & 4 == 0 { -half } else { half })).collect();
+        let lean = degrees.to_radians();
+        let rotation = Q::from_scaled_axis(V3::Z * lean) * Q::from_rotation_arc(V3::Y, V3::X);
+        let low = slab.iter().map(|p| (rotation * *p).x).fold(f64::INFINITY, f64::min);
+        let position = V3::X * (R + 0.21 - low);
+        let v = world.add_vessel(body(vec![slab], 1000.0), RigidState { rotation, ..standing(position, -V3::X * down) }, false);
+        // No gravity: only the impact changes its motion.
+        let mut turned = None;
+        for _ in 0..100 {
+            let before = world.centre_of_mass(v);
+            world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: V3::ZERO }]);
+            let rate = world.state(v).angular_velocity;
+            if rate != V3::ZERO {
+                turned = Some((rate, before));
+                break;
+            }
+        }
+        let (rate, _) = turned.expect("it lands");
+        // From its centre of mass to the edge: along the ground and down.
+        let (along, below) = (half * lean.abs().cos() - tall / 2.0 * lean.abs().sin(), half * lean.abs().sin() + tall / 2.0 * lean.abs().cos());
+        let k2 = ((2.0 * half).powi(2) + tall * tall) / 12.0;
+        let hand = down * along / (k2 + along * along + below * below);
+        println!("{degrees} degrees at {down} m/s: turns at {:.5} rad/s, by hand {hand:.5}", rate.length());
+        assert!((rate.length() - hand).abs() < 0.005 * hand, "{degrees} degrees at {down} m/s: {} rad/s, not {hand}", rate.length());
+        assert!(rate.z * lean < 0.0, "it turns toward the flat");
+    }
+}
+
+/// Feet that differ: one a few millimetres short of the plane of the other
+/// three is stopped with them, but it has not struck. It is not reported
+/// hit, whatever its tolerance, and at rest it is still off the ground.
+#[test]
+fn a_foot_that_does_not_reach_the_ground_has_not_struck() {
+    for down in [1.0, 3.0, 10.0] {
+        let mut world = World::new(params());
+        ground(&mut world, Mesh::One, (0.0, 0.0));
+        let foot = |id: u32, e: f64, n: f64, up: f64| PartSpec {
+            id, parent: None, pose: (V3::ZERO, Q::IDENTITY), mass_kg: 500.0, joint: None, crash_tolerance_m_s: 0.0,
+            hulls: vec![prism(8, up, 1.0, 0.1).into_iter().map(|p| p + V3::new(e, 0.0, n)).collect()],
+        };
+        // The fourth is inside the triangle of the others.
+        let parts = vec![foot(1, 2.0, 0.0, 0.0), foot(2, -1.0, 1.7, 0.0), foot(3, -1.0, -1.7, 0.0), foot(4, 0.1, 0.1, 0.005)];
+        let v = world.add_vessel(parts, standing(V3::X * (R + 0.3), -V3::X * down), false);
+        let mut struck = std::collections::BTreeMap::new();
+        for _ in 0..250 {
+            let r = world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: -V3::X * G0 }]);
+            let r = &r.vessels[0];
+            struck.extend(r.crashed.iter().copied().zip(r.impact_speeds.iter().copied()));
+        }
+        let closing = (down * down + 2.0 * G0 * 0.3).sqrt();
+        println!("{down} m/s: struck {struck:?}, closing at {closing}");
+        assert_eq!(struck.keys().copied().collect::<Vec<_>>(), [0, 1, 2], "at {down} m/s");
+        assert!(struck.values().all(|s| (s - closing).abs() < 0.25), "at {down} m/s: {struck:?}, not {closing}");
+        assert!(world.contacts(v).iter().filter(|c| c.part == 3).all(|c| c.impulse_n_s == 0.0 && c.depth_m < -0.0049), "the short foot carries nothing at rest");
+    }
+}
+
+/// A tall craft set down on a slope stands while its weight falls inside its
+/// base and goes over when it does not: nothing in the contacts holds it up
+/// or helps it over.
+#[test]
+fn it_tips_where_its_weight_leaves_its_base() {
+    // A post 1 m square and 6 m tall: over its downhill edge at 1 in 6.
+    let post: Vec<V3> = (0..8).map(|i| V3::new(if i & 1 == 0 { -0.5 } else { 0.5 }, if i & 2 == 0 { 0.0 } else { 6.0 }, if i & 4 == 0 { -0.5 } else { 0.5 })).collect();
+    for (rise, stands) in [(0.15, true), (0.165, true), (0.168, false), (0.18, false)] {
+        let scene = Scene { slope: (rise, 0.0), parts: body(vec![post.clone()], 2000.0), lean: (f64::atan(rise), std::f64::consts::PI), gap: 0.0005, seconds: 40.0, ..slender(4) };
+        let r = run(&scene);
+        println!("1 in {:.2}: {r:?}", 1.0 / rise);
+        assert_eq!(r.lean < 0.1, stands, "on a rise of {rise}: {r:?}");
+    }
+}
+
 /// At rest is at rest, with nothing carried from step to step to hold it: on
 /// a slope inside friction's cone (31° of its 38.7°), on ground that turns
 /// or not, a body moves less than a millimetre in a minute.
