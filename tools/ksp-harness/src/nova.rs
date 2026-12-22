@@ -474,6 +474,12 @@ pub(crate) fn tracked(ctx: &mut Ctx, what: &str) -> Result<Value> {
     Ok(frames)
 }
 
+/// The largest change of acceleration the splits of `flight/stage` and
+/// `flight/break` make, m/s²: the upper stage that breaks loses 52 of thrust,
+/// and its pieces are braked by 20 to 30 where the whole was by 10; the one
+/// staged, coasting, goes from 10 to 60.
+const UNFORESEEN_M_S2: f64 = 70.0;
+
 /// Neither piece of a split may jump as KSP draws it, from `from_ut` on
 /// (`op=track`'s frames). Both are drawn at the flown one's instant, ahead
 /// of the stream, and what that had wrong is eased away.
@@ -486,8 +492,8 @@ fn pieces_drawn_smoothly(ctx: &mut Ctx, what: &str, tracked: &Value, flown: u32,
     for (name, m) in &pieces {
         ctx.check(m.frames > 30 && m.back_s < 1e-6, format!("the {name} piece is drawn every frame, its time never going back ({} frames, {:.1e} s)", m.frames, m.back_s))?;
         ctx.check(
-            m.path_m < m.may_be_off(),
-            format!("the {name} piece is on a smooth path from the {what} on: no frame more than {:.4} m off the path of the one before (limit {:.3} m, the picture up to {:.3} s past the stream)", m.path_m, m.may_be_off(), m.ahead_s),
+            m.path_m < m.may_be_off(UNFORESEEN_M_S2),
+            format!("the {name} piece is on a smooth path from the {what} on: no frame more than {:.4} m off the path of the one before (limit {:.3} m, the picture up to {:.3} s past the stream)", m.path_m, m.may_be_off(UNFORESEEN_M_S2), m.ahead_s),
         )?;
     }
     Ok(())

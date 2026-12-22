@@ -429,8 +429,10 @@ pub(crate) struct DrawnMotion {
     /// frame longer than a 60th of a second, per 60th: what is eased away
     /// goes by the wall, so a long frame shows more of it at once.
     pub path_m: f64,
-    /// The farthest anything was drawn past the newest snapshot there was,
-    /// s: a new piece takes over what the whole it was part of had wrong.
+    /// The farthest anything was drawn past the newest snapshot there had
+    /// been the frame before, s: what a frame's arrivals can contradict. Of
+    /// every vessel, since a new piece takes over what the whole it was part
+    /// of had wrong.
     pub ahead_s: f64,
     /// The longest it stood, ms.
     stood_ms: f64,
@@ -443,23 +445,28 @@ impl DrawnMotion {
     /// that change of acceleration times the square of how far it is past,
     /// and that is eased away with a half-life of 60 ms, a sixth of it in a
     /// 60th of a second. 5 cm more for the rest.
-    pub fn may_be_off(&self) -> f64 {
+    pub fn may_be_off(&self, unforeseen_m_s2: f64) -> f64 {
         let eased = 1.0 - 0.5f64.powf(1.0 / 60.0 / 0.06);
-        0.05 + eased * 0.5 * UNFORESEEN_M_S2 * self.ahead_s * self.ahead_s
+        0.05 + eased * 0.5 * unforeseen_m_s2 * self.ahead_s * self.ahead_s
     }
 }
 
-/// The largest change of acceleration a split in these flights makes, m/s²:
-/// `flight/break`'s upper stage loses 52 m/s² of thrust and its pieces are
-/// braked by 20 to 30 m/s² where the whole was by 10.
-const UNFORESEEN_M_S2: f64 = 70.0;
+/// The change of acceleration `flight/stage-hold` makes, m/s²: staged at 330
+/// m/s with the engine burning, the light upper piece goes from the whole's
+/// 10 to 145, its share of the air's drag no longer the whole's.
+const UNFORESEEN_M_S2: f64 = 140.0;
 
 /// `vessel`'s frames from `from_ut` on. Frames about different bodies are
 /// not compared.
 pub(crate) fn drawn_motion(tracked: &Value, vessel: u32, from_ut: f64) -> DrawnMotion {
     let path: Vec<&Value> = tracked.as_array().into_iter().flatten().filter(|t| f(&t["vessel"]) as u32 == vessel && f(&t["ut"]) >= from_ut).collect();
     let mut m = DrawnMotion { frames: path.len(), ..Default::default() };
-    m.ahead_s = tracked.as_array().into_iter().flatten().filter(|t| f(&t["ut"]) >= from_ut).map(|t| f(&t["ut"]) - f(&t["newest_ut"])).fold(0.0, f64::max);
+    let all: Vec<&Value> = tracked.as_array().into_iter().flatten().filter(|t| f(&t["ut"]) >= from_ut).collect();
+    for t in &all {
+        // The frame before's: frames are in order, a frame's vessels together.
+        let known = all.iter().rev().find(|k| f(&k["frame"]) < f(&t["frame"]));
+        m.ahead_s = m.ahead_s.max(f(&t["ut"]) - f(&known.unwrap_or(t)["newest_ut"]));
+    }
     let mut stood_since = path.first().map_or(0.0, |t| f(&t["real"]));
     for w in path.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -517,7 +524,7 @@ fn smooth(ctx: &mut Ctx, what: &str, m: &DrawnMotion, speed: f64) -> Result<()> 
     ctx.check(m.frames > 60, format!("{what}: drawn every frame ({})", m.frames))?;
     ctx.check(m.back_s < 1e-6 && m.back_m < DRAWN_STEP_M, format!("{what}: never drawn back ({:.4} m, {:.1e} s)", m.back_m, m.back_s))?;
     ctx.check(m.leap_m < EASED_LEAP_FRAMES_S * speed, format!("{what}: no leap ahead of real time ({:.2} m at {speed:.0} m/s)", m.leap_m))?;
-    ctx.check(m.path_m < m.may_be_off(), format!("{what}: every frame on the path of the last ({:.4} m; {:.3} m for a picture {:.3} s past the stream)", m.path_m, m.may_be_off(), m.ahead_s))
+    ctx.check(m.path_m < m.may_be_off(UNFORESEEN_M_S2), format!("{what}: every frame on the path of the last ({:.4} m; {:.3} m for a picture {:.3} s past the stream)", m.path_m, m.may_be_off(UNFORESEEN_M_S2), m.ahead_s))
 }
 
 /// Track what is drawn while `act` is done and for two seconds after.
@@ -616,7 +623,7 @@ mod tests {
 
     /// Frames (real s, position, velocity) along x, drawn as fast as real time.
     fn frames(path: &[(f64, f64, f64)]) -> Value {
-        path.iter().map(|&(t, x, v)| json!({"vessel": 1, "body": 1, "ut": t, "newest_ut": t, "real": t, "position": [x, 0.0, 0.0], "velocity": [v, 0.0, 0.0]})).collect()
+        path.iter().enumerate().map(|(i, &(t, x, v))| json!({"frame": i, "vessel": 1, "body": 1, "ut": t, "newest_ut": t, "real": t, "position": [x, 0.0, 0.0], "velocity": [v, 0.0, 0.0]})).collect()
     }
 
     /// However fast, however hard braked and however long its frames, a
