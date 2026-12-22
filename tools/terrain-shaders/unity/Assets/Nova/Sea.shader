@@ -36,6 +36,9 @@
 //               shines. With 0 for its fourth it is where the light is.
 //   _Samples    float  how many a pixel has (antialiasing).
 //   _Inside     float  1: the eye is under the water, whose colour is _Below.
+//   _Cull       CullMode  Back while the eye is well above the water: what
+//               lies beyond the horizon turns its underside to the eye, and
+//               fading would be a second layer. Off near it and under it.
 //
 // Drawn after the ground, over it; while it fades (_Opacity under 1) the
 // client draws it before the ground instead, whose bed it then hides, so that
@@ -68,6 +71,7 @@ Shader "Nova/Sea" {
     _Sun ("Toward the Sun", Vector) = (0,0,0,0)
     _Samples ("Samples a pixel", Float) = 1
     _Inside ("The eye is under water", Range(0,1)) = 0
+    [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 0
     _Below ("Inside the water", Color) = (0.0,0.20,0.29,1)
   }
   SubShader {
@@ -77,7 +81,7 @@ Shader "Nova/Sea" {
       Tags { "LightMode"="ForwardBase" }
       // Its colour comes with the bed's share taken off already.
       Blend One OneMinusSrcAlpha
-      Cull Off
+      Cull [_Cull]
       // Where sea and ground nearly meet far off, the sea is the one seen: it
       // leaves out by itself what is land.
       Offset 0, -2
