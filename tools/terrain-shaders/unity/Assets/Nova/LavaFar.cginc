@@ -4,7 +4,7 @@
 #include "LavaLook.cginc"
 
 float4 _Up;
-float _Alone;
+float _Alone, _LakeM;
 // Half the least width; the least the halo reaches, pixels.
 #define LEAST 1.0
 #define HALO 7.0
@@ -63,7 +63,7 @@ v2f vert (appdata v) {
     p += v.right * (side * reach * metre);
   }
   float in_front = o.pos.w;
-  float4 near = UnityObjectToClipPos(float4(lerp(p, eye, 0.02), 1));
+  float4 near = UnityObjectToClipPos(float4(lerp(p, eye, 0.006), 1));
   if (near.w > 0) o.pos.z = near.z / near.w * o.pos.w;
   // Behind the planet.
   float3 centre = _Up.xyz * _Up.w;
@@ -80,35 +80,37 @@ v2f vert (appdata v) {
 float4 frag (v2f i) : SV_Target {
   once(i.at.w);
   float3 at = i.at.xyz, up = normalize(_Up.xyz * _Up.w + at), eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
-  float away = distance(eye, at), part = max(smoothstep(NEAR_FROM, NEAR_MID, away), _Alone) * i.flow.z;
-  clip(part - 1e-3);
+  float lake = i.flow.w, away = distance(eye, at), part = max(smoothstep(NEAR_FROM, NEAR_MID, away), _Alone) * i.flow.z;
+  clip(min(part - 1e-3, lake > 0.5 ? 1 : length(at) - _LakeM));
   float3 to = (eye - at) / away, sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
-  float night = night_of(up, sun), lake = i.flow.w;
+  float night = night_of(up, sun);
   float d = length(i.across.xy) - i.across.z;
   float cover = saturate(0.5 - d / max(fwidth(d), 1e-3));
   float share = saturate(i.across.w / i.across.z);
   // A dim line is still a line to an eye used to the dark.
-  float gain = share * lerp(1, 1 + 2.5 * (1 - share), night);
+  float gain = share * lerp(1, 1 + 8 * (1 - share), night);
   float2 q = i.across.xy, qx = ddx(q), qy = ddy(q);
   if (lake < 0.5) { q.y = i.flow.x; qx.y = ddx(i.flow.x); qy.y = ddy(i.flow.x); }
-  float pixel = max(length(qx), length(qy)), blur = saturate(pixel / 3 - 0.3);
-  float3 c = 0, mean = far_glow(lake > 0.5 ? 0.72 : saturate(i.more.x * 1.15 + 0.12), night);
+  float pixel = max(length(qx), length(qy)), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
+  float far = lake > 0.5 ? 36 : 22;
+  float crust = lake > 0.5 ? 0.30 : i.more.x;
+  float3 c = 0, mean = far_glow(crust, night), ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
+  float3 rock = 0.18 * (1 - bare_of(crust)) * (saturate(dot(up, sun)) * _LightColor0.rgb + ambient);
   [branch] if (cover > 0) {
-    [branch] if (pixel < 25) {
+    [branch] if (pixel < far) {
       float bank = 1 - smoothstep(0, 5, -d);
       Skin s;
       if (lake > 0.5) s = standing(q, qx, qy, -d, i.more.x, blur);
-      else s = flowing(q, qx, qy, i.flow.y, saturate(i.more.x * 1.15 + 0.10 + 0.45 * bank), blur);
-      float3 ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
+      else s = flowing(q, qx, qy, i.flow.y, saturate(cover_of(i.more.x) + 0.3 * bank), blur);
       c = seen(s, up, up, sun, to, night, ambient);
     }
-    c = lerp(c, mean, smoothstep(12, 25, pixel));
+    c = lerp(c, mean + rock, saturate((pixel - 1) / (far - 1)));
   }
   float solid = cover * share;
   c *= cover * gain;
   // The halo: by night, and hardly by day.
   float h = max(d, 0) / i.more.y;
-  c += mean * (exp(-3.2 * h) * smoothstep(1, 0.5, h) * (1 - cover) * gain * lerp(0.03, 0.34, night));
+  c += mean * (exp(-3.2 * h) * smoothstep(1, 0.5, h) * (1 - cover) * gain * lerp(0.03, 0.42, night));
   [branch] if (_HazeDensity > 0) {
     float k = haze(length(_Up.xyz * _Up.w + eye) - _PlanetRadius, 300, away);
     c = c * (1 - k) + haze_colour(up, sun) * (k * solid);

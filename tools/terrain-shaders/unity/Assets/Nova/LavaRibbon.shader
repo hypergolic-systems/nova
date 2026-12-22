@@ -11,10 +11,11 @@
 //   TEXCOORD2 xyz  the way of the flow
 // The object may be scaled (scaled space). _Up: up at the lake's middle, and
 // its distance from the planet's centre, m. The rest is LavaLook.cginc's.
+// _LakeM: the lake's radius, m, within which only the lake is drawn.
 // _Alone 1: no patches are drawn, near the eye or not.
 //
 // Its depth is a little nearer the eye than it is: far ground is coarse and
-// stands before it in places. Texture samples a pixel: at most 9.
+// stands before it in places. Texture samples a pixel: at most 6.
 Shader "Nova/LavaRibbon" {
   Properties {
     _Crust ("Plates", 2D) = "gray" {}
@@ -26,7 +27,10 @@ Shader "Nova/LavaRibbon" {
     Tags { "Queue"="Transparent-20" "RenderType"="Transparent" "IgnoreProjector"="True" }
     Pass {
       Tags { "LightMode"="ForwardBase" }
-      Blend One OneMinusSrcAlpha
+      // Nothing is added where the ribbon lies over itself, as in every bend
+      // seen from far; and its crust is the black ground's.
+      BlendOp Max
+      Blend One One
       ZWrite Off
       Cull Off
       CGPROGRAM

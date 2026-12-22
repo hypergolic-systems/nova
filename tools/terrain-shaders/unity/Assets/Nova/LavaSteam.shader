@@ -45,9 +45,9 @@ Shader "Nova/LavaSteam" {
         n -= PERIODS * floor(n / PERIODS);
         float2 r = shift(n, v.puff.z * 7), r2 = shift(n + 3, v.puff.z * 5);
         float3 up = v.up, wind = normalize(_Wind - up * dot(_Wind, up)), beside = cross(up, wind);
-        float half_m = v.puff.w, size = lerp(5 + 0.5 * half_m, 30 + half_m, pow(f, 0.7)) * lerp(0.7, 1.3, r2.x);
+        float half_m = v.puff.w, size = lerp(6 + 0.5 * half_m, 44 + half_m, pow(f, 0.7)) * lerp(0.7, 1.3, r2.x);
         float3 p = v.vertex.xyz + (beside * (r.x - 0.5) + wind * (r.y - 0.5)) * 2.4 * half_m
-          + up * (2 + 62 * pow(f, 0.85) * lerp(0.7, 1.3, r2.y)) + wind * (85 * pow(f, 1.4)) + beside * (18 * f * (r2.x - 0.5));
+          + up * (3 + 85 * pow(f, 0.85) * lerp(0.7, 1.3, r2.y)) + wind * (85 * pow(f, 1.4)) + beside * (18 * f * (r2.x - 0.5));
         float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
         float away = distance(eye, p);
         float3 to = (eye - p) / away, x = normalize(cross(up, to)), y = cross(to, x);
@@ -56,7 +56,7 @@ Shader "Nova/LavaSteam" {
         p += (x * k.x + y * k.y) * size;
         o.pos = UnityObjectToClipPos(float4(p, 1));
         o.uv = float4(k, float2(k.x * cs - k.y * sn, k.x * sn + k.y * cs) * 0.10 + r);
-        float a = smoothstep(0, 0.10, f) * pow(1 - f, 1.4) * 0.60;
+        float a = smoothstep(0, 0.10, f) * pow(1 - f, 1.3) * 0.70;
         a *= smoothstep(0.6, 2.0, away / size) * smoothstep(40000, 20000, away);
         o.puff = float4(a, f, dot(p - v.vertex.xyz, up), o.pos.w);
         // Lit through by the Sun, and from below by the lava while it is low.

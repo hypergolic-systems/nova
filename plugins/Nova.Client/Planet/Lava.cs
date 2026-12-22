@@ -147,6 +147,8 @@ namespace Nova.Client.Planet {
       b.Shape = LavaRibbon.Of(nodes, b.Ground.Info.Radius);
       Vector3 up = Up(b);
       var up4 = new Vector4(up.x, up.y, up.z, (float)b.Shape.Middle.Length);
+      b.Ribbon.SetFloat("_LakeM", b.Shape.LakeM);
+      b.OnGround.SetFloat("_LakeM", b.Shape.LakeM);
       b.Ribbon.SetVector(UpId, up4);
       b.Steam.SetVector(UpId, up4);
       Far(ref b.Far, ref b.FarRenderer, LavaMeshes.Ribbon(b.Shape), b.Ribbon);

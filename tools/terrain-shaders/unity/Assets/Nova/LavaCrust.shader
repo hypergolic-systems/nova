@@ -58,10 +58,10 @@ Shader "Nova/LavaCrust" {
     float folds (float2 uv) {
       // Ropes: folds pushed up across the flow, bent downstream.
       float2 w = torn(uv, 8, 1.6, 300u);
-      float rope = 0.5 + 0.5 * sin(6.2831853 * (w.y * 60 + 3 * cloud(uv, 6, 340u, 2)));
+      float rope = 0.5 + 0.5 * sin(6.2831853 * (w.y * 40 + 5 * cloud(uv, 9, 340u, 3)));
       rope = 1 - (1 - rope) * (1 - rope);
-      float ropy = smoothstep(0.42, 0.62, cloud(uv, 6, 360u, 3));
-      return 0.55 * lerp(0.5, rope, ropy) + 0.45 * cloud(uv, 32, 380u, 5);
+      float ropy = smoothstep(0.50, 0.68, cloud(uv, 7, 360u, 3));
+      return 0.22 * lerp(0.5, rope, ropy) + 0.78 * cloud(torn(uv, 40, 1.0, 390u), 24, 380u, 6);
     }
     ENDCG
     Pass {

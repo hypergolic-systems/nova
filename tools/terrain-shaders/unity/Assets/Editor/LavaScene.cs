@@ -75,6 +75,8 @@ public class LavaScene : IDisposable {
   // The streams from afar and their steam, `at` the lake's middle.
   public Renderer Far(LavaRibbon r, Vector3 at, bool steams = true) {
     var up = new Vector4((float)r.Up.X, (float)r.Up.Y, (float)r.Up.Z, (float)r.Middle.Length);
+    ribbon.SetFloat("_LakeM", r.LakeM);
+    onGround.SetFloat("_LakeM", r.LakeM);
     ribbon.SetVector("_Up", up);
     steam.SetVector("_Up", up);
     var puffs = LavaMeshes.Steam(r);

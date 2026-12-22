@@ -16,10 +16,11 @@
 //                  _North, m
 // PER PLANET
 //   _East, _North  level at the lake (object), as long as 1
+//   _LakeM         the lake's radius, which is metres down the flow at its rim
 //   _Crust, _Relief, _Clock, _NearEnds, haze as LavaLook.cginc has them.
 //
 // It writes no depth. Lava is solid; the light on the ground is added to it.
-// Texture samples a pixel: at most 10.
+// Texture samples a pixel: at most 13.
 Shader "Nova/Lava" {
   Properties {
     _Crust ("Plates", 2D) = "gray" {}

@@ -57,6 +57,8 @@ namespace Nova.Client.Planet {
     public readonly List<KeyValuePair<Vec3, float>> Mouths = new List<KeyValuePair<Vec3, float>>();
     // The farthest of it from the middle, m.
     public double ReachM;
+    // The lake's radius, m.
+    public float LakeM;
 
     // Null if nothing flows.
     public static LavaRibbon Of(NtLavaNode[] nodes, double radius) {
@@ -66,6 +68,7 @@ namespace Nova.Client.Planet {
       int lake = 0;
       for (int i = 1; i < nodes.Length; i++) if (nodes[i].HalfWidthM > nodes[lake].HalfWidthM) lake = i;
       uint lakes = nodes[lake].Stream;
+      r.LakeM = nodes[lake].HalfWidthM;
       Vec3 sum = new Vec3(0, 0, 0);
       int n = 0;
       foreach (NtLavaNode o in nodes) if (o.Stream == lakes) { sum += o.Place(radius); n++; }

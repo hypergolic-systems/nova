@@ -5,7 +5,7 @@
 
 float4 _Up, _FromLake;
 float3 _East, _North;
-float _Morph, _Above;
+float _Morph, _Above, _LakeM;
 
 struct appdata {
   float4 vertex : POSITION;
@@ -49,7 +49,8 @@ float4 frag (v2f i) : SV_Target {
   float2 lake = _FromLake.xy + float2(dot(at, _East), dot(at, _North));
   float2 lx = float2(dot(ddx(at), _East), dot(ddx(at), _North)), ly = float2(dot(ddy(at), _East), dot(ddy(at), _North));
   float2 q = i.flow.yx, qx = ddx(q), qy = ddy(q);
-  float in_lake = smoothstep(345, 300, length(lake));
+  // The lake's own rim is not quite round; a flow is counted from its middle.
+  float in_lake = max(smoothstep(1.06, 0.94, length(lake) / _LakeM), step(i.flow.x, _LakeM + 0.5));
   float pixel = max(length(lx), length(ly)), blur = saturate(pixel / 3 - 0.3);
   float slope = fwidth(edge);
   // It goes black where the sea takes it.
@@ -64,11 +65,11 @@ float4 frag (v2f i) : SV_Target {
   [branch] if (inside > 0) {
     // Torn, not smooth: thick crust grows in from the banks.
     float bank = 1 - smoothstep(0, 5, edge);
-    crust = saturate(crust * 1.15 + 0.10 + 0.45 * bank);
+    crust = saturate(cover_of(crust) + 0.3 * bank);
     Skin s = (Skin)0;
     [branch] if (in_lake < 1) s = flowing(q, qx, qy, i.flow.z, crust, blur);
     [branch] if (in_lake > 0) {
-      Skin l = standing(lake, lx, ly, edge, i.flow.w, blur);
+      Skin l = standing(lake, lx, ly, edge, i.flow.w, saturate(pixel / 14 - 0.3));
       s.heat = lerp(s.heat, l.heat, in_lake); s.slope = lerp(s.slope, l.slope, in_lake); s.grain = lerp(s.grain, l.grain, in_lake); s.height = lerp(s.height, l.height, in_lake);
       right = normalize(lerp(right, _East, in_lake)); way = normalize(lerp(way, _North, in_lake));
     }
@@ -83,10 +84,10 @@ float4 frag (v2f i) : SV_Target {
   float out_m = max(-edge, 0);
   float3 toward = normalize(-sign(i.flow.y) * right + up * 0.35);
   float facing = 0.25 + 0.75 * saturate(dot(n, toward) * 0.9 + 0.1);
-  float much = (1 - smoothstep(25, 58, out_m)) / (1 + out_m * out_m / 90) * facing * i.edge.y * (1 - sea);
+  float much = (1 - smoothstep(20, 58, out_m)) / (1 + out_m / 14) * facing * i.edge.y * (1 - sea);
   SAMPLED;
   float rough = tex2Dgrad(_Relief, lake / 17, lx / 17, ly / 17).b;
-  float3 lit = far_glow(saturate(i.flow.w * 0.8), night) * float3(1, 0.62, 0.5) * (much * (0.35 + 0.9 * rough) * lerp(0.16, 0.42, night));
+  float3 lit = far_glow(saturate(i.flow.w * 0.8), night) * float3(1, 0.62, 0.5) * (much * (0.35 + 0.9 * rough) * lerp(0.22, 1.7, night));
 
   c = lerp(lit, c, inside);
   float solid = inside;

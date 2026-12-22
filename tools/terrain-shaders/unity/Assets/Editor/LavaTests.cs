@@ -1,1 +1,270 @@
-public static class LavaTests { public static void All() {} }
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Nova.Client.Planet;
+using Nova.Client.Viewer;
+using UnityEngine;
+
+// What the lava's shaders promise, on a made-up flow: straight along z, 80 m
+// wide, on level ground, 5 km down from its lake.
+public static class LavaTests {
+  const int W = 256;
+  // The ground's distance from the planet's centre, and the sea's.
+  const double R = 600000, Sea = R - 200;
+  const float Half = 40;
+  // For the lava's own axes: not a pole, where they are undefined.
+  static readonly Vector3 Up = new Vector3(0.001f, 1, 0).normalized;
+  static readonly List<string> failures = new List<string>();
+  static void Check(string name, bool ok, string measured) {
+    Debug.Log("NOVA " + (ok ? "ok     " : "FAILED ") + name + ": " + measured);
+    if (!ok) failures.Add(name);
+  }
+
+  public static void All() {
+    Debug.Log("NOVA testing the lava on " + SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
+    There_is_none_outside_its_edge();
+    The_parents_shape_is_a_full_morph();
+    The_line_takes_over_unseen();
+    Its_light_is_the_same_near_and_far();
+    The_line_is_whole_from_any_height();
+    A_moved_origin_changes_nothing();
+    Two_cameras_see_what_one_does();
+    It_flows_without_a_jump();
+    It_shines_at_night_and_dies_at_the_sea();
+    Samples_are_as_many_as_said();
+    if (failures.Count > 0) throw new Exception(failures.Count + " failed: " + string.Join(", ", failures.ToArray()));
+  }
+
+  static Scene Lit(bool day) {
+    var s = new Scene(Scene.Kerbin, Enumerable.Repeat(new Vector4(0.5f, 0, 0, 0), 8).ToArray());
+    s.ground.SetFloat("_PlanetRadius", (float)Sea);
+    s.sun.transform.rotation = Quaternion.Euler(day ? 50 : -50, 30, 0);
+    s.sun.shadows = LightShadows.None;
+    s.Ambient(day ? 0.12f : 0.02f);
+    return s;
+  }
+  static void Look(Scene s, float high, float down = 90, float fov = 40) {
+    s.camera.transform.position = s.root.transform.position + Vector3.up * high;
+    s.camera.transform.rotation = Quaternion.AngleAxis(down, Vector3.right);
+    s.camera.fieldOfView = fov;
+    s.camera.nearClipPlane = Mathf.Max(0.3f, high * 0.05f);
+    s.camera.farClipPlane = 700000;
+  }
+
+  // A patch of the ground, `edge` metres within the lava at each x.
+  static Renderer Ground(LavaScene l, Func<float, float> edge, Func<float, float> parents = null, float morph = 0, float above = 200, float half = 640) {
+    const int n = 129;
+    var p = new LavaMeshes.OnGround[n * n];
+    var t = new List<int>();
+    for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+      float x = (i / 64f - 1) * half, z = (j / 64f - 1) * half, e = edge(x), pe = parents == null ? e : parents(x);
+      p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = Vector3.forward, Flow = new Vector4(5330 + z, x, 3, 0.45f), Edge = new Vector4(e, 1, pe, 1) };
+      if (i < n - 1 && j < n - 1) { int k = j * n + i; t.AddRange(new[] { k, k + n, k + 1, k + 1, k + n, k + n + 1 }); }
+    }
+    l.onGround.SetFloat("_LakeM", 330);
+    return l.Over(p, t.ToArray(), Vector3.zero, new Vector3(0, 0, 5000), new Vector4(0, 1, 0, (float)R), above, morph);
+  }
+  static float Straight(float x) { return Half - Mathf.Abs(x); }
+
+  static NtLavaNode Node(double z, float half, uint stream, float along) {
+    double w = Math.Sqrt(R * R + z * z);
+    return new NtLavaNode { DirectionX = 0, DirectionY = z / w, DirectionZ = R / w, LevelM = w - Sea, HalfWidthM = half, SpeedMS = 3, Crust = 0.45f, AlongM = along, Stream = stream };
+  }
+  static Renderer Line(LavaScene l, bool alone) {
+    var nodes = new List<NtLavaNode> { Node(-5030, 330, 0, 330), Node(-4970, 330, 0, 331) };
+    for (int z = -4600; z <= 4000; z += 100) nodes.Add(Node(z, Half, 1, 5330 + z));
+    var r = LavaRibbon.Of(nodes.ToArray(), Sea);
+    l.ribbon.SetFloat("_Alone", alone ? 1 : 0);
+    // Level, whatever the planet's curve: LevelM only lifts it onto the plane.
+    return l.Far(r, new Vector3((float)r.Middle.X, (float)(r.Middle.Y - R), (float)r.Middle.Z), false);
+  }
+
+  static Texture2D Keep(string name, Texture2D t) {
+    var dir = Environment.GetEnvironmentVariable("NOVA_KEEP");
+    if (dir != null) System.IO.File.WriteAllBytes(dir + "/" + name + ".png", t.EncodeToPNG());
+    return t;
+  }
+
+  static float[] Apart(Texture2D x, Texture2D y) {
+    Color32[] a = x.GetPixels32(), b = y.GetPixels32();
+    double sum = 0; int worst = 0;
+    for (int i = 0; i < a.Length; i++) {
+      int d = Math.Max(Math.Abs(a[i].r - b[i].r), Math.Max(Math.Abs(a[i].g - b[i].g), Math.Abs(a[i].b - b[i].b)));
+      sum += d; worst = Math.Max(worst, d);
+    }
+    return new[] { (float)(sum / a.Length), worst };
+  }
+  static string Said(float[] d) { return "mean " + d[0].ToString("0.00") + ", worst " + d[1].ToString("0") + " of 255"; }
+  static Color Mean(IEnumerable<Color> p) { var all = p.ToArray(); return new Color(all.Average(c => c.r), all.Average(c => c.g), all.Average(c => c.b)); }
+
+  // Where an edit cut it the library says it is outside.
+  static void There_is_none_outside_its_edge() {
+    foreach (bool day in new[] { true, false }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
+      s.camera.backgroundColor = Color.blue;
+      Look(s, 300);
+      Ground(l, x => x > 0 ? -20 : -61);
+      var t = s.Shoot(W, W);
+      int covered = 0, lit = 0, beyond = 0;
+      for (int y = 0; y < W; y++) for (int x = 0; x < W; x++) {
+        Color c = t.GetPixel(x, y);
+        if (c.b < 0.99f) covered++;
+        if (x > W / 2 + 4 && c.r > 0.004f) lit++;
+        if (x < W / 2 - 4 && c.r > 0.004f) beyond++;
+      }
+      Check((day ? "by day" : "at night") + " ground beside it is only lit, and only near it", covered == 0 && beyond == 0 && (day || lit > W * W / 3), covered + " pixels covered, " + lit + " lit near, " + beyond + " far off");
+    }
+  }
+
+  static void The_parents_shape_is_a_full_morph() {
+    using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      Look(s, 300);
+      var a = Ground(l, x => 30 - Mathf.Abs(x), Straight, 1);
+      var one = s.Shoot(W, W);
+      UnityEngine.Object.DestroyImmediate(a.gameObject);
+      Ground(l, Straight);
+      var d = Apart(one, s.Shoot(W, W));
+      Check("wholly morphed it is its parent", d[1] <= 2, Said(d));
+    }
+  }
+
+  // Straight down from where both are whole.
+  static void The_line_takes_over_unseen() {
+    foreach (bool day in new[] { true, false }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
+      Look(s, 1699, 90, 3);
+      s.camera.nearClipPlane = 5;
+      var g = Ground(l, Straight);
+      var near = s.Shoot(W, W);
+      UnityEngine.Object.DestroyImmediate(g.gameObject);
+      Line(l, false);
+      var far = s.Shoot(W, W);
+      Keep("near-" + day, near); Keep("far-" + day, far);
+      var d = Apart(near, far);
+      // The halo stands for the light on the ground beside.
+      Color a = Mean(near.GetPixels()), b = Mean(far.GetPixels());
+      Check((day ? "by day" : "at night") + " the line is the patches' lava where it takes over", d[0] < 14 && Mathf.Abs(a.r - b.r) < 0.06f, Said(d) + "; mean " + a + " and " + b);
+    }
+  }
+
+  static void Its_light_is_the_same_near_and_far() {
+    foreach (bool day in new[] { true, false }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
+      Line(l, true);
+      // Wholly on the flow, 60 m across: over many places, then too far to
+      // see a plate.
+      var near = new List<Color>();
+      for (int k = 0; k < 12; k++) {
+        Look(s, 300, 90, 11.4f);
+        s.camera.transform.position += Vector3.forward * (k * 290 - 1600);
+        near.AddRange(Keep("mean-" + day + k, s.Shoot(W, W)).GetPixels());
+      }
+      Look(s, 30000, 90, 0.1146f);
+      s.camera.nearClipPlane = 100;
+      Color a = Mean(near), b = Mean(s.Shoot(2, 2).GetPixels());
+      float off = Mathf.Max(Mathf.Abs(a.r - b.r), Mathf.Max(Mathf.Abs(a.g - b.g), Mathf.Abs(a.b - b.b)));
+      Check((day ? "by day" : "at night") + " its mean light is the same near and far", off < 0.05f, a + " near, " + b + " far");
+    }
+  }
+
+  static void The_line_is_whole_from_any_height() {
+    using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Line(l, true);
+      foreach (float high in new[] { 3000f, 8000f, 20000f, 80000f, 300000f }) {
+        Look(s, high, 90, Mathf.Min(40, 2 * Mathf.Rad2Deg * Mathf.Atan(1500 / high)));
+        // 60 degrees over 1080 lines, as a player has it.
+        int lines = Mathf.Clamp((int)(1080 * s.camera.fieldOfView / 60), 16, 1024);
+        var t = s.Shoot(lines, lines);
+        // As far along as it is wide: plates are dark, a line is not.
+        int along = Mathf.Max(1, (int)(2 * Half / high / 2 / Mathf.Tan(s.camera.fieldOfView * Mathf.Deg2Rad / 2) * lines));
+        var bright = new List<float>();
+        float wide = 1e9f;
+        for (int y = 1; y < lines - 1; y++) {
+          float most = 0; int n = 0;
+          for (int x = 0; x < lines; x++) most = Mathf.Max(most, t.GetPixel(x, y).r);
+          for (int x = 0; x < lines; x++) if (t.GetPixel(x, y).r > most * 0.5f) n++;
+          bright.Add(most); wide = Mathf.Min(wide, n);
+        }
+        float least = Enumerable.Range(0, bright.Count - along + 1).Min(i => bright.Skip(i).Take(along).Average());
+        Check("from " + high + " m at night it is a line without a gap", least > 0.12f && wide >= 1, "at its dimmest " + least.ToString("0.00") + ", at its narrowest " + wide + " pixels");
+      }
+    }
+  }
+
+  static void A_moved_origin_changes_nothing() {
+    using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      Ground(l, Straight); Line(l, false);
+      Look(s, 60, 40);
+      var a = s.Shoot(W, W);
+      s.root.transform.position = new Vector3(4096, -1024, 2048);
+      Look(s, 60, 40);
+      var d = Apart(a, s.Shoot(W, W));
+      Check("a moved origin changes nothing", d[0] < 0.5f, Said(d));
+    }
+  }
+
+  static void Two_cameras_see_what_one_does() {
+    using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Ground(l, Straight); Line(l, false);
+      Look(s, 150, 35);
+      s.camera.nearClipPlane = 1;
+      var one = s.Shoot(W, W);
+      // KSP's far camera from 285 m, the near one to 300 m over its picture.
+      foreach (var m in new[] { l.onGround, l.ribbon }) m.SetFloat("_NearEnds", 300);
+      s.camera.nearClipPlane = 285;
+      var far = s.Shoot(W, W);
+      s.camera.nearClipPlane = 1; s.camera.farClipPlane = 300;
+      var near = s.Shoot(W, W);
+      Color32[] a = one.GetPixels32(), b = far.GetPixels32(), c = near.GetPixels32();
+      int twice = 0, gone = 0;
+      for (int i = 0; i < a.Length; i++) {
+        int sum = b[i].r + c[i].r;
+        if (sum > a[i].r + 12) twice++;
+        if (sum < a[i].r - 12) gone++;
+      }
+      Check("two cameras see what one does", twice + gone < W * W / 200, twice + " pixels twice, " + gone + " in neither, of " + W * W);
+    }
+  }
+
+  static void It_flows_without_a_jump() {
+    using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      Ground(l, Straight);
+      Look(s, 60);
+      double round = LavaTime.PeriodS * LavaTime.Periods;
+      Func<double, Texture2D> at = t => { l.At(t); return s.Shoot(W, W); };
+      // A jump would be there however short the time: what a tenth of a
+      // frame changes is a tenth. Fourteen layings end in the time gone by.
+      float usual = 0, jump = 0;
+      for (double t = 3; t < 101; t += 3.7) {
+        var now = at(t);
+        float frame = Apart(now, at(t + 0.02))[0], tenth = Apart(now, at(t + 0.002))[0];
+        usual = Mathf.Max(usual, frame); jump = Mathf.Max(jump, tenth / frame);
+      }
+      Check("in a tenth of a frame it moves a tenth", jump < 0.2f, "at most " + jump.ToString("0.00") + " of a frame's " + usual.ToString("0.0"));
+      var wrap = Apart(at(round - 0.001), at(round + 0.001));
+      Check("where its time wraps too", wrap[0] < 0.2f * usual, Said(wrap));
+      Check("it stands in a pause", Apart(at(100), at(100))[1] == 0, "");
+      var moved = Apart(Keep("flow-100", at(100)), Keep("flow-102", at(102)));
+      Check("it moves", moved[0] > 4, Said(moved));
+    }
+  }
+
+  static void It_shines_at_night_and_dies_at_the_sea() {
+    using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Look(s, 60);
+      var g = Ground(l, x => 100);
+      Color high = Mean(s.Shoot(W, W).GetPixels());
+      UnityEngine.Object.DestroyImmediate(g.gameObject);
+      Ground(l, x => 100, null, 0, 0.2f);
+      Color low = Mean(s.Shoot(W, W).GetPixels());
+      Check("at night it shines with no Sun", high.r > 0.2f && high.r > 1.5f * high.g && high.g > high.b, high.ToString());
+      Check("where the sea takes it it is black", low.r < 0.03f, low.ToString());
+    }
+  }
+
+  static void Samples_are_as_many_as_said() {
+    using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      Look(s, 60, 40);
+      Ground(l, Straight);
+      var n = l.Samples(W, W);
+      Check("texture samples are at most as many as said", n[1] > 0 && n[1] <= 13, "mean " + n[0].ToString("0.0") + ", most " + n[1].ToString("0"));
+    }
+  }
+}

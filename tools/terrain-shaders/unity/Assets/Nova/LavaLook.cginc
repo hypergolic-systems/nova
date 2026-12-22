@@ -42,6 +42,10 @@ float2 shift (float n, float k) {
   return frac(sin(float2(n * 12.9898 + k * 78.233, n * 39.346 + k * 11.135) + 1.7) * 4373.5453);
 }
 
+// The share of lava under plates, by the library's crust: even new, fast lava
+// is mostly dark.
+float cover_of (float crust) { float bare = 1 - saturate(crust); return 1 - 0.75 * bare * bare * bare; }
+
 // One laying of the skin. `crust`: the share of it that is under plates.
 Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
   Skin s;
@@ -53,7 +57,7 @@ Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
   float wide = lerp(0.36, 0.13, crust);
   float crack = smoothstep(wide * (1 + blur), wide * (0.35 - 0.35 * blur), c.r + 0.12 * (r.a - 0.5));
   float fine = smoothstep(0.16, 0.03, c.b) * (1 - crust) * (1 - blur);
-  float melt = 0.90 + 0.34 * (r.b - 0.5) - 0.10 * crust;
+  float melt = 0.92 + 0.45 * (r.b - 0.5) + 0.16 * (c.a - 0.5) - 0.12 * crust;
   float cold = 0.06 + (0.40 * exp(-6 * c.r) + 0.10 * c.a + 0.30 * fine) * (1 - 0.72 * crust);
   s.heat = lerp(melt, cold, plate * (1 - crack));
   s.slope = (r.rg - 0.5) * lerp(0.6, 1.6, plate);
@@ -81,8 +85,9 @@ Skin flowing (float2 q, float2 dx, float2 dy, float speed, float crust, float bl
     s[k] = skin_at(moved * float2(1, 0.8) / LAVA_TILE + other, dx / LAVA_TILE, dy / LAVA_TILE, saturate(crust + 0.55 * (streak - 0.5)), blur);
     if (k == 0) w = 1 - abs(2 * f - 1);
   }
-  // Plate by plate, not all through each other.
-  w = smoothstep(0.25, 0.75, w + 0.4 * (s[0].grain - s[1].grain));
+  // Plate by plate, not all through each other; but one that is laid anew is
+  // not there at all.
+  w = smoothstep(0.1, 0.9, w + 1.6 * w * (1 - w) * (s[0].grain - s[1].grain));
   s[1].heat = lerp(s[1].heat, s[0].heat, w);
   s[1].slope = lerp(s[1].slope, s[0].slope, w);
   s[1].height = lerp(s[1].height, s[0].height, w);
@@ -99,8 +104,8 @@ Skin standing (float2 q, float2 dx, float2 dy, float edge, float crust, float bl
   SAMPLED;
   // Where the seams are open now.
   float open = tex2Dgrad(_Crust, q / 420 + float2(_Clock.x * 3 / PERIODS, 0), dx / 420, dy / 420).a;
-  float shore = exp(-max(edge, 0) / 7);
-  Skin s = skin_at(turned / (4.5 * LAVA_TILE), dx / (4.5 * LAVA_TILE), dy / (4.5 * LAVA_TILE), saturate(1.05 - 0.5 * open * open - 0.7 * shore), blur * 0.6);
+  float shore = exp(-max(edge, 0) / 5);
+  Skin s = skin_at(turned / (4.5 * LAVA_TILE), dx / (4.5 * LAVA_TILE), dy / (4.5 * LAVA_TILE), saturate(1.03 - 0.32 * smoothstep(0.55, 0.85, open) - 0.35 * shore), blur);
   SAMPLED;
   float4 r = tex2Dgrad(_Relief, turned / LAVA_TILE, dx / LAVA_TILE, dy / LAVA_TILE);
   s.slope = s.slope * 0.4 + (r.rg - 0.5);
@@ -115,11 +120,10 @@ float3 glow (float heat, float night) {
   // Rolled off as film does, so that hot rock is yellow and not white.
   return 1 - exp(-e);
 }
-// The mean light of a skin too far to see its plates.
-float3 far_glow (float crust, float night) {
-  float bare = 0.09 + 0.85 * (1 - crust) * (1 - crust);
-  return lerp(glow(0.12, night), glow(0.86, night), bare);
-}
+// The mean light of a skin too far to see its plates (LavaTests holds it to
+// theirs), and the share of it that is bare.
+float bare_of (float crust) { return 0.22 + 1 - cover_of(crust); }
+float3 far_glow (float crust, float night) { return lerp(glow(0.12, night), glow(0.70, night), bare_of(crust)); }
 
 float night_of (float3 up, float3 sun) { return 1 - smoothstep(-0.12, 0.12, dot(up, sun)); }
 

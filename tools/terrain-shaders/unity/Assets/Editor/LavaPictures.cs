@@ -87,6 +87,10 @@ public static class LavaPictures {
             lava.Over(figures[i], all[i].Key.triangles, at, at - lake, u4, aboves[i], 0);
           }
           lava.Far(ribbon, lake);
+          // As Lava.cs has it.
+          var lamp = s.Child("lamp").AddComponent<Light>();
+          lamp.type = LightType.Point; lamp.renderMode = LightRenderMode.ForceVertex; lamp.color = new Color(1, 0.30f, 0.07f); lamp.range = 1700;
+          lamp.intensity = high < 0 ? 2.4f : 0.5f; lamp.transform.position = lake + up * 60;
           var level = Vector3.ProjectOnPlane(ahead, up).normalized;
           var toSun = Quaternion.AngleAxis(bearing, up) * level * Mathf.Cos(high * Mathf.Deg2Rad) + up * Mathf.Sin(high * Mathf.Deg2Rad);
           s.sun.transform.rotation = Quaternion.LookRotation(-toSun, up);
