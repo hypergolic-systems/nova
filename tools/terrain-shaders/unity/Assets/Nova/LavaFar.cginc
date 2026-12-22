@@ -4,6 +4,7 @@
 #include "LavaLook.cginc"
 
 float4 _Up;
+float3 _East, _North;
 float _Alone, _LakeM;
 // Half the least width; the least the halo reaches, pixels.
 #define LEAST 1.0
@@ -27,6 +28,8 @@ struct v2f {
   float4 at : TEXCOORD2;
   // Crust; how far the halo reaches, m.
   float2 more : TEXCOORD3;
+  // East and north, m/s.
+  float2 pace : TEXCOORD4;
 };
 
 float2 on_screen (float4 c) { return c.xy / c.w * _ScreenParams.xy * 0.5; }
@@ -72,6 +75,7 @@ v2f vert (appdata v) {
   float shown = smoothstep(seen_to, 0.985 * seen_to, away);
   o.flow = float4(v.flow.xy, shown, v.flow.w);
   o.at = float4(p, in_front);
+  o.pace = v.flow.y * float2(dot(v.way, _East), dot(v.way, _North));
   // It goes black at the sea.
   o.more = float2(lerp(v.side.w, 1.25, smoothstep(9, 1, v.flow.z)), halo * metre);
   return o;
@@ -90,7 +94,11 @@ float4 frag (v2f i) : SV_Target {
   // A dim line is still a line to an eye used to the dark.
   float gain = share * lerp(1, 1 + 8 * (1 - share), night);
   float2 q = i.across.xy, qx = ddx(q), qy = ddy(q);
-  if (lake < 0.5) { q.y = i.flow.x; qx.y = ddx(i.flow.x); qy.y = ddy(i.flow.x); }
+  if (lake < 0.5) {
+    // The patches' (LavaOnGround.cginc).
+    float3 ax = ddx(at), ay = ddy(at);
+    q = float2(dot(at, _East), dot(at, _North)); qx = float2(dot(ax, _East), dot(ax, _North)); qy = float2(dot(ay, _East), dot(ay, _North));
+  }
   float pixel = max(length(qx), length(qy)), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
   float far = lake > 0.5 ? 36 : 22;
   float crust = lake > 0.5 ? 0.30 : i.more.x;
@@ -101,7 +109,7 @@ float4 frag (v2f i) : SV_Target {
       float bank = 1 - smoothstep(0, 5, -d);
       Skin s;
       if (lake > 0.5) s = standing(q, qx, qy, -d, i.more.x, blur);
-      else s = flowing(q, qx, qy, i.flow.y, saturate(cover_of(i.more.x) + 0.3 * bank), blur);
+      else s = flowing(q, qx, qy, i.pace, saturate(cover_of(i.more.x) + 0.3 * bank), blur);
       c = seen(s, up, up, sun, to, night, ambient);
     }
     c = lerp(c, mean + rock, saturate((pixel - 1) / (far - 1)));

@@ -24,6 +24,7 @@ public static class LavaTests {
     Debug.Log("NOVA testing the lava on " + SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
     There_is_none_outside_its_edge();
     The_parents_shape_is_a_full_morph();
+    Its_skin_is_whole_where_streams_meet();
     The_line_takes_over_unseen();
     Its_light_is_the_same_near_and_far();
     The_line_is_whole_from_any_height();
@@ -53,13 +54,13 @@ public static class LavaTests {
   }
 
   // A patch of the ground, `edge` metres within the lava at each x.
-  static Renderer Ground(LavaScene l, Func<float, float> edge, Func<float, float> parents = null, float morph = 0, float above = 200, float half = 640) {
+  static Renderer Ground(LavaScene l, Func<float, float> edge, Func<float, float> parents = null, float morph = 0, float above = 200, float half = 640, bool arms = false) {
     const int n = 129;
     var p = new LavaMeshes.OnGround[n * n];
     var t = new List<int>();
     for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
       float x = (i / 64f - 1) * half, z = (j / 64f - 1) * half, e = edge(x), pe = parents == null ? e : parents(x);
-      p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = Vector3.forward, Flow = new Vector4(5330 + z, x, 3, 0.45f), Edge = new Vector4(e, 1, pe, 1) };
+      p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = Vector3.forward, Flow = arms && x > 0 ? new Vector4(5030 + z, x - 60, 3, 0.45f) : new Vector4(5330 + z, x, 3, 0.45f), Edge = new Vector4(e, 1, pe, 1) };
       if (i < n - 1 && j < n - 1) { int k = j * n + i; t.AddRange(new[] { k, k + n, k + 1, k + 1, k + n, k + n + 1 }); }
     }
     l.onGround.SetFloat("_LakeM", 330);
@@ -125,6 +126,20 @@ public static class LavaTests {
       Ground(l, Straight);
       var d = Apart(one, s.Shoot(W, W));
       Check("wholly morphed it is its parent", d[1] <= 2, Said(d));
+    }
+  }
+
+  // A vertex has the figures of the stream nearest to it, and another's are
+  // counted along another way: between the two they mean nothing.
+  static void Its_skin_is_whole_where_streams_meet() {
+    using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      Look(s, 60);
+      var one = Ground(l, Straight);
+      var whole = s.Shoot(W, W);
+      UnityEngine.Object.DestroyImmediate(one.gameObject);
+      Ground(l, Straight, null, 0, 200, 640, true);
+      var d = Apart(whole, Keep("arms", s.Shoot(W, W)));
+      Check("its skin is whole where two streams meet", d[0] < 0.5f, Said(d));
     }
   }
 

@@ -42,7 +42,7 @@ pub struct Molten {
     pub depth_m: f64,
     /// Which way it flows: along the ground, as long as 1.
     pub flow: V,
-    /// Its surface's speed here, m/s: fast in the middle, nothing at the edge.
+    /// Its surface's speed here, m/s: fast in the middle, slower at the edge.
     pub speed_m_s: f64,
     /// The share of it under crust: 0 is bare melt, 1 is black.
     pub crust: f64,
@@ -125,6 +125,9 @@ pub struct Lava {
 }
 
 const SQUARE_M: f64 = 80.0;
+/// The part of a stream's speed that its banks take off, at the edge.
+const SLOWED: f64 = 0.35;
+
 /// How far from its edge the lava's banks can reach, m.
 const BANKS_M: f64 = 170.0;
 /// The sheets of cooled lava are as thick as this, about, m.
@@ -517,8 +520,10 @@ impl Lava {
             surface_m: mix.level / mix.sum,
             depth_m: mix.depth * k * (1.0 - out * out).max(0.0),
             flow,
-            // As a plug, slowed only by the banks.
-            speed_m_s: mix.speed * k * (1.0 - out * out * out).max(0.0),
+            // As a plug that slides past its banks. It does not stop at them:
+            // where two streams meet, the edge of each is in the middle of
+            // the other, and what is drawn would be torn there.
+            speed_m_s: mix.speed * k * (1.0 - SLOWED * (out * out * out).min(1.0)),
             crust: lerp(crust, 1.0, 0.8 * smoothstep(0.55, 1.0, out)),
             along_m: mix.along * k,
             travel_s: mix.travel * k,

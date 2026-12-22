@@ -33,7 +33,7 @@ static float samples = 0;
 struct Skin {
   // 1: bare melt, 0: cold.
   float heat;
-  // The skin's slope across and along; its height; light and dark.
+  // The skin's slope east and north; its height; light and dark.
   float2 slope;
   float height, grain;
 };
@@ -66,11 +66,13 @@ Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
   return s;
 }
 
-// The skin of a flow at a place `q` (across, along), m, that is carried along
-// it at `speed`. The pattern is moved with the flow for a period, then laid
-// anew: two layings half a period apart, each unseen as it starts and ends.
-// Not everywhere at once: when is a matter of place.
-Skin flowing (float2 q, float2 dx, float2 dy, float speed, float crust, float blur) {
+// The skin of a flow at a place `q` east and north of the lake's middle, m,
+// that is carried with it at `pace`, m/s. By place and not by how far down
+// the flow it is: that means nothing between two streams that meet, and the
+// skin would be smeared. The pattern is moved with the flow for a period,
+// then laid anew: two layings half a period apart, each unseen as it starts
+// and ends. Not everywhere at once: when is a matter of place.
+Skin flowing (float2 q, float2 dx, float2 dy, float2 pace, float crust, float blur) {
   SAMPLED;
   float4 slow = tex2Dgrad(_Crust, q / 260 + 0.37, dx / 260, dy / 260);
   Skin s[2];
@@ -78,11 +80,11 @@ Skin flowing (float2 q, float2 dx, float2 dy, float speed, float crust, float bl
   for (int k = 0; k < 2; k++) {
     float t = _Clock.x + slow.a + 0.5 * k, n = floor(t), f = t - n;
     n -= PERIODS * floor(n / PERIODS);
-    float2 moved = q - float2(0, speed * PERIOD_S * (f - 0.5)), other = shift(n, k);
-    // Wide streaks, thick and thin, are carried too.
+    float2 moved = q - pace * (PERIOD_S * (f - 0.5)), other = shift(n, k);
+    // Wide stretches, thick and thin, are carried too.
     SAMPLED;
-    float streak = tex2Dgrad(_Crust, moved * float2(1.0 / 170, 1.0 / 420) + other.yx, dx * float2(1.0 / 170, 1.0 / 420), dy * float2(1.0 / 170, 1.0 / 420)).a;
-    s[k] = skin_at(moved * float2(1, 0.8) / LAVA_TILE + other, dx / LAVA_TILE, dy / LAVA_TILE, saturate(crust + 0.55 * (streak - 0.5)), blur);
+    float streak = tex2Dgrad(_Crust, moved / 270 + other.yx, dx / 270, dy / 270).a;
+    s[k] = skin_at(moved / LAVA_TILE + other, dx / LAVA_TILE, dy / LAVA_TILE, saturate(crust + 0.55 * (streak - 0.5)), blur);
     if (k == 0) w = 1 - abs(2 * f - 1);
   }
   // Plate by plate, not all through each other; but one that is laid anew is

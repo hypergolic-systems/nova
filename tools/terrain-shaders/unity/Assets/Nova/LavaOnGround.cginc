@@ -48,7 +48,6 @@ float4 frag (v2f i) : SV_Target {
   float night = night_of(up, sun), edge = i.edge.x;
   float2 lake = _FromLake.xy + float2(dot(at, _East), dot(at, _North));
   float2 lx = float2(dot(ddx(at), _East), dot(ddx(at), _North)), ly = float2(dot(ddy(at), _East), dot(ddy(at), _North));
-  float2 q = i.flow.yx, qx = ddx(q), qy = ddy(q);
   // The lake's own rim is not quite round; a flow is counted from its middle.
   float in_lake = max(smoothstep(1.06, 0.94, length(lake) / _LakeM), step(i.flow.x, _LakeM + 0.5));
   float pixel = max(length(lx), length(ly)), blur = saturate(pixel / 3 - 0.3);
@@ -67,15 +66,14 @@ float4 frag (v2f i) : SV_Target {
     float bank = 1 - smoothstep(0, 5, edge);
     crust = saturate(cover_of(crust) + 0.3 * bank);
     Skin s = (Skin)0;
-    [branch] if (in_lake < 1) s = flowing(q, qx, qy, i.flow.z, crust, blur);
+    [branch] if (in_lake < 1) s = flowing(lake, lx, ly, i.flow.z * float2(dot(i.way, _East), dot(i.way, _North)), crust, blur);
     [branch] if (in_lake > 0) {
       Skin l = standing(lake, lx, ly, edge, i.flow.w, saturate(pixel / 14 - 0.3));
       s.heat = lerp(s.heat, l.heat, in_lake); s.slope = lerp(s.slope, l.slope, in_lake); s.grain = lerp(s.grain, l.grain, in_lake); s.height = lerp(s.height, l.height, in_lake);
-      right = normalize(lerp(right, _East, in_lake)); way = normalize(lerp(way, _North, in_lake));
     }
     s.heat *= 1 - 0.9 * sea;
     float bumps = saturate(1.4 - away / 500);
-    float3 m = normalize(n - (right * s.slope.x + way * s.slope.y) * (2.2 * bumps));
+    float3 m = normalize(n - (_East * s.slope.x + _North * s.slope.y) * (2.2 * bumps));
     float3 ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(m), 1)), 0);
     c = seen(s, m, up, sun, to, night, ambient) * lerp(1, i.edge.y, night * (1 - in_lake));
   }
