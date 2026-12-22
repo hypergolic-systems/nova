@@ -413,8 +413,8 @@ pub(crate) fn read_back_error(r: &Value) -> [f64; 3] {
 
 /// How one vessel was drawn, frame by frame (`op=track`).
 #[derive(Debug, Default)]
-struct DrawnMotion {
-    frames: usize,
+pub(crate) struct DrawnMotion {
+    pub frames: usize,
     /// The farthest a frame drew it back along its velocity, m, and the
     /// largest step back of the time it was drawn at, s.
     back_m: f64,
@@ -425,18 +425,25 @@ struct DrawnMotion {
     /// The farthest a frame drew it off where it can have come from the
     /// last in the time between the two as drawn, m: from where the last
     /// one's velocity carries it to where its own does. (A piece braked by
-    /// the air at 14 g changes by 7 m/s in a loaded machine's frame.)
-    path_m: f64,
+    /// the air at 14 g changes by 7 m/s in a loaded machine's frame.) In a
+    /// frame longer than a 60th of a second, per 60th: what is eased away
+    /// goes by the wall, so a long frame shows more of it at once.
+    pub path_m: f64,
     /// The longest it stood, ms.
     stood_ms: f64,
 }
 
-fn drawn_motion(tracked: &Value, vessel: u32) -> DrawnMotion {
-    let path: Vec<&Value> = tracked.as_array().into_iter().flatten().filter(|t| f(&t["vessel"]) as u32 == vessel).collect();
+/// `vessel`'s frames from `from_ut` on. Frames about different bodies are
+/// not compared.
+pub(crate) fn drawn_motion(tracked: &Value, vessel: u32, from_ut: f64) -> DrawnMotion {
+    let path: Vec<&Value> = tracked.as_array().into_iter().flatten().filter(|t| f(&t["vessel"]) as u32 == vessel && f(&t["ut"]) >= from_ut).collect();
     let mut m = DrawnMotion { frames: path.len(), ..Default::default() };
     let mut stood_since = path.first().map_or(0.0, |t| f(&t["real"]));
     for w in path.windows(2) {
         let (a, b) = (w[0], w[1]);
+        if a["body"] != b["body"] {
+            continue;
+        }
         let (p, q, v) = (vec3(&a["position"]), vec3(&b["position"]), vec3(&a["velocity"]));
         let (dt, real, speed) = (f(&b["ut"]) - f(&a["ut"]), f(&b["real"]) - f(&a["real"]), norm(v));
         let along = (0..3).map(|i| (q[i] - p[i]) * v[i]).sum::<f64>() / speed.max(1e-9);
@@ -447,7 +454,8 @@ fn drawn_motion(tracked: &Value, vessel: u32) -> DrawnMotion {
         let (from, to) = ([0, 1, 2].map(|i| p[i] + v[i] * dt), [0, 1, 2].map(|i| p[i] + u[i] * dt));
         let reach = dist(from, to);
         let part = (0..3).map(|i| (q[i] - from[i]) * (to[i] - from[i])).sum::<f64>() / (reach * reach).max(1e-12);
-        m.path_m = m.path_m.max(dist(q, [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * part.clamp(0.0, 1.0))));
+        let off = dist(q, [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * part.clamp(0.0, 1.0)));
+        m.path_m = m.path_m.max(off / (real * 60.0).max(1.0));
         if dt.abs() > 1e-9 {
             stood_since = f(&b["real"]);
         }
@@ -466,7 +474,7 @@ fn scene_back(tracked: &Value) -> f64 {
 /// The stage left behind presses on the piece the air brakes, a knock every
 /// tick, which nothing drawn ahead of the stream foresees; what it had wrong
 /// is eased away over several frames.
-const DRAWN_STEP_M: f64 = 0.25;
+pub(crate) const DRAWN_STEP_M: f64 = 0.25;
 /// Instants ease at up to one and a half times real time: beyond real time
 /// by half a frame's way, and the frames of a loaded machine are uneven.
 const EASED_LEAP_FRAMES_S: f64 = 0.05;
@@ -535,7 +543,7 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
         ctx.call("pause", json!({"on": false}))?;
         Ok(())
     })?;
-    let m = drawn_motion(&paused, id);
+    let m = drawn_motion(&paused, id, 0.0);
     motion_metrics(ctx, "pause_flown", &m);
     ctx.metric("pause_ksp_ut_back_ms", format!("{:.2}", scene_back(&paused) * 1e3));
 
@@ -543,7 +551,7 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
     let split = watched(ctx, "split", |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
     let v = nova(ctx, "vessels", json!({}))?;
     let piece = v["vessels"].as_array().into_iter().flatten().find(|x| x["id"] != id).map(|x| f(&x["id"]) as u32).ok_or_else(|| anyhow!("no second vessel: {v}"))?;
-    let (upper, lower) = (drawn_motion(&split, id), drawn_motion(&split, piece));
+    let (upper, lower) = (drawn_motion(&split, id, 0.0), drawn_motion(&split, piece, 0.0));
     motion_metrics(ctx, "split_flown", &upper);
     motion_metrics(ctx, "split_other", &lower);
     ctx.metric("split_ksp_ut_back_ms", format!("{:.2}", scene_back(&split) * 1e3));
@@ -562,7 +570,7 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("the upper engine lit");
     let lit = watched(ctx, "engine", |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
-    let engine = drawn_motion(&lit, id);
+    let engine = drawn_motion(&lit, id, 0.0);
     motion_metrics(ctx, "light_flown", &engine);
     let after = nova(ctx, "placement", json!({}))?;
     ctx.metric("light_hold_ms", format!("{:.1}", f(&after["last_hold_ms"])));
@@ -578,4 +586,33 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
     ctx.check(f(&after["holds"]) - f(&hold["holds"]) == 1.0 && after["holds_timed_out"] == hold["holds_timed_out"], "each stage was held once, and ended by its answer")?;
     set_throttle(ctx, 0.0)?;
     finish(ctx, log_from, warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames (real s, position, velocity) along x, drawn as fast as real time.
+    fn frames(path: &[(f64, f64, f64)]) -> Value {
+        path.iter().map(|&(t, x, v)| json!({"vessel": 1, "body": 1, "ut": t, "real": t, "position": [x, 0.0, 0.0], "velocity": [v, 0.0, 0.0]})).collect()
+    }
+
+    /// However fast, however hard braked and however long its frames, a
+    /// piece that is where its motion has it is on its path.
+    #[test]
+    fn uneven_frames_of_a_braked_piece_are_no_jump() {
+        let (v0, a) = (300.0, -140.0);
+        let times = [0.0, 0.008, 0.016, 0.166, 0.172, 0.4, 0.41, 0.7];
+        let path: Vec<_> = times.iter().map(|&t| (t, v0 * t + 0.5 * a * t * t, v0 + a * t)).collect();
+        assert!(drawn_motion(&frames(&path), 1, 0.0).path_m < 1e-9);
+    }
+
+    /// A jump shows whole at an ordinary frame rate.
+    #[test]
+    fn a_jump_is_off_the_path() {
+        let path: Vec<_> = (0..20).map(|i| i as f64 / 60.0).map(|t| (t, 300.0 * t + if t > 0.15 { 0.4 } else { 0.0 }, 300.0)).collect();
+        let m = drawn_motion(&frames(&path), 1, 0.0);
+        assert!((m.path_m - 0.4).abs() < 1e-6, "{m:?}");
+        assert!(drawn_motion(&frames(&path), 1, 0.2).path_m < 1e-9, "before `from_ut`");
+    }
 }

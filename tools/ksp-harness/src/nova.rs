@@ -13,6 +13,7 @@
 //! (data/Parts/Stock), so that a wrong value there, or a mistake in reading
 //! it, shows up as a failed check.
 
+use crate::nova_viewer::{drawn_motion, DRAWN_STEP_M};
 use crate::scenario::{Before, Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_proto::control as cp;
@@ -473,32 +474,16 @@ pub(crate) fn tracked(ctx: &mut Ctx, what: &str) -> Result<Value> {
     Ok(frames)
 }
 
-/// How far, at worst, the frames `op=tracked` recorded for `vessel` (from
-/// `from_ut` on) draw it off the path its two frames before set: its
-/// position carried on at the velocity between those two. Smooth motion
-/// keeps it to millimetres (a velocity's change in one frame moves it by
-/// that change times the frame); a jump shows whole. Returns the worst
-/// and how many frames were judged.
-pub(crate) fn worst_jump(tracked: &Value, vessel: u32, from_ut: f64) -> (f64, usize) {
-    let path: Vec<(f64, [f64; 3], u64)> = tracked
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| f(&t["vessel"]) as u32 == vessel && f(&t["ut"]) >= from_ut)
-        .map(|t| (f(&t["ut"]), vec3(&t["position"]), t["body"].as_u64().unwrap_or(0)))
-        .collect();
-    let (mut worst, mut n) = (0.0f64, 0);
-    for w in path.windows(3) {
-        let ((t0, p0, b0), (t1, p1, b1), (t2, p2, b2)) = (w[0], w[1], w[2]);
-        if !(t1 > t0 && t2 > t1) || b0 != b1 || b1 != b2 {
-            continue;
-        }
-        let k = (t2 - t1) / (t1 - t0);
-        let predicted = [0, 1, 2].map(|i| p1[i] + (p1[i] - p0[i]) * k);
-        worst = worst.max(dist(p2, predicted));
-        n += 1;
+/// Neither piece of a split may jump as KSP draws it, from `from_ut` on
+/// (`op=track`'s frames): the one flown is drawn ahead of the stream, and
+/// what that had wrong is eased away; the other only follows.
+fn pieces_drawn_smoothly(ctx: &mut Ctx, what: &str, tracked: &Value, flown: u32, other: u32, from_ut: f64) -> Result<()> {
+    for (name, vessel, limit) in [("flown", flown, DRAWN_STEP_M), ("other", other, 0.05)] {
+        let m = drawn_motion(tracked, vessel, from_ut);
+        ctx.metric(&format!("{what}_{name}_piece_worst_jump_m"), format!("{:.4}", m.path_m));
+        ctx.check(m.frames > 30 && m.path_m < limit, format!("the {name} piece is drawn on a smooth path from the {what} on: no frame more than {:.4} m off the path of the one before ({} frames)", m.path_m, m.frames))?;
     }
-    (worst, n)
+    Ok(())
 }
 
 /// The server's situation for a vessel (VESSELS): KSP draws a puppet and
@@ -1324,14 +1309,7 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     std::thread::sleep(Duration::from_secs(2));
     nova(ctx, "track", json!({"on": false}))?;
     let frames_drawn = tracked(ctx, "split")?;
-    // The flown piece is drawn ahead of the stream, predicted, and from the
-    // stream after the cut, at the same instant: what the prediction had
-    // wrong is eased away.
-    let (flown_jump, _) = worst_jump(&frames_drawn, id, split_ut);
-    ctx.metric("split_flown_piece_worst_jump_m", format!("{flown_jump:.4}"));
-    let (worst, frames) = worst_jump(&frames_drawn, lower_id, split_ut);
-    ctx.metric("split_other_piece_worst_jump_m", format!("{worst:.4}"));
-    ctx.check(frames > 30 && worst < 0.05, format!("the spent stage is drawn on a smooth path from the split on: no frame more than {worst:.4} m off the path its two before set ({frames} frames)"))?;
+    pieces_drawn_smoothly(ctx, "split", &frames_drawn, id, lower_id, split_ut)?;
     let upper = vessel(&after, id)?.clone();
     let lower = vessel(&after, lower_id)?.clone();
     ctx.check(upper["ksp_object"] == whole["ksp_object"] && upper["ksp_id"] == id && upper["active"] == true, format!("the root side keeps its identity: vessel {id}, the same KSP vessel, still active"))?;
@@ -1611,13 +1589,7 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
     std::thread::sleep(Duration::from_secs(2));
     nova(ctx, "track", json!({"on": false}))?;
     let frames_drawn = tracked(ctx, "break")?;
-    // As at a staging: the flown piece's jump (its prediction stopped by
-    // the cut) is measured; the other piece must not jump.
-    let (flown_jump, _) = worst_jump(&frames_drawn, id, broke_at);
-    ctx.metric("break_flown_piece_worst_jump_m", format!("{flown_jump:.4}"));
-    let (worst, frames) = worst_jump(&frames_drawn, new_piece.0, broke_at);
-    ctx.metric("break_other_piece_worst_jump_m", format!("{worst:.4}"));
-    ctx.check(frames > 30 && worst < 0.05, format!("the tank's piece is drawn on a smooth path from the break on: no frame more than {worst:.4} m off the path its two before set ({frames} frames; Review Focus 4)"))?;
+    pieces_drawn_smoothly(ctx, "break", &frames_drawn, id, new_piece.0, broke_at)?;
     let flown = check_active(ctx)?;
     ctx.check(flown == id, "the probe core is still the vessel flown: its root never went")?;
 
