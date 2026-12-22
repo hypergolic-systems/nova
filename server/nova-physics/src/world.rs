@@ -692,13 +692,22 @@ impl World {
             if t.part >= v.parts.len() || !v.parts[t.part].solved.is_empty() {
                 continue;
             }
-            let at = |b: &Before, x: V3| b.linvel + b.angvel.cross(x - b.com);
-            let mine = at(&v.before, t.contact.point);
+            // The contact is where the step left it, the motion from before
+            // the step: the velocity is of the point of the body that is
+            // now there, where it was then. (On Kerbin's turning ground a
+            // body moves 3.5 m in a step: taken at its new place, a body
+            // turning at 3 rad/s closes 10 m/s too fast or too slow.)
+            let at = |v: &Vessel, x: V3| {
+                let b = &v.before;
+                let now = self.rapier.bodies[v.body].position();
+                b.linvel + b.angvel.cross(b.pose * (now.inverse() * x) - b.com)
+            };
+            let mine = at(v, t.contact.point);
             let theirs = match t.other {
                 Other::Vessel(o) => self
                     .vessels
                     .get(&o)
-                    .map_or(V3::ZERO, |o| at(&o.before, t.contact.point)),
+                    .map_or(V3::ZERO, |o| at(o, t.contact.point)),
                 Other::Body(Some(b)) => self
                     .rapier
                     .bodies
