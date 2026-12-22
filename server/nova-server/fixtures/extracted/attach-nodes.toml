@@ -42,12 +42,12 @@ surface = { position = [0.625, 0.0, 0.0], orientation = [1.0, 0.0, 0.0], size = 
 [[attach_nodes]]
 part = "landingLeg1"
 nodes = []
-surface = { position = [0.0, 0.0, 0.0], orientation = [0.0, 0.4695976, 1.158438], size = 1 }
+surface = { position = [0.0, 0.0, 0.0], orientation = [0.0, 0.4695976, 1.1584377], size = 1 }
 
 [[attach_nodes]]
 part = "landingLeg1-2"
 nodes = []
-surface = { position = [0.0, 0.5339453, 0.0790745], orientation = [0.0, 0.7169706, 1.02394], size = 1 }
+surface = { position = [0.0, 0.53394526, 0.0790745], orientation = [0.0, 0.7169706, 1.02394], size = 1 }
 
 [[attach_nodes]]
 part = "liquidEngine2.v2"

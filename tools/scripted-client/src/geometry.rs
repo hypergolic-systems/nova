@@ -155,9 +155,9 @@ struct Leg {
 
 fn legs() -> [Leg; 3] {
     [
-        Leg { part: "landingLeg1", foot: [0.0, -1.849, 0.277], sole: 0.107, axis: [0.0, 1.0, 0.0], on_axis: 0.30, drawn: 0.97, out: 0.80 },
-        Leg { part: "landingLeg1-2", foot: [0.0, -2.012, 0.104], sole: 0.218, axis: [0.0, 1.0, 0.0], on_axis: 0.72, drawn: 0.63, out: 0.90 },
-        Leg { part: "miniLandingLeg", foot: [-0.598, -0.895, 0.0], sole: 0.0, axis: [0.272, 0.962, 0.0], on_axis: 0.50, drawn: 0.40, out: 1.0 },
+        Leg { part: "landingLeg1", foot: [0.0, -1.849, 0.277], sole: 0.076, axis: [0.0, 1.0, 0.0], on_axis: 0.30, drawn: 0.97, out: 0.80 },
+        Leg { part: "landingLeg1-2", foot: [0.0, -2.012, 0.104], sole: 0.111, axis: [0.0, 1.0, 0.0], on_axis: 0.72, drawn: 0.63, out: 0.90 },
+        Leg { part: "miniLandingLeg", foot: [-0.586, -0.885, 0.0], sole: 0.0, axis: [0.272, 0.962, 0.0], on_axis: 0.50, drawn: 0.40, out: 1.0 },
     ]
 }
 
