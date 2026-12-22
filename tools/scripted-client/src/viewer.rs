@@ -367,7 +367,18 @@ impl Viewer {
     /// The server's clock starts again after holding (the client resumed
     /// it): what was measured of it before is of another clock, and the
     /// samples sent for it are for no tick the player meant.
+    ///
+    /// The clocks' offsets are of the old clock too: kept, a pause too
+    /// short for a clock to snap would leave it a pause's length ahead.
+    /// (KSP's Playout.cs also eases what is drawn on from where it was;
+    /// nothing is drawn here.)
     pub fn restart(&mut self) {
+        self.restart_statistics();
+        self.play_offset = None;
+        self.predict_offset = None;
+    }
+
+    fn restart_statistics(&mut self) {
         self.baseline = None;
         self.arrivals.clear();
         self.echoes.clear();
@@ -394,7 +405,7 @@ impl Viewer {
         self.pace_anchor = Some((wall, self.paced(wall)));
         self.pace = p;
         self.pace_changes += 1;
-        self.restart();
+        self.restart_statistics();
     }
 
     /// The newest snapshot held.
@@ -437,7 +448,7 @@ impl Viewer {
             *high = high.max(o);
             if wall - *since >= LOW_FOR {
                 let high = *high;
-                self.restart();
+                self.restart_statistics();
                 self.baseline = Some((high, wall));
             }
         } else {
@@ -947,6 +958,15 @@ mod tests {
         v.observe(snap(301), 301.0 * DT + 9.03);
         let resumed = ahead(&v, 301.0 * DT + 9.03, 301);
         assert!((resumed - before).abs() <= 1.0, "tags {before} ticks ahead before, {resumed} after a resume");
+        // Resumed after a pause shorter than the clock's snap: the playout
+        // is not left a pause's length ahead of the stream.
+        let mut wall = 301.0 * DT + 9.03;
+        v.clocks(wall);
+        v.restart();
+        wall += 0.2;
+        v.observe(snap(302), wall);
+        let (tau, _) = v.clocks(wall).unwrap();
+        assert!(tau <= 302.0 * DT, "played out at {tau}, past the newest snapshot at {}", 302.0 * DT);
     }
 
     /// Architecture §6: at physics warp the server runs more ticks a second

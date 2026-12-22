@@ -43,6 +43,7 @@ namespace Nova.ViewerCases {
       Run("prediction gives way to the playout where its model does not hold", Cases.PredictionFallback);
       Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
       Run("a pause restarts the clocks", Cases.Pause);
+      Run("a game unpaused goes on from what was drawn", ClockCases.Unpause);
       Run("at physics warp the clock runs at the server's pace and poses match their UT", Cases.PhysicsWarp);
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
       Run("no interpolation or correction across a cut", Cases.Cut);

@@ -144,7 +144,9 @@ namespace Nova.Client {
       realtime.Drain(arrivals);
       bool paused = flight && FlightDriver.Pause;
       if (paused) {
-        // Nothing is ticked, sent or drawn.
+        // Nothing is ticked, sent or drawn; what the server did before the
+        // pause reached it is still taken in.
+        foreach (Arrival a in arrivals) playout.Observe(a.Snapshot, a.At);
         viewerPaused = true;
         return;
       }
@@ -166,11 +168,10 @@ namespace Nova.Client {
       if (playout.Restarts != restartsSeen) {
         restartsSeen = playout.Restarts;
         realtime.Forget();
-        prediction.Restart();
       }
 
-      // KSP's UT is the playout's.
-      double ut = playout.UtAt(playout.Tau);
+      // KSP's UT is the playout's, and stands while its drawing does.
+      double ut = playout.Ut;
       if (Num.IsFinite(ut)) {
         Planetarium.SetUniversalTime(ut);
         // Outside flight stock does not turn the bodies; in flight they
@@ -371,6 +372,7 @@ namespace Nova.Client {
         if (v == null || v.state == Vessel.State.DEAD || v.rootPart == null || !lastPlaced.TryGetValue(lv.Id, out Placed p)) continue;
         if (tracking && p.Frame == Time.frameCount && tracked.Count < 20000)
           tracked.Add(new Dictionary<string, object> {
+            ["frame"] = Time.frameCount, ["real"] = (double)Time.realtimeSinceStartup, ["scene_ut"] = Planetarium.GetUniversalTime(),
             ["vessel"] = lv.Id, ["ut"] = p.Ut, ["body"] = p.Body, ["mode"] = p.Mode.ToString(),
             ["position"] = Triple(p.Inertial.x, p.Inertial.y, p.Inertial.z),
           });
