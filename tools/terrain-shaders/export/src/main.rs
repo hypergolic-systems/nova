@@ -1,0 +1,86 @@
+//! The patches nova-terrain gives for a view, in a file for `Pictures.cs`.
+//!
+//!   terrain-export <planet> --lat --lon --alt [--heading --pitch] -o view.bin
+//!
+//! Axes are Unity's: body (x, y, z north) becomes (x, z, y), which what is
+//! north to the eye stays so: triangles anticlockwise from the sky still are,
+//! and Unity's front is clockwise, so their order is reversed.
+//! Positions are about the camera, as KSP's are about its floating origin.
+use nova_terrain::math::{add, cross, direction, dot, length, normalize, scale, sub, V};
+use nova_terrain::{recipe, PatchKey, Terrain};
+
+const PERIOD: f64 = 12_500.0;
+
+fn select(t: &Terrain, eye: V, ahead: V, out: &mut Vec<PatchKey>, key: PatchKey) {
+    let r = t.planet().radius_m;
+    let side = PatchKey::side(key.level) * r;
+    let middle = scale(key.centre(), r + if key.level > 4 { t.sample(key.centre(), side).height_m } else { 0.0 });
+    let (away, bound) = (sub(middle, eye), side * 0.75 + 8_000f64.min(side * 0.5));
+    let d = length(away);
+    let low = r - 6_000.0;
+    let horizon = (dot(eye, eye) - low * low).max(0.0).sqrt() + ((r + 12_000.0).powi(2) - low * low).sqrt();
+    // Behind the camera, or over the horizon.
+    if d - bound > horizon || (dot(away, ahead) < 0.35 * d - 1.6 * bound && key.level > 2) {
+        return;
+    }
+    if key.level < t.planet().max_level && (key.level < 3 || d < 1.7 * side) {
+        key.children().into_iter().for_each(|c| select(t, eye, ahead, out, c));
+    } else {
+        out.push(key);
+    }
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let text = |n: &str| a.iter().position(|x| x == n).and_then(|i| a.get(i + 1));
+    let number = |n: &str, or: f64| text(n).map_or(or, |s| s.parse().expect(n));
+    let t = Terrain::new(recipe::by_name(&a[0]).expect("a planet"), Vec::new());
+    let planet = t.planet();
+    let up = direction(number("--lat", 0.0), number("--lon", 0.0));
+    let eye = scale(up, planet.radius_m + t.height(up).max(if planet.sea { 0.0 } else { f64::MIN }) + number("--alt", 1_000.0));
+    let east = normalize([-up[1], up[0], 0.0]);
+    let north = cross(up, east);
+    let (hd, pt) = (number("--heading", 0.0).to_radians(), number("--pitch", -12.0).to_radians());
+    let ahead = add(scale(add(scale(north, hd.cos()), scale(east, hd.sin())), pt.cos()), scale(up, pt.sin()));
+
+    let mut keys = Vec::new();
+    (0..6).for_each(|f| select(&t, eye, ahead, &mut keys, PatchKey::root(f)));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..12 {
+            s.spawn(|| while let Some(k) = keys.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let p = t.patch(*k);
+                done.lock().unwrap().push((*k, p));
+            });
+        }
+    });
+    let mut patches = done.into_inner().unwrap();
+    patches.sort_by_key(|p| p.0);
+
+    let mut out: Vec<u8> = Vec::new();
+    let v3 = |out: &mut Vec<u8>, v: V| [v[0], v[2], v[1]].iter().for_each(|c| out.extend((*c as f32).to_le_bytes()));
+    out.extend((patches.len() as i32).to_le_bytes());
+    out.extend((planet.radius_m as f32).to_le_bytes());
+    v3(&mut out, up);
+    v3(&mut out, ahead);
+    planet.palette.iter().flatten().for_each(|c| out.extend(c.to_le_bytes()));
+    for (_, p) in &patches {
+        v3(&mut out, sub(p.centre, eye));
+        v3(&mut out, p.centre.map(|c| c.rem_euclid(PERIOD)));
+        v3(&mut out, normalize(p.centre));
+        out.extend((length(p.centre) as f32).to_le_bytes());
+        out.extend((p.positions.len() as i32).to_le_bytes());
+        out.extend((p.triangles.len() as i32 * 3).to_le_bytes());
+        for i in 0..p.positions.len() {
+            let at = p.positions[i].map(f64::from);
+            v3(&mut out, at);
+            v3(&mut out, p.normals[i].map(f64::from));
+            v3(&mut out, sub(p.morph[i].map(f64::from), at));
+            p.material[i].iter().for_each(|c| out.extend(c.to_le_bytes()));
+        }
+        p.triangles.iter().flat_map(|t| [t[0], t[2], t[1]]).for_each(|i| out.extend((i as i32).to_le_bytes()));
+    }
+    std::fs::write(text("-o").expect("-o"), out).unwrap();
+    println!("{} patches, levels {} to {}", patches.len(), patches.iter().map(|p| p.0.level).min().unwrap(), patches.iter().map(|p| p.0.level).max().unwrap());
+}

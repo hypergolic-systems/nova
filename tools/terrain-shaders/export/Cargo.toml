@@ -1,0 +1,11 @@
+# Not a member of the repository's workspace: only the shader's pictures use it.
+[workspace]
+
+[package]
+name = "terrain-export"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+nova-terrain = { path = "../../../server/nova-terrain" }

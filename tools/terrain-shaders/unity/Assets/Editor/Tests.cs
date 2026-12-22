@@ -1,0 +1,303 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+
+// What the shader promises, on made-up ground.
+public static class Tests {
+  const int W = 256;
+  const double R = 600000, PERIOD = 12500;
+  static readonly List<string> failures = new List<string>();
+
+  // Distinct colours, linear.
+  static Vector4[] Palette() {
+    return Enumerable.Range(0, 8).Select(i => new Vector4(0.10f + 0.05f * i, 0.45f - 0.05f * i, 0.15f + 0.04f * (i % 3), 0)).ToArray();
+  }
+
+  // A square of ground about `centre` metres along x and z from a place far
+  // from the planet's centre. `height` is of the place, not of the mesh.
+  static Mesh Ground(double cx, double cz, float half, Func<double, double, double> height, Func<double, double, int> material, Func<double, double, double> parent = null) {
+    const int n = 33;
+    var p = new Vector3[n * n]; var normals = new Vector3[n * n]; var t = new List<int>();
+    List<Vector4> a = new List<Vector4>(), b = new List<Vector4>(); var m = new List<Vector3>();
+    for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+      double x = (i / 16.0 - 1) * half, z = (j / 16.0 - 1) * half, h = height(cx + x, cz + z);
+      p[j * n + i] = new Vector3((float)x, (float)h, (float)z);
+      double e = half / 16.0;
+      normals[j * n + i] = new Vector3((float)(-(height(cx + x + e, cz + z) - height(cx + x - e, cz + z)) / (2 * e)), 1, (float)(-(height(cx + x, cz + z + e) - height(cx + x, cz + z - e)) / (2 * e))).normalized;
+      int k = material(cx + x, cz + z);
+      a.Add(new Vector4(k == 0 ? 1 : 0, k == 1 ? 1 : 0, k == 2 ? 1 : 0, k == 3 ? 1 : 0));
+      b.Add(new Vector4(k == 4 ? 1 : 0, k == 5 ? 1 : 0, k == 6 ? 1 : 0, k == 7 ? 1 : 0));
+      m.Add(new Vector3(0, parent == null ? 0 : (float)(parent(cx + x, cz + z) - h), 0));
+      if (i < n - 1 && j < n - 1) { int v = j * n + i; t.AddRange(new[] { v, v + n, v + 1, v + 1, v + n, v + n + 1 }); }
+    }
+    var mesh = new Mesh { vertices = p, normals = normals };
+    mesh.SetUVs(0, a); mesh.SetUVs(1, b); mesh.SetUVs(2, m); mesh.SetTriangles(t, 0);
+    return mesh;
+  }
+
+  static float Wrap(double x) { return (float)(x - PERIOD * Math.Floor(x / PERIOD)); }
+  // Where the test ground is on the planet: far along every axis.
+  static readonly double[] Place = { 346410.7, 346410.3, 346409.9 };
+  static Vector3 Offset(double cx, double cz) { return new Vector3(Wrap(Place[0] + cx), Wrap(Place[1]), Wrap(Place[2] + cz)); }
+  static readonly Vector4 Up = new Vector4(0, 1, 0, (float)R);
+
+  static Scene Lit() {
+    var s = new Scene(Scene.Kerbin, Palette());
+    s.sun.transform.rotation = Quaternion.Euler(35, 30, 0);
+    return s;
+  }
+  static void Look(Scene s, Vector3 from, Vector3 at) {
+    s.camera.transform.position = from;
+    s.camera.transform.rotation = Quaternion.LookRotation(at - from, Vector3.up);
+    s.camera.nearClipPlane = 0.3f;
+    s.camera.farClipPlane = 500000;
+  }
+
+  // The mean and the worst difference of two pictures, in steps of 255.
+  static float[] Apart(Texture2D x, Texture2D y) {
+    Color32[] a = x.GetPixels32(), b = y.GetPixels32();
+    double sum = 0; int worst = 0;
+    for (int i = 0; i < a.Length; i++) {
+      int d = Math.Max(Math.Abs(a[i].r - b[i].r), Math.Max(Math.Abs(a[i].g - b[i].g), Math.Abs(a[i].b - b[i].b)));
+      sum += d; worst = Math.Max(worst, d);
+    }
+    return new[] { (float)(sum / a.Length), worst };
+  }
+  static Color Mean(Texture2D t) {
+    var p = t.GetPixels();
+    return new Color(p.Average(c => c.r), p.Average(c => c.g), p.Average(c => c.b));
+  }
+  static double Spread(Texture2D t) {
+    var p = t.GetPixels(); double m = p.Average(c => c.g);
+    return Math.Sqrt(p.Average(c => (c.g - m) * (c.g - m)));
+  }
+  static void Check(string name, bool ok, string measured) {
+    Debug.Log("NOVA " + (ok ? "ok     " : "FAILED ") + name + ": " + measured);
+    if (!ok) failures.Add(name);
+  }
+
+  static double Hills(double x, double z) { return 1.5 * Math.Sin(x / 7) + 1.2 * Math.Cos(z / 9); }
+  static int Mixed(double x, double z) { return x + 0.3 * z < 2 ? 0 : 3; }
+
+  public static void All() {
+    Debug.Log("NOVA testing on " + SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
+    A_moved_origin_changes_nothing();
+    Patches_meet_without_a_seam();
+    Far_ground_is_the_palettes_colour();
+    Steep_ground_is_rock();
+    A_morphed_patch_is_its_parent();
+    A_faded_patch_shows_what_is_behind();
+    Ground_casts_and_receives_shadow();
+    Lamps_light_the_ground();
+    Ground_is_dark_when_the_sun_is_down();
+    Haze_hides_what_is_far();
+    No_repeat_shows_at_any_distance();
+    if (failures.Count > 0) throw new Exception(failures.Count + " failed: " + string.Join(", ", failures.ToArray()));
+  }
+
+  static void A_moved_origin_changes_nothing() {
+    using (var s = Lit()) {
+      s.Patch(Ground(0, 0, 30, Hills, Mixed), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(0, 4, -12), new Vector3(0, 0, 0));
+      var before = s.Shoot(W, W);
+      // As KSP's floating origin moves everything at once.
+      s.root.transform.position = new Vector3(-1536, 512, 2304);
+      var d = Apart(before, s.Shoot(W, W));
+      Check("a moved origin changes nothing", Spread(before) > 0.02 && d[0] < 1.5f, "mean " + d[0] + ", worst " + d[1] + " of 255");
+    }
+  }
+
+  static void Patches_meet_without_a_seam() {
+    Texture2D one, four;
+    using (var s = Lit()) {
+      s.Patch(Ground(0, 0, 32, (x, z) => 0, Mixed), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(0.3f, 3, -4), new Vector3(0, 0, 0.5f));
+      one = s.Shoot(W, W);
+    }
+    using (var s = Lit()) {
+      for (int k = 0; k < 4; k++) {
+        double x = k % 2 * 32 - 16, z = k / 2 * 32 - 16;
+        // The materials of the one mesh, so that only the texture can differ.
+        s.Patch(Ground(x, z, 16, (a, b) => 0, (a, b) => 0), new Vector3((float)x, 0, (float)z), Offset(x, z), Up, 0);
+      }
+      Look(s, new Vector3(0.3f, 3, -4), new Vector3(0, 0, 0.5f));
+      four = s.Shoot(W, W);
+    }
+    using (var s = Lit()) {
+      s.Patch(Ground(0, 0, 32, (x, z) => 0, (a, b) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(0.3f, 3, -4), new Vector3(0, 0, 0.5f));
+      one = s.Shoot(W, W);
+    }
+    var d = Apart(one, four);
+    Check("patches meet without a seam", Spread(one) > 0.02 && d[0] < 1.5f, "one patch against four: mean " + d[0] + ", worst " + d[1] + " of 255");
+  }
+
+  static void Far_ground_is_the_palettes_colour() {
+    using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(1);
+      for (int k = 0; k < 8; k++) {
+        foreach (float high in new[] { 300f, 20000f }) {
+          int m = k;
+          var g = s.Patch(Ground(0, 0, high * 2, (x, z) => 0, (x, z) => m), Vector3.zero, Offset(0, 0), Up, 0);
+          Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
+          var c = Mean(s.Shoot(W, W));
+          var want = ((Color)Palette()[k]).gamma;
+          float off = Mathf.Max(Mathf.Abs(c.r - want.r), Mathf.Abs(c.g - want.g), Mathf.Abs(c.b - want.b));
+          Check("material " + k + " from " + high + " m is the palette's colour", off < 0.02f, "off by " + off);
+          UnityEngine.Object.DestroyImmediate(g.gameObject);
+        }
+      }
+    }
+  }
+
+  static void Steep_ground_is_rock() {
+    using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(1);
+      s.Patch(Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(0, 400, -400), Vector3.zero);
+      var c = Mean(s.Shoot(W, W));
+      var want = ((Color)Palette()[4]).gamma;
+      Check("steep ground is rock", Mathf.Abs(c.r - want.r) < 0.02f && Mathf.Abs(c.g - want.g) < 0.02f, c + " for " + want);
+    }
+  }
+
+  static void A_morphed_patch_is_its_parent() {
+    Func<double, double, double> parent = (x, z) => 3 * Math.Sin(x / 11);
+    Texture2D morphed, itself;
+    using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(1);
+      Look(s, new Vector3(0, 9, -25), Vector3.zero);
+      var a = s.Patch(Ground(0, 0, 30, (x, z) => 0, (x, z) => 0, parent), Vector3.zero, Offset(0, 0), Up, 1);
+      morphed = s.Shoot(W, W);
+      UnityEngine.Object.DestroyImmediate(a.gameObject);
+      var mesh = Ground(0, 0, 30, parent, (x, z) => 0);
+      // Normals are not morphed.
+      mesh.normals = Enumerable.Repeat(Vector3.up, mesh.vertexCount).ToArray();
+      s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
+      itself = s.Shoot(W, W);
+    }
+    var d = Apart(morphed, itself);
+    Check("a morphed patch is where its parent is", d[0] < 0.5f, "mean " + d[0] + ", worst " + d[1] + " of 255");
+  }
+
+  static void A_faded_patch_shows_what_is_behind() {
+    using (var s = Lit()) {
+      s.camera.backgroundColor = new Color(0.2f, 0.4f, 0.6f);
+      Look(s, new Vector3(0, 10, 0), new Vector3(0, 0, 0.001f));
+      var behind = s.Shoot(W, W);
+      s.Patch(Ground(0, 0, 60, (x, z) => 0, (x, z) => 3), Vector3.zero, Offset(0, 0), Up, 0);
+      var lamp = s.Child("lamp").AddComponent<Light>();
+      lamp.type = LightType.Point; lamp.range = 40; lamp.renderMode = LightRenderMode.ForcePixel;
+      lamp.transform.localPosition = new Vector3(0, 5, 0);
+      var full = s.Shoot(W, W);
+      s.ground.SetFloat("_Opacity", 0);
+      var none = Apart(behind, s.Shoot(W, W));
+      s.ground.SetFloat("_Opacity", 0.5f);
+      Color half = Mean(s.Shoot(W, W)), mid = (Mean(full) + Mean(behind)) / 2;
+      Check("a faded patch shows what is behind", none[1] <= 1 && Mathf.Abs(half.g - mid.g) < 0.02f && Apart(behind, full)[0] > 10, "at 0 worst " + none[1] + "; at a half " + half.g + " for " + mid.g);
+    }
+  }
+
+  static void Ground_casts_and_receives_shadow() {
+    using (var s = Lit()) {
+      s.sun.transform.rotation = Quaternion.Euler(30, 90, 0);
+      Func<double, double, double> ridge = (x, z) => 8 * Math.Exp(-(x + 10) * (x + 10) / 8);
+      s.Patch(Ground(0, 0, 30, ridge, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(-1, 12, 0), new Vector3(-1, 0, 0.001f));
+      s.camera.fieldOfView = 20;
+      var shaded = Mean(s.Shoot(W, W)).g;
+      s.sun.shadows = LightShadows.None;
+      var open = Mean(s.Shoot(W, W)).g;
+      Check("ground casts and receives shadow", shaded < 0.6f * open, shaded + " in shadow, " + open + " with shadows off");
+    }
+  }
+
+  static void Lamps_light_the_ground() {
+    using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(0);
+      s.Patch(Ground(0, 0, 30, (x, z) => 0, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(0, 8, 0), new Vector3(0, 0, 0.001f));
+      float dark = Mean(s.Shoot(W, W)).g;
+      var lamp = s.Child("lamp").AddComponent<Light>();
+      lamp.type = LightType.Point; lamp.range = 25;
+      lamp.transform.localPosition = new Vector3(0, 4, 0);
+      var got = new List<float>();
+      foreach (var mode in new[] { LightRenderMode.ForcePixel, LightRenderMode.ForceVertex }) {
+        lamp.renderMode = mode;
+        got.Add(Mean(s.Shoot(W, W)).g);
+      }
+      Check("lamps light the ground", dark < 0.01f && got.All(g => g > 0.05f), "dark " + dark + ", by pixel " + got[0] + ", by vertex " + got[1]);
+    }
+  }
+
+  static void Ground_is_dark_when_the_sun_is_down() {
+    using (var s = Lit()) {
+      s.Ambient(0);
+      // A slope that faces a Sun ten degrees below the horizon.
+      s.sun.shadows = LightShadows.None;
+      s.sun.transform.rotation = Quaternion.Euler(-10, 180, 0);
+      s.Patch(Ground(0, 0, 30, (x, z) => -0.5 * z, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(0, 8, 0), new Vector3(0, 0, 0.001f));
+      float down = Mean(s.Shoot(W, W)).g;
+      s.sun.transform.rotation = Quaternion.Euler(10, 180, 0);
+      float up = Mean(s.Shoot(W, W)).g;
+      Check("ground is dark when the Sun is down", down < 0.005f && up > 0.1f, down + " below, " + up + " above");
+    }
+  }
+
+  static void Haze_hides_what_is_far() {
+    using (var s = Lit()) {
+      s.sun.transform.rotation = Quaternion.Euler(90, 0, 0);
+      s.ground.SetFloat("_PlanetRadius", (float)R);
+      s.Patch(Ground(0, 0, 40000, (x, z) => 0, (x, z) => 1), Vector3.zero, Offset(0, 0), Up, 0);
+      // Ground only, no sky.
+      Look(s, new Vector3(0, 500, -30000), new Vector3(0, 0, 0));
+      s.camera.fieldOfView = 0.5f;
+      var clear = Mean(s.Shoot(W, W));
+      s.ground.SetFloat("_HazeDensity", 1e-3f);
+      Color thick = Mean(s.Shoot(W, W)), haze = s.ground.GetColor("_HazeColour");
+      Check("haze hides what is far", Mathf.Abs(thick.b - haze.b) < 0.03f && Mathf.Abs(clear.b - haze.b) > 0.1f, "clear " + clear + ", hazy " + thick);
+    }
+  }
+
+  // Seen from straight above, the ground moved by any tile it might repeat by
+  // is not the same picture.
+  static void No_repeat_shows_at_any_distance() {
+    using (var s = Lit()) {
+      s.sun.shadows = LightShadows.None;
+      foreach (float high in new[] { 2f, 9f, 40f, 200f, 1000f, 5000f, 20000f, 50000f }) {
+        var g = s.Patch(Ground(0, 0, high * 2, (x, z) => 0, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+        Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
+        s.camera.fieldOfView = 55;
+        var t = s.Shoot(W, W);
+        double worst = Likeness(t);
+        Check("no repeat shows from " + high + " m", worst < 0.6, "at most " + worst.ToString("0.00") + " alike when moved; contrast " + Spread(t).ToString("0.000"));
+        UnityEngine.Object.DestroyImmediate(g.gameObject);
+      }
+    }
+  }
+
+  // The most a picture agrees with itself moved by 24 to 160 pixels: 1 is a
+  // perfect repeat. On a quarter of the pixels.
+  static double Likeness(Texture2D t) {
+    var p = t.GetPixels32().Select(c => (double)c.g).ToArray();
+    double best = 0;
+    for (int dy = -160; dy <= 160; dy += 1) for (int dx = 0; dx <= 160; dx += 1) {
+      if (dx * dx + dy * dy < 24 * 24) continue;
+      double a = 0, b = 0, aa = 0, bb = 0, ab = 0; int n = 0;
+      for (int y = Math.Max(0, -dy); y < Math.Min(W, W - dy); y += 5) for (int x = 0; x < W - dx; x += 5) {
+        double u = p[y * W + x], v = p[(y + dy) * W + x + dx];
+        a += u; b += v; aa += u * u; bb += v * v; ab += u * v; n++;
+      }
+      double c = (ab - a * b / n) / Math.Sqrt(Math.Max((aa - a * a / n) * (bb - b * b / n), 1e-9));
+      if (n > 200) best = Math.Max(best, c);
+    }
+    return best;
+  }
+}
