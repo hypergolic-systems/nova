@@ -1,0 +1,18 @@
+[package]
+name = "nova-terrain-ffi"
+description = "nova-terrain as the C library KSP loads (plugins/Nova.Client/Planet): patches built on worker threads, heights at once."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "nova_terrain_ffi"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nova-terrain = { path = "../nova-terrain" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
