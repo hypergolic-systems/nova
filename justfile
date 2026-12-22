@@ -559,7 +559,8 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
 
 # nova-server for the laptop's KSP (tools/laptop-server.sh), in the
 # foreground: this box's tailnet address, control 47600, topics 47601, the
-# laptop's token, development commands, saves and log in nova-data/laptop.
+# laptop's token, development commands, the rules relaxed for test flights (--debug),
+# saves and log in nova-data/laptop.
 # Rebuilds and restarts on changes to server/, proto/ or data/ (a failed
 # build keeps the running server), and starts a fresh server after each KSP
 # session (KSP's Goodbye ends one).
