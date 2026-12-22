@@ -43,7 +43,7 @@ pub struct NtLavaNode {
     pub direction: [f64; 3],
     /// The lava's surface above the radius, m.
     pub level_m: f64,
-    /// Half its width, m.
+    /// Half its width, m; 0 where an edit has dug the lava away or buried it.
     pub half_width_m: f32,
     pub speed_m_s: f32,
     pub crust: f32,
@@ -86,8 +86,9 @@ pub fn flow(terrain: &Terrain, key: PatchKey, triangles: &[u16]) -> Option<Flow>
     Some(Flow { vertices, indices })
 }
 
-/// The lava on a mesh from `nt_poll`. False: it has none, or there is no such
-/// mesh. The memory is the mesh's, and goes with it ([`crate::nt_release`]).
+/// The lava on a mesh from `nt_poll`, or beside it within 60 m
+/// (`nova_terrain::lava::LIT_M`), whose light falls on it: it may have no
+/// `indices` then. False: there is none, or no such mesh. The memory is the mesh's, and goes with it ([`crate::nt_release`]).
 ///
 /// # Safety
 /// `h` as from `nt_open`; `out` null or writable.
@@ -109,16 +110,19 @@ pub unsafe extern "C" fn nt_mesh_lava(h: *const Handle, mesh_id: u64, out: *mut 
 #[no_mangle]
 pub unsafe extern "C" fn nt_lava_nodes(h: *const Handle, out: *mut NtLavaNode, capacity: u32) -> u32 {
     with(h, 0, |h| {
-        let lava = h.queue.terrain().lava()?;
+        let terrain = h.queue.terrain();
+        let lava = terrain.lava()?;
         let live = lava.streams().iter().filter(|s| s.age == Age::Live);
         let mut n = 0u32;
         for (stream, s) in live.enumerate() {
             for (k, p) in s.nodes.iter().enumerate() {
                 if !out.is_null() && n < capacity {
+                    let direction = lava.direction(p.at);
+                    let there = terrain.moved_m(direction, p.level_m, 0.0) <= nova_terrain::lava::MOVED_M;
                     out.add(n as usize).write(NtLavaNode {
-                        direction: lava.direction(p.at),
+                        direction,
                         level_m: p.level_m,
-                        half_width_m: p.wide_m as f32,
+                        half_width_m: if there { p.wide_m as f32 } else { 0.0 },
                         speed_m_s: p.speed_m_s as f32,
                         crust: p.crust as f32,
                         along_m: p.along_m as f32,

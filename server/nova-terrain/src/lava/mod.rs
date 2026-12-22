@@ -18,7 +18,7 @@
 mod drawn;
 pub mod route;
 
-pub use drawn::LavaVertex;
+pub use drawn::{LavaVertex, MOVED_M};
 
 use std::sync::{Arc, LazyLock};
 
@@ -134,6 +134,13 @@ const SHEETS_M: f64 = 25.0;
 /// A feature of this size is the finest that has to be seen for the lava's
 /// ground to be shown.
 const FINE_M: f64 = 90.0;
+/// How far from its edge the lava's figures are given at the least, m: it
+/// lights the ground so far.
+pub const LIT_M: f64 = 60.0;
+/// The same with vertices so far apart.
+fn around(spacing_m: f64) -> f64 {
+    (2.0 * spacing_m + 4.0).max(LIT_M)
+}
 /// The level of a delta at its brink, m.
 const DELTA_M: f64 = 5.0;
 
@@ -458,7 +465,7 @@ impl Lava {
     /// that from any distance it is an unbroken line that gives off as much
     /// light as it should.
     pub fn at(&self, dir: V, spacing_m: f64) -> Option<Molten> {
-        let margin = 2.0 * spacing_m + 4.0;
+        let margin = around(spacing_m);
         let p = self.place(dir, margin)?;
         if (0..2).any(|k| p[k] < self.live[0][k] - margin || p[k] > self.live[1][k] + margin) {
             return None;

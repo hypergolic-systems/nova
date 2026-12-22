@@ -125,6 +125,14 @@ impl Terrain {
     pub fn lava(&self) -> Option<&Lava> {
         self.lava.as_deref()
     }
+    /// How far the edits take ground `h` high from there, m.
+    pub fn moved_m(&self, dir: V, h: f64, spacing_m: f64) -> f64 {
+        if self.edits.list().is_empty() {
+            return 0.0;
+        }
+        let mut detail = Detail::new(spacing_m.max(self.spacing(self.planet.max_level)));
+        (self.edits.apply(dir, self.planet.radius_m, self.planet.max_relief_m, h, &mut [0.0; MATERIALS], &mut detail) - h).abs()
+    }
     pub fn planet(&self) -> &Planet {
         &self.planet
     }

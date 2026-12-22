@@ -3,7 +3,7 @@
 
 use nova_terrain::lava::{Age, Node, Stream};
 use nova_terrain::math::{dot, length, noise, Detail, V};
-use nova_terrain::{recipe, Lava, Planet, PatchKey, PatchMesh, Side, Terrain, CELLS};
+use nova_terrain::{recipe, Edit, EditShape, Lava, Planet, PatchKey, PatchMesh, Side, Terrain, CELLS};
 
 const N: usize = CELLS + 1;
 
@@ -193,7 +193,7 @@ fn lava_lies_within_its_banks() {
                 // It is solid for now, and stands on a floor.
                 assert_eq!(h, m.surface_m, "the ground is not at the lava's level at {p:?}");
                 assert!(m.depth_m >= 0.0);
-            } else if m.surface_m > 0.5 {
+            } else if m.surface_m > 0.5 && m.edge_m > -4.0 {
                 assert!(h > m.surface_m - 0.02, "lava at {} m beside ground at {h} m, {} m from its edge at {p:?}", m.surface_m, -m.edge_m);
             }
             seen += 1;
@@ -455,6 +455,65 @@ fn no_triangle_of_lava_lacks_a_corner() {
             if v.iter().any(|v| v.is_lava()) {
                 assert!(v.iter().all(|v| v.flow != [0.0; 3]), "{k:?}: {v:?}");
             }
+        }
+    }
+}
+
+/// Where an edit has dug the lava away or buried it none is drawn, on a
+/// patch or its parent's shape; past the edit's reach nothing is changed.
+#[test]
+fn no_lava_where_an_edit_moved_the_ground() {
+    let bare = kerbin();
+    let l = bare.lava().unwrap();
+    let main = live(l).max_by_key(|s| s.nodes.len()).unwrap();
+    let n = main.nodes[main.nodes.len() / 2];
+    let dir = l.direction(n.at);
+    for shape in [
+        EditShape::Crater { radius_m: 60.0, depth_m: 12.0 },
+        EditShape::Mound { radius_m: 80.0, height_m: 15.0 },
+        EditShape::Flatten { radius_m: 70.0, height_m: n.level_m - 6.0 },
+    ] {
+        let edit = Edit { id: 1, dir, shape };
+        let t = Terrain::new(recipe::kerbin(), vec![edit]);
+        let r = t.planet().radius_m;
+        let mut gone = 0;
+        for level in 11..=t.planet().max_level {
+            let k = PatchKey::containing(dir, level);
+            for k in [k].into_iter().chain(Side::ALL.map(|s| k.neighbour(s))) {
+                let (Some(was), now) = (bare.patch_lava(k), t.patch_lava(k)) else { continue };
+                for (i, was) in was.iter().enumerate() {
+                    let at = k.direction((i % N) as i64, (i / N) as i64);
+                    let far = length([at[0] - dir[0], at[1] - dir[1], at[2] - dir[2]]) * r;
+                    let here = now.as_ref().map(|n| n[i]);
+                    // The parent's shape has the mean of two of its vertices.
+                    if far > edit.reach_m() + 4.0 * t.spacing(level) {
+                        assert!(here.map_or(!was.is_lava(), |h| h == *was), "{k:?}: changed {far} m from the edit");
+                    }
+                    let Some(h) = here.filter(|h| h.edge_m > 0.0) else { gone += was.is_lava() as usize; continue };
+                    let ground = t.sample(at, t.spacing(level)).height_m;
+                    let lava = l.at(at, t.spacing(level)).unwrap().surface_m;
+                    assert!((ground - lava).abs() < 1.0 || h.share < 1.0, "{k:?}: lava {} m from the ground, {far} m from the edit", ground - lava);
+                }
+            }
+        }
+        assert!(gone > 0, "{shape:?} took no lava away");
+    }
+}
+
+/// Ground near the lava knows how far it is, across the borders of patches.
+#[test]
+fn what_the_lava_lights_is_known() {
+    let t = kerbin();
+    let l = t.lava().unwrap();
+    let level = t.planet().max_level;
+    for walk in across(l, 40, 7.0, 0.8 * nova_terrain::lava::LIT_M) {
+        for p in walk {
+            let dir = l.direction(p);
+            if l.at(dir, 0.0).map_or(true, |m| m.edge_m < -0.8 * nova_terrain::lava::LIT_M) {
+                continue;
+            }
+            let lava = t.patch_lava(PatchKey::containing(dir, level)).expect("a patch beside the lava without its light");
+            assert!(lava.iter().any(|v| f64::from(v.edge_m) > -nova_terrain::lava::LIT_M && v.flow != [0.0; 3]));
         }
     }
 }
