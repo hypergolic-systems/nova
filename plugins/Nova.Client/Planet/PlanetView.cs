@@ -43,11 +43,18 @@ namespace Nova.Client.Planet {
       public NovaTerrain.Ground Ground;
       public PatchTree Tree;
       public Material Material;
+      // A patch's materials: near the ground, while it fades, and once it
+      // has gone but still hides the sea beneath it.
+      public Material[] Whole, Fading, Hiding;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
       public float LeftAt;
       public bool Trimmed = true;
       // Between these altitudes the globe in scaled space takes over, m.
       public double FadeFrom, FadeTo;
+      // Up to here stock's sea, a whole ball, is drawn over the globe, land
+      // and all: our ground, no longer seen, keeps it under the land, as
+      // stock's own does.
+      public double HideTo;
     }
 
     static PlanetView instance;
@@ -115,7 +122,7 @@ namespace Nova.Client.Planet {
           Vector3d from = InBody(at.Body, camera.transform.position);
           double d = from.magnitude, r = at.Info.Radius;
           opacity = OpacityAt(globes.Find(g => g.Ground == at), d - r);
-          if (opacity <= 0f || d * d - r * r > FarthestM * FarthestM) at = null;
+          if (d - r >= HideTo(at) || d * d - r * r > FarthestM * FarthestM) at = null;
           else if (at == ground) eye = from;
         }
         if (at != ground) Open(at, camera);
@@ -127,6 +134,8 @@ namespace Nova.Client.Planet {
       }
       watch?.Frame(this, camera, at);
     }
+
+    double HideTo(NovaTerrain.Ground at) => globes.Find(g => g.Ground == at)?.HideTo ?? 0.0;
 
     static float OpacityAt(Globe g, double altitude) =>
       g == null ? 0f : (float)Math.Max(0.0, Math.Min(1.0, (g.FadeTo - altitude) / Math.Max(1.0, g.FadeTo - g.FadeFrom)));
@@ -175,6 +184,9 @@ namespace Nova.Client.Planet {
           Ground = g, Material = GroundMaterial.Make(g),
           Tree = new PatchTree(g.Info.Radius, g.Info.MaxRelief, g.Info.MaxLevel, () => new Node()),
         };
+        made.Whole = new[] { made.Material };
+        made.Fading = GroundMaterial.Fading(made.Material);
+        made.Hiding = made.Fading.Length > 1 ? new[] { made.Fading[1] } : made.Fading;
         Fades(made);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
         globes.Add(made);
@@ -185,7 +197,7 @@ namespace Nova.Client.Planet {
     // (PQSMod_CelestialBodyTransform.planetFade). Its globe is whole behind it
     // before then or soon after: ScaledSpaceFader's altitudes are lower.
     static void Fades(Globe g) {
-      g.FadeFrom = g.FadeTo = double.MaxValue;
+      g.FadeFrom = g.FadeTo = g.HideTo = double.MaxValue;
       CelestialBody body = g.Ground.Body;
       PQSMod_CelestialBodyTransform stock = null;
       if (body.pqsController != null)
@@ -198,6 +210,8 @@ namespace Nova.Client.Planet {
       g.FadeTo = fine && fade.highQualityShaderFadeEnd > 0f ? fade.highQualityShaderFadeEnd : fade.fadeEnd;
       // Gone before stock's sea goes, or its bed would show.
       if (body.ocean) foreach (var sea in stock.secondaryFades) if (sea.fadeStart > g.FadeFrom) g.FadeTo = Math.Min(g.FadeTo, sea.fadeStart);
+      g.HideTo = g.FadeTo;
+      if (body.ocean) foreach (var sea in stock.secondaryFades) g.HideTo = Math.Max(g.HideTo, Math.Max(sea.fadeEnd, sea.highQualityShaderFadeEnd));
       Log.Info("terrain: " + body.bodyName + "'s globe takes over from " + g.FadeFrom + " to " + g.FadeTo + " m");
     }
 
@@ -298,6 +312,7 @@ namespace Nova.Client.Planet {
       foreach (PatchNode n in tree.Drawn) {
         Patch p = ((Node)n).Patch;
         PatchPool.SetMorph(p, n.Morph);
+        PatchPool.Fade(p, opacity >= 1f ? globe.Whole : opacity > 0f ? globe.Fading : globe.Hiding);
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);

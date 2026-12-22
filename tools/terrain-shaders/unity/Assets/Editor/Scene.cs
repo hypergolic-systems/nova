@@ -10,7 +10,7 @@ public class Scene : IDisposable {
   public static readonly float[] Kerbin = { 0, 1, 2, 3, 4, 5, 6, 7 }, Mun = { 8, 9, 8, 9, 4, 8, 8, 8 }, Duna = { 10, 9, 3, 10, 4, 5, 4, 7 };
 
   public readonly GameObject root = new GameObject("scene");
-  public readonly Material ground;
+  public readonly Material ground, depth;
   public readonly Camera camera;
   public readonly Light sun;
 
@@ -19,6 +19,7 @@ public class Scene : IDisposable {
     var shader = bundle.LoadAsset<Shader>("Terrain");
     if (!shader.isSupported) throw new Exception("the shader is not supported on " + SystemInfo.graphicsDeviceVersion);
     ground = new Material(shader);
+    depth = new Material(bundle.LoadAsset<Shader>("TerrainDepth"));
     ground.SetTexture("_Albedo", bundle.LoadAsset<Texture2DArray>("Albedo"));
     ground.SetTexture("_Normal", bundle.LoadAsset<Texture2DArray>("Normal"));
     ground.SetFloatArray("_LayerOf", layers);
@@ -71,6 +72,12 @@ public class Scene : IDisposable {
     r.SetPropertyBlock(p);
     return r;
   }
+
+  // As the client draws a patch while the ground fades.
+  public void Fading(Renderer r) { r.sharedMaterials = new[] { ground, depth }; }
+
+  // As it is above there, where it only hides the sea.
+  public void Hiding(Renderer r) { r.sharedMaterials = new[] { depth }; }
 
   // Texture samples a pixel of ground: the mean, and the most.
   public float[] Samples(int w, int h) {

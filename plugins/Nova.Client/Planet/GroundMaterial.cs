@@ -13,7 +13,7 @@ namespace Nova.Client.Planet {
     // Beside Nova.Client.dll.
     const string File = "nova-terrain";
 
-    static Shader shader;
+    static Shader shader, depth;
     static Texture2DArray albedo, normal;
 
     // What the recipe's eight materials (nova-terrain's recipe.rs) look like:
@@ -44,15 +44,21 @@ namespace Nova.Client.Planet {
       AssetBundle bundle = AssetBundle.LoadFromFile(path);
       if (bundle == null) return "Nova's terrain shader (" + File + ") cannot be loaded: it is damaged, or not for this version of Unity.";
       shader = bundle.LoadAsset<Shader>("Terrain");
+      depth = bundle.LoadAsset<Shader>("TerrainDepth");
       albedo = bundle.LoadAsset<Texture2DArray>("Albedo");
       normal = bundle.LoadAsset<Texture2DArray>("Normal");
       bundle.Unload(false);
-      if (shader == null || albedo == null || normal == null) return "Nova's terrain shader (" + File + ") is not whole.";
+      if (shader == null || depth == null || albedo == null || normal == null) return "Nova's terrain shader (" + File + ") is not whole.";
       if (!shader.isSupported) return "Nova's terrain shader (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
       foreach (Texture2DArray t in new[] { albedo, normal })
         if (!SystemInfo.SupportsTextureFormat(t.format)) return "Nova's terrain textures (" + File + ") are of a kind the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot draw: " + t.format + ".";
       return null;
     }
+
+    // What a patch is drawn with: the ground, and while it fades its depth
+    // before it (TerrainDepth.shader).
+    public static Material[] Fading(Material ground) =>
+      depth == null ? new[] { ground } : new[] { ground, new Material(depth) { name = ground.name + ", its depth" } };
 
     public static unsafe Material Make(NovaTerrain.Ground ground) {
       if (shader == null) return new Material(Shader.Find("Legacy Shaders/VertexLit")) { name = "Nova ground, not drawn" };
