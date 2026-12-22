@@ -49,6 +49,8 @@ namespace Nova.Client.Planet {
       bundle.Unload(false);
       if (shader == null || albedo == null || normal == null) return "Nova's terrain shader (" + File + ") is not whole.";
       if (!shader.isSupported) return "Nova's terrain shader (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
+      foreach (Texture2DArray t in new[] { albedo, normal })
+        if (!SystemInfo.SupportsTextureFormat(t.format)) return "Nova's terrain textures (" + File + ") are of a kind the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot draw: " + t.format + ".";
       return null;
     }
 

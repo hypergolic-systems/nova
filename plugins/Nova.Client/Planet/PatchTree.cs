@@ -109,7 +109,7 @@ namespace Nova.Client.Planet {
     // and up to this many while what it leaves out, m, is more than this
     // share of the distance (at 60 degrees over 1080 lines about 11 pixels:
     // it is a bound, and the ground seldom near it).
-    public const double RoughAt = 4.0, Rough = 0.012;
+    public const double RoughAt = 3.0, Rough = 0.012;
     // The first levels have sides that are not small beside the planet: their
     // middles are farther than their nearest ground.
     const uint Curved = 7;

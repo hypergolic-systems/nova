@@ -61,6 +61,8 @@ namespace Nova.Client {
         case "planet_look":
           return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),
             Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "on", "true") == "true");
+        // How long frames have taken since the last call.
+        case "frame_times": return Planet.FrameTimes.Read(Text(args, "on", "true") == "true");
         // From there on, `frames` pictures `step` s apart into `directory`;
         // with neither, how many there are.
         case "planet_film": return args.ContainsKey("directory") ? Planet.HeldCamera.Film(Text(args, "directory", ""), (int)Number(args, "frames", 60), Number(args, "step", 1.0 / 30)) : Planet.HeldCamera.Filmed();

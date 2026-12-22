@@ -87,4 +87,42 @@ namespace Nova.Client.Planet {
       Destroy(t);
     }
   }
+
+  // TEST HOOKS ONLY (op=frame_times): how long frames take, on any ground,
+  // with KSP's own limits on the frame rate off while it runs. The first
+  // call starts it, each later one answers and starts again.
+  sealed class FrameTimes : MonoBehaviour {
+    static FrameTimes instance;
+    readonly System.Collections.Generic.List<float> frames = new System.Collections.Generic.List<float>();
+    int sync, limit;
+
+    public static object Read(bool on) {
+      object answer = null;
+      if (instance != null && instance.frames.Count > 0) {
+        System.Collections.Generic.List<float> f = instance.frames;
+        f.Sort();
+        answer = new System.Collections.Generic.Dictionary<string, object> {
+          ["frames"] = f.Count, ["median_ms"] = f[f.Count / 2] * 1000.0, ["ms_95"] = f[f.Count * 95 / 100] * 1000.0, ["worst_ms"] = f[f.Count - 1] * 1000.0,
+          ["device"] = SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName, ["screen"] = Screen.width + " x " + Screen.height,
+          ["nova_terrain"] = NovaTerrain.On,
+        };
+        f.Clear();
+      }
+      if (!on && instance != null) { Destroy(instance.gameObject); instance = null; }
+      if (on && instance == null) instance = new GameObject("Nova frame times").AddComponent<FrameTimes>();
+      return answer;
+    }
+
+    void Awake() {
+      sync = QualitySettings.vSyncCount;
+      limit = Application.targetFrameRate;
+      QualitySettings.vSyncCount = 0;
+      Application.targetFrameRate = -1;
+    }
+    void OnDestroy() {
+      QualitySettings.vSyncCount = sync;
+      Application.targetFrameRate = limit;
+    }
+    void Update() => frames.Add(Time.unscaledDeltaTime);
+  }
 }

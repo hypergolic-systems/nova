@@ -196,6 +196,8 @@ namespace Nova.Client.Planet {
       var fade = stock.planetFade;
       g.FadeFrom = fine && fade.highQualityShaderFadeStart > 0f ? fade.highQualityShaderFadeStart : fade.fadeStart;
       g.FadeTo = fine && fade.highQualityShaderFadeEnd > 0f ? fade.highQualityShaderFadeEnd : fade.fadeEnd;
+      // Gone before stock's sea goes, or its bed would show.
+      if (body.ocean) foreach (var sea in stock.secondaryFades) if (sea.fadeStart > g.FadeFrom) g.FadeTo = Math.Min(g.FadeTo, sea.fadeStart);
       Log.Info("terrain: " + body.bodyName + "'s globe takes over from " + g.FadeFrom + " to " + g.FadeTo + " m");
     }
 
