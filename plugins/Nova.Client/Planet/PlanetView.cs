@@ -87,6 +87,7 @@ namespace Nova.Client.Planet {
       if (NovaTerrain.On && instance == null) instance = on.AddComponent<PlanetView>();
     }
     internal static PlanetView Instance => instance;
+    internal List<Patch> Shown => shown;
 
     // Whether Nova's surface is drawn over all of `body` that can be seen, and
     // nothing of the globe behind it shows.
@@ -139,6 +140,7 @@ namespace Nova.Client.Planet {
       Collect(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
+      Sea.Draw(ground, eye, opacity, shown);
       double ms = clock.Elapsed.TotalMilliseconds;
       figures.SelectMs += ms - beforeSelect;
       figures.Samples[figures.Frames++ % figures.Samples.Length] = (float)ms;
@@ -176,6 +178,7 @@ namespace Nova.Client.Planet {
           Tree = new PatchTree(g.Info.Radius, g.Info.MaxRelief, g.Info.MaxLevel, () => new Node()),
         };
         Fades(made);
+        Sea.Add(g, made.Material);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
         globes.Add(made);
       }
@@ -271,7 +274,7 @@ namespace Nova.Client.Planet {
             node.Patch = PatchPool.Make(ref view, root, of.Material);
             node.Patch.Transform.localPosition = node.Patch.Centre - reference;
             node.Middle = V(node.Patch.Centre);
-            node.ErrorM = view.ErrorM;
+            node.ErrorM = Sea.ErrorOf(node.Patch, view.ErrorM);
             node.Built = true;
             figures.Uploads++;
           }

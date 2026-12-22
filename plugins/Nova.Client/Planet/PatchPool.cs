@@ -22,6 +22,7 @@ namespace Nova.Client.Planet {
     // The frame it was last chosen in.
     public int Kept;
     public float Morph = -1f;
+    public Water Water;
   }
 
   // Makes patches from the library's meshes and keeps their objects for the
@@ -72,6 +73,7 @@ namespace Nova.Client.Planet {
       p.Bytes = vertices * (long)sizeof(Native.Vertex) + indices * 2L;
       p.Level = view.Key.Level;
       p.Renderer.sharedMaterial = material;
+      Sea.Fill(p, ref view, material);
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
       SetMorph(p, 0f);
@@ -100,12 +102,14 @@ namespace Nova.Client.Planet {
       block.SetVector(UpId, new Vector4((float)(p.Centre.x / r), (float)(p.Centre.y / r), (float)(p.Centre.z / r), (float)r));
       block.SetVector(TexOffsetId, new Vector4(PatchTree.Wrap(p.Centre.x), PatchTree.Wrap(p.Centre.y), PatchTree.Wrap(p.Centre.z), 0f));
       p.Renderer.SetPropertyBlock(block);
+      Sea.SetMorph(p, morph);
     }
 
     public static void Show(Patch p, bool shown) {
       if (p.Shown == shown) return;
       p.Shown = shown;
       p.Renderer.enabled = shown;
+      Sea.Show(p);
     }
 
     public static void Free(Patch p) {
@@ -113,6 +117,7 @@ namespace Nova.Client.Planet {
       if (p.Object == null) return;
       Show(p, false);
       p.Filter.sharedMesh = null;
+      Sea.Free(p);
       Object.Destroy(p.Mesh);
       p.Mesh = null;
       spare.Push(p);
