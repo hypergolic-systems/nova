@@ -31,7 +31,7 @@ use crate::{Q, V3};
 use rapier3d_f64::math::Matrix;
 use rapier3d_f64::pipeline::{SolvePass, SubstepBody};
 use rapier3d_f64::prelude::Pose;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Friction of a vessel on the ground (as between vessels, `world`).
 pub(crate) const FRICTION: f64 = 0.8;
@@ -138,6 +138,8 @@ pub(crate) struct VesselGround {
     patches: BTreeMap<usize, (V3, f64)>,
     points: Vec<Point>,
     pub touched: Vec<Touched>,
+    /// Where in `touched` a point is.
+    index: BTreeMap<[u32; 5], usize>,
     /// The most iterations a solve of the step took, and how many ended
     /// unconverged.
     pub iterations: usize,
@@ -258,14 +260,15 @@ impl VesselGround {
             if biased || ground.rocking <= 0.0 || im <= 0.0 || n == V3::ZERO {
                 return None;
             }
-            for (i, p) in points.iter().enumerate() {
-                if points[..i].iter().all(|q| q.part != p.part) {
-                    patches.entry(p.part).or_insert_with(|| {
+            for p in points {
+                if !patches.contains_key(&p.part) {
+                    let patch = {
                         let on: Vec<Contact> = points.iter().filter(|q| q.part == p.part).map(|q| Contact { point: at * q.body, normal: q.normal }).collect();
                         let verts: Vec<V3> = hulls.iter().filter(|h| h.part == p.part).flat_map(|h| h.points.iter().map(|&x| at * x)).collect();
                         let (middle, half) = footprint(&on, &verts).unwrap_or((at * p.body, 0.0));
                         (at.inverse() * middle, half)
-                    });
+                    };
+                    patches.insert(p.part, patch);
                 }
             }
             let arm = points.iter().map(|p| at * p.body).sum::<V3>() / points.len() as f64 - com;
@@ -308,7 +311,8 @@ impl VesselGround {
             let late = |p: &Point| when(p).map(|t| (t - first).max(0.0) / IMPACT_S);
             // (A point on the ground that was not closing was on it.)
             let mut points: Vec<(Point, f64, bool)> = on.iter().map(|p| (*p, late(p).unwrap_or(0.0).min(0.999), true)).collect();
-            points.extend(soon.iter().filter(|p| on.iter().all(|q| q.key != p.key)).filter_map(|p| late(p).filter(|&l| l < 1.0).map(|l| (*p, l, false))));
+            let here: BTreeSet<_> = on.iter().map(|p| p.key).collect();
+            points.extend(soon.iter().filter(|p| !here.contains(&p.key)).filter_map(|p| late(p).filter(|&l| l < 1.0).map(|l| (*p, l, false))));
             pushes = vec![(0.0, false); points.len()];
             let rock = rocking(&on);
             // The impact's force is steady, and would by itself have stopped
@@ -410,9 +414,12 @@ impl VesselGround {
             self.push = push;
             self.applied = (V3::ZERO, V3::ZERO);
             for (p, &(push, on)) in self.points.iter().zip(&pushes).filter(|(_, p)| p.0 > 0.0) {
-                match self.touched.iter_mut().find(|t| t.key == p.key) {
+                match self.index.get(&p.key).map(|&i| &mut self.touched[i]) {
                     Some(t) => (t.impulse, t.pressed) = (t.impulse + push, t.pressed || on),
-                    None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: push, pressed: on, key: p.key }),
+                    None => {
+                        self.index.insert(p.key, self.touched.len());
+                        self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: push, pressed: on, key: p.key });
+                    }
                 }
             }
         }
@@ -434,7 +441,7 @@ impl VesselGround {
             t.near = false;
         }
         for p in &self.points {
-            match self.touched.iter_mut().find(|t| t.key == p.key) {
+            match self.index.get(&p.key).map(|&i| &mut self.touched[i]) {
                 Some(t) => (t.body, t.normal, t.gap, t.near) = (p.body, p.normal, p.gap, true),
                 None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: 0.0, pressed: false, key: p.key }),
             }
