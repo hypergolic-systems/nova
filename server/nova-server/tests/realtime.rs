@@ -112,6 +112,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
+            rules: Default::default(),
         };
         let mut rig = Rig { core: Core::with_catalog(config, catalog()), now: 0.0, next_command: 1, snapshots: Vec::new(), updates: Vec::new(), received: 0 };
         rig.feed(Input::ControlOpened(KSP));
@@ -1016,6 +1017,7 @@ fn dev_set_motion_refuses_what_is_no_motion() {
         topics_url: String::new(),
         log_path: String::new(),
         journal: false,
+        rules: Default::default(),
     };
     let mut core = Core::with_catalog(config, catalog());
     core.handle(0.0, Input::ControlOpened(KSP));

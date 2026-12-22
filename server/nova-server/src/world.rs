@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::attitude::{Allocation, Authority};
 use crate::catalog::{self, Catalog, CraftDef, ExplosiveNode, LaunchSite, PartDef, Placement};
 use crate::craft::CraftDoc;
+use crate::rules::Rules;
 pub use crate::staging::{Stage, StageId};
 use crate::trajectory::{self, Trajectory};
 
@@ -1463,6 +1464,9 @@ pub struct World {
     /// ([`crate::catalog::Catalog::kerbal_mass_kg`]), set by whoever builds
     /// the world from one. Not saved: it is data, not state.
     pub kerbal_mass_kg: f64,
+    /// The rules it is played by ([`World::play_by`]). Not saved: they are
+    /// the server's, and a save is the same whatever they were.
+    pub rules: Rules,
     /// Where the clock counts UT from: `ut` is the first plus the second
     /// number of ticks' steps (architecture §6). Kept by the core as it
     /// ticks and saved, so that a load counts on as the saved game did.
@@ -1505,6 +1509,7 @@ impl World {
             roster: Vec::new(),
             archive: BTreeMap::new(),
             kerbal_mass_kg: 0.0,
+            rules: Rules::default(),
             clock_anchor: (0.0, 0),
             terrain: BTreeMap::new(),
             kept_apart: Vec::new(),
@@ -1821,7 +1826,7 @@ impl World {
             .filter(|p| !gone.contains(&p.id) && p.parent != 0 && gone.contains(&p.parent))
             .map(|p| (p.id, separated_kinematics(v, p.id)))
             .collect();
-        self.crew_die(&aboard);
+        self.crew_lost(&aboard);
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
         v.parts.retain(|p| !gone.contains(&p.id));
         let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = heads.into_iter().map(|(head, k)| (subtree(v, head), k)).collect();
@@ -1881,16 +1886,32 @@ impl World {
         Ok(())
     }
 
+    /// Play this world by `rules` from now on. Under immortal crew the
+    /// dead of a world played by others live again, and are available.
+    pub fn play_by(&mut self, rules: Rules) {
+        self.rules = rules;
+        if rules.immortal_crew {
+            for k in &mut self.roster {
+                k.fate = Fate::Alive;
+            }
+        }
+    }
+
     /// `vessel` is lost with all aboard (terminated, or it reached the
     /// ground on rails); taking it out of the world is the caller's.
     pub fn lose_crew(&mut self, vessel: VesselId) {
         let Some(v) = self.vessels.get(&vessel) else { return };
         let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.iter().flatten().cloned()).collect();
-        self.crew_die(&aboard);
+        self.crew_lost(&aboard);
     }
 
-    /// The kerbals of these parts die with them (CREW-5).
-    fn crew_die(&mut self, names: &[String]) {
+    /// What becomes of kerbals whose seats are lost: the one place that
+    /// decides it. They die with their parts (CREW-5); immortal, they are
+    /// available as soon as those are gone.
+    fn crew_lost(&mut self, names: &[String]) {
+        if self.rules.immortal_crew {
+            return;
+        }
         for k in self.roster.iter_mut().filter(|k| names.contains(&k.name)) {
             k.fate = Fate::Dead;
         }
@@ -2302,7 +2323,7 @@ mod tests {
         assert!(!vessel.pilot_at(&w.roster, catalog::Console::Remote));
         assert_eq!(vessel.classify(&w.roster), VesselKind::Ship);
         // A pilot who has died flies nothing.
-        w.crew_die(&["Jebediah Kerman".to_string()]);
+        w.crew_lost(&["Jebediah Kerman".to_string()]);
         assert_eq!(w.vessels[&v].authority_source(&w.roster, w.ut), AuthoritySource::None);
     }
 

@@ -58,6 +58,9 @@ message ServerConfig {
   string instance = 6;
   string topics_url = 7;
   string log_path = 8;
+  // The game's rules relaxed (`--debug`; rules::Rules), which a replay
+  // follows as the recorded run did.
+  bool immortal_crew = 9;
 }
 
 // What the catalogue was built from (catalog::Catalog::sources), in the

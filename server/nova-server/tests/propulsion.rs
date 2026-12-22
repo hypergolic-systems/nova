@@ -80,6 +80,7 @@ impl Rig {
                 topics_url: "ws://x/topics".into(),
                 log_path: String::new(),
                 journal: false,
+                rules: Default::default(),
             },
             Catalog::builtin().clone(),
         );

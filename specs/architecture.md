@@ -113,6 +113,12 @@ The UI (Dragonglass + Svelte) talks to the server directly for telemetry and pla
 
 `nova-server --dev` runs standalone for development: fixed ports (47600 and 47601), no token, and it does not exit on its own.
 
+`nova-server --debug` relaxes the game's rules for test flights. Off by default. Each relaxed rule is named, the server's log says at its start which are, and the exception is stated with the rule it is to:
+
+- *Immortal crew*: kerbals do not die (`design/crew.md` CREW-5).
+
+It is apart from the development commands (`--dev-commands`): those add tools and change no rule, so that tests which use them play by the real rules; `--debug` changes rules and adds no tool. Neither switches the other on. The rules are part of the server's configuration, given when the core is made: a black-box journal holds them and its replay follows them. They are not part of a save, which is the same kind of save whichever rules it was played by.
+
 **Control channel (KSP ↔ server).** TCP on 127.0.0.1 (not a Unix-domain socket: Unity's Mono has plain sockets on every platform KSP runs on). Each message is a 4-byte little-endian length followed by that many bytes of protobuf (protobuf-net's `PrefixStyle.Fixed32`); a length above 16 MiB closes the connection. It carries everything that must arrive: commands, client reports, directives (reconcile, structure changes) and the parts' state as it changes. [`proto/nova_control.proto`](../proto/nova_control.proto) is the normative definition; §5 is a summary of it.
 
 **Real-time channel (KSP ↔ server, D32).** UDP, carrying protobuf ([`proto/nova_realtime.proto`](../proto/nova_realtime.proto), its normative definition): snapshots of motion from the server every tick, the player's input from the client every frame (§5.1). The client's first datagram names the session key `Welcome` gave; a datagram with another key, from another timeline (epoch), or that does not parse is dropped. Nothing on it needs to arrive: a lost snapshot is covered by the next, and every input packet repeats the samples before it. One lost packet never holds up the ones behind it, as it would on TCP. The key travels in clear, as the control channel's token does: anyone who can see the traffic can send input and redirect the snapshots, so the channel is trusted only on loopback or a private tunnel (#221).

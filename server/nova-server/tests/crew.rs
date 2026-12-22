@@ -13,6 +13,7 @@ use nova_proto::control as cp;
 use nova_proto::topics as tp;
 use nova_server::catalog::{Catalog, Console, CraftDef, CraftPart, PartDef, ProbeDef, SeatDef};
 use nova_server::core::{Config, Core, Input, Output};
+use nova_server::rules::Rules;
 use nova_server::world::{AuthoritySource, Fate, VesselKind};
 use tp::server_event::Kind as Ev;
 use tp::topic_data::Payload;
@@ -62,6 +63,8 @@ fn catalog() -> Catalog {
     };
     c.insert_craft_for_test(craft("capsule", &["pod", "cabin"]));
     c.insert_craft_for_test(craft("lander", &["pod"]));
+    // The fixture's own pod, which the physics has a shape for.
+    c.insert_craft_for_test(craft("crewed", &["crewPod"]));
     c.insert_craft_for_test(craft("hitchhiker", &["cabin"]));
     c.insert_craft_for_test(craft("tug", &["probeCore", "pod"]));
     // A core with the pod on a decoupler the first stage fires.
@@ -137,6 +140,7 @@ impl Rig {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
             journal: false,
+            rules: Default::default(),
         };
         let mut rig = Rig { core: Core::with_catalog(cfg, catalog()), data_dir, now: 0.0, next: 1, crew: vec![], comms: vec![], vessels: vec![] };
         rig.feed(Input::ControlOpened(KSP));
@@ -488,7 +492,12 @@ fn a_crewed_pods_figures_burn_it_as_flown_whoever_is_aboard() {
 /// A session on this file's catalogue with LAUNCH_SETUP subscribed and
 /// `parts` built in the editor as the craft "Capsule": the document's ids.
 fn dialog(name: &str, parts: &[(&str, Option<usize>)]) -> (common::session::Session, Vec<u32>) {
-    let mut s = common::session::Session::new(name, catalog());
+    dialog_by(name, parts, Rules::default())
+}
+
+/// [`dialog`] with the game's rules relaxed as `rules` says.
+fn dialog_by(name: &str, parts: &[(&str, Option<usize>)], rules: Rules) -> (common::session::Session, Vec<u32>) {
+    let mut s = common::session::Session::new_by(name, catalog(), rules);
     s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 79, topic: Some(tp::TopicRef { kind: TopicKind::LaunchSetup as i32, id: 0 }) }));
     let ids = common::session::build(&mut s, "Capsule", parts);
     (s, ids)
@@ -912,21 +921,186 @@ fn stage_29_a_vessel_with_no_authority_has_figures_and_its_engine_no_throttle() 
     assert_eq!(nova_server::world::engine_demand(vessel, engine, &w.roster, w.ut), 0.0);
 }
 
+// ---- Immortal crew (`--debug`, the exception to CREW-5) ---------------------------
+
+const JEB: &str = "Jebediah Kerman";
+
+/// The two ways a game is played: by the real rules, and with crew immortal.
+fn both_rules() -> [(&'static str, Rules); 2] {
+    [("mortal", Rules::default()), ("immortal", Rules { immortal_crew: true })]
+}
+
+fn fate(s: &common::session::Session, name: &str) -> Fate {
+    s.core.world().roster.iter().find(|k| k.name == name).expect("in the roster").fate
+}
+
+fn is_available(s: &common::session::Session, name: &str) -> bool {
+    s.core.world().available_crew().iter().any(|k| k.name == name)
+}
+
+/// Jebediah alone on the pad in the fixture's pod, through the control channel:
+/// the vessel.
+fn launch_jeb(s: &mut common::session::Session) -> u32 {
+    let crew = vec![cp::LaunchSeatPick { slot: 0, part: 1, seat: 0, kerbal: JEB.into() }];
+    s.command(cp::command::Op::Launch(cp::Launch { craft: "crewed".into(), site: String::new(), crew })).vessel
+}
+
+/// Every way a kerbal is lost, done to the vessel Jebediah is in.
+type Loss = fn(&mut common::session::Session, u32);
+
+fn losses() -> [(&'static str, Loss); 4] {
+    [
+        // His part destroyed, as the physics does in a crash.
+        ("crash", |s, v| {
+            let pod = s.core.world().vessels[&v].root();
+            s.core.destroy_parts_for_test(v, &[pod]);
+        }),
+        // KSP found the vessel below its terrain.
+        ("below", |s, v| {
+            while !s.core.physics().holds(v) {
+                let ut = s.core.ut() + 0.1;
+                assert!(ut < 10.0, "the physics never took the vessel");
+                s.tick_to(ut);
+            }
+            s.command(cp::command::Op::BelowTerrain(cp::BelowTerrain { vessel: v }));
+        }),
+        ("terminated", |s, v| s.ui(tp::command::Op::TerminateVessel(tp::TerminateVessel { vessel: v }))),
+        // On rails, its orbit reaching the ground.
+        ("rails", |s, v| {
+            let mut k = s.core.world().vessels[&v].kinematics;
+            k.position = [900_000.0, 0.0, 0.0];
+            k.velocity = [0.0, 1_500.0, 0.0];
+            k.situation = nova_server::world::Situation::Flying;
+            s.core.set_motion_for_test(v, k);
+            s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+            let end = s.core.world().vessels[&v].trajectory.patches[0].end;
+            s.command(cp::command::Op::SetWarp(cp::SetWarp { rate: 1_000.0 }));
+            s.tick_to(end + 100.0);
+        }),
+    ]
+}
+
 #[test]
-fn crew_5_a_kerbal_whose_vessel_reaches_the_ground_on_rails_dies() {
-    let mut s = common::session::Session::new("rails-loss", catalog());
-    let crew = vec![cp::LaunchSeatPick { slot: 0, part: 1, seat: 0, kerbal: "Jebediah Kerman".into() }];
-    let v = s.command(cp::command::Op::Launch(cp::Launch { craft: "lander".into(), site: String::new(), crew })).vessel;
-    let mut k = s.core.world().vessels[&v].kinematics;
-    k.position = [900_000.0, 0.0, 0.0];
-    k.velocity = [0.0, 1_500.0, 0.0];
-    k.situation = nova_server::world::Situation::Flying;
-    s.core.set_motion_for_test(v, k);
+fn crew_5_a_lost_kerbal_dies_or_with_immortal_crew_is_available_at_once() {
+    for (kind, rules) in both_rules() {
+        for (how, lose) in losses() {
+            let case = format!("{kind}-{how}");
+            let mut s = common::session::Session::new_by(&case, catalog(), rules);
+            let v = launch_jeb(&mut s);
+            assert!(!is_available(&s, JEB), "{case}: he flies");
+            lose(&mut s, v);
+            assert!(!s.core.world().vessels.contains_key(&v), "{case}: the vessel has ended");
+            assert_eq!(fate(&s, JEB), if rules.immortal_crew { Fate::Alive } else { Fate::Dead }, "{case}");
+            assert_eq!(is_available(&s, JEB), rules.immortal_crew, "{case}: CREW-4");
+            // Those who were not aboard are as they were.
+            assert_eq!(s.core.world().roster.iter().filter(|k| k.fate == Fate::Alive).count(), if rules.immortal_crew { 4 } else { 3 }, "{case}");
+        }
+    }
+}
+
+#[test]
+fn crew_4_a_recovered_vessels_kerbals_are_available_by_either_rules() {
+    for (kind, rules) in both_rules() {
+        let mut s = common::session::Session::new_by(&format!("{kind}-recovered"), catalog(), rules);
+        let v = launch_jeb(&mut s);
+        s.command(cp::command::Op::Recover(cp::Recover { vessel: v }));
+        assert!(is_available(&s, JEB), "{kind}");
+    }
+}
+
+#[test]
+fn with_immortal_crew_a_crashs_kerbal_can_be_picked_and_launched_again_at_once() {
+    // CREW-2, CREW-14: LAUNCH_SETUP, what KSP is told, and the next launch.
+    let (mut s, ids) = dialog_by("immortal-again", &[("pod", None)], Rules { immortal_crew: true });
+    let picks = [(ids[0], 0, JEB)];
+    set_draft(&mut s, Some(&picks));
+    let v = launch_jeb(&mut s);
+    let pod = s.core.world().vessels[&v].root();
+    let told = |s: &common::session::Session| {
+        s.outs.iter().flat_map(|o| &o.control).filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Reconcile(r)) => Some(r.clone()),
+            _ => None,
+        }).last().expect("a desired world")
+    };
+    let state = |r: &cp::Reconcile| r.crew.iter().find(|k| k.name == JEB).map(|k| (k.state, k.assigned_vessel_id));
+    assert_eq!(state(&told(&s)), Some((1, v)), "KSP is told he flies");
+    s.core.destroy_parts_for_test(v, &[pod]);
+    let ut = s.core.ut() + 0.1;
+    s.tick_to(ut);
+    let setup = last_setup(&s);
+    assert!(setup.launchable, "{}", setup.problem);
+    assert!(setup.available.iter().any(|k| k.name == JEB), "the dialog offers him: {:?}", setup.available);
     s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
-    let end = s.core.world().vessels[&v].trajectory.patches[0].end;
-    s.command(cp::command::Op::SetWarp(cp::SetWarp { rate: 1_000.0 }));
-    s.tick_to(end + 100.0);
-    assert!(!s.core.world().vessels.contains_key(&v));
-    let jeb = s.core.world().roster.iter().find(|k| k.name == "Jebediah Kerman").unwrap();
-    assert_eq!(jeb.fate, Fate::Dead);
+    assert_eq!(state(&told(&s)), Some((0, 0)), "KSP is told he is available");
+
+    let again = launch_jeb(&mut s);
+    assert_eq!(seats_of(s.core.world(), again), vec![vec![Some(JEB.to_string()), None]]);
+    assert_eq!(state(&told(&s)), Some((1, again)));
+}
+
+#[test]
+fn the_dead_live_again_when_a_world_is_loaded_with_immortal_crew_only() {
+    for (kind, rules) in both_rules() {
+        // A game in which Jebediah died by the real rules, saved.
+        let mut s = common::session::Session::new(&format!("{kind}-dead"), catalog());
+        let v = launch_jeb(&mut s);
+        s.ui(tp::command::Op::TerminateVessel(tp::TerminateVessel { vessel: v }));
+        assert_eq!(fate(&s, JEB), Fate::Dead);
+        let bytes = nova_server::save::encode(s.core.world());
+
+        let mut s = common::session::Session::new_by(&format!("{kind}-loads"), catalog(), rules);
+        let saves = common::session::saves_dir(&s);
+        std::fs::create_dir_all(&saves).unwrap();
+        for name in ["quicksave", "old"] {
+            std::fs::write(saves.join(format!("{name}.nvs")), &bytes).unwrap();
+        }
+        let expected = if rules.immortal_crew { Fate::Alive } else { Fate::Dead };
+        s.command(cp::command::Op::LoadGame(cp::LoadGame { name: "old".into() }));
+        assert_eq!((fate(&s, JEB), is_available(&s, JEB)), (expected, rules.immortal_crew), "{kind}: a load");
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        assert_eq!((fate(&s, JEB), is_available(&s, JEB)), (expected, rules.immortal_crew), "{kind}: a quickload");
+        assert_eq!(s.core.world().roster.len(), 4, "{kind}: nobody new");
+    }
+}
+
+#[test]
+fn a_revert_after_a_crash_seats_its_kerbal_again_with_immortal_crew() {
+    // CREW-3: he is in his seat, and in no other place.
+    for to_editor in [false, true] {
+        let mut s = common::session::Session::new_by(&format!("immortal-revert-{to_editor}"), catalog(), Rules { immortal_crew: true });
+        let v = launch_jeb(&mut s);
+        let pod = s.core.world().vessels[&v].root();
+        s.core.destroy_parts_for_test(v, &[pod]);
+        assert!(is_available(&s, JEB));
+        if to_editor {
+            s.command(cp::command::Op::RevertToEditor(cp::RevertToEditor {}));
+            assert!(is_available(&s, JEB));
+        } else {
+            s.command(cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}));
+            assert_eq!(seats_of(s.core.world(), v), vec![vec![Some(JEB.to_string()), None]]);
+            assert!(!is_available(&s, JEB), "he flies");
+        }
+    }
+}
+
+#[test]
+fn a_game_saved_with_immortal_crew_is_an_ordinary_save() {
+    // CREW-6: loaded by the real rules, everyone is where they were, and
+    // mortal.
+    let mut s = common::session::Session::new_by("immortal-saved", catalog(), Rules { immortal_crew: true });
+    let v = launch_jeb(&mut s);
+    s.ui(tp::command::Op::TerminateVessel(tp::TerminateVessel { vessel: v }));
+    let v = launch_jeb(&mut s);
+    let bytes = nova_server::save::encode(s.core.world());
+    let roster = s.core.world().roster.clone();
+
+    let mut s = common::session::Session::new("mortal-resumes", catalog());
+    let saves = common::session::saves_dir(&s);
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::write(saves.join("old.nvs"), &bytes).unwrap();
+    s.command(cp::command::Op::LoadGame(cp::LoadGame { name: "old".into() }));
+    assert_eq!(s.core.world().roster, roster);
+    assert_eq!(seats_of(s.core.world(), v), vec![vec![Some(JEB.to_string()), None]]);
+    s.ui(tp::command::Op::TerminateVessel(tp::TerminateVessel { vessel: v }));
+    assert_eq!(fate(&s, JEB), Fate::Dead);
 }

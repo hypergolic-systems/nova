@@ -37,6 +37,7 @@ Open: what that is. Until it is designed, a seat at one is a plain seat.
 **CREW-4.** A kerbal is available when alive and in no vessel. A recovered vessel's kerbals are available again.
 
 **CREW-5.** A kerbal dies with the part they sit in, and is lost with a vessel that is terminated. A dead kerbal never flies again.
+The exception is immortal crew, a rule relaxed for test flights (`specs/architecture.md` §4): a kerbal who would die is available at once, and the dead of a game that is loaded live again and are available.
 
 **CREW-6.** The roster, who sits in which seat, and each seat's title are saved and loaded with the game.
 
