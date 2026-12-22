@@ -159,6 +159,31 @@ def measure(ksp, world, p, above, args, picture, small):
     return row
 
 
+# What a flight does: down onto the place, and low and fast over its ground.
+# By the wall clock, so that a slow KSP sees the same ground in fewer frames.
+MOTIONS = {"down": {"above": 5000, "fall": 160, "least": 20, "pitch": -25, "seconds": 31},
+           "pass": {"above": 100, "along": 250, "pitch": -5, "seconds": 20}}
+
+
+def move(ksp, world, p, name):
+    d, m = ksp.driver, dict(MOTIONS[name])
+    seconds = m.pop("seconds")
+    held = {"latitude": p["lat"], "longitude": p["lon"], "heading": p["heading"], "above": m.pop("above"), "pitch": m.pop("pitch"), **world.camera}
+    d("bench_camera", **held)
+    ground = settle(world)
+    d("bench_ui", on=False)
+    busy = others(ksp.pid)
+    before = world.extra()
+    d("bench_frames", on=True)
+    d("bench_camera", **held, **m)
+    time.sleep(seconds)
+    raw = d("bench_frames", on=False)
+    row = {"place": f"{p['name']}-{name}", "above": held["above"], "ground": ground, "machine": busy, "screen": raw["screen"], **summary(raw),
+           "gpu_use": gpu_after(1), "view": d("bench_view"), "raw": raw, "before": before}
+    row.update(world.extra())
+    return row
+
+
 def limited_by(row):
     """What holds the frame up, from the small window: the GPU if fewer pixels made it much shorter."""
     if "small" not in row:
@@ -168,7 +193,7 @@ def limited_by(row):
     return "CPU" if max(row["gpu_use"]) < 90 else "GPU (not its pixels)"
 
 
-HEAD = f"{'place':<8}{'above m':>8}{'pass':>5}{'mean':>8}{'median':>8}{'95 %':>7}{'99 %':>7}{'worst':>7}{'main':>7}{'all CPU':>8}{'GPU %':>7}{'small':>7}  limit"
+HEAD = f"{'place':<12}{'above m':>8}{'pass':>5}{'mean':>8}{'median':>8}{'95 %':>7}{'99 %':>7}{'worst':>7}{'main':>7}{'all CPU':>8}{'GPU %':>7}{'small':>7}  limit"
 
 
 def line(row):
@@ -183,7 +208,7 @@ def line(row):
         notes.append("others at work: " + ", ".join(f"{n} {c:.0f} %" for c, n in row["machine"]["others_cpu"]))
     if abs(row["view"]["sun_elevation"] - SUN) > 5:
         notes.append(f"Sun at {row['view']['sun_elevation']:.0f}")
-    return (f"{row['place']:<8}{row['above']:>8.0f}{row['pass']:>5}{row['mean']:>8.1f}{row['median']:>8.1f}{row['p95']:>7.1f}{row['p99']:>7.1f}{row['worst']:>7.1f}"
+    return (f"{row['place']:<12}{row['above']:>8.0f}{row['pass']:>5}{row['mean']:>8.1f}{row['median']:>8.1f}{row['p95']:>7.1f}{row['p99']:>7.1f}{row['worst']:>7.1f}"
             f"{main:>7}{process:>8}{gpu:>7}{small:>7}  {limited_by(row)} {'; '.join(notes)}").rstrip()
 
 
@@ -217,6 +242,11 @@ def run(args):
                     rows.append(row)
                     print(line(row), flush=True)
                     json.dump(result, open(f"{args.out}/{args.install}.json", "w"))
+                for name in MOTIONS if args.motion and not p["orbit"] else ():
+                    row = move(ksp, world, p, name)
+                    row["pass"] = n
+                    rows.append(row)
+                    print(line(row), flush=True)
         result["log"] = ksp.driver("log", limit=200)
         say(f"KSP logged {result['log']['counts']}")
     finally:
@@ -259,6 +289,7 @@ def main():
     r.add_argument("--repeat", type=int, default=2)
     r.add_argument("--seconds", type=float, default=15)
     r.add_argument("--no-small", action="store_true", help="leave out the small window")
+    r.add_argument("--motion", action="store_true", help="also fly down onto each place, and low over it")
     for name in ("start", "info", "stop", "cmd"):
         s = sub.add_parser(name)
         s.add_argument("install")

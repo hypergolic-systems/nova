@@ -107,11 +107,11 @@ namespace Nova.TestDriver {
     [Command("bench_angle", "How far a body has turned, degrees: a longitude and this make an angle in its orbits' plane. Args: body.")]
     static object Angle(Args a) => Body(a).rotationAngle;
 
-    [Command("bench_camera", "Hold the flight camera over a place of the body the vessel is at. Args: latitude, longitude, above (m, over ground or sea), heading, pitch, field (degrees); target (default true: stock's ground is built finest round the camera; false where a mod draws it); on=false gives it back. The vessel must be near.")]
+    [Command("bench_camera", "Hold the flight camera over a place of the body the vessel is at. Args: latitude, longitude, above (m, over ground or sea), heading, pitch, field (degrees); target (default true: stock's ground is built finest round the camera; false where a mod draws it); along, fall (m/s, by the wall clock: ahead over the ground at the same height above it, and down to `least` m above it); on=false gives it back. The vessel must be near.")]
     static object HoldCamera(Args a) {
       Flying();
       if (!a.Bool("on", true)) { BenchCamera.GiveBack(); return true; }
-      BenchCamera.Hold(a.RequireNum("latitude"), a.RequireNum("longitude"), a.RequireNum("above"), a.Num("heading", 270), a.Num("pitch", -10), a.Num("field", 60), a.Bool("target", true));
+      BenchCamera.Hold(a.RequireNum("latitude"), a.RequireNum("longitude"), a.RequireNum("above"), a.Num("heading", 270), a.Num("pitch", -10), a.Num("field", 60), a.Bool("target", true), a.Num("along", 0), a.Num("fall", 0), a.Num("least", 2));
       return true;
     }
 
@@ -280,13 +280,14 @@ namespace Nova.TestDriver {
   [DefaultExecutionOrder(9999)]
   sealed class BenchCamera : MonoBehaviour {
     static BenchCamera held;
-    double latitude, longitude, above, heading, pitch;
+    double latitude, longitude, above, heading, pitch, along, fall, least;
     float field;
 
-    public static void Hold(double latitude, double longitude, double above, double heading, double pitch, double field, bool target) {
+    public static void Hold(double latitude, double longitude, double above, double heading, double pitch, double field, bool target, double along, double fall, double least) {
       if (held == null) held = new GameObject("Bench camera").AddComponent<BenchCamera>();
       held.latitude = latitude; held.longitude = longitude; held.above = above;
       held.heading = heading; held.pitch = pitch; held.field = (float)field;
+      held.along = along; held.fall = fall; held.least = least;
       FlightCamera.fetch.DeactivateUpdate();
       PQS pqs = FlightGlobals.currentMainBody.pqsController;
       if (target && pqs != null) pqs.SetTarget(FlightCamera.fetch.transform);
@@ -302,6 +303,13 @@ namespace Nova.TestDriver {
       if (!HighLogic.LoadedSceneIsFlight || FlightCamera.fetch == null) return;
       CelestialBody body = FlightGlobals.currentMainBody;
       const double rad = Math.PI / 180.0;
+      double seconds = Time.unscaledDeltaTime;
+      if (fall != 0) above = Math.Max(least, above - fall * seconds);
+      if (along != 0) {
+        double way = along * seconds / body.Radius / rad;
+        latitude += way * Math.Cos(heading * rad);
+        longitude += way * Math.Sin(heading * rad) / Math.Cos(latitude * rad);
+      }
       Vector3d up = body.GetRelSurfaceNVector(latitude, longitude);
       double ground = body.pqsController != null ? body.pqsController.GetSurfaceHeight(up) : body.Radius;
       if (body.ocean) ground = Math.Max(ground, body.Radius);
