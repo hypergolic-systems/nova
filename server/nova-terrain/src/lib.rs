@@ -1,0 +1,18 @@
+//! Nova's planets: the ground of a body from a recipe, a seed and edits.
+//! Pure and deterministic: no IO, no clock, the same bits everywhere.
+//!
+//! Metres and f64, in body-fixed axes: +Z north, the prime meridian on +X.
+//! A place is a unit vector from the body's centre; its ground is a height
+//! above the body's radius. The surface is cut into patches, a cube-sphere's
+//! quadtree ([`PatchKey`]).
+//!
+//! Transcendental functions are `libm`'s, never `std`'s, whose last bits
+//! differ between platforms: KSP and the server must make the same ground.
+
+pub mod math;
+pub mod recipe;
+mod sample;
+mod sphere;
+
+pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS};
+pub use sphere::{PatchKey, Side, CELLS};

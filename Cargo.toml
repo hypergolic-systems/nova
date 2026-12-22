@@ -48,6 +48,10 @@ opt-level = 3
 [profile.dev.package.parry3d-f64]
 opt-level = 3
 
+# Terrain is sampled thousands of points a patch.
+[profile.dev.package.nova-terrain]
+opt-level = 3
+
 # The black box hashes the server's executable (about 300 MB in a debug
 # build) for each run's journals and each replay: unoptimised, that is ten
 # seconds.

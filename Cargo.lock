@@ -888,6 +888,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-terrain"
+version = "0.0.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
