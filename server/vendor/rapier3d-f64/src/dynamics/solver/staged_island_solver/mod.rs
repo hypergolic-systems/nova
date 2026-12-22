@@ -209,6 +209,10 @@ struct SharedCtx<'a> {
     twist_constraints: *mut ContactWithTwistFriction<SimdReal>,
     use_twist: bool,
 
+    /// Constraints the host solves itself, on worker 0 at the end of each pass
+    /// (`PhysicsHooks::solve_body`).
+    #[cfg_attr(feature = "dim2", allow(dead_code))]
+    hooks: &'a dyn crate::pipeline::PhysicsHooks,
     bodies: *mut RigidBodySet,
     multibodies: *mut MultibodyJointSet,
     /// Set by the body-copy stage when any island body has gyroscopic forces

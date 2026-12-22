@@ -1,6 +1,6 @@
 //! A nova-server at the far end of a network: started by the harness from
 //! the install under test, with both of KSP's channels to it delayed
-//! (`ksp-harness run --rtt-ms 80`), as a player whose KSP is on another
+//! (`just scenario flight --rtt-ms 80`), as a player whose KSP is on another
 //! machine has it. KSP attaches to it (plugins/Nova.Client/Attach.cs)
 //! instead of starting its own. It keeps its saves and its log where KSP's
 //! own server would.

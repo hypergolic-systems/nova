@@ -1,6 +1,6 @@
 //! A stack standing on a pad that turns with Kerbin, in the body-centred
 //! inertial frame (design §4 "Physics frame": the named risk). The pad is
-//! kinematic scenery; the vessel must ride it as if the ground were still.
+//! scenery; the vessel must ride it as if the ground were still.
 
 mod common;
 use common::*;
@@ -110,10 +110,8 @@ fn rests_on_turning_pad() {
     check("rests_on_turning_pad", rest(60.0));
 }
 
-/// The same for ten minutes: a contact Rapier recycles keeps its solver
-/// data frozen for as long as nothing moves, so what the frozen data gets
-/// wrong as the planet turns shows only after minutes (the fork's
-/// `kinematic_turn`).
+/// The same for ten minutes: what a contact gets wrong as the planet turns
+/// may show only after minutes.
 #[test]
 fn rests_on_turning_pad_for_ten_minutes() {
     check("rests_on_turning_pad_for_ten_minutes", rest(600.0));

@@ -319,6 +319,60 @@ pub trait PhysicsHooks: crate::utils::MaybeSync {
     /// manifold; two soft surfaces' contacts arrive as candidates ([`ModifiableContacts::Soft`])
     /// whose direction and distance may be edited, or disabled; self contacts never reach the hook.
     fn modify_solver_contacts(&self, _context: &mut ContactModificationContext) {}
+
+    /// Does this implementation solve constraints of its own ([`Self::solve_body`])? If not
+    /// (the default), the solver never calls it.
+    #[cfg(feature = "dim3")]
+    fn solves_bodies(&self) -> bool {
+        false
+    }
+
+    /// Solves constraints this engine knows nothing of on one awake dynamic body, by changing
+    /// its velocity. Called for the bodies in solver order, on one thread, three times in every
+    /// substep ([`SolvePass`]): with the warm start of the contacts, so that what the host's
+    /// constraints did in the last substep can be there when the others are solved, and at the
+    /// end of each of the two solve passes, after the pass's own joints and contacts.
+    #[cfg(feature = "dim3")]
+    fn solve_body(&self, _body: &mut SubstepBody) {}
+}
+
+/// The parts of a substep in which [`PhysicsHooks::solve_body`] is called, in order.
+#[cfg(all(feature = "alloc", feature = "dim3"))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SolvePass {
+    /// The impulses of the last substep are applied again, before anything is solved.
+    WarmStart,
+    /// The velocity solved for moves the body over the substep, and may push it out of a
+    /// penetration.
+    Biased,
+    /// After the body has moved: the velocity solved for is what the body keeps.
+    Unbiased,
+}
+
+/// A body in one solve pass of a substep, see [`PhysicsHooks::solve_body`].
+#[cfg(all(feature = "alloc", feature = "dim3"))]
+#[derive(Copy, Clone, Debug)]
+pub struct SubstepBody {
+    /// The body.
+    pub handle: RigidBodyHandle,
+    /// The time from the step's start to the pose below, s.
+    pub time: Real,
+    /// The substep's length, s.
+    pub dt: Real,
+    /// Where in the substep this is.
+    pub pass: SolvePass,
+    /// The world position of the centre of mass now.
+    pub center_of_mass: Vector,
+    /// The body's rotation now.
+    pub rotation: crate::math::Rotation,
+    /// The inverse mass along each world axis.
+    pub inv_mass: Vector,
+    /// The world-space inverse angular inertia the step is solved with.
+    pub inv_inertia: crate::math::AngularInertia,
+    /// The velocity of the centre of mass: in and out.
+    pub linvel: Vector,
+    /// The angular velocity: in and out.
+    pub angvel: Vector,
 }
 
 #[cfg(feature = "alloc")]

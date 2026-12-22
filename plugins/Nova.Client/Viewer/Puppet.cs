@@ -370,7 +370,7 @@ namespace Nova.Client {
     // camera, the floating origin): where stock has each puppet's root
     // part, as latitude, longitude and altitude, against where the pose it
     // was placed from is at its UT (Frames.Surface): the frame rule
-    // checked end to end (Task 16's nova-placement).
+    // checked end to end (Task 16's viewer/placement).
     internal void ViewerLate() {
       if (!Active || !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) return;
       Observe();
@@ -450,6 +450,16 @@ namespace Nova.Client {
     }
 
     static List<object> Triple(double x, double y, double z) => new List<object> { x, y, z };
+
+    // What a pilot outside KSP flies on (TestHooks, `fly`).
+    object HookPilotView() {
+      R.Snapshot s = playout.Newest;
+      int sent = realtime != null ? realtime.Sent.Count : 0;
+      return new Dictionary<string, object> {
+        ["snapshot"] = s != null ? Encoded(s) : null,
+        ["tag"] = sent > 0 ? realtime.Sent.Keys[sent - 1] : 0ul,
+      };
+    }
 
     object HookSnapshot() {
       R.Snapshot s = playout.Newest;

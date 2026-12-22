@@ -7,8 +7,8 @@
 //! op=snapshot`), the topics. What KSP draws is read back from stock after
 //! each frame (`nova op=placement`, `op=vessels`, `op=track`).
 
-use crate::nova::{dist, eval_numbers, finish, ignite, part_ids, topics, in_physics, nova, ready, server_log_lines, server_situation, set_throttle, settled, status, surface_distance, to_pad, until_ut, vessel, wait_vessels, command_ok, f, vec3};
-use crate::scenario::{Ctx, Scenario};
+use crate::nova::{dist, eval_numbers, finish, ignite, part_ids, topics, tracked, in_physics, nova, ready, server_log_lines, server_situation, set_throttle, settled, status, surface_distance, to_pad, until_ut, vessel, wait_vessels, command_ok, f, vec3};
+use crate::scenario::{Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Result};
 use nova_proto::topics as tp;
 use serde_json::{json, Value};
@@ -16,33 +16,27 @@ use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
-        name: "nova-pad",
+        name: "viewer/pad",
         about: "launch from KSP's real pad scenery: the vessel stands still on it in the server's physics (no creep, no bounce) for a minute, through a physics-warp change and a quicksave and quickload, then lifts off (Review Focus 1)",
-        run: pad,
+        ..Scenario::ksp(Needs::PRUNED, pad)
     },
     Scenario {
-        name: "nova-placement",
+        name: "viewer/placement",
         about: "every frame of an ascent, through floating-origin shifts, physics warp included, stock has the puppet's root within 2 mm of the server's pose it was placed from, beyond a constant of the read-back (design §8)",
-        run: placement,
+        ..Scenario::ksp(Needs::PRUNED, placement)
     },
     Scenario {
-        name: "nova-stage-flight",
+        name: "flight/stage-hold",
         about: "staged in flight at speed, engine burning, not paused: the picture stands until the split has arrived and goes on from there, both pieces from one instant and where they were in the whole, nothing drawn going back or leaping; the same for a short pause and for lighting the next engine (architecture §5.11; with `run --rtt-ms 80` the server is a network away)",
-        run: stage_flight,
+        ..Scenario::ksp(Needs::PRUNED, stage_flight)
     },
 ];
 
 const KERBIN_MU: f64 = 3.5316e12;
 /// How far a vessel standing on the pad may creep in a minute, m, in the
-/// server's physics and as KSP draws it. Sessions differ: in most the slice
-/// stands still (0.1 mm in the server, 0.0 mm drawn, rocking at 5e-4 m/s);
-/// in some #223's rocking (2.8e-2 m/s at the root) walks it a centimetre
-/// (8.4 mm drawn in Task 16's run; 12.1 mm in the server and 12.2 mm drawn
-/// in one of the final fix's). That is the contact solve's (#223, #229),
-/// not the viewer's: what KSP draws follows the server's to 0.1 mm (the
-/// drawn samples scatter by 0.1 to 0.8 mm about their means). A creep that
-/// grows with time, or a drawing apart from the server's, fails it.
-const CREEP_M: f64 = 0.02;
+/// server's physics and as KSP draws it. At rest it does not move at all;
+/// the drawn samples scatter by 0.1 to 0.8 mm about their means.
+const CREEP_M: f64 = 0.001;
 /// The read-back of a puppet's root differs from the server's pose by a
 /// constant: at rest on the pad, and through an ascent to 35 km and 98
 /// floating-origin shifts, 9.1 to 9.7 mm due east, which is one fixed
@@ -171,7 +165,7 @@ fn stood_metrics(ctx: &mut Ctx, what: &str, st: &Stood) {
 /// [`CREEP_M`] of where it stood (Review Focus 1), and KSP draws what the
 /// server has.
 fn still(ctx: &mut Ctx, st: &Stood, what: &str) -> Result<()> {
-    ctx.check(st.truth < CREEP_M, format!("{what}: in the server's physics within {CREEP_M} m ({:.4} m; #223)", st.truth))?;
+    ctx.check(st.truth < CREEP_M, format!("{what}: in the server's physics within {CREEP_M} m ({:.4} m)", st.truth))?;
     ctx.check(st.drawn < CREEP_M && (st.drawn - st.truth).abs() < 0.002, format!("{what}: as KSP draws it, {:.4} m, which is the server's within 2 mm (samples scattered {:.4} m about their means)", st.drawn, st.scatter))
 }
 
@@ -200,7 +194,7 @@ fn pad(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("the pad is KSP's own scenery, sent to the server (D33)");
     let terrain = nova(ctx, "terrain", json!({}))?;
-    ctx.check(f(&terrain["scenery_sent"]) >= 1.0 && f(&terrain["below_terrain_sent"]) == 0.0, format!("KSP sent the launch site's scenery ({} look(s), {} sent) and found no vessel below its ground", terrain["scenery_looks"], terrain["scenery_sent"]))?;
+    ctx.check(f(&terrain["scenery_offered"]) >= 1.0 && f(&terrain["below_terrain_sent"]) == 0.0, format!("KSP offered the launch site's scenery ({} look(s), {} sent) and found no vessel below its ground", terrain["scenery_looks"], terrain["scenery_sent"]))?;
     let on_pad = settled(ctx, id)?;
     let pqs = nova(ctx, "terrain", json!({"body": 1, "lat": f(&on_pad["latitude"]), "lon": f(&on_pad["longitude"])}))?;
     let above = f(&on_pad["altitude"]) - f(&pqs["pqs_m"]);
@@ -397,13 +391,13 @@ fn placement(ctx: &mut Ctx) -> Result<()> {
 }
 
 /// A vessel's row of `op=placement`.
-fn placement_of(p: &Value, id: u32) -> Option<Value> {
+pub(crate) fn placement_of(p: &Value, id: u32) -> Option<Value> {
     p["vessels"].as_array().and_then(|a| a.iter().find(|r| f(&r["vessel"]) as u32 == id)).cloned()
 }
 
 /// Stock's read-back of a puppet's root less where the server's pose it
 /// was placed from is: north, east and up, m.
-fn read_back_error(r: &Value) -> [f64; 3] {
+pub(crate) fn read_back_error(r: &Value) -> [f64; 3] {
     let radius = 600_000.0 + f(&r["altitude"]);
     let lat = f(&r["latitude"]).to_radians();
     let mut dlon = f(&r["longitude"]) - f(&r["server_longitude"]);
@@ -497,13 +491,13 @@ fn smooth(ctx: &mut Ctx, what: &str, m: &DrawnMotion, speed: f64) -> Result<()> 
 }
 
 /// Track what is drawn while `act` is done and for two seconds after.
-fn watched(ctx: &mut Ctx, act: impl FnOnce(&mut Ctx) -> Result<()>) -> Result<Value> {
+fn watched(ctx: &mut Ctx, what: &str, act: impl FnOnce(&mut Ctx) -> Result<()>) -> Result<Value> {
     nova(ctx, "track", json!({"on": true}))?;
     std::thread::sleep(Duration::from_millis(300));
     act(ctx)?;
     std::thread::sleep(Duration::from_secs(2));
     nova(ctx, "track", json!({"on": false}))?;
-    nova(ctx, "tracked", json!({}))
+    tracked(ctx, what)
 }
 
 fn stage_flight(ctx: &mut Ctx) -> Result<()> {
@@ -535,7 +529,7 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("speed_m_s", format!("{speed:.0}"));
 
     ctx.step("a short pause: everything goes on from where it stood");
-    let paused = watched(ctx, |ctx| {
+    let paused = watched(ctx, "pause", |ctx| {
         ctx.call("pause", json!({"on": true}))?;
         std::thread::sleep(Duration::from_millis(150));
         ctx.call("pause", json!({"on": false}))?;
@@ -546,7 +540,7 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("pause_ksp_ut_back_ms", format!("{:.2}", scene_back(&paused) * 1e3));
 
     ctx.step("the decoupler staged with the booster burning");
-    let split = watched(ctx, |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
+    let split = watched(ctx, "split", |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
     let v = nova(ctx, "vessels", json!({}))?;
     let piece = v["vessels"].as_array().into_iter().flatten().find(|x| x["id"] != id).map(|x| f(&x["id"]) as u32).ok_or_else(|| anyhow!("no second vessel: {v}"))?;
     let (upper, lower) = (drawn_motion(&split, id), drawn_motion(&split, piece));
@@ -567,15 +561,11 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("split_after_2s_ut_apart_ms", format!("{:.3}", last.1));
 
     ctx.step("the upper engine lit");
-    let lit = watched(ctx, |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
+    let lit = watched(ctx, "engine", |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
     let engine = drawn_motion(&lit, id);
     motion_metrics(ctx, "light_flown", &engine);
     let after = nova(ctx, "placement", json!({}))?;
     ctx.metric("light_hold_ms", format!("{:.1}", f(&after["last_hold_ms"])));
-    if let Ok(path) = std::env::var("TRACK_DUMP") {
-        std::fs::write(path, json!({"pause": paused, "split": split, "light": lit}).to_string())?;
-    }
-
     smooth(ctx, "the vessel through a pause", &m, speed)?;
     smooth(ctx, "the flown piece of the split", &upper, speed)?;
     smooth(ctx, "the stage left behind", &lower, speed)?;

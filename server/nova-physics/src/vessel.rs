@@ -3,6 +3,8 @@
 //! before the step, which parts touch), which joint loads are worked out
 //! from.
 
+use crate::contact::VesselGround;
+use crate::ground::Hull;
 use crate::loads::{Contact, Inertial, JointModel};
 use crate::{PartLoad, PartSpec, V3};
 use rapier3d_f64::prelude::*;
@@ -20,11 +22,12 @@ pub(crate) struct Part {
     pub inertial: Inertial,
     /// Where it touches the world after the last step.
     pub contacts: Vec<Contact>,
-    /// Every point of the contact pairs Rapier solved for it in the last
-    /// step, touching or still closing (a fast part is stopped from the
-    /// prediction distance and may end the step clear): non-empty is its
-    /// first contact for crash tolerance.
+    /// Every point it was solved for in the last step, touching now or not
+    /// (one that pushed and has moved off, one of another vessel's still
+    /// closing).
     pub solved: Vec<Contact>,
+    /// It was pushed at one of them: the first step of that is its impact.
+    pub pressed: bool,
     /// The joint's two shares of strength, smoothed for the gauge and for
     /// breaking.
     pub shown: (f64, f64),
@@ -94,8 +97,6 @@ pub(crate) struct Before {
     /// step.
     pub dv: V3,
     pub dw: V3,
-    /// The centre of mass before the step (impact speeds).
-    pub com: V3,
     /// The body's pose before the step: the loads' points are where they
     /// were applied on it.
     pub pose: rapier3d_f64::math::Pose,
@@ -104,6 +105,12 @@ pub(crate) struct Before {
 pub(crate) struct Vessel {
     pub body: RigidBodyHandle,
     pub parts: Vec<Part>,
+    /// Every convex hull of its parts, in part order.
+    pub hulls: Vec<Hull>,
+    /// Its contacts with the ground in the last step.
+    pub ground: VesselGround,
+    /// It touched another vessel in the last step.
+    pub leaning: bool,
     /// Steps taken since it was added.
     pub age: u64,
     /// Spawned on the ground: gravity eases in.

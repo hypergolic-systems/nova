@@ -6,7 +6,9 @@
 //! `PartOutput` the server sent for each part, the UT, and the player's
 //! controls. It simulates nothing: every vessel's motion is the server's.
 //! It answers the server's requests for ground with a synthetic world
-//! ([`crate::ground`]) and sends its launch sites' pads as scenery.
+//! ([`crate::ground`]) and sends its launch sites' pads as scenery; or it
+//! gives the ground, scenery and shapes kept from a real KSP
+//! ([`crate::kept`]).
 //!
 //! Each [`ScriptedClient::step`] sends the controls on the real-time
 //! channel, tagged with the tick they are for, takes the snapshots that
@@ -190,11 +192,16 @@ pub struct ScriptedClient {
     /// server could not read from their files. The scripted client has
     /// none of its own to send.
     pub send_meshes: Vec<cp::SendMeshes>,
+    /// Every SceneryWanted received, in order.
+    pub scenery_wanted: Vec<cp::SceneryWanted>,
     /// Every TerrainWanted received, in order.
     pub terrain_wanted: Vec<cp::TerrainWanted>,
     /// Answer TerrainWanted with the synthetic ground (on by default; off,
     /// for a test of what waits for its ground).
     pub answer_terrain: bool,
+    /// The world is one kept from a real KSP, not the synthetic one: its
+    /// quads, scenery and part shapes ([`ScriptedClient::connect_on`]).
+    pub kept: Option<std::sync::Arc<crate::kept::KeptGround>>,
     /// Ground and scenery the server refused, with why.
     pub ground_refused: Vec<String>,
     pub throttle: f64,
@@ -275,16 +282,21 @@ pub struct ScriptedClient {
 impl ScriptedClient {
     /// Connect in wall time: the server's pacer runs the clock.
     pub fn connect(addr: &str, token: &str) -> Result<Self> {
-        Self::connect_with(addr, token, false)
+        Self::connect_with(addr, token, false, None)
     }
 
     /// Connect to a server started with `--lockstep`: the client moves the
     /// clock.
     pub fn connect_lockstep(addr: &str, token: &str) -> Result<Self> {
-        Self::connect_with(addr, token, true)
+        Self::connect_with(addr, token, true, None)
     }
 
-    fn connect_with(addr: &str, token: &str, lockstep: bool) -> Result<Self> {
+    /// In lockstep, over ground kept from a real KSP.
+    pub fn connect_on(addr: &str, token: &str, kept: std::sync::Arc<crate::kept::KeptGround>) -> Result<Self> {
+        Self::connect_with(addr, token, true, Some(kept))
+    }
+
+    fn connect_with(addr: &str, token: &str, lockstep: bool, kept: Option<std::sync::Arc<crate::kept::KeptGround>>) -> Result<Self> {
         let (conn, welcome) = Connection::connect(addr, token, "")?;
         let mut client = ScriptedClient {
             conn,
@@ -301,8 +313,10 @@ impl ScriptedClient {
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
             send_meshes: Vec::new(),
+            scenery_wanted: Vec::new(),
             terrain_wanted: Vec::new(),
             answer_terrain: true,
+            kept,
             ground_refused: Vec::new(),
             throttle: 0.0,
             input: [0.0; 6],
@@ -387,11 +401,17 @@ impl ScriptedClient {
         }
         // KSP measures its parts' actuators at install, and sends each
         // launch site's colliders once it is in a game.
-        client.send_unwaited(command::Op::ReportPartGeometry(crate::geometry::geometry_report()), "geometry")?;
+        if let Some(kept) = client.kept.clone() {
+            client.bodies = nova_sim::Ephemeris::new(kept.bodies()?);
+            // The parts' shapes follow it (send_command).
+            client.command_ok(command::Op::ReportInstall(kept.install.clone().unwrap_or_default()))?;
+            client.sites = kept.sites();
+        } else {
+            client.send_unwaited(command::Op::ReportPartGeometry(client.geometry()), "geometry")?;
+        }
         for site in client.sites.clone() {
-            let Some(body) = client.bodies.bodies().iter().find(|b| b.id.0 == site.body) else { continue };
-            let scenery = crate::ground::site_scenery(body, &site);
-            client.send_unwaited(command::Op::Scenery(scenery), "scenery")?;
+            let Some(scenery) = client.scenery_of(&site.name) else { continue };
+            client.send_unwaited(command::Op::OfferScenery(cp::OfferScenery { site: scenery.site, name: scenery.name }), "scenery")?;
         }
         Ok(client)
     }
@@ -520,11 +540,21 @@ impl ScriptedClient {
             Some(Kind::SendMeshes(s)) => self.send_meshes.push(s),
             Some(Kind::TerrainWanted(w)) => {
                 if self.answer_terrain {
-                    if let Some(q) = crate::ground::quads(&w, &self.bodies, &self.sites) {
+                    let answer = match &self.kept {
+                        Some(kept) if !kept.quads.is_empty() => Some(kept.answer(&w)?),
+                        _ => crate::ground::quads(&w, &self.bodies, &self.sites),
+                    };
+                    if let Some(q) = answer {
                         self.send_unwaited(command::Op::TerrainQuads(q), "terrain")?;
                     }
                 }
                 self.terrain_wanted.push(w);
+            }
+            Some(Kind::SceneryWanted(w)) => {
+                if let Some(s) = self.scenery_of(&w.site) {
+                    self.send_unwaited(command::Op::Scenery(s), "scenery")?;
+                }
+                self.scenery_wanted.push(w);
             }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
@@ -996,6 +1026,16 @@ impl ScriptedClient {
         Ok(r)
     }
 
+    /// A site's scenery: the kept KSP's, if it has any, else a slab.
+    fn scenery_of(&self, site: &str) -> Option<cp::Scenery> {
+        if let Some(kept) = self.kept.as_ref().filter(|k| !k.scenery.is_empty()) {
+            return kept.scenery.get(site).cloned();
+        }
+        let site = self.sites.iter().find(|s| s.name == site)?;
+        let body = self.bodies.bodies().iter().find(|b| b.id.0 == site.body)?;
+        Some(crate::ground::site_scenery(body, site))
+    }
+
     /// Send a command whose result is checked when it comes, not waited for.
     fn send_unwaited(&mut self, op: command::Op, what: &'static str) -> Result<()> {
         let id = self.send_command(op)?;
@@ -1024,9 +1064,14 @@ impl ScriptedClient {
         if install {
             // KSP measures its parts' actuators after it reports what it
             // loaded: the report replaces what the server knew of them.
-            self.send_unwaited(command::Op::ReportPartGeometry(crate::geometry::geometry_report()), "geometry")?;
+            self.send_unwaited(command::Op::ReportPartGeometry(self.geometry()), "geometry")?;
         }
         Ok(id)
+    }
+
+    /// The parts' shapes and actuators: the kept KSP's, or the fixtures'.
+    fn geometry(&self) -> cp::ReportPartGeometry {
+        self.kept.as_ref().and_then(|k| k.geometry.clone()).unwrap_or_else(crate::geometry::geometry_report)
     }
 
     /// Send a command and wait for its result.

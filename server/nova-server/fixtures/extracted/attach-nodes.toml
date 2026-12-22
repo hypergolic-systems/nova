@@ -75,6 +75,13 @@ nodes = [
 ]
 
 [[attach_nodes]]
+part = "mk1pod.v2"
+nodes = [
+  { id = "bottom", kind = "stack", position = [0.0, -0.4050379, 0.0], orientation = [0.0, -1.0, 0.0], size = 1 },
+  { id = "top", kind = "stack", position = [0.0, 0.6423756, 0.0], orientation = [0.0, 1.0, 0.0], size = 0 },
+]
+
+[[attach_nodes]]
 part = "probeCoreOcto.v2"
 nodes = [
   { id = "bottom", kind = "stack", position = [0.0, -0.1870818, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },

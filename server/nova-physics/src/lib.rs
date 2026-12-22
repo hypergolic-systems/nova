@@ -6,18 +6,24 @@
 //!
 //! The frame is the planet's: body-centred, non-rotating, f64, +Z north
 //! (Nova's protocol frame). Terrain and scenery are given in body-fixed axes
-//! and carried by one kinematic body that `World::set_planet_rotation`
-//! turns, so a landed vessel rides its pad with no Coriolis or centrifugal
-//! term to integrate.
+//! and turned by `World::set_planet_rotation`, so a landed vessel rides its
+//! pad with no Coriolis or centrifugal term to integrate.
+//!
+//! A vessel's contacts with the ground are Nova's own: where they are
+//! (`ground`) and what they do (`contact`), solved for the whole vessel at
+//! once in each of Rapier's substeps. Contacts between vessels are Rapier's.
 //!
 //! Pure and deterministic: no IO, no clock; the same calls give the same
 //! bytes (Rapier and parry with `enhanced-determinism`, vendored).
 
 mod compliance;
+mod contact;
+mod ground;
 mod loads;
 mod vessel;
 mod world;
 
+pub use contact::ROCKING_DAMPING;
 pub use world::{KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};
 
 /// Rapier's vector and rotation (glam's `DVec3`, `DQuat`).
@@ -30,12 +36,15 @@ pub struct Params {
     /// Seconds per step (Nova: 0.02; physics warp takes more steps, never a
     /// larger one).
     pub dt: f64,
-    /// Rapier's solver iterations (Nova: 8; 4 leave a tall stack rocking).
+    /// Substeps a step is solved in (Nova: 8).
     pub solver_iterations: usize,
     /// The ground's stiffness per square metre of contact patch, N/m per m²
     /// (a Winkler foundation): how a vessel's contact force is shared among
     /// its touching parts, never how it moves (`compliance::K_GROUND`).
     pub ground_stiffness_n_m3: f64,
+    /// The share of critical damping rocking on the ground has
+    /// (`ROCKING_DAMPING`); 0 for none.
+    pub rocking_damping: f64,
 }
 
 impl Default for Params {
@@ -44,6 +53,7 @@ impl Default for Params {
             dt: 0.02,
             solver_iterations: 8,
             ground_stiffness_n_m3: compliance::K_GROUND,
+            rocking_damping: ROCKING_DAMPING,
         }
     }
 }
@@ -110,9 +120,9 @@ pub struct RigidState {
 
 /// What a vessel's motion carries from step to step beyond its
 /// [`RigidState`]: with the state, enough to build the vessel again (after a
-/// save, in a new world) and have it take the same steps, bit for bit, as
-/// long as it touches nothing (contacts are Rapier's own and are not
-/// carried).
+/// save, in a new world) and have it take the same steps, bit for bit, in
+/// flight or on the ground, as long as it touches no other vessel (those
+/// contacts are Rapier's own and are not carried).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carried {
     /// The centre of mass's velocity, as the body holds it (the root's
@@ -195,8 +205,8 @@ pub struct VesselReport {
     pub contact_torque: V3,
 }
 
-/// One contact point of a pair Rapier solved in the last step, on a
-/// vessel's part.
+/// One point of a vessel's part on the ground or against another vessel in
+/// the last step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContactPoint {
     pub part: usize,
@@ -204,10 +214,10 @@ pub struct ContactPoint {
     pub point: V3,
     /// Into the part.
     pub normal: V3,
-    /// How deep the shapes overlap, m; negative: apart (within Rapier's
-    /// prediction distance).
+    /// How deep the shapes overlap, m; negative: apart (still closing, or
+    /// moved off since it pushed).
     pub depth_m: f64,
-    /// The normal impulse Rapier applied at the point over the step, N·s.
+    /// The normal impulse at the point over the step, N·s.
     pub impulse_n_s: f64,
 }
 

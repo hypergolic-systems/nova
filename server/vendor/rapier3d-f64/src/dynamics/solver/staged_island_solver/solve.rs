@@ -353,6 +353,18 @@ pub(super) unsafe fn solve_pass(
                 );
             }
         }
+
+        // The host's own constraints, last: nothing in the pass undoes them.
+        #[cfg(feature = "dim3")]
+        {
+            let pass = if wo_bias {
+                crate::pipeline::SolvePass::Unbiased
+            } else {
+                crate::pipeline::SolvePass::Biased
+            };
+            // SAFETY: worker 0's exclusive stage.
+            unsafe { solve_host_constraints(ctx, group_index, params, solved_dt, pass) };
+        }
         sync.complete(stage, 1, 1);
     }
     stage = sync.sync(stage, 1);
@@ -386,6 +398,50 @@ pub(super) unsafe fn solve_pass(
     }
 
     stage
+}
+
+/// The constraints the host solves itself (`PhysicsHooks::solve_body`), on a group's dynamic
+/// bodies in slot order.
+///
+/// # Safety
+/// The caller is worker 0 in a stage of its own: no other worker touches the solver bodies.
+#[cfg(feature = "dim3")]
+pub(super) unsafe fn solve_host_constraints(
+    ctx: &SharedCtx,
+    group_index: usize,
+    params: &IntegrationParameters,
+    solved_dt: Real,
+    pass: crate::pipeline::SolvePass,
+) {
+    if !ctx.hooks.solves_bodies() {
+        return;
+    }
+    let vs = unsafe { &mut *ctx.velocity_solver };
+    // Nothing writes the rigid-body set during the solve.
+    let bodies = unsafe { &*ctx.bodies };
+    for slot in ctx.groups[group_index].bodies.clone() {
+        let handle = ctx.island_bodies[slot];
+        if !bodies.get(handle).is_some_and(|rb| rb.is_dynamic()) {
+            continue;
+        }
+        let pose = vs.solver_bodies.poses[slot];
+        let vel = &mut vs.solver_bodies.vels[slot];
+        let mut body = crate::pipeline::SubstepBody {
+            handle,
+            time: solved_dt,
+            dt: params.dt,
+            pass,
+            center_of_mass: pose.translation,
+            rotation: pose.rotation,
+            inv_mass: pose.im,
+            inv_inertia: pose.ii,
+            linvel: vel.linear,
+            angvel: vel.angular,
+        };
+        ctx.hooks.solve_body(&mut body);
+        vel.linear = body.linvel;
+        vel.angular = body.angvel;
+    }
 }
 
 /// The soft-body constraint stages of one pass: colored element constraints (parallel within a color),

@@ -108,7 +108,7 @@ Fuel allows about 200 s of flight, which is why only the last metres are slow. B
 **Each touchdown must hold:**
 1. It was a fair landing: vertical speed within 0.2 m/s of the table, sideways under 0.1 m/s, lean under 1°. Otherwise the autopilot failed, not the ground, and the report says so.
 2. No part or joint is lost.
-3. From engine cut-off, the energy of its motion against the turning ground, height included, never rises above what it had at contact.
+3. From engine cut-off, the energy of its motion against the turning ground, height included, never rises above what it had at contact, nor from what it had got down to by more than 0.1 J (beyond what the mean motion of a step can hide of it: a quarter of the energy of the change of motion across the step).
 4. From contact, its centre of mass never moves sideways faster than it did at contact, beyond what tipping flat onto its base accounts for.
 5. Within 5 s it is at rest, its axis within 0.2° of square to the ground under it.
 6. For the 60 s after that it creeps under 1 mm, and does not rock: under 1 mm/s at the root.

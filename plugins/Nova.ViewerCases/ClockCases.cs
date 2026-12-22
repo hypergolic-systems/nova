@@ -248,7 +248,7 @@ namespace Nova.ViewerCases {
     // the pause, so nothing is drawn past where the stream is; everything
     // goes on from the instant it was drawn at, never back and never in a
     // leap, the prediction giving way (contact, at a cut) included. The
-    // recording behind it: nova-stage, 2026-12-21, a pause of 0.2 s, the
+    // recording behind it: flight/stage, 2026-12-21, a pause of 0.2 s, the
     // other piece drawn 0.2 s ahead of the flown one and the flown one then
     // leaping 40 m to it.
     public static string Unpause() {

@@ -603,6 +603,17 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                             &mut vs.generic_solver_vels,
                         );
                     }
+                    #[cfg(feature = "dim3")]
+                    // SAFETY: worker 0's exclusive stage.
+                    unsafe {
+                        super::solve::solve_host_constraints(
+                            ctx,
+                            group_index,
+                            params,
+                            solved_dt,
+                            crate::pipeline::SolvePass::WarmStart,
+                        )
+                    };
                     sync.complete(stage, 1, 1);
                 }
                 stage = sync.sync(stage, 1);
