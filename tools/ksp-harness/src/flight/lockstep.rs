@@ -84,6 +84,10 @@ impl Link for Lockstep {
         let v = c.launch(craft)?;
         c.run_until(20.0, |c| c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).is_some_and(|r| r.vessel == v))?;
         c.run_for(1.0)?;
+        // On what this flight says it is over, not the server's stand-in.
+        if !c.ground_refused.is_empty() || c.scenery_wanted.iter().all(|w| w.site != "LaunchPad") {
+            bail!("the server has not taken the launch pad's scenery: refused {:?}, asked for {:?}", c.ground_refused, c.scenery_wanted);
+        }
         Ok(v)
     }
 
@@ -120,12 +124,11 @@ impl Link for Lockstep {
         self.client.stage()
     }
 
-    fn toggle(&mut self, what: Helper) -> Result<()> {
+    fn switch(&mut self, what: Helper, on: bool) -> Result<()> {
         let vessel = self.client.active_vessel;
-        let (sas, rcs) = self.helpers()?;
         let op = match what {
-            Helper::Sas => cp::command::Op::SetSas(cp::SetSas { vessel, on: !sas }),
-            Helper::Rcs => cp::command::Op::SetRcs(cp::SetRcs { vessel, on: !rcs }),
+            Helper::Sas => cp::command::Op::SetSas(cp::SetSas { vessel, on }),
+            Helper::Rcs => cp::command::Op::SetRcs(cp::SetRcs { vessel, on }),
         };
         self.client.command_ok(op).map(drop)
     }

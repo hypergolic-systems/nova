@@ -75,8 +75,8 @@ trait Link {
     /// to be had.
     fn quad(&mut self, key: &cp::QuadKey) -> Result<Option<cp::TerrainQuad>>;
     fn stage(&mut self) -> Result<()>;
-    /// Switch SAS or RCS over.
-    fn toggle(&mut self, what: Helper) -> Result<()>;
+    /// Switch SAS or RCS on or off.
+    fn switch(&mut self, what: Helper, on: bool) -> Result<()>;
     /// Put the vessel somewhere: for a probe, never in a flight that is
     /// judged.
     fn put(&mut self, m: cp::DevSetMotion) -> Result<()>;
@@ -315,7 +315,7 @@ impl<'a> Flight<'a> {
             }
             if self.sas_below.is_some_and(|h| state.height() < h) {
                 self.sas_below = None;
-                self.toggle(Helper::Sas)?;
+                self.switch(Helper::Sas, true)?;
             }
             if there(&state) {
                 return Ok((status, command));
@@ -391,8 +391,8 @@ impl<'a> Flight<'a> {
         Some((there.fold(0.0, f64::max), median))
     }
 
-    fn toggle(&mut self, what: Helper) -> Result<()> {
-        self.link.toggle(what)
+    fn switch(&mut self, what: Helper, on: bool) -> Result<()> {
+        self.link.switch(what, on)
     }
 
     pub fn parts(&mut self) -> Result<usize> {

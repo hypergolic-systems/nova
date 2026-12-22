@@ -138,10 +138,9 @@ fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
     let pad_altitude = c.altitude(&pad);
     let site = c.sites.iter().find(|s| s.name == "LaunchPad").unwrap().altitude;
     assert!(pad_altitude > site && pad_altitude < site + 20.0, "standing on the pad: {pad_altitude} m");
-    // At rest with the ground, give or take the contact's chatter (mm/s at
-    // the root, eight metres up the stack; issue #223).
+    // At rest with the ground.
     let drift = math::norm(math::sub(pad.velocity, c.body.surface_velocity(pad.position)));
-    assert!(drift < 0.02, "at rest on the ground: {drift} m/s");
+    assert!(drift < 1e-3, "at rest on the ground: {drift} m/s");
     assert_eq!(c.thrust(&pad), 0.0);
     c.run_for(1.0).unwrap();
     assert!((c.altitude(c.active().unwrap()) - pad_altitude).abs() < 1e-3, "no creep on the pad");

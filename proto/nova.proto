@@ -864,4 +864,6 @@ message SceneryCache {
   // Body-fixed, metres, x y z in turn.
   repeated double vertices = 4;
   repeated uint32 triangles = 5;
+  // Scenery.name: the scenery is not asked for again while this is offered.
+  bytes name = 6;
 }

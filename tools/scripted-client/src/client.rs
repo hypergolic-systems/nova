@@ -192,6 +192,8 @@ pub struct ScriptedClient {
     /// server could not read from their files. The scripted client has
     /// none of its own to send.
     pub send_meshes: Vec<cp::SendMeshes>,
+    /// Every SceneryWanted received, in order.
+    pub scenery_wanted: Vec<cp::SceneryWanted>,
     /// Every TerrainWanted received, in order.
     pub terrain_wanted: Vec<cp::TerrainWanted>,
     /// Answer TerrainWanted with the synthetic ground (on by default; off,
@@ -311,6 +313,7 @@ impl ScriptedClient {
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
             send_meshes: Vec::new(),
+            scenery_wanted: Vec::new(),
             terrain_wanted: Vec::new(),
             answer_terrain: true,
             kept,
@@ -403,19 +406,12 @@ impl ScriptedClient {
             // The parts' shapes follow it (send_command).
             client.command_ok(command::Op::ReportInstall(kept.install.clone().unwrap_or_default()))?;
             client.sites = kept.sites();
-            for s in kept.scenery.values() {
-                client.send_unwaited(command::Op::Scenery(s.clone()), "scenery")?;
-            }
-            if !kept.scenery.is_empty() {
-                return Ok(client);
-            }
         } else {
             client.send_unwaited(command::Op::ReportPartGeometry(client.geometry()), "geometry")?;
         }
         for site in client.sites.clone() {
-            let Some(body) = client.bodies.bodies().iter().find(|b| b.id.0 == site.body) else { continue };
-            let scenery = crate::ground::site_scenery(body, &site);
-            client.send_unwaited(command::Op::Scenery(scenery), "scenery")?;
+            let Some(scenery) = client.scenery_of(&site.name) else { continue };
+            client.send_unwaited(command::Op::OfferScenery(cp::OfferScenery { site: scenery.site, name: scenery.name }), "scenery")?;
         }
         Ok(client)
     }
@@ -553,6 +549,12 @@ impl ScriptedClient {
                     }
                 }
                 self.terrain_wanted.push(w);
+            }
+            Some(Kind::SceneryWanted(w)) => {
+                if let Some(s) = self.scenery_of(&w.site) {
+                    self.send_unwaited(command::Op::Scenery(s), "scenery")?;
+                }
+                self.scenery_wanted.push(w);
             }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
@@ -1022,6 +1024,16 @@ impl ScriptedClient {
             self.viewer.restart();
         }
         Ok(r)
+    }
+
+    /// A site's scenery: the kept KSP's, if it has any, else a slab.
+    fn scenery_of(&self, site: &str) -> Option<cp::Scenery> {
+        if let Some(kept) = self.kept.as_ref().filter(|k| !k.scenery.is_empty()) {
+            return kept.scenery.get(site).cloned();
+        }
+        let site = self.sites.iter().find(|s| s.name == site)?;
+        let body = self.bodies.bodies().iter().find(|b| b.id.0 == site.body)?;
+        Some(crate::ground::site_scenery(body, site))
     }
 
     /// Send a command whose result is checked when it comes, not waited for.

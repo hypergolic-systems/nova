@@ -2,12 +2,14 @@
 //! Flights run with no KSP; what needs one gets its install made and is
 //! grouped so that one KSP does for all with the same needs.
 
+use crate::flight::{kept_dir, Over};
 use crate::install::{copy_dir, prepare, repository};
 use crate::plan::{plan, Group};
 use crate::process::{LaunchOptions, FASTBOOT_ENV};
 use crate::scenario::{run_in_ksp, summarise, Before, Finished, Install, Job, Needs, RunOptions, Scenario};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use nova_scripted_client::ServerProcess;
+use nova_server::scenery_cache;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +45,10 @@ pub fn run(selected: &[&'static Scenario], options: &Options) -> Result<bool> {
     }
     println!("results: {}", dir.display());
     let groups = plan(selected, options.ksp, options.repeat);
+    // Said at the end too, where the results are read.
+    let synthetic = (options.flight.over == Over::Any && groups.iter().any(|g| g.ksp.is_none()) && !kept_dir().is_dir())
+        .then(|| format!("!!! flights are over SYNTHETIC ground: no real ground is kept in {}", kept_dir().display()));
+    synthetic.iter().for_each(|s| println!("{s}"));
     let mut installs: BTreeMap<Install, PathBuf> = BTreeMap::new();
     let (mut jobs, mut results) = (Vec::new(), Vec::new());
     for (n, group) in groups.into_iter().enumerate() {
@@ -56,6 +62,7 @@ pub fn run(selected: &[&'static Scenario], options: &Options) -> Result<bool> {
     }
     let ok = summarise(&jobs, &results);
     println!("=== {} run(s), {}", jobs.len(), dir.display());
+    synthetic.iter().for_each(|s| println!("{s}"));
     Ok(ok)
 }
 
@@ -81,6 +88,11 @@ fn run_group(group: &Group, jobs: &[Job], run_dir: &Path, installs: &mut BTreeMa
     run_in_ksp(jobs, &RunOptions { launch, attach: false, allow_log_errors: options.allow_log_errors, boot_profile: false })
 }
 
+/// Where the mod has its server keep saves and scenery on an install.
+fn data_dir(ksp_dir: &Path) -> PathBuf {
+    ksp_dir.join("NovaData")
+}
+
 /// What a scenario's KSP needs around it ([`Before`]), there until dropped.
 struct Around {
     env: Vec<(String, String)>,
@@ -92,6 +104,16 @@ impl Around {
         let mut around = Around { env: Vec::new(), _server: None };
         match needs.before {
             Before::Nothing => {}
+            Before::NoScenery => match std::fs::remove_dir_all(scenery_cache::dir(&data_dir(ksp_dir))) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("removing the cached scenery"),
+                _ => {}
+            },
+            Before::Scenery => {
+                let dir = scenery_cache::dir(&data_dir(ksp_dir));
+                if !std::fs::read_dir(&dir).is_ok_and(|mut files| files.next().is_some()) {
+                    bail!("{} holds no scenery from an earlier KSP: run the whole suite (`just scenario scenery`)", dir.display());
+                }
+            }
             Before::MissingPartDefinitions => {
                 let dir = run_dir.join("definitions");
                 copy_dir(&ksp_dir.join("GameData/Nova/Data"), &dir)?;

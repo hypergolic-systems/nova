@@ -280,6 +280,12 @@ namespace Nova.Client {
         // `lon` (degrees) also the surface there both ways: as a patch
         // samples it and as stock's TerrainAltitude has it.
         case "terrain": return HookTerrain(args);
+        // What the last look at a launch site's scenery found (`site`, by
+        // default the launch pad) against where KSP draws it now; with
+        // `again=true`, look at the sites once more in this scene.
+        case "scenery":
+          if (Text(args, "again", "false").ToLowerInvariant() == "true") sceneryGatheredIn.Clear();
+          return SceneryAsDrawn(Text(args, "site", "LaunchPad"));
         // Every finest-level quad stock has built against the same quad
         // built as the server is sent it (StockQuads.cs).
         case "terrain_quads": return HookTerrainQuads();
@@ -436,6 +442,7 @@ namespace Nova.Client {
         ["last_quads"] = t.LastQuads,
         ["longest_frame_ms"] = t.LongestFrameMs,
         ["scenery_looks"] = t.SceneryLooks,
+        ["scenery_offered"] = t.SceneryOffered,
         ["scenery_sent"] = t.ScenerySent,
         ["last_scenery"] = t.LastScenery,
         ["below_terrain_sent"] = t.BelowTerrainSent,

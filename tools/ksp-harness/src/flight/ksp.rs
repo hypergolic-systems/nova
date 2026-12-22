@@ -106,11 +106,10 @@ impl Link for InKsp<'_, '_> {
         command_ok(self.ctx, "stage", "stage", json!({})).map(drop)
     }
 
-    fn toggle(&mut self, what: Helper) -> Result<()> {
-        let (sas, rcs) = self.helpers()?;
-        let (group, on) = match what {
-            Helper::Sas => ("SAS", !sas),
-            Helper::Rcs => ("RCS", !rcs),
+    fn switch(&mut self, what: Helper, on: bool) -> Result<()> {
+        let group = match what {
+            Helper::Sas => "SAS",
+            Helper::Rcs => "RCS",
         };
         crate::nova::switch(self.ctx, self.vessel, group, on).map(drop)
     }

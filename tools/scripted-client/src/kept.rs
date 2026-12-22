@@ -55,7 +55,7 @@ impl KeptGround {
                     }
                     for s in &c.scenery {
                         let vertices = s.vertices.chunks_exact(3).map(|v| cp::Vec3d { x: v[0], y: v[1], z: v[2] }).collect();
-                        self.scenery.insert(s.site.clone(), cp::Scenery { site: s.site.clone(), vertices, triangles: s.triangles.clone(), facilities: s.facilities.clone() });
+                        self.add_scenery(cp::Scenery { site: s.site.clone(), vertices, triangles: s.triangles.clone(), facilities: s.facilities.clone(), name: s.name.clone() });
                     }
                 }
                 Some(pj::record::Kind::Input(i)) => {
@@ -63,9 +63,7 @@ impl KeptGround {
                     let Some(cp::client_to_server::Kind::Command(c)) = &m.kind else { continue };
                     match &c.op {
                         Some(Op::TerrainQuads(t)) => t.quads.iter().for_each(|q| self.add_quad(t.body, q.clone())),
-                        Some(Op::Scenery(s)) => {
-                            self.scenery.insert(s.site.clone(), s.clone());
-                        }
+                        Some(Op::Scenery(s)) => self.add_scenery(s.clone()),
                         Some(Op::ReportPartGeometry(g)) => self.take_geometry(g),
                         Some(Op::ReportInstall(i)) => self.install = Some(i.clone()),
                         _ => {}
@@ -80,6 +78,13 @@ impl KeptGround {
         if let Some(key) = quad.key.as_ref().map(key_of) {
             self.quads.entry((body, key)).or_insert(quad);
         }
+    }
+
+    /// A site's scenery. What a KSP sent before scenery had names is given
+    /// one: the server takes none without.
+    pub fn add_scenery(&mut self, s: cp::Scenery) {
+        let s = if s.name.is_empty() { crate::ground::named(s) } else { s };
+        self.scenery.insert(s.site.clone(), s);
     }
 
     /// A report's actuators, and its meshes part by part: a later report
@@ -132,9 +137,7 @@ impl KeptGround {
             let c = cp::Command::decode_length_delimited(&mut rest).with_context(|| format!("{} is not kept ground", path.display()))?;
             match c.op {
                 Some(Op::TerrainQuads(t)) => t.quads.into_iter().for_each(|q| kept.add_quad(t.body, q)),
-                Some(Op::Scenery(s)) => {
-                    kept.scenery.insert(s.site.clone(), s);
-                }
+                Some(Op::Scenery(s)) => kept.add_scenery(s),
                 Some(Op::ReportPartGeometry(g)) => kept.geometry = Some(g),
                 Some(Op::ReportInstall(i)) => kept.install = Some(i),
                 _ => bail!("{} holds something that is not ground", path.display()),
@@ -167,3 +170,28 @@ impl KeptGround {
 }
 
 const FILE: &str = "ground.nvk";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a KSP sent before scenery had names is still taken by a server:
+    /// it gets a name the server accepts, the same each time; a name it came
+    /// with stays.
+    #[test]
+    fn kept_scenery_always_has_a_name() {
+        let dir = std::env::temp_dir().join(format!("nova-kept-{}", std::process::id()));
+        let bare = cp::Scenery { site: "Old".into(), triangles: vec![0, 1, 2], ..Default::default() };
+        let own = cp::Scenery { site: "New".into(), name: vec![7; 32], ..bare.clone() };
+        std::fs::create_dir_all(&dir).unwrap();
+        // As an old file holds it: written past `add_scenery`.
+        let old = KeptGround { scenery: [bare, own].into_iter().map(|s| (s.site.clone(), s)).collect(), ..Default::default() };
+        old.save(&dir).unwrap();
+        let load = || KeptGround::load(&dir).unwrap().unwrap().scenery;
+        let kept = load();
+        assert!(kept.values().all(|s| nova_server::scenery_cache::is_name(&s.name)));
+        assert_eq!(kept["New"].name, vec![7; 32]);
+        assert_eq!(kept, load());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

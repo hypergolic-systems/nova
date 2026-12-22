@@ -12,11 +12,10 @@ use nova_server::crafts::{ATTITUDE_STOCK, POD_HOPPER};
 /// A touchdown of the pod craft: one a flight, so that one it does not
 /// survive hides no other.
 macro_rules! pod {
-    ($name:literal, $speed:literal, $sas:literal, $cut_after:literal, $blocked_by:expr, $about:literal) => {
+    ($name:literal, $speed:literal, $sas:literal, $cut_after:literal, $about:literal) => {
         Scenario {
             name: $name,
             about: $about,
-            blocked_by: $blocked_by,
             ..Scenario::flight(|flight| land(flight, POD_HOPPER, vec![Asked { on: On::Grass, speed: $speed, sas: $sas, cut_after: $cut_after }]))
         }
     };
@@ -26,17 +25,16 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "landing/flat",
         about: "attitude-stock hops from the pad to level ground and lands on its engine bell at 0.5, 1 and 2 m/s, then back on the pad at 1 m/s: after each it must lose energy, not slide, be at rest and square within 5 s, and stand still for a minute",
-        blocked_by: Some(229),
         ..Scenario::flight(flat)
     },
-    pod!("landing/pod-2", 2.0, false, 0.0, None, "a Mk1 pod, an FL-T400 and a Swivel, SAS off, on grass on its engine bell at 2 m/s: judged as landing/flat is"),
-    pod!("landing/pod-2.5", 2.5, false, 0.0, None, "the same at 2.5 m/s"),
-    pod!("landing/pod-3", 3.0, false, 0.0, None, "the same at 3 m/s"),
-    pod!("landing/pod-sas-2", 2.0, true, 0.0, None, "the same at 2 m/s, SAS on from just above the ground"),
-    pod!("landing/pod-sas-2.5", 2.5, true, 0.0, None, "the same at 2.5 m/s, SAS on"),
-    pod!("landing/pod-sas-3", 3.0, true, 0.0, None, "the same at 3 m/s, SAS on"),
-    pod!("landing/pod-late-2.5", 2.5, false, 0.3, Some(229), "the same at 2.5 m/s, SAS off, the engine cut 0.3 s after contact: its swing must die, not grow"),
-    pod!("landing/pod-late-3", 3.0, false, 0.3, Some(229), "the same at 3 m/s, the engine cut 0.3 s late"),
+    pod!("landing/pod-2", 2.0, false, 0.0, "a Mk1 pod, an FL-T400 and a Swivel, SAS off, on grass on its engine bell at 2 m/s: judged as landing/flat is"),
+    pod!("landing/pod-2.5", 2.5, false, 0.0, "the same at 2.5 m/s"),
+    pod!("landing/pod-3", 3.0, false, 0.0, "the same at 3 m/s"),
+    pod!("landing/pod-sas-2", 2.0, true, 0.0, "the same at 2 m/s, SAS on from just above the ground"),
+    pod!("landing/pod-sas-2.5", 2.5, true, 0.0, "the same at 2.5 m/s, SAS on"),
+    pod!("landing/pod-sas-3", 3.0, true, 0.0, "the same at 3 m/s, SAS on"),
+    pod!("landing/pod-late-2.5", 2.5, false, 0.3, "the same at 2.5 m/s, SAS off, the engine cut 0.3 s after contact: its swing must die, not grow"),
+    pod!("landing/pod-late-3", 3.0, false, 0.3, "the same at 3 m/s, the engine cut 0.3 s late"),
 ];
 
 fn flat(flight: &mut Flight) -> Result<()> {
@@ -109,7 +107,7 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
         let from = flight.ut()?;
         let to = if asked.on == On::Grass { grass } else { slab };
         if flight.helpers()?.0 {
-            flight.toggle(Helper::Sas)?;
+            flight.switch(Helper::Sas, false)?;
         }
         flight.cut_after = asked.cut_after;
         flight.sas_below = asked.sas.then_some(asked.speed * SAS_BEFORE_S);

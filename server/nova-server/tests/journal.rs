@@ -156,6 +156,32 @@ fn quickload_in_flight_replays() {
     assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
 }
 
+/// A launch site's scenery (architecture §5.10): offered, asked for and sent
+/// in one journal, and what the server has of it carried into the next,
+/// where the same offer is asked nothing for.
+#[test]
+fn scenery_replays() {
+    let journals = record_and_replay("journal-scenery", builtin, |s| {
+        let wanted = |s: &Session| {
+            s.outs.iter().flat_map(|o| &o.control).filter(|(_, m)| matches!(m.kind, Some(cp::server_to_client::Kind::SceneryWanted(_)))).count()
+        };
+        ascent(s, 1.0);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+        let site = s.core.catalog().site("LaunchPad").expect("the pad").clone();
+        let body = s.core.bodies().bodies().iter().find(|b| b.id.0 == site.body).expect("the site's body").clone();
+        let scenery = nova_scripted_client::ground::site_scenery(&body, &site);
+        let offer = cp::command::Op::OfferScenery(cp::OfferScenery { site: scenery.site.clone(), name: scenery.name.clone() });
+        s.command(offer.clone());
+        assert_eq!(wanted(s), 1);
+        s.command(cp::command::Op::Scenery(scenery));
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        s.command(offer);
+        assert_eq!(wanted(s), 1, "it has it");
+        tick_for(s, 1.0);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
+}
+
 /// A journal of a server whose client steps the clock: the replay tells the
 /// UI the same clock.
 #[test]

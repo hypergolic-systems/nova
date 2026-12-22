@@ -16,6 +16,7 @@ use nova_server::core::{Config, Core, Input, Output, MAX_PHYSICS_WARP};
 
 mod common;
 use common::flat_quads;
+use nova_scripted_client::ground::named;
 
 const KSP: u64 = 1;
 const UI: u64 = 2;
@@ -37,6 +38,8 @@ struct Rig {
     ground: Option<Box<dyn Fn(nova_physics::V3) -> f64>>,
     /// Every `TerrainWanted` the server sent.
     wanted: Vec<cp::TerrainWanted>,
+    /// Every `SceneryWanted` the server sent in answer to a command.
+    scenery_wanted: Vec<cp::SceneryWanted>,
 }
 
 fn data_dir(name: &str) -> PathBuf {
@@ -87,7 +90,7 @@ impl Rig {
             journal: false,
             rules: Default::default(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new(), scenery_wanted: Vec::new() };
         // As main.rs starts a server: the scenery cached in its data
         // directory.
         nova_server::scenery_cache::load_into(&mut rig.core);
@@ -141,6 +144,11 @@ impl Rig {
         let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })) }));
         for r in &out.scenery {
             nova_server::scenery_cache::write(self.core.data_dir(), r).expect("the scenery cached");
+        }
+        for (_, m) in &out.control {
+            if let Some(cp::server_to_client::Kind::SceneryWanted(w)) = &m.kind {
+                self.scenery_wanted.push(w.clone());
+            }
         }
         out.control
             .iter()
@@ -1177,7 +1185,7 @@ fn dev_overload_joint_is_refused_where_it_cannot_act() {
         journal: false,
         rules: Default::default(),
     };
-    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
+    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new(), scenery_wanted: Vec::new() };
     off.feed(Input::ControlOpened(KSP));
     off.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
     let (r, _) = off.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: 1, part: 2, factor: 0.5 }));
@@ -1768,8 +1776,23 @@ fn ksp_pad_scenery_at(rig: &mut Rig, offset_m: f64) {
     }
     let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
     let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
+    offer(rig, named(cp::Scenery { site: site.name.clone(), vertices, triangles, ..Default::default() }));
+}
+
+/// Scenery offered as KSP offers it, and sent if the server asks for it.
+/// Whether it asked.
+fn offer(rig: &mut Rig, s: cp::Scenery) -> bool {
+    let before = rig.scenery_wanted.len();
+    let r = rig.command_result(cp::command::Op::OfferScenery(cp::OfferScenery { site: s.site.clone(), name: s.name.clone() }));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let wanted = rig.scenery_wanted[before..].to_vec();
+    if wanted.is_empty() {
+        return false;
+    }
+    assert_eq!(wanted, vec![cp::SceneryWanted { site: s.site.clone(), name: s.name.clone() }]);
+    let r = rig.command_result(cp::command::Op::Scenery(s));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    true
 }
 
 /// KSP sends the pad's scenery a few seconds into the first flight of a
@@ -1958,6 +1981,43 @@ fn newer_scenery_replaces_the_cached() {
     };
     let (cached_height, stand_in) = (stand(&mut rig), stand(&mut fresh));
     assert!((cached_height - stand_in - 0.5).abs() < 0.01, "on the newer scenery, 50 cm above the stand-in: {} m", cached_height - stand_in);
+}
+
+/// Architecture §5.10, D33: a site's scenery is sent once to a data
+/// directory. A server that has what it is offered asks for nothing, in the
+/// same session or as a new process; it asks when the scenery differs (a
+/// facility at another level), when it has none, when a cache cannot be read
+/// (one of before scenery had names), and again when an upload it asked for
+/// never came.
+#[test]
+fn scenery_is_asked_for_once_a_data_directory() {
+    let catalog = || nova_server::catalog::Catalog::builtin().clone();
+    let slab = |level: &str| {
+        let v = |x: f64, y: f64| cp::Vec3d { x: 600_000.0, y, z: x };
+        named(cp::Scenery { site: "LaunchPad".into(), vertices: vec![v(0.0, 0.0), v(1.0, 0.0), v(0.0, 1.0)], triangles: vec![0, 1, 2], facilities: level.into(), ..Default::default() })
+    };
+    let dir = data_dir("scenery-once");
+    let mut rig = Rig::open(dir.clone(), catalog());
+    // Asked for, and the connection lost before it came: asked for again.
+    let first = slab("pad=1");
+    let o = |s: &cp::Scenery| cp::command::Op::OfferScenery(cp::OfferScenery { site: s.site.clone(), name: s.name.clone() });
+    rig.command_result(o(&first));
+    assert_eq!(rig.scenery_wanted.len(), 1);
+    assert!(offer(&mut rig, first.clone()), "never came: asked for again");
+    assert!(!offer(&mut rig, first.clone()), "it has it");
+    let mut rig = Rig::open(dir.clone(), catalog());
+    assert!(!offer(&mut rig, first.clone()), "a new server has it");
+    let upgraded = slab("pad=2");
+    assert!(offer(&mut rig, upgraded.clone()), "a facility at another level is asked for");
+    let mut rig = Rig::open(dir.clone(), catalog());
+    assert!(!offer(&mut rig, upgraded.clone()), "once");
+    // A cache as it was before scenery had names.
+    let old = nova_proto::save::SceneryCache { site: "LaunchPad".into(), body: KERBIN, vertices: vec![0.0; 9], triangles: vec![0, 1, 2], ..Default::default() };
+    std::fs::write(nova_server::scenery_cache::path(&dir, "LaunchPad"), prost::Message::encode_to_vec(&old)).unwrap();
+    let mut rig = Rig::open(dir.clone(), catalog());
+    assert!(offer(&mut rig, upgraded.clone()), "asked for in place of it");
+    let mut rig = Rig::open(dir, catalog());
+    assert!(!offer(&mut rig, upgraded), "and then never again");
 }
 
 /// A launch site's scenery from KSP is not the ground: it replaces the
@@ -2196,7 +2256,7 @@ fn malformed_ground_refused() {
     assert_eq!(r.status, invalid, "a quad its request did not ask for: {}", r.message);
     assert!(rig.core.world().terrain.is_empty(), "nothing of that answer kept");
     let v = |x: f64| cp::Vec3d { x, y: 0.0, z: 0.0 };
-    let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles, facilities: String::new() };
+    let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles, name: vec![1], ..Default::default() };
     let bad_scenery = [
         ("an index past the vertices", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1, 3])),
         ("a part of a triangle", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1])),
@@ -2207,8 +2267,17 @@ fn malformed_ground_refused() {
         let r = rig.command_result(cp::command::Op::Scenery(s));
         assert_eq!(r.status, invalid, "{what}: {}", r.message);
     }
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2], facilities: String::new() }));
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2], name: vec![1], ..Default::default() }));
     assert_eq!(r.status, cp::Status::UnknownTarget as i32);
+    // Offers: a site there is not, no name, a name too long; none is asked
+    // for, nor is scenery with such a name taken.
+    let offer = |site: &str, name: Vec<u8>| cp::command::Op::OfferScenery(cp::OfferScenery { site: site.into(), name });
+    for (o, status) in [(offer("Nowhere", vec![1]), cp::Status::UnknownTarget), (offer("LaunchPad", vec![]), cp::Status::InvalidArgument), (offer("LaunchPad", vec![1; 65]), cp::Status::InvalidArgument)] {
+        assert_eq!(rig.command_result(o).status, status as i32);
+    }
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { name: vec![], ..scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1, 2]) }));
+    assert_eq!(r.status, invalid, "scenery with no name: {}", r.message);
+    assert!(rig.scenery_wanted.is_empty(), "nothing asked for");
     // The server still runs, and takes a good quad it asked for.
     let centre = nova_server::ground::quad_centre(&lattice, key).normalize() * body.radius;
     rig.core.ask_ground_for_test(KERBIN, nova_physics::Q::from_rotation_z(nova_server::world::meridian(&body, rig.core.ut())) .mul_vec3(centre).to_array(), 1.0).expect("asked");
@@ -2588,7 +2657,7 @@ fn a_vessel_under_an_overhang_is_not_put_on_it() {
         let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
         triangles.extend(quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).map(|i| i + first));
     }
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
+    let r = rig.command_result(cp::command::Op::Scenery(named(cp::Scenery { site: site.name.clone(), vertices, triangles, ..Default::default() })));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
     for _ in 0..200 {

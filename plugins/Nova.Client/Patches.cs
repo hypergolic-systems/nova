@@ -247,6 +247,12 @@ namespace Nova.Client {
   //         staging and the SAS and RCS keys would stay locked for the whole
   //         flight. The physics is the server's, and what the player's input
   //         does before it holds the vessel is the server's to decide.
+  //
+  // K. How KSP draws the home body (HomeFrame.cs, where they are and why).
+  //    47-48. PSystemSetup.SetSpaceCentre and SetFlight (private), and
+  //    49.    Planetarium.UpdateCBsRecursive (private): the home body stands
+  //         at angle 0 in every scene loaded.
+  //    50.  FloatingOrigin.setOffset: its centre on a grid.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
