@@ -339,9 +339,12 @@ fn what_the_depth_costs() {
 }
 
 /// A skirt hangs in rock: one long enough to come through a cave's roof or out
-/// of its wall would be seen from inside. That is of the two finest levels; the
-/// next is drawn from 1.7 of its sides (332 m) away, and has long skirts only
-/// beside the opening, which no place in the cave is as far from.
+/// of its wall would be seen from inside. That is of the two finest levels.
+/// Skirts of the next do hang in the cave, up to 44 m of them, beside the
+/// opening; but a patch with such skirts errs by 10.9 m or more, so it is
+/// split within three of its sides, 586 m (`PatchTree.ReachOf`), and no place
+/// in the cave is more than 454 m from one. It may show for some frames while
+/// the finer ones are built.
 #[test]
 fn no_skirt_hangs_in_a_cave() {
     use nova_terrain::math::{add, direction, normalize, scale};
