@@ -203,11 +203,13 @@ fn lava_lies_within_its_banks() {
 }
 
 /// Both sides of the edge its channel is deeper than nothing within, and it
-/// moves as lava does: fastest in the middle, still and crusted at the banks.
+/// moves as lava does: fastest in the middle, slower and crusted at the banks,
+/// but never still there: what is drawn is torn where still lava meets moving.
 #[test]
 fn lava_flows_down_its_channel() {
     let t = kerbin();
     let l = t.lava().unwrap();
+    let mut beside = 0;
     for s in live(l) {
         for w in s.nodes.windows(2) {
             let (m, r) = (between(&w[0], &w[1], 0.5), right(&w[0], &w[1]));
@@ -225,6 +227,12 @@ fn lava_flows_down_its_channel() {
                 let at = |x: f64| l.at(l.direction(std::array::from_fn(|c| m[c] + side * r[c] * x)), 0.0);
                 let Some(edge) = (1..1_000).map(|k| at(k as f64)).find(|m| m.is_none_or(|m| m.edge_m < 1.0)).flatten() else { continue };
                 assert!(edge.speed_m_s <= mid.speed_m_s && edge.crust >= mid.crust - 0.05, "{edge:?} at the edge of {mid:?}");
+                // By a third or so (65 % is left), a joining stream's part in it
+                // aside.
+                if (edge.along_m - mid.along_m).abs() < 30.0 {
+                    beside += 1;
+                    assert!(edge.speed_m_s > 0.5 * mid.speed_m_s && edge.speed_m_s < 0.9 * mid.speed_m_s, "{edge:?} at the edge of {mid:?}");
+                }
             }
         }
         // Slower and blacker down each stream that leaves the volcano.
