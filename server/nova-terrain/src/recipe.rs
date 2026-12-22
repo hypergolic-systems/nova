@@ -304,23 +304,35 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
     let icy = smoothstep(0.915, 0.95, lat + 0.03 * mask(s + 14, p, 60_000.0, 3));
     let line = lerp(4_100.0, 2_000.0, smoothstep(0.35, 0.91, lat)) + 700.0 * desert;
+    let snows = lerp(3_900.0, 1_700.0, smoothstep(0.25, 0.88, lat)) + 900.0 * desert;
     // Going up: woods and sand give way to thin dry grass, that to bare
-    // rock, and that to snow. Snow does not lie on a face, and wind strips
-    // it from the ribs between gullies.
+    // rock, and snow comes to lie in that, more of it the higher. Low ground
+    // is out of reach of both whatever the masks say.
     let steep = length(slope) * ledge;
-    // Whole massifs catch it, valleys and all, and others hardly any. Low
-    // ground is out of reach of it whatever the masks say.
-    let (mut caught, mut up) = (0.0, h);
-    if h + 800.0 + 2_400.0 * belt.v > line - 1_700.0 {
-        up += 800.0 * mask(s + 16, p, 6_000.0, 6);
-        if belt.v > 0.0 {
-            caught = belt.v * smoothstep(-0.34, 0.10, mask(s + 18, p, 105_000.0, 4)) * (1.0 - desert);
-            up += 1_200.0 * caught + 700.0 * belt.v * mask(s + 60, p, 22_000.0, 5);
+    let mut up = h;
+    if h + 1_500.0 > line - 1_700.0 {
+        up += 800.0 * mask(s + 16, p, 6_000.0, 6) + 700.0 * belt.v * mask(s + 60, p, 22_000.0, 5);
+    }
+    let mut snow = 0.0;
+    if h > snows - 3_500.0 {
+        // Some massifs catch it and others hardly any, in ragged patches; and
+        // the side away from the sun and the wind keeps it. By height alone
+        // it would draw a ring round every hollow.
+        let caught = mask(s + 100, p, 62_000.0, 6);
+        let shade = -(shape.g[2] * (6.0 * dir[2]).clamp(-1.0, 1.0) + 0.6 * dot(shape.g, [0.55, -0.80, 0.2]));
+        let deep = h + 2_600.0 * caught + 900.0 * (2.2 * shade).clamp(-1.0, 1.0) + 500.0 * (up - h) / 800.0;
+        // It does not lie on a face, and wind strips it from the ribs
+        // between gullies.
+        let rib = smoothstep(0.0, 60.0, h - shape.v);
+        let lies = smoothstep(1.10, 0.45, lerp(steep, steep.max(length(shape.g)), rib) + 0.35 * rib);
+        let much = smoothstep(snows - 200.0, snows + 2_300.0, deep - 350.0 * rib);
+        // It thins out in drifts with rock between them, not in one sheet
+        // growing paler.
+        if much > 0.0 {
+            snow = 0.95 * smoothstep(0.26, 0.68, much + 0.40 * mask(s + 101, p, 1_700.0, 5)) * lies;
         }
     }
-    let rib = smoothstep(0.0, 60.0, h - shape.v);
-    let snow = smoothstep(line - 200.0, line + 800.0, up - 350.0 * rib) * smoothstep(1.15, 0.7, lerp(steep, steep.max(length(shape.g)), rib) + 0.45 * rib * (1.0 - 0.6 * caught));
-    let rock = smoothstep(line - 700.0, line, up).max(smoothstep(0.42, 0.75, steep));
+    let rock = smoothstep(line - 700.0, line + 300.0, up).max(smoothstep(0.42, 0.75, steep));
     let thin = smoothstep(line - 1_500.0, line - 700.0, up);
     let woods = smoothstep(-0.30, 0.25, 0.8 * mask(s + 15, p, 40_000.0, 6) + 0.8 * wet) * smoothstep(line - 700.0, line - 1_600.0, up);
     // Grass about the space centre, whose own lawns are.
@@ -653,7 +665,7 @@ pub fn duna() -> Planet {
         palette: [
             [0.315, 0.066, 0.027],
             [0.046, 0.014, 0.011],
-            [0.420, 0.185, 0.085],
+            [0.385, 0.140, 0.060],
             [0.150, 0.029, 0.015],
             [0.115, 0.036, 0.020],
             [0.70, 0.62, 0.58],
@@ -748,6 +760,8 @@ static DUNA_MAZE: LazyLock<V> = LazyLock::new(|| direction(-5.4, -101.0));
 static DUNA_FALLEN: LazyLock<V> = LazyLock::new(|| direction(-8.0, -33.0));
 static DUNA_NORTH: LazyLock<V> = LazyLock::new(|| direction(62.0, 25.0));
 
+/// Which way the wind that makes dunes blows, on every planet: as long as 1.
+const DUNE_WIND: V = [0.83, 0.31, 0.46];
 /// Dunes: crests across the wind, long and gentle upwind, at the angle sand
 /// lies at down it. From 0 to `tall_m`.
 fn dunes(seed: u64, p: V, length_m: f64, tall_m: f64, detail: &mut Detail) -> f64 {
@@ -758,7 +772,7 @@ fn dunes(seed: u64, p: V, length_m: f64, tall_m: f64, detail: &mut Detail) -> f6
     }
     // Crests bend, end, and start again beside where the last one ended.
     let bent = warp(seed, p, length_m * 5.0, length_m * 0.9, 2);
-    let phase = dot(bent, [0.83, 0.31, 0.46]) / length_m;
+    let phase = dot(bent, DUNE_WIND) / length_m;
     let row = phase.floor();
     let t = phase - row;
     const BRINK: f64 = 0.80;
@@ -942,7 +956,19 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     // Flows run out raggedly from a shield's foot.
     let flows = if lava > 0.0 { smoothstep(0.0, 1.0, lava) * smoothstep(-0.35, 0.35, mask(s + 28, p, 34_000.0, 6)) } else { 0.0 };
     let sandy = smoothstep(-0.05, 0.42, sea + 0.16 * (dust - 0.5) + 0.20 * mottled).max(ring) * smoothstep(0.93, 0.85, lat) * (1.0 - lava) * (1.0 - canyon);
-    let m = Cover::of(3).lay(0, plains).lay(7, 0.85 * flows).lay(1, 0.92 * dark * (1.0 - 0.4 * dust * north)).lay(2, (0.30 * sandy * (0.5 + 0.5 * dust)).max(0.90 * sand * lerp(0.70, 1.0, smoothstep(0.13, 0.36, sea + 0.25 * mottled)) * (0.75 + 0.25 * dust))).lay(3, 0.8 * laid).lay(1, floor * (0.92 - 0.45 * dust)).lay(4, smoothstep(0.45, 0.8, length(slope))).lay(5, frost.max(cap)).weights();
+    // Sand thins out from the heart of a dune sea, in streaks drawn out
+    // downwind across its crests.
+    let blown = if sand > 0.0 {
+        let across = dot(p, DUNE_WIND);
+        let drawn_out = sub(p, scale(DUNE_WIND, 0.82 * across));
+        let streaks = mask(s + 74, drawn_out, 24_000.0, 5);
+        let deep = sea.max(0.45 * ring);
+        let thin = 0.45 * smoothstep(0.10, 0.38, deep + 0.30 * streaks);
+        sand * lerp(thin, 1.0, smoothstep(0.12, 0.48, deep + 0.34 * streaks + 0.12 * mottled))
+    } else {
+        0.0
+    };
+    let m = Cover::of(3).lay(0, plains).lay(7, 0.85 * flows).lay(1, 0.92 * dark * (1.0 - 0.4 * dust * north)).lay(2, (0.30 * sandy * (0.5 + 0.5 * dust)).max(0.92 * blown)).lay(3, 0.8 * laid).lay(1, floor * (0.92 - 0.45 * dust)).lay(4, smoothstep(0.45, 0.8, length(slope))).lay(5, frost.max(cap)).weights();
     let zone = if frost.max(cap) > 0.5 {
         5
     } else if canyon > 0.3 {

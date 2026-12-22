@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use nova_terrain::landform::{CraterLaw, Craters, Volcano};
+use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
 use nova_terrain::math::{Detail, add, cross, direction, length, normalize, scale, V};
 use nova_terrain::{recipe, Terrain};
 
@@ -293,6 +293,38 @@ fn canyon_bends_are_not_torn() {
         }
     }
     no_tears("Duna", &walks);
+}
+
+/// What is scattered is met from anywhere it reaches, half a cell off, also
+/// where a cell is so large that the planet curves away within it: otherwise
+/// its outer parts are cut off at a wall.
+#[test]
+fn scattered_things_are_met_everywhere_they_reach() {
+    // The largest craters' cells on the Mun are over half its radius.
+    for (cells_to_a_radius, seeds) in [(1.48f64, 400), (2.96, 100), (3.5, 60), (6.0, 20), (20.0, 2)] {
+        for seed in 0..seeds {
+            let mut centres = HashMap::new();
+            for d in spread((60.0 * cells_to_a_radius * cells_to_a_radius) as usize) {
+                scattered(seed, d, cells_to_a_radius, 1.0, |c, k| {
+                    centres.insert(k, c);
+                });
+            }
+            assert!(!centres.is_empty());
+            for (&k, &c) in &centres {
+                let east = normalize(cross([0.0, 0.0, 1.0], c));
+                let north = cross(c, east);
+                // Straight across, not along the ground.
+                let turn = 2.0 * (0.5 * 0.4999 / cells_to_a_radius).asin();
+                for i in 0..32 {
+                    let (s, co) = (i as f64 * std::f64::consts::TAU / 32.0).sin_cos();
+                    let there = add(scale(c, turn.cos()), scale(add(scale(east, s), scale(north, co)), turn.sin()));
+                    let mut met = false;
+                    scattered(seed, there, cells_to_a_radius, 1.0, |_, other| met |= other == k);
+                    assert!(met, "{cells_to_a_radius} cells to a radius, seed {seed}: one at {c:?} is not met from {there:?}");
+                }
+            }
+        }
+    }
 }
 
 /// Walks of 6 km across the edge of a zone, wherever it is met.

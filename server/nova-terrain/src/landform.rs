@@ -31,8 +31,9 @@ pub fn scattered(seed: u64, dir: V, radius_m: f64, cell_m: f64, mut f: impl FnMu
     let p = scale(dir, shell);
     let base = p.map(|v| floor(v) as f64);
     // A centre is moved up to half a cell onto the sphere, and reaches half
-    // a cell along it: so it began within this of `p`.
-    const REACH2: f64 = 0.5 + 1e-6;
+    // a cell across it: so it began within this of `p`, squared. The last of
+    // it is the planet's curve, which matters where cells are large.
+    let reach2 = 0.5 + 0.125 / shell + 1e-6;
     // Along each axis, for the cell before, `p`'s own, and the one after:
     // how far `p` is from it, and how far up its middle is.
     let gap: [[f64; 3]; 3] = std::array::from_fn(|k| {
@@ -48,18 +49,18 @@ pub fn scattered(seed: u64, dir: V, radius_m: f64, cell_m: f64, mut f: impl FnMu
     for z in 0..3 {
         for y in 0..3 {
             let (g, u) = (gap[1][y] + gap[2][z], up[1][y] + up[2][z]);
-            if g > REACH2 {
+            if g > reach2 {
                 continue;
             }
             for x in 0..3 {
-                if (g + gap[0][x] > REACH2) | ((u + up[0][x]).abs() > thick) {
+                if (g + gap[0][x] > reach2) | ((u + up[0][x]).abs() > thick) {
                     continue;
                 }
                 let c = [base[0] + x as f64 - 1.0, base[1] + y as f64 - 1.0, base[2] + z as f64 - 1.0];
                 let h = hash(seed, c[0] as i64, c[1] as i64, c[2] as i64);
                 let at: V = std::array::from_fn(|i| c[i] + (h >> (21 * i) & 0x1f_ffff) as f64 / 2_097_152.0);
                 let off = sub(at, p);
-                if dot(off, off) > REACH2 {
+                if dot(off, off) > reach2 {
                     continue;
                 }
                 // One shell a cell thick, so one to about each cell's area.

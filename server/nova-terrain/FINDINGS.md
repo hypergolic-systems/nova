@@ -26,7 +26,7 @@ splits today, mountain faces and cliffs are only fair.
 
 | Landform | Close | Far | Falls short in |
 |---|---|---|---|
-| Mountain faces | Good: ribs, gullies, tilted ledges, rock showing through snow | Fair | Some crests are drawn as saws. From orbit snow lies along the ridges in white threads |
+| Mountain faces | Good: ribs, gullies, tilted ledges, rock showing through snow | Fair | Some crests are drawn as saws. From orbit they are a brown and grey net with patches of snow on the highest |
 | Rock cliffs | Good: 500 to 1 000 m gorge walls with flutes, ledges, buttresses and scree | Good | No overhangs. The ground beyond the brink is plain. Odd pinnacles stand on some brinks |
 | Archipelagos | Fair: a steep green island and a curved beach | Good | From the beach, little but slope and water. Few small islands or stacks; some seas read as lakes in a green sheet |
 | Real volcanoes | Fair: rugged high slopes, summit crater | Good: a dark cone with a snow cap | Close up they could be any mountain: no lava flows with edges, no fresh vents. A few white teeth are left along the rim |
@@ -58,9 +58,16 @@ the first recipes. **These verdicts are from that stand-in, not from KSP.**
 
 | | Against stock's | Mean colour of the disc by day: stock, first recipes, now |
 |---|---|---|
-| Kerbin | Better: varied coasts, dry belts, woods, ice. Snow lies in fields on the ranges, but in a net with holes, whiter and wider than stock's | 35 49 55; 56 to 122, 74 to 123, 68 to 95; 33 to 90, 50 to 92, 55 to 70 |
+| Kerbin | Better: varied coasts, dry belts, woods, ice. Snow lies in broken patches on high ground, brighter than stock's | 35 49 55; 56 to 122, 74 to 123, 68 to 95; 32 to 81, 49 to 83, 53 to 58 |
 | Mun | Better: joined dark maria whose shores fade and break up, bright rays, highlands full of craters | 81 80 78; 115 to 135 grey; 84 to 106 grey |
-| Duna | Somewhat better by day: joined, ragged canyon troughs with dark floors, dark regions, pale dune seas. Stock's still has more relief where the sun is low | 98 48 35; 140 to 147, 95 to 100, 67 to 69; 101 to 111, 52 to 58, 35 to 39 |
+| Duna | Somewhat better by day: joined, ragged canyon troughs with dark floors, dark regions, sand that thins out in streaks. Stock's still has more relief where the sun is low | 98 48 35; 140 to 147, 95 to 100, 67 to 69; 99 to 109, 50 to 54, 34 to 36 |
+
+Left as they are on purpose, and still weak:
+
+- Steppe is mostly plain from the ground.
+- A volcano close up could be any mountain; from orbit volcanoes are bullseyes.
+- Islands are all of one grain.
+- Rivers keep one width from end to end.
 
 What mattered, in order: darker and more saturated palettes; edges broken by
 noise with energy at every scale; more than one shade in each kind of country.
@@ -186,13 +193,14 @@ blend between levels, which keeping the parent's heights would save.
 
 Looking right from space costs little. The recipes from before that work and
 these, sampled in turn in one process, 6 000 places spread over each planet at
-2, 30, 300, 1 200 and 10 000 m, the best of 20, run twice (load 24 to 38):
+2, 30, 300, 1 200 and 10 000 m, the best of 20, run
+three times (load 24 to 38, and 58 to 70 for the last):
 
 | | Mean change | Worst spacing |
 |---|---|---|
-| Kerbin | +2 to +4 % | +5 % |
-| Mun | -9 % | 0 % |
-| Duna | -6 to -8 % | +5 % |
+| Kerbin | +2 to +6 % | +7 % |
+| Mun | -6 to -9 % | +5 % |
+| Duna | -6 to -8 % | +6 % |
 
 An earlier figure of 14 % for the Mun was too low; it was 19 %. What it cost was
 finding the craters, not drawing them, and that is now quicker for every planet
