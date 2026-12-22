@@ -141,6 +141,7 @@ namespace Nova.Client.Planet {
         if (at != ground) Open(at, camera);
         foreach (Globe g in globes) if (g != globe) Idle(g);
         if (ground != null && !MapView.MapIsEnabled) Draw(camera, memory);
+        foreach (Globe g in globes) if (g.Changes.Renews(g != globe || !MapView.MapIsEnabled)) Lava.Renew(g.Ground);
         Lava.Draw(camera);
       } catch (Exception) {
         watch?.Threw();
@@ -211,7 +212,7 @@ namespace Nova.Client.Planet {
         Fades(made);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
         FindCave(made);
-        made.Changes = new GroundChanges(made.Tree, (edit, key) => Native.nt_touches(made.Ground.Handle, edit, key));
+        made.Changes = new GroundChanges(made.Tree, (edit, key) => Native.nt_touches(made.Ground.Handle, edit, key), () => Native.nt_is_made(made.Ground.Handle));
         globes.Add(made);
         Change(made);
       }

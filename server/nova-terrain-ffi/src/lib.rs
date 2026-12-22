@@ -285,6 +285,17 @@ pub unsafe extern "C" fn nt_edit(h: *const Handle, bytes: *const u8, len: usize)
     })
 }
 
+/// Whether the ground has the newest edits it was given: what is asked of it,
+/// and not of a mesh ([`nt_height`], [`nt_lava_nodes`]), is without them for
+/// some milliseconds after [`nt_edit`].
+///
+/// # Safety
+/// `h` as from `nt_open`.
+#[no_mangle]
+pub unsafe extern "C" fn nt_is_made(h: *const Handle) -> bool {
+    with(h, false, |h| Some(h.queue.is_made()))
+}
+
 /// What one edit (`Edit::BYTES` bytes) is to a patch or volume. 0: nothing,
 /// nor to any patch within it. 1: it is there and too small to show; only
 /// what the patch says it leaves out changes. 2: the mesh has it.

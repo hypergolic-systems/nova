@@ -107,6 +107,11 @@ impl Queue {
         }
         self.shared.work.notify_all();
     }
+    /// Whether [`Queue::terrain`] has the newest list's edits.
+    pub fn is_made(&self) -> bool {
+        let s = self.shared.state();
+        s.made == s.wanted
+    }
     pub fn request(&self, key: Job, priority: f32) {
         let mut s = self.shared.state();
         if s.building.contains(&key) || s.ready.iter().any(|b| b.job == key) {

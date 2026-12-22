@@ -59,6 +59,45 @@ namespace Nova.ViewerCases {
       return null;
     }
 
+    // What is drawn of the whole list at once, the lava from afar, is made
+    // again for every list that has other edits, once the library's ground has
+    // them, in the frame the ground beside it changes: for an edit made, one
+    // undone (a load, a revert) and none that is new.
+    public static string Renewed() {
+      bool made = true;
+      var tree = new PatchTree(Radius, 7e3, Finest, () => new Node());
+      // The third is nowhere a patch is drawn finely enough to show it.
+      var changes = new GroundChanges(tree, (e, k) => k.Face == 0 && e[0] != 3 ? 2u : 0, () => made);
+      foreach (PatchNode n in tree.Roots) n.Built = true;
+      var nodes = new List<PatchNode>();
+      void List(ulong tick, params byte[] ids) { made = false; changes.Set(ids.Select(i => new KeyValuePair<byte[], ulong>(new[] { i }, tick)), nodes); }
+      Check(!changes.Renews(true), "renewed for no list");
+      foreach (byte[] ids in new[] { new byte[] { 1 }, new byte[] { 1, 2 }, new byte[] { 2 }, new byte[] { 2, 3 }, new byte[0] }) {
+        string of = "a list of " + ids.Length + " edits: ";
+        List(9, ids);
+        changes.Swap(8, nodes);
+        made = true;
+        Check(!changes.Renews(true), of + "renewed before its tick");
+        foreach (PatchNode n in tree.Roots) if (n.Change != null) GroundChanges.Arrived(n, false);
+        changes.Swap(9, nodes);
+        made = false;
+        Check(!changes.Renews(true), of + "renewed of the ground as it was");
+        made = true;
+        Check(changes.Renews(true), of + "not renewed when the ground beside it changed");
+        Check(!changes.Renews(true), of + "renewed twice");
+        List(20, ids);
+        made = true;
+        changes.Swap(20, nodes);
+        Check(!changes.Renews(true) && !changes.Renews(false), of + "renewed for another tick alone");
+      }
+      // In the map no ground is drawn, and nothing swapped.
+      List(9, 1);
+      Check(!changes.Renews(false), "in the map: renewed of the ground as it was");
+      made = true;
+      Check(changes.Renews(false), "in the map: not renewed");
+      return null;
+    }
+
     // An edit: a disc of ground.
     sealed class Disc {
       public byte[] Bytes;

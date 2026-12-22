@@ -139,7 +139,8 @@ fn nodes(terrain: &Terrain) -> Vec<NtLavaNode> {
 
 /// The middle lines of the planet's live streams, the lava lake's among them,
 /// stream after stream. Writes at most `capacity` and returns how many there
-/// are: 0 for a planet with no lava.
+/// are: 0 for a planet with no lava. Of the edits given last once
+/// [`crate::nt_is_made`].
 ///
 /// # Safety
 /// `h` as from `nt_open`; `out` null, or room for `capacity`.

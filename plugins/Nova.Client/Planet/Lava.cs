@@ -151,8 +151,7 @@ namespace Nova.Client.Planet {
     }
 
     // The streams from afar and their steam, from the library's nodes: once,
-    // and again after an edit of the ground (TODO(terrain): whoever takes
-    // edits in has to call it).
+    // and again when the ground's edits are others (GroundChanges.Renews).
     public static void Renew(NovaTerrain.Ground ground) { foreach (Body b in bodies) if (b.Ground == ground) Renew(b); }
     static void Renew(Body b) {
       var nodes = new NtLavaNode[nt_lava_nodes(b.Ground.Handle, null, 0)];

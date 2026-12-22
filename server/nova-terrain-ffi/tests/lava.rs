@@ -4,7 +4,7 @@ use std::ffi::CString;
 use std::mem::{size_of, MaybeUninit};
 use std::ptr::null_mut;
 
-use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
+use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain, CELLS};
 use nova_terrain_ffi::*;
 
 fn open(name: &str) -> *mut Handle {
@@ -87,5 +87,25 @@ fn a_short_array_of_nodes_is_not_overrun() {
     assert_eq!(few[..10], all[..10]);
     assert!(few[10..].iter().all(|n| n.stream == 77));
     assert!(all.iter().any(|n| n.enters_sea == 1 && n.level_m < 0.0));
+    unsafe { nt_close(h) };
+}
+
+/// Once the ground says it is made, the nodes are of the newest edits, made
+/// or undone, with no mesh asked for.
+#[test]
+fn nodes_follow_the_edits_once_the_ground_is_made() {
+    let h = open("Kerbin");
+    assert!(unsafe { nt_is_made(h) } && !unsafe { nt_is_made(null_mut()) });
+    let bare = nodes(h);
+    let edit = Edit { id: 1, dir: bare[bare.len() / 3].direction, shape: EditShape::Crater { radius_m: 120.0, depth_m: 25.0 } };
+    for (edits, gone) in [(vec![edit.to_bytes()].concat(), true), (Vec::new(), false)] {
+        assert!(unsafe { nt_edit(h, edits.as_ptr(), edits.len()) });
+        while !unsafe { nt_is_made(h) } {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let now = nodes(h);
+        assert_eq!(now != bare, gone);
+        assert_eq!(now.iter().any(|n| n.marks & 2 != 0), gone);
+    }
     unsafe { nt_close(h) };
 }

@@ -32,8 +32,15 @@ namespace Nova.Client.Planet {
     Dictionary<string, ulong> list = new Dictionary<string, ulong>();
     readonly Dictionary<string, byte[]> bytes = new Dictionary<string, byte[]>();
     readonly List<GroundChange> waiting = new List<GroundChange>();
+    // nt_is_made: the library's ground, and not only its meshes, is of the
+    // newest list.
+    readonly Func<bool> made;
+    // What is drawn of the whole list at once is of an older one; and a change
+    // has been swapped in since.
+    bool behind, swappedSince;
 
-    public GroundChanges(PatchTree tree, Func<byte[], PatchKey, uint> touches) {
+    public GroundChanges(PatchTree tree, Func<byte[], PatchKey, uint> touches, Func<bool> made = null) {
+      this.made = made;
       this.tree = tree;
       this.touches = touches;
       tree.Added = Added;
@@ -70,6 +77,8 @@ namespace Nova.Client.Planet {
       list = now;
       if (change.Edits.Count == 0) return false;
       waiting.Add(change);
+      behind = true;
+      swappedSince = false;
       foreach (PatchNode n in tree.Roots) Mark(n, change, outdated);
       if (tree.Cave != null && Touches(change, tree.Cave.Key) == 2) Outdate(tree.Cave, change, outdated);
       return true;
@@ -140,6 +149,7 @@ namespace Nova.Client.Planet {
         GroundChange c = waiting[i];
         if (!Due(c, tick) || !Ready(c)) continue;
         waiting.RemoveAt(i);
+        swappedSince = true;
         foreach (PatchNode n in c.Nodes) {
           n.Change = null;
           if (n.Fresh) swapped.Add(n);
@@ -151,6 +161,18 @@ namespace Nova.Client.Planet {
       var gone = new List<string>();
       foreach (string e in bytes.Keys) if (!list.ContainsKey(e)) gone.Add(e);
       foreach (string e in gone) bytes.Remove(e);
+    }
+
+    // Whether what is drawn of the whole list at once, and of no patch (the
+    // lava from afar), is to be made again in this frame: once for each list,
+    // with the first change swapped in since it came, so that it is as the
+    // ground beside it. It then has the list's other changes too, a moment
+    // early. Where the ground is not drawn (`drawn`; in the map) nothing is
+    // swapped, and it waits only for the library.
+    public bool Renews(bool drawn) {
+      if (!behind || drawn && !swappedSince || !made()) return false;
+      behind = false;
+      return true;
     }
 
     bool Due(GroundChange c, double tick) {

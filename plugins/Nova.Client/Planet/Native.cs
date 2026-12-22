@@ -73,6 +73,7 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_release(IntPtr h, ulong mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_stats(IntPtr h, out Stats stats);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] static extern bool nt_edit(IntPtr h, byte[] edits, UIntPtr length);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_is_made(IntPtr h);
     [DllImport(Lib)] public static extern uint nt_touches(IntPtr h, byte[] edit, PatchKey key);
     [DllImport(Lib)] public static extern uint nt_volumes(IntPtr h, out Volume first, uint room);
     [DllImport(Lib)] static extern uint nt_openings(IntPtr h, [Out] PatchKey[] keys, uint room);
