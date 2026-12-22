@@ -10,12 +10,15 @@
 //   TEXCOORD2 xyz  the vertex's place on the parent patch, minus its own.
 //                  nova-terrain's PatchMesh.morph is the place itself:
 //                  subtract the position.
+//   TEXCOORD3 xyz  half of the parent patch's normal there, less its own
+//                  (object; SNorm8 will do). Without it only places morph.
 // Triangles are clockwise seen from the sky (Unity's front). nova-terrain's are
 // anticlockwise in right-handed axes, and still are once two axes are swapped
 // for Unity: write (a, b, c) as (a, c, b). The patch's transform may turn and
 // move; its scale must be 1. Renderer bounds must hold the parent's shape too.
-// Only the place morphs: normals and weights stay the patch's own, so light
-// and materials change at once when a patch is swapped for its parent.
+// Place, normal and slope morph; the weights stay the patch's own, so what
+// the ground is made of may change at once when a patch is swapped for its
+// parent.
 //
 // Material 4 is what steep ground becomes, on every planet, whatever the
 // weights say. Keep rock there.

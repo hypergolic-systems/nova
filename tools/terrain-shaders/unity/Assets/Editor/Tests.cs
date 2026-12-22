@@ -20,12 +20,16 @@ public static class Tests {
   static Mesh Ground(double cx, double cz, float half, Func<double, double, double> height, Func<double, double, int> material, Func<double, double, double> parent = null) {
     const int n = 33;
     var p = new Vector3[n * n]; var normals = new Vector3[n * n]; var t = new List<int>();
-    List<Vector4> a = new List<Vector4>(), b = new List<Vector4>(); var m = new List<Vector3>();
+    List<Vector4> a = new List<Vector4>(), b = new List<Vector4>(); var m = new List<Vector3>(); var lean = new List<Vector3>();
+    Func<Func<double, double, double>, double, double, Vector3> normal = (f, x, z) => {
+      double e = half / 16.0;
+      return new Vector3((float)(-(f(x + e, z) - f(x - e, z)) / (2 * e)), 1, (float)(-(f(x, z + e) - f(x, z - e)) / (2 * e))).normalized;
+    };
     for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
       double x = (i / 16.0 - 1) * half, z = (j / 16.0 - 1) * half, h = height(cx + x, cz + z);
       p[j * n + i] = new Vector3((float)x, (float)h, (float)z);
-      double e = half / 16.0;
-      normals[j * n + i] = new Vector3((float)(-(height(cx + x + e, cz + z) - height(cx + x - e, cz + z)) / (2 * e)), 1, (float)(-(height(cx + x, cz + z + e) - height(cx + x, cz + z - e)) / (2 * e))).normalized;
+      normals[j * n + i] = normal(height, cx + x, cz + z);
+      lean.Add(parent == null ? Vector3.zero : (normal(parent, cx + x, cz + z) - normals[j * n + i]) / 2);
       int k = material(cx + x, cz + z);
       a.Add(new Vector4(k == 0 ? 1 : 0, k == 1 ? 1 : 0, k == 2 ? 1 : 0, k == 3 ? 1 : 0));
       b.Add(new Vector4(k == 4 ? 1 : 0, k == 5 ? 1 : 0, k == 6 ? 1 : 0, k == 7 ? 1 : 0));
@@ -33,7 +37,7 @@ public static class Tests {
       if (i < n - 1 && j < n - 1) { int v = j * n + i; t.AddRange(new[] { v, v + n, v + 1, v + 1, v + n, v + n + 1 }); }
     }
     var mesh = new Mesh { vertices = p, normals = normals };
-    mesh.SetUVs(0, a); mesh.SetUVs(1, b); mesh.SetUVs(2, m); mesh.SetTriangles(t, 0);
+    mesh.SetUVs(0, a); mesh.SetUVs(1, b); mesh.SetUVs(2, m); mesh.SetUVs(3, lean); mesh.SetTriangles(t, 0);
     return mesh;
   }
 
@@ -292,20 +296,17 @@ public static class Tests {
     Func<double, double, double> parent = (x, z) => 3 * Math.Sin(x / 11);
     Texture2D morphed, itself;
     using (var s = Lit()) {
-      s.sun.enabled = false;
-      s.Ambient(1);
+      // Lit, so that a wrong normal shows as well as a wrong place.
       Look(s, new Vector3(0, 9, -25), Vector3.zero);
       var a = s.Patch(Ground(0, 0, 30, (x, z) => 0, (x, z) => 0, parent), Vector3.zero, Offset(0, 0), Up, 1);
       morphed = s.Shoot(W, W);
       UnityEngine.Object.DestroyImmediate(a.gameObject);
       var mesh = Ground(0, 0, 30, parent, (x, z) => 0);
-      // Normals are not morphed.
-      mesh.normals = Enumerable.Repeat(Vector3.up, mesh.vertexCount).ToArray();
       s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
       itself = s.Shoot(W, W);
     }
     var d = Apart(morphed, itself);
-    Check("a morphed patch is where its parent is", d[0] < 0.5f, "mean " + d[0] + ", worst " + d[1] + " of 255");
+    Check("a morphed patch is where its parent is, and lit as it", d[0] < 0.5f, "mean " + d[0] + ", worst " + d[1] + " of 255");
   }
 
   static void A_faded_patch_shows_what_is_behind() {

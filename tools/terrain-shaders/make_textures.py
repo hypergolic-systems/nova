@@ -209,8 +209,8 @@ def grass():
     h, v = blades(10, 26000, 0.055, 0.0032)
     under = noise(11, 6, 60, 0.6)
     tuft = noise(12, 4, 16, 0.4)
-    light = 0.95 * (h - h.mean()) + 0.16 * (v - 0.5) + 0.05 * tuft
-    hue = 0.22 * (v - 0.5) + 0.05 * tuft + 0.10 * (v > 0.93)
+    light = 0.75 * (h - h.mean()) + 0.12 * (v - 0.5) + 0.08 * tuft
+    hue = 0.10 * (v - 0.5) + 0.05 * tuft + 0.03 * (v > 0.93)
     return 0.05 * h + 0.012 * under + 0.012 * tuft, light, hue
 
 

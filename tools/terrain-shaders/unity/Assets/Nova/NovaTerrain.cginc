@@ -19,6 +19,7 @@ struct appdata {
   float4 w0 : TEXCOORD0;
   float4 w1 : TEXCOORD1;
   float3 morph : TEXCOORD2;
+  float3 lean : TEXCOORD3;
 };
 struct v2f {
   float4 pos : SV_POSITION;
@@ -40,7 +41,7 @@ v2f vert (appdata v) {
   o.w0 = v.w0;
   o.w1 = v.w1;
   o.at = v.vertex.xyz;
-  o.normal = v.normal;
+  o.normal = v.normal + v.lean * (2 * _Morph);
   o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
   UNITY_TRANSFER_LIGHTING(o, float2(0, 0));
   return o;
@@ -108,8 +109,11 @@ float2 shift (float number) {
 Texel texel (float layer, int level, float2 moved, float2 p, float2 offset, float2 dx, float2 dy) {
   float2 k = TURN[level];
   float3 uv = float3(times(k, p / PERIOD) + frac(times(k, offset / PERIOD)) + moved, layer);
-  dx = times(k, dx / PERIOD);
-  dy = times(k, dy / PERIOD);
+  // Blades of grass tens of metres long, seen from a height, are wrong:
+  // what grows is blurred into patches where its tiles are enlarged.
+  float soft = layer == 0 || layer == 2 ? PERIOD * exp2(-3 * saturate((5 - level) * 0.5)) : PERIOD;
+  dx = times(k, dx / soft);
+  dy = times(k, dy / soft);
   Texel t;
 #ifdef NOVA_COUNT
   samples += 2;
