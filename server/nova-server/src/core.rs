@@ -19,6 +19,7 @@ use nova_proto::realtime as rp;
 use nova_proto::topics as tp;
 
 use crate::resources::{self, Sims};
+use crate::rules::Rules;
 use crate::save;
 use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
@@ -193,6 +194,9 @@ pub struct Config {
     /// The black box records (docs/superpowers/specs/2026-12-19-black-box-design.md):
     /// each load that goes ahead sets [`Output::journal`].
     pub journal: bool,
+    /// The game's rules relaxed (`--debug`), whatever `dev` and
+    /// `dev_commands` say.
+    pub rules: Rules,
 }
 
 #[derive(Clone, Debug)]
@@ -941,6 +945,7 @@ impl Core {
         let mut world = World::new("Nova");
         world.scene = Scene::MainMenu;
         world.kerbal_mass_kg = catalog.kerbal_mass_kg();
+        world.play_by(cfg.rules);
         // The fixture's bodies until KSP reports its own, with Nova's air; a
         // body file naming none of them is simply unused until then.
         let mut bodies = nova_sim::fixtures::kerbol_bodies();
@@ -2319,6 +2324,7 @@ impl Core {
         // what their sweep covers then).
         self.physics.prune_terrain(&mut self.world, &self.bodies);
         self.world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
+        self.world.play_by(self.cfg.rules);
         self.in_game = true;
         self.history.clear();
         self.set_saved(None);
@@ -2790,8 +2796,7 @@ impl Core {
         if let Some(v) = self.world.vessels.get(&vessel) {
             log::info!(target: "control", "terminated {} (vessel {vessel})", v.name);
             // Its kerbals are lost with it (CREW-5).
-            let aboard: Vec<String> = v.parts.iter().flat_map(|p| p.crew.iter().flatten().cloned()).collect();
-            self.world.crew_die(&aboard);
+            self.world.lose_crew(vessel);
         }
         let outcome = self.remove_vessel(vessel, "was terminated");
         if outcome.status == cp::Status::Ok {
@@ -3684,6 +3689,8 @@ impl Core {
             };
             let body = trajectory::body(&self.bodies, body).map_or("the ground".to_string(), |b| b.name.clone());
             let was_active = self.world.active_vessel == id;
+            // Its kerbals are lost with it (CREW-5).
+            self.world.lose_crew(id);
             let _ = self.world.remove_vessel(id);
             self.forget_vessel(id, tp::AbsentReason::Destroyed, 0);
             self.pending.session = true;

@@ -8,6 +8,7 @@ mod common;
 use nova_proto::control as cp;
 use nova_server::catalog::Catalog;
 use nova_server::journal::{pj, recorded_config, Replay};
+use nova_server::rules::Rules;
 
 use common::session::{self, data_dir, shown, Session};
 
@@ -28,9 +29,15 @@ fn kinds(journals: &[Vec<pj::Record>]) -> Vec<pj::LoadKind> {
 /// input. Done with the resource simulations on one worker and on four,
 /// each replayed on the other count. The journals of the last run.
 fn record_and_replay(name: &str, catalog: impl Fn() -> Catalog, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
+    record_and_replay_by(name, Rules::default(), catalog, script)
+}
+
+/// [`record_and_replay`] of a run with the game's rules relaxed as `rules`
+/// says; the replay is told nothing of them but what the header holds.
+fn record_and_replay_by(name: &str, rules: Rules, catalog: impl Fn() -> Catalog, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
     let mut last = Vec::new();
     for (workers, replay_workers) in [(1, 4), (4, 1)] {
-        let mut s = Session::new_journaled(&format!("{name}-{workers}"), catalog(), workers);
+        let mut s = Session::new_journaled_by(&format!("{name}-{workers}"), catalog(), workers, rules);
         script(&mut s);
         let journals = std::mem::take(&mut s.recorder.as_mut().unwrap().sink.journals);
         assert_eq!(journals.len(), s.recorded.len());
@@ -275,6 +282,38 @@ fn revert_editor_replays() {
         tick_for(s, 2.0);
     });
     assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::RevertEditor]);
+}
+
+/// A crew's loss, its revert and the loading of a save with the dead in it
+/// replay by the rules the run was played by (`--debug`), which the roster
+/// each desired world carries shows.
+#[test]
+fn the_rules_of_the_run_replay() {
+    use nova_server::world::Fate;
+    for immortal_crew in [false, true] {
+        let name = format!("journal-rules-{immortal_crew}");
+        let journals = record_and_replay_by(&name, Rules { immortal_crew }, builtin, |s| {
+            new_game(s);
+            session::build(s, "Crewed", &[("crewPod", None)]);
+            let lost = s.command(cp::command::Op::Launch(cp::Launch::default())).vessel;
+            tick_for(s, 1.0);
+            assert_eq!(s.core.world().available_crew().len(), 2, "two aboard");
+            // A save from another server, by the real rules, with one dead.
+            let mut world = s.core.world().clone();
+            world.roster.iter_mut().find(|k| k.name == "Bob Kerman").unwrap().fate = Fate::Dead;
+            std::fs::write(session::saves_dir(s).join("old.nvs"), nova_server::save::encode(&world)).unwrap();
+            s.command(cp::command::Op::BelowTerrain(cp::BelowTerrain { vessel: lost }));
+            tick_for(s, 0.5);
+            let dead = |s: &Session| s.core.world().roster.iter().filter(|k| k.fate == Fate::Dead).count();
+            assert_eq!(dead(s) == 0, immortal_crew, "those aboard");
+            s.command(cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}));
+            tick_for(s, 0.5);
+            s.command(cp::command::Op::LoadGame(cp::LoadGame { name: "old".into() }));
+            tick_for(s, 0.5);
+            assert_eq!(dead(s) == 0, immortal_crew, "those of the save");
+        });
+        assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::RevertLaunch, pj::LoadKind::Load]);
+    }
 }
 
 #[test]

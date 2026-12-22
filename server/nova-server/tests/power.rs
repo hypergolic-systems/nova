@@ -111,6 +111,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
+            rules: Default::default(),
         };
         let core = match catalog {
             Some(c) => Core::with_catalog(config, c),

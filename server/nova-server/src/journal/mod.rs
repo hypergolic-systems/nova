@@ -19,6 +19,7 @@ pub use recorder::{MemorySink, Recorder, Sink};
 pub use replay::Replay;
 
 use crate::core::Config;
+use crate::rules::Rules;
 
 /// The server's configuration as a journal's header holds it.
 pub fn config_to_proto(c: &Config) -> pj::ServerConfig {
@@ -31,6 +32,7 @@ pub fn config_to_proto(c: &Config) -> pj::ServerConfig {
         instance: c.instance.clone(),
         topics_url: c.topics_url.clone(),
         log_path: c.log_path.clone(),
+        immortal_crew: c.rules.immortal_crew,
     }
 }
 
@@ -47,5 +49,6 @@ pub fn recorded_config(c: &pj::ServerConfig, data_dir: std::path::PathBuf) -> Co
         topics_url: c.topics_url.clone(),
         log_path: c.log_path.clone(),
         journal: false,
+        rules: Rules { immortal_crew: c.immortal_crew },
     }
 }

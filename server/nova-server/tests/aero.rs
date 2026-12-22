@@ -22,9 +22,10 @@ use nova_server::meshes::ShapeKey;
 
 /// [`Session::new`], with development commands on (`DevPlace`).
 fn session(name: &str, catalog: Catalog) -> Session {
+    let dir = common::session::data_dir(&format!("aero-{name}"));
     let core = Core::with_catalog(
         Config {
-            data_dir: common::session::data_dir(&format!("aero-{name}")),
+            data_dir: dir.clone(),
             dev: false,
             dev_commands: true,
             token: "t".into(),
@@ -33,10 +34,11 @@ fn session(name: &str, catalog: Catalog) -> Session {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
             journal: false,
+            rules: Default::default(),
         },
         catalog,
     );
-    let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new(), recorder: None, recorded: Vec::new() };
+    let mut s = Session { core, dir, now: 0.0, next: 1, outs: Vec::new(), recorder: None, recorded: Vec::new() };
     s.feed(Input::ControlOpened(KSP));
     s.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
     s.feed(Input::TopicOpened(UI));

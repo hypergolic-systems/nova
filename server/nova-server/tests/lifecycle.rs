@@ -154,6 +154,39 @@ fn it_never_listens_on_every_interface() {
     }
 }
 
+/// `--debug` relaxes the game's rules, says so in the log, and is apart
+/// from the development commands: neither switches the other on.
+#[test]
+fn debug_relaxes_the_rules_and_development_commands_do_not() {
+    use nova_proto::control as cp;
+    use nova_scripted_client::ScriptedClient;
+    use nova_server::world::Fate;
+
+    // CREW-5 by the real rules: a save with one of the four dead.
+    let mut world = nova_server::world::World::new("Nova");
+    world.roster = nova_server::world::starting_roster();
+    world.roster[0].fate = Fate::Dead;
+    let bytes = nova_server::save::encode(&world);
+    for (args, relaxed) in [(&[][..], false), (&["--dev-commands"][..], false), (&["--debug"][..], true)] {
+        let mut server = TestServer::start_wall(args);
+        std::fs::create_dir_all(server.data_dir.join("saves")).unwrap();
+        std::fs::write(server.data_dir.join("saves/persistent.nvs"), &bytes).unwrap();
+        let mut c = ScriptedClient::connect(&server.process.announcement.control, &server.process.announcement.token).unwrap();
+        c.request_scene(cp::Scene::SpaceCenter).unwrap();
+        // Resumed, and saved again on the way out.
+        let place = c.place_on_site("two-stage", "Placed", "LaunchPad", false);
+        assert_eq!(place.is_ok(), args.contains(&"--dev-commands"), "{args:?}: DevPlace");
+        c.goodbye().unwrap();
+        assert!(server.process.wait_exit(SOON).unwrap().success());
+        let saved = std::fs::read(server.data_dir.join("saves/persistent.nvs")).unwrap();
+        let saved = nova_server::save::decode_with(nova_server::catalog::Catalog::builtin(), &saved).unwrap();
+        assert_eq!(saved.roster.len(), 4);
+        assert_eq!(saved.roster[0].fate, if relaxed { Fate::Alive } else { Fate::Dead }, "{args:?}");
+        let log = server.process.log_text();
+        assert_eq!(log.contains("rules are relaxed: immortal crew"), relaxed, "{args:?}: {log}");
+    }
+}
+
 #[test]
 fn saves_persistent_on_goodbye_and_resumes_in_next_server() {
     use nova_proto::control as cp;
