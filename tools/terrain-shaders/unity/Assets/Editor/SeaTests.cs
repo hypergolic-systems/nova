@@ -254,13 +254,15 @@ public static class SeaTests {
   // another; they overlap by three metres.
   static void Two_cameras_see_what_one_does() {
     Two_cameras(300, 50, 1);
+    Two_cameras(300, 50, 4);
+    Two_cameras(12, 5, 1);
     // Low, a pixel at the join is metres deep, and its samples lie on both
     // sides of it.
     Two_cameras(12, 5, 4);
   }
   static void Two_cameras(float high, float down, int samples) {
-    using (var s = Lit()) using (var sea = new SeaScene(s)) {
-      Patch(s, sea, 0, 0, 1500, (x, z) => -9, true);
+    foreach (float deep in new[] { 1.5f, 9 }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
+      Patch(s, sea, 0, 0, 1500, (x, z) => -deep, true);
       Look(s, high, down);
       var seen = new Texture2D[2];
       for (int two = 0; two < 2; two++) {
@@ -271,6 +273,7 @@ public static class SeaTests {
           s.camera.farClipPlane = two == 1 && k == 1 ? 400 : 5000;
           s.camera.clearFlags = k == 0 ? CameraClearFlags.SolidColor : CameraClearFlags.Depth;
           sea.ocean.SetFloat("_NearEnds", two == 0 ? 0 : 400);
+          sea.ocean.SetFloat("_Samples", samples);
           s.camera.Render();
         }
         RenderTexture.active = rt;
@@ -282,7 +285,7 @@ public static class SeaTests {
         s.camera.clearFlags = CameraClearFlags.SolidColor;
       }
       var d = Apart(seen[0], seen[1]);
-      Check("two cameras see what one does, from " + high + " m", d[0] < 0.2f && d[1] < 12, "mean " + d[0] + ", worst " + d[1] + " of 255");
+      Check("two cameras see what one does, from " + high + " m over " + deep + " m, samples " + samples, d[0] < 0.2f && d[1] < 12, "mean " + d[0] + ", worst " + d[1] + " of 255");
     }
   }
 
