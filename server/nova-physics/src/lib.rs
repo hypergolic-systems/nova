@@ -23,6 +23,7 @@ mod loads;
 mod vessel;
 mod world;
 
+pub use contact::ROCKING_DAMPING;
 pub use world::{KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};
 
 /// Rapier's vector and rotation (glam's `DVec3`, `DQuat`).
@@ -41,6 +42,9 @@ pub struct Params {
     /// (a Winkler foundation): how a vessel's contact force is shared among
     /// its touching parts, never how it moves (`compliance::K_GROUND`).
     pub ground_stiffness_n_m3: f64,
+    /// The share of critical damping rocking on the ground has
+    /// (`ROCKING_DAMPING`); 0 for none.
+    pub rocking_damping: f64,
 }
 
 impl Default for Params {
@@ -49,6 +53,7 @@ impl Default for Params {
             dt: 0.02,
             solver_iterations: 8,
             ground_stiffness_n_m3: compliance::K_GROUND,
+            rocking_damping: ROCKING_DAMPING,
         }
     }
 }

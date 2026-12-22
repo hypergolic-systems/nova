@@ -26,10 +26,12 @@
 //! vessel that touches another one: `VesselGround::push`).
 
 use crate::ground::{GroundMesh, Hull, Point, Search};
+use crate::loads::{footprint, Contact};
 use crate::{Q, V3};
 use rapier3d_f64::math::Matrix;
 use rapier3d_f64::pipeline::{SolvePass, SubstepBody};
 use rapier3d_f64::prelude::Pose;
+use std::collections::BTreeMap;
 
 /// Friction of a vessel on the ground (as between vessels, `world`).
 pub(crate) const FRICTION: f64 = 0.8;
@@ -65,6 +67,12 @@ const MARGIN_M: f64 = 0.02;
 const IMPACT_S: f64 = 0.008;
 /// The parts an impact is worked out in.
 const STAGES: usize = 8;
+/// The share of critical damping a craft that rocks or rolls on its foot has
+/// from the ground and the foot giving under it, and not giving all of it
+/// back: footings rocking on soil dissipate as much as 20 % does (Gajan and
+/// Kutter, *Capacity, Settlement, and Energy Dissipation of Shallow Footings
+/// Subjected to Rocking*, J. Geotech. Geoenviron. Eng. 134(8), 2008).
+pub const ROCKING_DAMPING: f64 = 0.2;
 /// The bounds on the iterations: velocities at given friction limits, and
 /// friction limits.
 const NEWTON: usize = 40;
@@ -80,6 +88,8 @@ pub(crate) struct Ground<'a> {
     pub rotation: Q,
     pub spin: V3,
     pub meshes: Vec<&'a GroundMesh>,
+    /// `ROCKING_DAMPING`, or a test's.
+    pub rocking: f64,
 }
 
 /// What happened at one point in a step.
@@ -123,6 +133,9 @@ pub(crate) struct VesselGround {
     /// What of the velocity now is the ground's in this substep.
     applied: (V3, V3),
     limits: Vec<([u32; 5], f64)>,
+    /// Each touching part's patch on the ground, found once a step: its
+    /// middle, body axes, and half its width, m.
+    patches: BTreeMap<usize, (V3, f64)>,
     points: Vec<Point>,
     pub touched: Vec<Touched>,
     /// The most iterations a solve of the step took, and how many ended
@@ -217,7 +230,7 @@ impl VesselGround {
             };
             let t1 = p.normal.any_orthonormal_vector();
             let t2 = p.normal.cross(t1);
-            Row { n: along(p.normal), t: [along(t1), along(t2)], bound, short: bound - rel.dot(p.normal), slip: [rel.dot(t1), rel.dot(t2)], limit, push: 0.0, off: 0.0 }
+            Row { n: along(p.normal), t: [along(t1), along(t2)], bound, short: bound - rel.dot(p.normal), slip: [rel.dot(t1), rel.dot(t2)], limit, stiff: STIFF_SLIP / im.max(1e-300), centre: [0.0; 2], width: 0.0, rocks: None, push: 0.0, off: 0.0 }
         };
         let limits = std::mem::take(&mut self.limits);
         let limit = |p: &Point| limits.binary_search_by(|l| l.0.cmp(&p.key)).map_or(0.0, |i| limits[i].1);
@@ -237,6 +250,35 @@ impl VesselGround {
         if biased {
             self.start = at;
         }
+        // The moment against rocking and rolling on what it touches: from the
+        // points on the ground, about their middle.
+        let patches = &mut self.patches;
+        let mut rocking = |points: &[Point]| -> Option<Rocking> {
+            let n = points.iter().map(|p| p.normal).sum::<V3>().normalize_or_zero();
+            if biased || ground.rocking <= 0.0 || im <= 0.0 || n == V3::ZERO {
+                return None;
+            }
+            for (i, p) in points.iter().enumerate() {
+                if points[..i].iter().all(|q| q.part != p.part) {
+                    patches.entry(p.part).or_insert_with(|| {
+                        let on: Vec<Contact> = points.iter().filter(|q| q.part == p.part).map(|q| Contact { point: at * q.body, normal: q.normal }).collect();
+                        let verts: Vec<V3> = hulls.iter().filter(|h| h.part == p.part).flat_map(|h| h.points.iter().map(|&x| at * x)).collect();
+                        let (middle, half) = footprint(&on, &verts).unwrap_or((at * p.body, 0.0));
+                        (at.inverse() * middle, half)
+                    });
+                }
+            }
+            let arm = points.iter().map(|p| at * p.body).sum::<V3>() / points.len() as f64 - com;
+            let inertia = arm.length_squared() / im + 3.0 / (i.m11 + i.m22 + i.m33).max(1e-300);
+            let along = |d: V3| -> V6 {
+                let b = half_t * d;
+                [0.0, 0.0, 0.0, b.x, b.y, b.z]
+            };
+            let t1 = n.any_orthonormal_vector();
+            let t2 = n.cross(t1);
+            Some(Rocking { t: [along(t1), along(t2)], axes: [t1, t2], n, per_root: 2.0 * ground.rocking * (arm.length() * inertia * h).sqrt() })
+        };
+
         // The first of the points on the ground to strike it, by how it
         // moved before this substep: a point at rest there has not.
         let before = (u - back * self.rate.0 * h, w - back * self.rate.1 * h);
@@ -268,6 +310,7 @@ impl VesselGround {
             let mut points: Vec<(Point, f64, bool)> = on.iter().map(|p| (*p, late(p).unwrap_or(0.0).min(0.999), true)).collect();
             points.extend(soon.iter().filter(|p| on.iter().all(|q| q.key != p.key)).filter_map(|p| late(p).filter(|&l| l < 1.0).map(|l| (*p, l, false))));
             pushes = vec![(0.0, false); points.len()];
+            let rock = rocking(&on);
             // The impact's force is steady, and would by itself have stopped
             // the points it is at by its end: in each stage they lose their
             // share of what is left. A point that arrives within a stage may
@@ -286,6 +329,12 @@ impl VesselGround {
                         of.push(i);
                     }
                 }
+                if let Some(k) = &rock {
+                    for (r, &i) in rows.iter_mut().zip(&of) {
+                        k.stand(r, &at, &points[i].0, patches);
+                    }
+                    rows.push(k.row(now.1 - spin));
+                }
                 let z = solved(&mut rows);
                 change = (change.0 + z.0 * share, change.1 + z.1 * share);
                 for (r, i) in rows.iter().zip(of) {
@@ -298,6 +347,12 @@ impl VesselGround {
             self.points = points.into_iter().map(|p| p.0).collect();
         } else if im > 0.0 && !self.points.is_empty() {
             let mut rows: Vec<Row> = self.points.iter().map(|p| row(p, (u, w), 0.0, limit(p))).collect();
+            if let Some(k) = rocking(&self.points) {
+                for (r, p) in rows.iter_mut().zip(&self.points) {
+                    k.stand(r, &at, p, &self.patches);
+                }
+                rows.push(k.row(w - spin));
+            }
             // A turning body's points do not go as straight as their
             // velocities say. How far off depends on the turn, which the
             // ground changes: a foot that trips goes from none to a fast one
@@ -333,6 +388,7 @@ impl VesselGround {
                     break;
                 }
             }
+            rows.truncate(self.points.len());
             pushes = rows.iter().map(|r| (r.push, true)).collect();
             self.limits.extend(self.points.iter().zip(&rows).map(|(p, r)| (p.key, r.limit)));
             self.limits.sort_unstable_by_key(|l| l.0);
@@ -390,6 +446,43 @@ impl VesselGround {
     }
 }
 
+/// The moment against a vessel's rocking and rolling on the ground. A rocking
+/// body has a pendulum's frequency, √(N·R/I) for the load N it is on, R from
+/// its middle to its centre of mass and its inertia I about there; at a share
+/// ζ of critical damping the moment is 2·ζ·√(N·R·I) for each rad/s. It is as
+/// friction is: against the motion, nothing without it, and no more than the
+/// load can give. That is to be borne by the patch the foot stands on, which
+/// only pushes: the moment moves the push from where the rigid foot has it,
+/// to no farther from the patch's middle than half its width. So on its edge
+/// a foot is held back as it comes down, by the ground under the rest of it,
+/// and hardly as it goes up, there being nothing outside the edge to push.
+struct Rocking {
+    t: [V6; 2],
+    axes: [V3; 2],
+    n: V3,
+    /// 2·ζ·√(R·I·h): times the root of the push over a substep h, N·s, it is
+    /// N·m·s of impulse for each rad/s.
+    per_root: f64,
+}
+
+impl Rocking {
+    /// What moment the push of a point's row can be made to give.
+    fn stand(&self, r: &mut Row, at: &Pose, p: &Point, patches: &BTreeMap<usize, (V3, f64)>) {
+        let Some(&(middle, half)) = patches.get(&p.part) else { return };
+        let moved = at * middle - at * p.body;
+        let across = moved - self.n * moved.dot(self.n);
+        r.centre = self.axes.map(|a| -across.cross(self.n).dot(a));
+        // (A point of the hull outside the patch's round middle: the push
+        // is there all the same.)
+        r.width = half.max(across.length());
+    }
+
+    /// With the vessel turning at `rate` against the ground.
+    fn row(&self, rate: V3) -> Row {
+        Row { n: [0.0; 6], t: self.t, bound: 0.0, short: f64::NEG_INFINITY, slip: self.axes.map(|a| rate.dot(a)), limit: 0.0, stiff: 0.0, centre: [0.0; 2], width: 0.0, rocks: Some(self.per_root), push: 0.0, off: 0.0 }
+    }
+}
+
 /// One point's constraint. Velocities are `z` in coordinates in which the
 /// vessel's kinetic energy is ½|z|²; a point's velocity along a direction is
 /// what it is without the ground plus that direction's row times `z`.
@@ -405,10 +498,33 @@ struct Row {
     slip: [f64; 2],
     /// The most friction may do, N·s.
     limit: f64,
+    /// What friction does short of that, N·s for each m/s.
+    stiff: f64,
+    /// Of a point, what moment its push can be made to give against rocking,
+    /// N·m for each N: up to `width` from `centre` (in `Rocking::axes`). Of
+    /// the vessel's rocking, `centre` is that of all its pushes, N·m·s, about
+    /// which its limit is; of the friction of a point the limit is about 0.
+    centre: [f64; 2],
+    width: f64,
+    /// Not a point's but the vessel's rocking: `Rocking::per_root`. Its slip
+    /// is a rate, rad/s, its limit a moment's impulse, N·m·s, and it has no
+    /// push.
+    rocks: Option<f64>,
     /// What the ground pushes, N·s.
     push: f64,
     /// How far the limit was from what the push allows, N·s.
     off: f64,
+}
+
+impl Row {
+    /// What its limit is about.
+    fn about(&self) -> [f64; 2] {
+        if self.rocks.is_some() {
+            self.centre
+        } else {
+            [0.0; 2]
+        }
+    }
 }
 
 fn dot(a: &V6, b: &V6) -> f64 {
@@ -421,7 +537,7 @@ fn dot(a: &V6, b: &V6) -> f64 {
 /// it returns has no more kinetic energy relative to the ground than the
 /// free motion at the limits it used.
 fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
-    let (kn, kt) = (STIFF_NORMAL * mass, STIFF_SLIP * mass);
+    let kn = STIFF_NORMAL * mass;
     // (1e-10 m/s)² of the vessel's mass.
     let still = mass * 1e-20;
     let (mut taken, mut share) = (0, 1.0);
@@ -441,22 +557,24 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
                     outer_product(&mut hess, &r.n, &r.n, kn);
                 }
                 if r.limit > 0.0 {
+                    let kt = r.stiff;
+                    let about = r.about();
                     let s = [r.slip[0] + dot(&r.t[0], z), r.slip[1] + dot(&r.t[1], z)];
-                    let speed = (s[0] * s[0] + s[1] * s[1]).sqrt();
-                    if speed * kt <= r.limit {
+                    let q = [kt * s[0] - about[0], kt * s[1] - about[1]];
+                    let size = (q[0] * q[0] + q[1] * q[1]).sqrt();
+                    if size <= r.limit {
                         for (t, s) in r.t.iter().zip(s) {
                             add(&mut g, t, kt * s);
                             outer_product(&mut hess, t, t, kt);
                         }
                     } else {
-                        let k = r.limit / speed;
-                        let (c, d) = (s[0] / speed, s[1] / speed);
+                        let (c, d) = (q[0] / size, q[1] / size);
                         let mut across = [0.0; 6];
                         for (i, a) in across.iter_mut().enumerate() {
-                            g[i] += k * (s[0] * r.t[0][i] + s[1] * r.t[1][i]);
+                            g[i] += (about[0] + r.limit * c) * r.t[0][i] + (about[1] + r.limit * d) * r.t[1][i];
                             *a = c * r.t[1][i] - d * r.t[0][i];
                         }
-                        outer_product(&mut hess, &across, &across, k);
+                        outer_product(&mut hess, &across, &across, kt * r.limit / size);
                     }
                 }
             }
@@ -466,7 +584,7 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
                 converged = fall.is_finite();
                 break;
             }
-            let a = search(rows, z, &d, kn, kt);
+            let a = search(rows, z, &d, kn);
             for (z, d) in z.iter_mut().zip(d) {
                 *z += a * d;
             }
@@ -474,15 +592,27 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
         // How far each limit is from what its push now allows, and how that
         // moved since the last time.
         let (mut far, mut total, mut turn, mut moved) = (0.0f64, 0.0, 0.0, 0.0);
+        let (mut pushed, mut held, mut centre) = (0.0, 0.0, [0.0; 2]);
         for r in rows.iter_mut() {
-            r.push = kn * (r.short - dot(&r.n, z)).max(0.0);
-            let off = FRICTION * r.push - r.limit;
+            let most = if let Some(per_root) = r.rocks {
+                // (Last of the rows.)
+                r.stiff = per_root * f64::sqrt(pushed);
+                r.centre = centre;
+                held
+            } else {
+                r.push = kn * (r.short - dot(&r.n, z)).max(0.0);
+                pushed += r.push;
+                held += r.width * r.push;
+                centre = [centre[0] + r.centre[0] * r.push, centre[1] + r.centre[1] * r.push];
+                FRICTION * r.push
+            };
+            let off = most - r.limit;
             let d = off - r.off;
             turn += r.off * d;
             moved += d * d;
             r.off = off;
             far = far.max(off.abs());
-            total += FRICTION * r.push;
+            total += most;
         }
         if far <= 1e-6 * total + still.sqrt() * 1e-3 {
             return (taken, converged);
@@ -502,27 +632,33 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
 
 /// How far to go along `d` from `z` for the least of the function: it is
 /// convex, so where its slope, which only rises, crosses zero.
-fn search(rows: &[Row], z: &V6, d: &V6, kn: f64, kt: f64) -> f64 {
+fn search(rows: &[Row], z: &V6, d: &V6, kn: f64) -> f64 {
     let (zd, dd) = (dot(z, d), dot(d, d));
     // Each row along the line: its value at `z` and its change per unit.
-    let lines: Vec<[f64; 7]> = rows
+    let lines: Vec<([f64; 6], &Row)> = rows
         .iter()
-        .map(|r| [r.short - dot(&r.n, z), -dot(&r.n, d), r.slip[0] + dot(&r.t[0], z), dot(&r.t[0], d), r.slip[1] + dot(&r.t[1], z), dot(&r.t[1], d), r.limit])
+        .map(|r| ([r.short - dot(&r.n, z), -dot(&r.n, d), r.slip[0] + dot(&r.t[0], z), dot(&r.t[0], d), r.slip[1] + dot(&r.t[1], z), dot(&r.t[1], d)], r))
         .collect();
     let slope = |a: f64| {
         let (mut s, mut c) = (zd + a * dd, dd);
-        for &[e, de, x, dx, y, dy, limit] in &lines {
+        for &([e, de, x, dx, y, dy], r) in &lines {
             let e = e + a * de;
             if e > 0.0 {
                 s += kn * e * de;
                 c += kn * de * de;
             }
-            if limit > 0.0 {
-                let (x, y) = (x + a * dx, y + a * dy);
-                let speed = (x * x + y * y).sqrt();
-                let k = kt.min(limit / speed.max(1e-300));
-                s += k * (x * dx + y * dy);
-                c += if speed * kt <= limit { kt * (dx * dx + dy * dy) } else { k * (x * dy - y * dx).powi(2) / (speed * speed) };
+            if r.limit > 0.0 {
+                let (kt, about) = (r.stiff, r.about());
+                let (x, y) = (kt * (x + a * dx) - about[0], kt * (y + a * dy) - about[1]);
+                let size = (x * x + y * y).sqrt();
+                if size <= r.limit {
+                    s += (x + about[0]) * dx + (y + about[1]) * dy;
+                    c += kt * (dx * dx + dy * dy);
+                } else {
+                    let k = r.limit / size;
+                    s += (about[0] + k * x) * dx + (about[1] + k * y) * dy;
+                    c += k * kt * (x * dy - y * dx).powi(2) / (size * size);
+                }
             }
         }
         (s, c)

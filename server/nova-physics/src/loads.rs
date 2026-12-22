@@ -457,6 +457,13 @@ fn patch(contacts: &[Contact], verts: &[V3], k_ground: f64) -> Option<Patch> {
     })
 }
 
+/// Where a part stands on the ground (`patch`): the middle of its patch, and
+/// half its width the narrower way, m, how far from there the ground can
+/// push. (Of a rectangle; of a disc 0.87 of its radius.)
+pub(crate) fn footprint(contacts: &[Contact], verts: &[V3]) -> Option<(V3, f64)> {
+    patch(contacts, verts, 1.0).map(|p| (p.x, (3.0 * p.k_rock[0].min(p.k_rock[1]) / p.k_force).sqrt()))
+}
+
 /// A plane section's area, centroid and second moments about the centroid
 /// per unit area.
 #[derive(Debug, Default, PartialEq)]

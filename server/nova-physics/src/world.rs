@@ -573,7 +573,7 @@ impl World {
 
         // The contacts with the ground are Nova's (`contact`), solved in
         // each of Rapier's substeps; Rapier's are those between vessels.
-        let ground = Ground { rotation: self.rotation, spin: self.spin, meshes: self.ground.values().collect() };
+        let ground = Ground { rotation: self.rotation, spin: self.spin, meshes: self.ground.values().collect(), rocking: self.params.rocking_damping };
         let mut standing = BTreeMap::new();
         for v in self.vessels.values_mut() {
             let push = std::mem::take(&mut v.ground).push;

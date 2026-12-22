@@ -50,6 +50,8 @@ struct Scene {
     /// Set down (gravity eases in) rather than dropped.
     eased: bool,
     seconds: f64,
+    /// `Params::rocking_damping`.
+    damping: f64,
 }
 
 /// What a run measured.
@@ -129,7 +131,7 @@ fn ground(world: &mut World, mesh: Mesh, slope: (f64, f64)) {
 fn run(s: &Scene) -> Run {
     let w = if s.turning { omega() } else { V3::ZERO };
     let turn = |t: f64| Q::from_scaled_axis(w * t);
-    let mut world = World::new(params());
+    let mut world = World::new(Params { rocking_damping: s.damping, ..params() });
     ground(&mut world, s.mesh, s.slope);
     let normal = V3::new(1.0, -s.slope.0, -s.slope.1).normalize();
     let heading = V3::Y * s.lean.1.cos() + V3::Z * s.lean.1.sin();
@@ -256,7 +258,14 @@ fn slender(sides: usize) -> Scene {
         down: 0.0,
         eased: true,
         seconds: 60.0,
+        damping: ROCKING_DAMPING,
     }
+}
+
+/// Every scene with no damping, which could hide what the contacts do
+/// wrong, and with it.
+fn undamped_too(scenes: Vec<(String, Scene)>) -> Vec<(String, Scene)> {
+    scenes.into_iter().flat_map(|(name, s)| [(format!("{name}, undamped"), Scene { damping: 0.0, ..s.clone() }), (name, s)]).collect()
 }
 
 /// #228, #229: a body set down on ground it does not lie flush with rocks,
@@ -280,6 +289,7 @@ fn rocking_dies_out() {
     scenes.push(("a lander on its bell".into(), Scene { slope: (0.01, 0.0), eased: false, down: 2.5, gap: 0.5, parts: hopper(), ..base.clone() }));
     scenes.push(("a small one".into(), Scene { parts: body(vec![prism(16, 0.0, 0.8, 0.06)], 5.0), ..base.clone() }));
     scenes.push(("500 t on Eve".into(), Scene { g: 16.7, parts: body(vec![prism(16, 0.0, 40.0, 3.0)], 500e3), seconds: 180.0, ..base.clone() }));
+    let scenes = undamped_too(scenes);
     let mut failed = Vec::new();
     for ((name, _), r) in scenes.iter().zip(run_all(&scenes)) {
         println!("{name}: {r:?}");
@@ -308,6 +318,7 @@ fn a_level_landing_is_not_thrown_sideways() {
             }
         }
     }
+    let scenes = undamped_too(scenes);
     let mut failed = Vec::new();
     for ((name, s), r) in scenes.iter().zip(run_all(&scenes)) {
         println!("{name}: {r:?}");
@@ -334,12 +345,12 @@ fn a_small_lean_makes_a_small_kick() {
     let (b, h, k2) = (0.45, 2.02, 1.88);
     let fall = |lean: f64| (2.0 * G0 * b * lean / (k2 + b * b + h * h)).sqrt() * h;
     let mut failed = Vec::new();
-    for down in [0.5, 2.0, 3.0] {
+    for (down, damping) in [0.5, 2.0, 3.0].into_iter().flat_map(|d| [(d, 0.0), (d, ROCKING_DAMPING)]) {
         for gap in [0.05, 0.0563, 0.0634] {
             let scenes: Vec<(String, Scene)> = (0..=20)
                 .map(|i| {
                     let lean = f64::to_radians(i as f64 * 0.05);
-                    (format!("{:.2} degrees, {down} m/s from {gap} m", lean.to_degrees()), Scene { slope: (0.0, 0.0), eased: false, down, gap, lean: (lean, 0.4), parts: hopper(), seconds: 20.0, ..slender(4) })
+                    (format!("{:.2} degrees, {down} m/s from {gap} m, damping {damping}", lean.to_degrees()), Scene { damping, slope: (0.0, 0.0), eased: false, down, gap, lean: (lean, 0.4), parts: hopper(), seconds: 20.0, ..slender(4) })
                 })
                 .collect();
             let mut last: Option<(f64, f64)> = None;
@@ -363,7 +374,7 @@ fn a_small_lean_makes_a_small_kick() {
 #[test]
 fn a_landing_on_an_edge_turns_the_craft_about_it() {
     for (degrees, down) in [(4.0f64, 1.0), (7.0, 3.0), (-7.0, 3.0), (12.0, 5.0)] {
-        let mut world = World::new(params());
+        let mut world = World::new(Params { rocking_damping: 0.0, ..params() });
         ground(&mut world, Mesh::One, (0.0, 0.0));
         // A slab 2 m by 2 m by 1 m, leaning about the north axis.
         let (half, tall) = (1.0, 1.0);
@@ -405,22 +416,24 @@ fn what_is_on_the_ground_is_not_falling_into_it() {
     for along in [0.0, 1.0, 3.0, 6.0] {
         for down in [0.5, 2.0, 5.0] {
             for lean in [0.0, 0.03, 0.2] {
-                let mut w = World::new(params());
-                ground(&mut w, Mesh::One, (0.0, 0.0));
-                let points = prism(16, 0.0, 3.0, 0.9);
-                let rotation = Q::from_scaled_axis(V3::Z * -lean) * Q::from_rotation_arc(V3::Y, V3::X);
-                let low = points.iter().map(|&q| (rotation * q).x).fold(f64::INFINITY, f64::min);
-                let state = RigidState { position: V3::X * (R - low + 0.013), velocity: V3::Y * along - V3::X * down, rotation, angular_velocity: V3::ZERO };
-                let v = w.add_vessel(body(vec![points.clone()], 3000.0), state, false);
-                for k in 0..150 {
-                    w.step(&[VesselInput { handle: v, loads: vec![], gravity: -V3::X * G0 }]);
-                    let s = w.state(v);
-                    for &p in &points {
-                        let r = s.rotation * p;
-                        if (s.position + r).x - R < 1e-7 {
-                            let closing = -(s.velocity + s.angular_velocity.cross(r)).x;
-                            worst = worst.max(closing);
-                            assert!(closing < 1e-3, "{along} m/s along, {down} down, lean {lean}, step {k}: a point on the ground closes at {closing} m/s");
+                for damping in [0.0, ROCKING_DAMPING] {
+                    let mut w = World::new(Params { rocking_damping: damping, ..params() });
+                    ground(&mut w, Mesh::One, (0.0, 0.0));
+                    let points = prism(16, 0.0, 3.0, 0.9);
+                    let rotation = Q::from_scaled_axis(V3::Z * -lean) * Q::from_rotation_arc(V3::Y, V3::X);
+                    let low = points.iter().map(|&q| (rotation * q).x).fold(f64::INFINITY, f64::min);
+                    let state = RigidState { position: V3::X * (R - low + 0.013), velocity: V3::Y * along - V3::X * down, rotation, angular_velocity: V3::ZERO };
+                    let v = w.add_vessel(body(vec![points.clone()], 3000.0), state, false);
+                    for k in 0..150 {
+                        w.step(&[VesselInput { handle: v, loads: vec![], gravity: -V3::X * G0 }]);
+                        let s = w.state(v);
+                        for &p in &points {
+                            let r = s.rotation * p;
+                            if (s.position + r).x - R < 1e-7 {
+                                let closing = -(s.velocity + s.angular_velocity.cross(r)).x;
+                                worst = worst.max(closing);
+                                assert!(closing < 1e-3, "{along} m/s along, {down} down, lean {lean}, damping {damping}, step {k}: a point on the ground closes at {closing} m/s");
+                            }
                         }
                     }
                 }
@@ -529,10 +542,10 @@ fn a_short_foot_bears_no_more_than_one_that_strikes() {
 fn it_tips_where_its_weight_leaves_its_base() {
     // A post 1 m square and 6 m tall: over its downhill edge at 1 in 6.
     let post: Vec<V3> = (0..8).map(|i| V3::new(if i & 1 == 0 { -0.5 } else { 0.5 }, if i & 2 == 0 { 0.0 } else { 6.0 }, if i & 4 == 0 { -0.5 } else { 0.5 })).collect();
-    for (rise, stands) in [(0.15, true), (0.165, true), (0.168, false), (0.18, false)] {
-        let scene = Scene { slope: (rise, 0.0), parts: body(vec![post.clone()], 2000.0), lean: (f64::atan(rise), std::f64::consts::PI), gap: 0.0005, seconds: 40.0, ..slender(4) };
+    for (rise, stands, damping) in [(0.15, true), (0.165, true), (0.168, false), (0.18, false)].into_iter().flat_map(|(r, s)| [0.0, ROCKING_DAMPING, 5.0].map(|d| (r, s, d))) {
+        let scene = Scene { damping, slope: (rise, 0.0), parts: body(vec![post.clone()], 2000.0), lean: (f64::atan(rise), std::f64::consts::PI), gap: 0.0005, seconds: 40.0, ..slender(4) };
         let r = run(&scene);
-        println!("1 in {:.2}: {r:?}", 1.0 / rise);
+        println!("1 in {:.2}, damping {damping}: {r:?}", 1.0 / rise);
         assert_eq!(r.lean < 0.1, stands, "on a rise of {rise}: {r:?}");
     }
 }
