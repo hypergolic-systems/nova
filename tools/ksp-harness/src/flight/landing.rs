@@ -150,7 +150,7 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
 
     let traced = flight.trace()?;
     let report = &mut *flight.report;
-    let (mut table, mut unfair) = (Vec::new(), Vec::new());
+    let (mut table, mut unfair, mut contacts) = (Vec::new(), Vec::new(), Vec::new());
     for (n, t) in flown.iter().enumerate() {
         let landing = traced.touchdown(t.from, t.until)?;
         let (f, stood) = (landing.figures(&t.inertia, &t.ground, t.asked.sas)?, landing.stood(&t.ground));
@@ -171,6 +171,7 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
         if !lost.is_empty() {
             report.metric(&format!("touchdown_{}_lost", n + 1), format!("whole for {:.2} s after contact, leaning {:.1} degrees when it first lost something", stood.whole_for, stood.lean_at_last));
         }
+        contacts.push(f.contact_ut);
         table.push(row(&f));
     }
     for (n, (row, t)) in table.iter().zip(&flown).enumerate() {
@@ -180,6 +181,13 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
     report.judge(left == parts, format!("all {parts} parts are there at the end ({left})"));
     if fell.is_none() {
         report.check(helpers == (sas_asked, false), "SAS is as it was asked to be at the end, and RCS off")?;
+    }
+
+    // Whether the server keeps up as it touches: a tick has 20 ms.
+    for (n, contact) in contacts.iter().enumerate() {
+        if let Some((slowest, median)) = flight.slowest_ms(contact - 0.1, contact + 1.0) {
+            flight.report.metric(&format!("touchdown_{}_slowest_tick", n + 1), format!("{slowest:.1} ms within a second of contact (median of the flight {median:.1} ms; with KSP, a frame's exchange)"));
+        }
     }
 
     // Check 7, where KSP draws it.
