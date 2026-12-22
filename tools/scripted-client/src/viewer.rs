@@ -651,7 +651,9 @@ impl Viewer {
     }
 
     /// The flown vessel predicted to server time `tau`: the whole ticks,
-    /// then the rest of the last one extrapolated.
+    /// then the rest of the last one extrapolated. Behind the newest
+    /// snapshot (its clock is trimmed slowly, and can stand there for seconds
+    /// after a change of lead), where the snapshots have it.
     pub fn predict_at(&self, vessel: u32, tau: f64, mu: f64) -> Option<Pose> {
         let s = self.newest()?;
         let max = s.server_time + self.settings.max_extrapolate;
@@ -660,8 +662,11 @@ impl Viewer {
         let (base, at) = if whole > s.tick {
             (self.predict_tick(vessel, whole, mu)?, whole as f64 * DT)
         } else {
-            // Within the tick after the snapshot: from it.
             self.predict_tick(vessel, s.tick + 1, mu)?;
+            if tau < s.server_time {
+                return self.playout(vessel, tau).map(|(pose, _)| pose);
+            }
+            // Within the tick after the snapshot: from it.
             (pose_of(s.vessels.iter().find(|m| m.vessel == vessel)?), s.server_time)
         };
         let dt = (tau - at).max(0.0) * rate(s);
@@ -893,6 +898,24 @@ mod tests {
         s.response.as_mut().unwrap().supply_limited = true;
         v.observe(s, 0.0);
         assert!(v.predict_tick(5, 12, mu).is_none(), "supply-limited");
+    }
+
+    /// The prediction's clock is trimmed by at most 2 %, so after a change
+    /// of lead it can stand behind the newest snapshot: the vessel is then
+    /// where the snapshots have it at that time, not where the newest does.
+    #[test]
+    fn a_prediction_clock_behind_the_snapshots_draws_the_vessel_where_it_was() {
+        let mut v = Viewer::default();
+        for tick in 10..=13u64 {
+            let mut s = flown(false, 0.0);
+            (s.tick, s.server_time, s.ut) = (tick, tick as f64 * DT, tick as f64 * DT);
+            s.vessels[0].position = Some(rp::Vec3d { x: 700_000.0, y: 2200.0 * tick as f64 * DT, z: 0.0 });
+            v.observe(s, tick as f64 * DT);
+        }
+        for tick in [11.3, 12.9, 13.0] {
+            let p = v.predict_at(5, tick * DT, 3.5316e12).expect("drawn");
+            assert!((p.position.y - 2200.0 * tick * DT).abs() < 1e-3, "at tick {tick}: {} m off", p.position.y - 2200.0 * tick * DT);
+        }
     }
 
     /// The interpolated velocity is the interpolated position's rate: for a

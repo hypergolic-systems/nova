@@ -42,6 +42,7 @@ namespace Nova.ViewerCases {
       Run("the flown vessel predicted as the server later had it", () => Cases.Predicted(stream));
       Run("prediction gives way to the playout where its model does not hold", Cases.PredictionFallback);
       Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
+      Run("the flown vessel drawn where it was when the prediction's clock is behind the snapshots", Cases.PredictionClockBehind);
       Run("a pause restarts the clocks", Cases.Pause);
       Run("at physics warp the clock runs at the server's pace and poses match their UT", Cases.PhysicsWarp);
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
@@ -406,6 +407,33 @@ namespace Nova.ViewerCases {
         if (d[5].Mode != want && !(contact && d[5].Mode == PoseMode.Interpolated)) return F("flown vessel drawn {0} (contact {1})", d[5].Mode, contact);
         if (!contact && !(d[5].Tau > d[7].Tau)) return "the prediction is not ahead of the playout";
         if (d[7].Mode == PoseMode.Predicted) return "another vessel predicted";
+      }
+      return null;
+    }
+
+    // The prediction's clock is trimmed by at most 2 %, so after a change of
+    // lead it can stand behind the newest snapshot for seconds. The vessel
+    // is then drawn where the snapshots have it at that time, not where the
+    // newest has it: the pose is of the UT it is given for.
+    public static string PredictionClockBehind() {
+      var p = new Playout();
+      Pose At(double tick) => new Pose { Position = new Vec3(700000, 2200 * tick * Dt, 0), Rotation = Quat.Exp(new Vec3(0.2, 0, 0) * (tick * Dt)) };
+      for (ulong tick = 10; tick <= 13; tick++) {
+        Snapshot s = Flown(false, false, 0);
+        s.Tick = tick; s.ServerTime = tick * Dt; s.Ut = 1000 + tick * Dt;
+        Pose at = At(tick);
+        s.Vessels[0].Position = new Vec3d { X = at.Position.X, Y = at.Position.Y };
+        s.Vessels[0].Rotation = new Quatd { X = at.Rotation.X, Y = at.Rotation.Y, Z = at.Rotation.Z, W = at.Rotation.W };
+        s.Vessels[0].AngularVelocity = new Vec3f { X = 0.2f };
+        p.Observe(s, s.ServerTime);
+      }
+      var pr = new Prediction(p, new SortedList<ulong, ControlSample>(), b => KerbinMu);
+      foreach (double tick in new[] { 11.3, 12.9, 13.0 }) {
+        if (!pr.PredictAt(5, tick * Dt, out Drawn d)) return F("not drawn at tick {0}: {1}", tick, pr.LastFallback);
+        Pose want = At((d.Ut - 1000) / Dt);
+        if (Math.Abs(d.Ut - 1000 - tick * Dt) > 1e-9) return F("asked for tick {0}, drawn for UT {1}", tick, d.Ut);
+        double off = (d.Pose.Position - want.Position).Length, turned = d.Pose.Rotation.AngleTo(want.Rotation);
+        if (off > 1e-3 || turned > 1e-6) return F("at tick {0} drawn {1:F3} m and {2:E1} rad from where it was", tick, off, turned);
       }
       return null;
     }
