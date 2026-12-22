@@ -66,9 +66,11 @@ class Nova:
         time.sleep(1)
 
     def bring(self, p):
-        from bench import SUN, behind
+        from bench import SMALL, SUN, behind
         self.pause(False)
         self.d("bench_camera", on=False)
+        # KSP keeps its loading screen for 400 frames: quick ones.
+        self.d("bench_screen", width=SMALL[0], height=SMALL[1])
         self.sun(p, SUN)
         body, radius = BODIES[p["body"]]
         if p["orbit"]:
@@ -77,6 +79,7 @@ class Nova:
             self.stand(p["name"], body, orbit=(radius + p["heights"][0], (p["lon"] + angle) * 3.141592653589793 / 180))
         else:
             self.stand(p["name"], body, *behind(p))
+        self.d("bench_screen", width=self.ksp.window[0], height=self.ksp.window[1])
         time.sleep(3)
         self.pause(True)
 
