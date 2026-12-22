@@ -64,9 +64,11 @@ namespace Nova.Client {
         case "snapshot": return HookSnapshot();
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
-        // what was recorded and clears it.
+        // what was recorded and clears it, and `heard` the snapshots that
+        // arrived meanwhile, each as `snapshot` gives the newest.
         case "track": return HookTrack(args);
         case "tracked": return HookTracked();
+        case "heard": return HookHeard();
         // The player's warp, as stock's warp keys set it (Patches.cs 40):
         // stock's setRate called with the change marked the player's. With
         // `button`, through stock's own warp button instead
