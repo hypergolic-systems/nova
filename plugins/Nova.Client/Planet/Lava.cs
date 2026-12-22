@@ -55,6 +55,10 @@ namespace Nova.Client.Planet {
       public Light Lake, Flow;
       public float NearEnds = -1f;
       public bool Scaled;
+      // Where the lava nearest to the craft was last looked for, about the
+      // lake's middle; and that lava.
+      public Vector3 LitFrom = Vector3.positiveInfinity;
+      public LavaRibbon.Point LitBy;
     }
 
     static Shader onGround, ribbon, steam, crust;
@@ -145,6 +149,7 @@ namespace Nova.Client.Planet {
       var nodes = new NtLavaNode[nt_lava_nodes(b.Ground.Handle, null, 0)];
       fixed (NtLavaNode* n = nodes) nt_lava_nodes(b.Ground.Handle, n, (uint)nodes.Length);
       b.Shape = LavaRibbon.Of(nodes, b.Ground.Info.Radius);
+      b.LitFrom = Vector3.positiveInfinity;
       Vector3 up = Up(b);
       var up4 = new Vector4(up.x, up.y, up.z, (float)b.Shape.Middle.Length);
       b.Ribbon.SetFloat("_LakeM", b.Shape.LakeM);
@@ -231,7 +236,7 @@ namespace Nova.Client.Planet {
         b.Steam.SetFloat(SteamId, (float)LavaTime.Steam(seconds));
         b.Plumes.transform.SetPositionAndRotation(lake, turned);
       }
-      Lamps(b, close, lake, turned);
+      Lamps(b, close, (Vector3)eye, lake, turned);
       // Where the ribbon is all there is, no patch need be drawn.
       foreach (Patch p in shown) {
         if (p.Molten == null || p.Molten.Of != b) continue;
@@ -243,12 +248,13 @@ namespace Nova.Client.Planet {
     static void Off(Body b) {
       if (b.FarRenderer == null || !b.FarRenderer.enabled) return;
       b.FarRenderer.enabled = b.PlumesRenderer.enabled = b.Lake.enabled = b.Flow.enabled = false;
+      b.LitFrom = Vector3.positiveInfinity;
       foreach (Patch p in shown) if (p.Molten != null && p.Molten.Of == b) p.Molten.Renderer.enabled = false;
     }
 
     // One over the lake for the crater's walls, one at the flow beside the
     // vessel for the vessel.
-    static void Lamps(Body b, bool on, Vector3d lake, Quaternion turned) {
+    static void Lamps(Body b, bool on, Vector3 eye, Vector3d lake, Quaternion turned) {
       b.Lake.enabled = on;
       Vessel vessel = on && HighLogic.LoadedSceneIsFlight ? FlightGlobals.ActiveVessel : null;
       Vector3 up = turned * Up(b);
@@ -257,14 +263,20 @@ namespace Nova.Client.Planet {
         b.Lake.transform.position = (Vector3)lake + up * 60f;
         b.Lake.intensity = Mathf.Lerp(0.5f, 2.4f, night);
       }
+      if (vessel == null) { b.Flow.enabled = false; b.LitFrom = Vector3.positiveInfinity; return; }
       // From under the lava nearest to it: a craft on or beside a flow is lit
-      // from below and from that side.
-      b.Flow.enabled = false;
-      if (vessel == null) return;
-      Vector3 from = Quaternion.Inverse(turned) * (Vector3)((Vector3d)vessel.transform.position - lake);
-      if (!b.Shape.Nearest(from.x, from.y, from.z, FlowLights, out LavaRibbon.Point n)) return;
-      b.Flow.enabled = true;
-      b.Flow.transform.position = (Vector3)lake + turned * new Vector3(n.X, n.Y, n.Z) - up * 6f;
+      // from below and from that side. On it there is lava all round, and
+      // what is seen of the craft is what the lava on the eye's side lights.
+      Vector3 craft = vessel.transform.position;
+      craft += Vector3.ClampMagnitude(Vector3.ProjectOnPlane(eye - craft, up), 8f);
+      Vector3 from = Quaternion.Inverse(turned) * (Vector3)((Vector3d)craft - lake);
+      if ((from - b.LitFrom).sqrMagnitude > 0.25f) {
+        b.LitFrom = from;
+        b.Flow.enabled = b.Shape.Nearest(from.x, from.y, from.z, FlowLights, out b.LitBy);
+      }
+      if (!b.Flow.enabled) return;
+      LavaRibbon.Point n = b.LitBy;
+      b.Flow.transform.position = (Vector3)lake + turned * new Vector3(n.X, n.Y, n.Z) - up * 4f;
       b.Flow.intensity = Mathf.Lerp(0.5f, 3f, night) * (1f - n.Crust) * Mathf.Clamp01(n.HalfM / 15f);
     }
 
