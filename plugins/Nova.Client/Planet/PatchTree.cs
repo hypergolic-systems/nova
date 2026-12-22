@@ -1,0 +1,314 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Nova.Client.Viewer;
+
+namespace Nova.Client.Planet {
+
+  // nova_terrain's PatchKey (sphere.rs), as the C library takes it.
+  [StructLayout(LayoutKind.Sequential)]
+  public struct PatchKey : IEquatable<PatchKey> {
+    public uint Face, Level, X, Y;
+    public PatchKey(uint face, uint level, uint x, uint y) { Face = face; Level = level; X = x; Y = y; }
+    public PatchKey Parent => new PatchKey(Face, Level - 1, X / 2, Y / 2);
+    public bool Equals(PatchKey o) => Face == o.Face && Level == o.Level && X == o.X && Y == o.Y;
+    public override bool Equals(object o) => o is PatchKey k && Equals(k);
+    public override int GetHashCode() => (int)(((X * 73856093u) ^ (Y * 19349663u) ^ (Level * 83492791u)) * 6u + Face);
+    public override string ToString() => Face + "/" + Level + "/" + X + "/" + Y;
+  }
+
+  // nova_terrain's cube-sphere (sphere.rs, FACES), y and z swapped: the
+  // PQS's axes, +Y north.
+  public static class Cube {
+    public static readonly Vec3[] Centre = { new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 1, 0), new Vec3(0, -1, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1) };
+    public static readonly Vec3[] X = { new Vec3(0, 0, 1), new Vec3(0, 0, -1), new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 1, 0), new Vec3(0, -1, 0) };
+    public static readonly Vec3[] Y = { new Vec3(0, -1, 0), new Vec3(0, -1, 0), new Vec3(0, 0, -1), new Vec3(0, 0, -1), new Vec3(-1, 0, 0), new Vec3(-1, 0, 0) };
+
+    // `u` and `v` from -1 to 1 across a face; a little beyond is on the next.
+    public static Vec3 Direction(uint face, double u, double v) {
+      Vec3 d = Centre[face] + X[face] * u + Y[face] * v;
+      return d * (1.0 / d.Length);
+    }
+
+    public static Vec3 Direction(PatchKey k) {
+      double n = 1u << (int)k.Level;
+      return Direction(k.Face, (2.0 * k.X + 1.0) / n - 1.0, (2.0 * k.Y + 1.0) / n - 1.0);
+    }
+
+    public static uint FaceOf(Vec3 dir, out double u, out double v) {
+      uint face = 0;
+      double most = double.MinValue;
+      for (uint f = 0; f < 6; f++) {
+        double d = dir.Dot(Centre[f]);
+        if (d > most) { most = d; face = f; }
+      }
+      u = dir.Dot(X[face]) / most;
+      v = dir.Dot(Y[face]) / most;
+      return face;
+    }
+
+    public static PatchKey Containing(Vec3 dir, uint level) {
+      uint face = FaceOf(dir, out double u, out double v);
+      uint n = 1u << (int)level;
+      return new PatchKey(face, level, Cell(u, n), Cell(v, n));
+    }
+    static uint Cell(double u, uint n) => (uint)Math.Max(0.0, Math.Min(n - 1.0, Math.Floor((u + 1.0) / 2.0 * n)));
+
+    // The patch of the same level over a side: 0 and 1 along x, up and
+    // down, 2 and 3 along y.
+    public static PatchKey Across(PatchKey k, int side) {
+      uint n = 1u << (int)k.Level;
+      switch (side) {
+        case 0: if (k.X + 1 < n) return new PatchKey(k.Face, k.Level, k.X + 1, k.Y); break;
+        case 1: if (k.X > 0) return new PatchKey(k.Face, k.Level, k.X - 1, k.Y); break;
+        case 2: if (k.Y + 1 < n) return new PatchKey(k.Face, k.Level, k.X, k.Y + 1); break;
+        default: if (k.Y > 0) return new PatchKey(k.Face, k.Level, k.X, k.Y - 1); break;
+      }
+      double half = 1.0 / n, over = half * 1.001;
+      double u = (2.0 * k.X + 1.0) * half - 1.0, v = (2.0 * k.Y + 1.0) * half - 1.0;
+      return Containing(Direction(k.Face, u + (side == 0 ? over : side == 1 ? -over : 0.0), v + (side == 2 ? over : side == 3 ? -over : 0.0)), k.Level);
+    }
+  }
+
+  // A place of the tree, whether built or not.
+  public class PatchNode {
+    public PatchKey Key;
+    public PatchNode Parent;
+    public PatchNode[] Children;
+    // Its middle at the radius until it is built, then on the ground, about
+    // the planet's centre, m.
+    public Vec3 Middle;
+    public double Side;
+    // The most the finest ground differs from the patch, m; once built.
+    public double ErrorM;
+    public bool Built, Failed, Asked;
+    public float WantedAt = float.MinValue;
+    // The share of its parent's shape it is drawn with.
+    public float Morph;
+    // The distance it is split within, m.
+    internal double Reach;
+    internal int ReachedIn = -2, HiddenIn = -2, SplitIn = -2, ForcedIn = -2, AskedIn = -2, BesideIn = -2;
+    internal bool Beside;
+  }
+
+  // Which patches of a planet are drawn, from an eye: a quadtree, fine near
+  // the eye and where the ground is rough. No Unity here: Nova.ViewerCases
+  // checks it.
+  //
+  // - What is drawn covers all of the planet that is not beyond the horizon,
+  //   once the six roots are built: a patch gives way only to four children
+  //   that are built (or hidden).
+  // - A patch is never more than two levels finer than one it shares a side
+  //   with, also while patches are being built: skirts cover no more
+  //   (nova-terrain-ffi's tests). A patch that would be waits, and what is
+  //   too coarse beside it is split for its sake.
+  public sealed class PatchTree {
+    // A patch is split when nearer than this many of its sides whatever its
+    // ground is like,
+    public const double SplitAt = 1.7;
+    // and up to this many while what it leaves out, m, is more than this
+    // share of the distance (at 60 degrees over 1080 lines about 11 pixels:
+    // it is a bound, and the ground seldom near it).
+    public const double RoughAt = 4.0, Rough = 0.012;
+    // The first levels have sides that are not small beside the planet: their
+    // middles are farther than their nearest ground.
+    const uint Curved = 7;
+    // Joined again a little farther off than it was split.
+    const double JoinMore = 1.09;
+    // From this share of its reach outward a patch's children take its shape.
+    const double MorphFrom = 0.8;
+    // A patch's reach is no more than this share of its parent's: it is then
+    // drawn in its own shape before it is split, and the swap is unseen.
+    public const double UnderParentAt = 0.6;
+    // The textures repeat this often, m (Terrain.shader).
+    public const double TexturePeriodM = 12500.0;
+
+    public static double ReachOf(double side, uint level, double errorM, double mostM, double roughAt) {
+      double least = side * (SplitAt + (level < Curved ? 0.5 : 0.0));
+      if (level < Curved) return least;
+      return Math.Max(least, Math.Min(Math.Min(side * roughAt, errorM / Rough), mostM));
+    }
+    public static float MorphOf(double distance, double reach) => (float)Math.Max(0.0, Math.Min(1.0, (distance / reach - MorphFrom) / (1.0 - MorphFrom)));
+    // Where a coordinate is on the repeating textures: in [0, period).
+    public static float Wrap(double x) {
+      float w = (float)(x - TexturePeriodM * Math.Floor(x / TexturePeriodM));
+      return w >= (float)TexturePeriodM ? 0f : w;
+    }
+
+    public readonly double Radius, MaxRelief;
+    public readonly uint MaxLevel;
+    public readonly PatchNode[] Roots = new PatchNode[6];
+    // The two of them that its tests set.
+    public double Finest = RoughAt, UnderParent = UnderParentAt;
+    readonly Func<PatchNode> make;
+    readonly Dictionary<PatchKey, PatchNode> all = new Dictionary<PatchKey, PatchNode>();
+
+    // What the last Select chose, and what it would rather have drawn, with
+    // how urgent each is.
+    public readonly List<PatchNode> Drawn = new List<PatchNode>();
+    public readonly List<KeyValuePair<PatchNode, float>> Wanted = new List<KeyValuePair<PatchNode, float>>();
+    // Nothing that can be seen is missing; nothing is coarser than it should
+    // be.
+    public bool Whole, Settled;
+
+    List<PatchNode> level = new List<PatchNode>(), next = new List<PatchNode>();
+    Vec3 eye, forward;
+    double horizon;
+    int frame;
+    float now;
+
+    public PatchTree(double radius, double maxRelief, uint maxLevel, Func<PatchNode> make) {
+      Radius = radius; MaxRelief = maxRelief; MaxLevel = maxLevel;
+      this.make = make;
+      for (uint f = 0; f < 6; f++) Roots[f] = Add(null, new PatchKey(f, 0, 0, 0));
+    }
+
+    PatchNode Add(PatchNode parent, PatchKey key) {
+      PatchNode n = make();
+      n.Key = key;
+      n.Parent = parent;
+      n.Middle = Cube.Direction(key) * Radius;
+      n.Side = 2.0 / (1u << (int)key.Level) * Radius;
+      n.WantedAt = now;
+      all[key] = n;
+      return n;
+    }
+
+    // Forgets what is under a node.
+    public void Cut(PatchNode n) {
+      if (n.Children == null) return;
+      foreach (PatchNode c in n.Children) { Cut(c); all.Remove(c.Key); }
+      n.Children = null;
+    }
+
+    public void Select(Vec3 eye, Vec3 forward, float now) {
+      this.eye = eye; this.forward = forward; this.now = now;
+      frame++;
+      Drawn.Clear();
+      Wanted.Clear();
+      Whole = Settled = true;
+      double d = eye.Length, lowest = Radius - MaxRelief, highest = Radius + MaxRelief;
+      horizon = Math.Sqrt(Math.Max(0.0, d * d - lowest * lowest)) + Math.Sqrt(highest * highest - lowest * lowest);
+      next.Clear();
+      foreach (PatchNode n in Roots) {
+        n.WantedAt = now;
+        n.ReachedIn = frame;
+        if (Hidden(n)) n.HiddenIn = frame;
+        else if (n.Built) { n.Morph = 0f; next.Add(n); }
+        else { Whole = Settled = false; if (!n.Failed) Want(n, 1e9f); }
+      }
+      // Level by level, so that what is reached of the coarser ones is known.
+      while (next.Count > 0) {
+        List<PatchNode> t = level; level = next; next = t;
+        next.Clear();
+        foreach (PatchNode n in level) Visit(n);
+      }
+    }
+
+    // Whether all of a patch is beyond the horizon.
+    bool Hidden(PatchNode n) {
+      double reach = n.Side * 0.75 + (n.Built ? 0.0 : MaxRelief) + (n.Key.Level < 8 ? 2000.0 : n.Side * 0.5);
+      return (eye - n.Middle).Length - reach > horizon;
+    }
+
+    void Want(PatchNode n, float urgency) {
+      n.AskedIn = frame;
+      Wanted.Add(new KeyValuePair<PatchNode, float>(n, urgency));
+    }
+
+    // Whether `n` was wanted by the last Select.
+    public bool IsWanted(PatchNode n) => n.AskedIn == frame;
+
+    void Visit(PatchNode n) {
+      double d = (eye - n.Middle).Length;
+      n.WantedAt = now;
+      n.Reach = ReachOf(n.Side, n.Key.Level, n.ErrorM, n.Parent != null ? n.Parent.Reach * UnderParent : double.MaxValue, Finest);
+      bool split = n.Key.Level < MaxLevel
+        && (n.Key.Level < 2 || n.ForcedIn >= frame - 1 || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
+      if (!split || !Prepared(n, d) | !Besides(n)) { Drawn.Add(n); return; }
+      n.SplitIn = frame;
+      // The first levels' middles are farther than their nearest ground.
+      float morph = n.Key.Level < Curved ? MorphOf(d / n.Side - 0.5, SplitAt) : MorphOf(d, n.Reach);
+      foreach (PatchNode c in n.Children) {
+        c.ReachedIn = frame;
+        if (c.HiddenIn == frame) continue;
+        c.Morph = morph;
+        next.Add(c);
+      }
+    }
+
+    // Whether all four children can be drawn; those that cannot are wanted.
+    bool Prepared(PatchNode n, double d) {
+      if (n.Children == null) {
+        uint x = n.Key.X * 2, y = n.Key.Y * 2, l = n.Key.Level + 1, f = n.Key.Face;
+        n.Children = new[] { Add(n, new PatchKey(f, l, x, y)), Add(n, new PatchKey(f, l, x + 1, y)), Add(n, new PatchKey(f, l, x, y + 1)), Add(n, new PatchKey(f, l, x + 1, y + 1)) };
+      }
+      bool all = true;
+      foreach (PatchNode c in n.Children) {
+        c.WantedAt = now;
+        if (Hidden(c)) { c.HiddenIn = frame; continue; }
+        if (c.Built) continue;
+        all = Settled = false;
+        if (c.Failed) continue;
+        Vec3 v = c.Middle - eye;
+        double away = v.Length;
+        // The largest on the screen first, those behind the camera last.
+        float p = (float)(c.Side / Math.Max(away, c.Side * 0.1));
+        if (forward.Dot(v) < 0.3 * away - c.Side) p *= 0.25f;
+        Want(c, p);
+      }
+      return all;
+    }
+
+    // Whether the ground over every side of `n` is at most a level coarser
+    // than `n`, so that its children can be drawn. The patches of `n`'s
+    // parent's size are what is asked for: two of its sides are the parent's
+    // own, the others look over the parent's.
+    bool Besides(PatchNode n) {
+      PatchNode p = n.Parent;
+      if (p == null) return true;
+      if (p.BesideIn == frame) return p.Beside;
+      p.BesideIn = frame;
+      p.Beside = true;
+      for (int side = 0; side < 4; side++) {
+        PatchKey k = Cube.Across(p.Key, side);
+        // Kept split also when it is: else it would join again next frame.
+        PatchNode at = null;
+        for (PatchKey up = k; ; up = up.Parent) {
+          if (all.TryGetValue(up, out PatchNode o) && o.ReachedIn == frame) { at = o; break; }
+          if (up.Level == 0) break;
+        }
+        if (at == null || at.HiddenIn == frame) continue;
+        if (at.Key.Level == k.Level) { if (at.Parent != null) at.Parent.ForcedIn = frame; continue; }
+        at.ForcedIn = frame;
+        p.Beside = Settled = false;
+      }
+      return p.Beside;
+    }
+
+    // The patch drawn in a direction, or null.
+    public PatchNode DrawnAt(Vec3 dir) {
+      PatchNode n = Roots[Cube.FaceOf(dir, out double u, out double v)];
+      while (n != null && n.ReachedIn == frame && n.HiddenIn != frame) {
+        if (n.SplitIn != frame) return n.Built ? n : null;
+        double cells = 2u << (int)n.Key.Level;
+        int x = (int)Math.Floor((u + 1.0) / 2.0 * cells) - 2 * (int)n.Key.X, y = (int)Math.Floor((v + 1.0) / 2.0 * cells) - 2 * (int)n.Key.Y;
+        n = n.Children[Math.Max(0, Math.Min(1, x)) + 2 * Math.Max(0, Math.Min(1, y))];
+      }
+      return null;
+    }
+
+    // The most levels a drawn patch is finer than one over its side.
+    public int Steps() {
+      int most = 0;
+      foreach (PatchNode n in Drawn)
+        for (int side = 0; side < 4; side++) {
+          double half = 1.0 / (1u << (int)n.Key.Level), over = half * 1.001;
+          double u = (2.0 * n.Key.X + 1.0) * half - 1.0, v = (2.0 * n.Key.Y + 1.0) * half - 1.0;
+          PatchNode o = DrawnAt(Cube.Direction(n.Key.Face, u + (side == 0 ? over : side == 1 ? -over : 0.0), v + (side == 2 ? over : side == 3 ? -over : 0.0)));
+          if (o != null) most = Math.Max(most, (int)n.Key.Level - (int)o.Key.Level);
+        }
+      return most;
+    }
+  }
+}

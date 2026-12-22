@@ -12,27 +12,20 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 1;
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct Key : IEquatable<Key> {
-      public uint Face, Level, X, Y;
-      public bool Equals(Key o) => Face == o.Face && Level == o.Level && X == o.X && Y == o.Y;
-      public override bool Equals(object o) => o is Key k && Equals(k);
-      public override int GetHashCode() => (int)(((X * 73856093u) ^ (Y * 19349663u) ^ (Level * 83492791u)) * 6u + Face);
-      public override string ToString() => Face + "/" + Level + "/" + X + "/" + Y;
-    }
+    public const uint Version = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Info {
       public double Radius, MaxRelief;
       public uint MaxLevel, Sea;
+      // Eight materials, linear red, green and blue.
+      public fixed float Palette[8 * 3];
     }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct MeshView {
       public ulong MeshId;
-      public Key Key;
+      public PatchKey Key;
       public double CentreX, CentreY, CentreZ;
       public Vertex* Vertices;
       public ushort* Indices;
@@ -45,8 +38,9 @@ namespace Nova.Client.Planet {
     [StructLayout(LayoutKind.Sequential)]
     public struct Vertex {
       public UnityEngine.Vector3 Position, Normal;
-      public uint Colour, Material0To3, Material4To7;
+      public uint Material0To3, Material4To7;
       public UnityEngine.Vector3 Morph;
+      public uint Lean;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -59,8 +53,8 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] static extern IntPtr nt_open(byte[] planet, uint threads);
     [DllImport(Lib)] public static extern void nt_close(IntPtr h);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_info(IntPtr h, out Info info);
-    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_request(IntPtr h, Key key, float priority);
-    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_cancel(IntPtr h, Key key);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_request(IntPtr h, PatchKey key, float priority);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_cancel(IntPtr h, PatchKey key);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_poll(IntPtr h, out MeshView mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_release(IntPtr h, ulong mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_stats(IntPtr h, out Stats stats);

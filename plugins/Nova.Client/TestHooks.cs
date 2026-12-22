@@ -51,7 +51,7 @@ namespace Nova.Client {
         // while the server's physics holds it).
         case "snapshot": return HookSnapshot();
         // What drawing Nova's planets costs, since the last reset.
-        case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true");
+        case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true", Number(args, "rough", 0));
         // Every frame judged for ground that ought to be drawn and is not,
         // from `on=true` until `on=false`; answers what was found so far.
         case "planet_watch": return Planet.PlanetView.HookWatch(Text(args, "on", "true") == "true", Text(args, "reset", "false") == "true");
@@ -59,7 +59,11 @@ namespace Nova.Client {
         case "planet_check": return Planet.PlanetView.HookCheck((int)Number(args, "places", 100), Number(args, "within", 50));
         // Holds the flight camera over a place of the ground, for pictures.
         case "planet_look":
-          return Planet.PlanetView.HookLook(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0), Text(args, "on", "true") == "true");
+          return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),
+            Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "on", "true") == "true");
+        // From there on, `frames` pictures `step` s apart into `directory`;
+        // with neither, how many there are.
+        case "planet_film": return args.ContainsKey("directory") ? Planet.HeldCamera.Film(Text(args, "directory", ""), (int)Number(args, "frames", 60), Number(args, "step", 1.0 / 30)) : Planet.HeldCamera.Filmed();
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
         // what was recorded and clears it.

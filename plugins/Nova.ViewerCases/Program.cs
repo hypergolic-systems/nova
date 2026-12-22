@@ -57,6 +57,12 @@ namespace Nova.ViewerCases {
       Run("the quad lattice: keys, places, the quad a direction is in, seams", TerrainCases.Lattice);
       Run("stock's triangulation of a quad", TerrainCases.Triangles);
       Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
+      Run("Nova's ground: a patch is split by its side and by what it leaves out", PatchCases.Reach);
+      Run("Nova's ground: at most two levels between neighbours, building or not", PatchCases.Neighbours);
+      Run("Nova's ground: all that can be seen is drawn, from built patches", PatchCases.Whole);
+      Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);
+      Run("Nova's ground: a patch and its children have one shape where they are swapped", PatchCases.Unseen);
+      Run("Nova's ground: textures meet across patches", PatchCases.Wrap);
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);

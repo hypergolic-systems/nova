@@ -20,8 +20,9 @@ namespace Nova.Client.Planet {
       public int Under, UnderBehindLoading;
       // Drawn whole, but coarser than wanted.
       public int Coarse;
-      // Flight or the space centre with a camera and no body yet.
-      public int NoBody;
+      // Flight or the space centre with a camera and no body yet; and with no
+      // camera; and frames in which an exception ended the view's work.
+      public int NoBody, NoCamera, Exceptions;
       // Frames by the largest step in level between neighbours, all built
       // and while building.
       public readonly int[] StepsDone = new int[16], StepsBuilding = new int[16];
@@ -30,6 +31,8 @@ namespace Nova.Client.Planet {
       LoadingBufferMask mask;
 
       public void Frame(PlanetView v, Camera camera, NovaTerrain.Ground at) {
+        bool scene = HighLogic.LoadedSceneIsFlight || HighLogic.LoadedScene == GameScenes.SPACECENTER;
+        if (scene && (camera == null || !camera.enabled) && !MapView.MapIsEnabled) NoCamera++;
         if (camera == null || !camera.enabled || MapView.MapIsEnabled) { hole = 0; return; }
         if (at == null) {
           if (FlightGlobals.fetch == null || FlightGlobals.currentMainBody == null) NoBody++;
@@ -40,7 +43,8 @@ namespace Nova.Client.Planet {
         bool loading = mask != null && mask.camera != null && mask.camera.enabled;
         Due++;
         if (loading) DueBehindLoading++;
-        bool whole = v.ground == at && v.covered;
+        // Nothing shown is a hole, whatever the tree says of itself.
+        bool whole = v.ground == at && v.covered && v.shown.Count > 0;
         foreach (Patch p in v.shown) whole &= p.Object != null && p.Object.activeInHierarchy && p.Renderer.enabled && p.Mesh != null;
         if (!whole) {
           Holes++;
@@ -52,15 +56,20 @@ namespace Nova.Client.Planet {
         }
         hole = 0;
         if (v.waitingFor > 0) Coarse++;
-        Node under = v.Drawn(v.eye.normalized);
-        if (under != null && Readable(under.Patch) && v.eye.magnitude < v.DrawnRadius(under, v.eye.normalized)) {
+        Node under = (Node)v.globe.Tree.DrawnAt(V(v.eye.normalized));
+        if (under != null && Readable(under.Patch) && v.eye.magnitude < DrawnRadius(under, v.eye.normalized)) {
           Under++;
           if (loading) UnderBehindLoading++;
           if (Under <= 3) Note("under level " + under.Key.Level, loading);
         }
-        int step = 0;
-        foreach (Node n in v.roots) step = Math.Max(step, v.Steps(n));
+        int step = Math.Min(StepsDone.Length - 1, v.globe.Tree.Steps());
         (v.waitingFor > 0 ? StepsBuilding : StepsDone)[step]++;
+      }
+
+      // No frame is judged after an exception: it may have left anything.
+      public void Threw() {
+        if (++Exceptions <= 3) Note("exception", false);
+        hole = 0;
       }
 
       static bool Readable(Patch p) => p.Mesh.isReadable;
@@ -72,7 +81,7 @@ namespace Nova.Client.Planet {
       public Dictionary<string, object> Answer() => new Dictionary<string, object> {
         ["due"] = Due, ["due_behind_loading"] = DueBehindLoading, ["holes"] = Holes, ["holes_behind_loading"] = HolesBehindLoading,
         ["longest_hole_frames"] = LongestHole, ["hole_s"] = HoleS, ["under"] = Under, ["under_behind_loading"] = UnderBehindLoading,
-        ["coarser_than_wanted"] = Coarse, ["no_body"] = NoBody,
+        ["coarser_than_wanted"] = Coarse, ["no_body"] = NoBody, ["no_camera"] = NoCamera, ["exceptions"] = Exceptions,
         ["steps_done"] = string.Join(" ", StepsDone), ["steps_building"] = string.Join(" ", StepsBuilding), ["events"] = Events,
       };
     }
@@ -85,35 +94,9 @@ namespace Nova.Client.Planet {
       return answer;
     }
 
-    // The place of a direction on the cube.
-    static int FaceOf(Vector3d dir, out double u, out double v) {
-      int face = 0;
-      double most = double.MinValue;
-      for (int f = 0; f < 6; f++) {
-        double d = Vector3d.Dot(dir, FaceCentre[f]);
-        if (d > most) { most = d; face = f; }
-      }
-      u = Vector3d.Dot(dir, FaceX[face]) / most;
-      v = Vector3d.Dot(dir, FaceY[face]) / most;
-      return face;
-    }
-
-    // The patch drawn there, or null.
-    Node Drawn(Vector3d dir) {
-      Node n = roots[FaceOf(dir, out double u, out double v)];
-      while (n != null) {
-        if (n.Patch != null && n.Patch.Shown) return n;
-        if (n.Children == null) return null;
-        double cells = 2u << (int)n.Key.Level;
-        int x = (int)Math.Floor((u + 1.0) / 2.0 * cells) - 2 * (int)n.Key.X, y = (int)Math.Floor((v + 1.0) / 2.0 * cells) - 2 * (int)n.Key.Y;
-        n = n.Children[Mathf.Clamp(x, 0, 1) + 2 * Mathf.Clamp(y, 0, 1)];
-      }
-      return null;
-    }
-
     // Of the drawn ground there, between its vertices, m from the centre.
-    double DrawnRadius(Node n, Vector3d dir) {
-      FaceOf(dir, out double u, out double v);
+    static double DrawnRadius(Node n, Vector3d dir) {
+      Cube.FaceOf(V(dir), out double u, out double v);
       double cells = 32.0 * (1u << (int)n.Key.Level);
       double x = (u + 1.0) / 2.0 * cells - 32.0 * n.Key.X, y = (v + 1.0) / 2.0 * cells - 32.0 * n.Key.Y;
       int i = Mathf.Clamp((int)x, 0, 31), j = Mathf.Clamp((int)y, 0, 31);
@@ -124,25 +107,6 @@ namespace Nova.Client.Planet {
       Vector3d P(int a, int b) => n.Patch.Centre + (Vector3d)all[(j + b) * 33 + i + a];
       Vector3d on = (P(0, 0) * (1 - x) + P(1, 0) * x) * (1 - y) + (P(0, 1) * (1 - x) + P(1, 1) * x) * y;
       return Vector3d.Dot(on, dir);
-    }
-
-    // The most levels a patch drawn under `n` is finer than a neighbour.
-    int Steps(Node n) {
-      if (n == null) return 0;
-      int most = 0;
-      if (n.Patch != null && n.Patch.Shown) {
-        double half = 1.0 / (1u << (int)n.Key.Level), out_ = half * 1.001;
-        double u = (2.0 * n.Key.X + 1.0) * half - 1.0, v = (2.0 * n.Key.Y + 1.0) * half - 1.0;
-        int f = (int)n.Key.Face;
-        for (int side = 0; side < 4; side++) {
-          double a = u + (side == 0 ? out_ : side == 1 ? -out_ : 0.0), b = v + (side == 2 ? out_ : side == 3 ? -out_ : 0.0);
-          Node other = Drawn((FaceCentre[f] + FaceX[f] * a + FaceY[f] * b).normalized);
-          if (other != null) most = Math.Max(most, (int)n.Key.Level - (int)other.Key.Level);
-        }
-        return most;
-      }
-      if (n.Children != null) foreach (Node c in n.Children) most = Math.Max(most, Steps(c));
-      return most;
     }
   }
 }

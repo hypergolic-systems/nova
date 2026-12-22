@@ -32,6 +32,7 @@
     <Compile Include="../Nova.Client/Viewer/Prediction.cs" Link="Client/Prediction.cs" />
     <Compile Include="../Nova.Client/Viewer/Warp.cs" Link="Client/Warp.cs" />
     <Compile Include="../Nova.Client/Viewer/QuadLattice.cs" Link="Client/QuadLattice.cs" />
+    <Compile Include="../Nova.Client/Planet/PatchTree.cs" Link="Client/PatchTree.cs" />
     <Compile Include="../Nova.Client/Connection.cs" Link="Client/Connection.cs" />
     <Compile Include="../Nova.Client/Outbox.cs" Link="Client/Outbox.cs" />
     <Compile Include="../Nova.Client/Switches.cs" Link="Client/Switches.cs" />

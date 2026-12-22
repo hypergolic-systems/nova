@@ -29,22 +29,17 @@ namespace Nova.Client.Planet {
   static unsafe class PatchPool {
     // KSP's "Local Scenery", as stock's terrain.
     const int Layer = 15;
-    // The ground's textures repeat this often, m; every texture's own size
-    // must divide it. A patch's vertices are small numbers about its centre;
-    // where that is on the repeating texture is worked out in doubles.
-    public const double TexturePeriodM = 12500.0;
 
-    // Nova_terrain_ffi::Vertex. Colour is for stock's shaders and goes when
-    // Nova's own is used, which takes the material's weights (TEXCOORD0:
-    // 0 to 3, TEXCOORD1: 4 to 7) and the way to the parent's surface
-    // (TEXCOORD2).
+    // nova_terrain_ffi::Vertex, and what Nova/Terrain (tools/terrain-shaders)
+    // takes: the materials' weights (TEXCOORD0: 0 to 3, TEXCOORD1: 4 to 7),
+    // and the way to the parent's surface (TEXCOORD2) and normal (TEXCOORD3).
     static readonly VertexAttributeDescriptor[] Layout = {
       new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3),
       new VertexAttributeDescriptor(VertexAttribute.Normal, VertexAttributeFormat.Float32, 3),
-      new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.UNorm8, 4),
       new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.UNorm8, 4),
       new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.UNorm8, 4),
       new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 3),
+      new VertexAttributeDescriptor(VertexAttribute.TexCoord3, VertexAttributeFormat.SNorm8, 4),
     };
     const MeshUpdateFlags Quiet = MeshUpdateFlags.DontValidateIndices | MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontNotifyMeshUsers | MeshUpdateFlags.DontResetBoneBounds;
 
@@ -95,19 +90,17 @@ namespace Nova.Client.Planet {
       return p;
     }
 
-    // 0: the patch's own shape; 1: its parent's. Only Nova's shader does it.
+    // 0: the patch's own shape; 1: its parent's.
     public static void SetMorph(Patch p, float morph) {
-      if (Mathf.Abs(morph - p.Morph) < 1f / 128f && (morph > 0f) == (p.Morph > 0f)) return;
+      if (Mathf.Abs(morph - p.Morph) < 1f / 256f && (morph > 0f) == (p.Morph > 0f) && (morph < 1f) == (p.Morph < 1f)) return;
       p.Morph = morph;
       if (block == null) block = new MaterialPropertyBlock();
-      block.Clear();
+      double r = p.Centre.magnitude;
       block.SetFloat(MorphId, morph);
-      block.SetVector(UpId, (Vector3)p.Centre.normalized);
-      block.SetVector(TexOffsetId, new Vector4(Wrap(p.Centre.x), Wrap(p.Centre.y), Wrap(p.Centre.z), 0f));
+      block.SetVector(UpId, new Vector4((float)(p.Centre.x / r), (float)(p.Centre.y / r), (float)(p.Centre.z / r), (float)r));
+      block.SetVector(TexOffsetId, new Vector4(PatchTree.Wrap(p.Centre.x), PatchTree.Wrap(p.Centre.y), PatchTree.Wrap(p.Centre.z), 0f));
       p.Renderer.SetPropertyBlock(block);
     }
-
-    static float Wrap(double x) => (float)(x - System.Math.Floor(x / TexturePeriodM) * TexturePeriodM);
 
     public static void Show(Patch p, bool shown) {
       if (p.Shown == shown) return;
