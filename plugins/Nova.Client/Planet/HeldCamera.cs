@@ -9,23 +9,29 @@ namespace Nova.Client.Planet {
   // longitude, metres above the ground, heading and pitch, degrees; then
   // falling (to 2 m) and going along its heading at so many m/s.
   //
-  // Keep the vessel near the place: KSP's world origin is at the vessel, and
-  // a camera hundreds of kilometres from it has holes in the ground some
-  // 400 m away, where its near camera ends (single precision against a near
-  // plane of 0.21 m). A player's camera is always beside the vessel.
+  // The vessel has to be near the place, or there are holes in the picture
+  // (HeldRange): a place too far from it is refused, unless `far`, for what
+  // is neither looked at nor measured; and going there is logged.
   [DefaultExecutionOrder(9999)]
   sealed class HeldCamera : MonoBehaviour {
     static HeldCamera held;
     double latitude, longitude, above, heading, pitch, fall, along, field;
     // Metres above the radius rather than the ground.
     bool level;
+    bool told;
     double height = double.NaN;
     // Filming: a frame shown is this much of the camera's time, s.
     string film;
     int shot, shots;
     double step;
 
-    public static object Look(double latitude, double longitude, double above, double heading, double pitch, double fall, double along, double field, bool level, bool on) {
+    public static object Look(double latitude, double longitude, double above, double heading, double pitch, double fall, double along, double field, bool level, bool on, bool far) {
+      if (on && !far) {
+        CelestialBody of = FlightGlobals.currentMainBody;
+        Vector3d there = of.GetWorldSurfacePosition(latitude, longitude, above + (level ? 0.0 : Math.Max(0.0, of.pqsController.GetSurfaceHeight(of.GetRelSurfaceNVector(latitude, longitude)) - of.Radius)));
+        double away = there.magnitude;
+        if (HeldRange.TooFar(away, above)) throw new ArgumentException("the vessel is " + (away / 1000.0).ToString("F0") + " km from there: the picture would have holes (HeldRange). Put a vessel beside it, or say far=true");
+      }
       if (on && held == null) held = new GameObject("Nova held camera").AddComponent<HeldCamera>();
       if (!on) {
         if (held != null) Destroy(held.gameObject);
@@ -34,7 +40,7 @@ namespace Nova.Client.Planet {
         return true;
       }
       held.latitude = latitude; held.longitude = longitude; held.above = above; held.heading = heading; held.pitch = pitch;
-      held.fall = fall; held.along = along; held.field = field; held.level = level;
+      held.fall = fall; held.along = along; held.field = field; held.level = level; held.told = far;
       held.height = double.NaN;
       held.film = null;
       FlightCamera.fetch.DeactivateUpdate();
@@ -70,6 +76,10 @@ namespace Nova.Client.Planet {
       height = Math.Max(height, ground + Math.Min(above, 2.0));
       Vector3d north = (Vector3d.up - up * up.y).normalized, east = new Vector3d(-Math.Sin(longitude * rad), 0.0, Math.Cos(longitude * rad));
       Vector3d ahead = (north * Math.Cos(heading * rad) + east * Math.Sin(heading * rad)) * Math.Cos(pitch * rad) + up * Math.Sin(pitch * rad);
+      if (!told && HeldRange.TooFar(FlightCamera.fetch.transform.position.magnitude, height - ground)) {
+        told = true;
+        Log.Error("held camera: now " + (FlightCamera.fetch.transform.position.magnitude / 1000f).ToString("F0") + " km from the vessel: what it sees has holes from here on (HeldRange)");
+      }
       Quaternion turned = body.bodyTransform.rotation;
       Vector3d at = body.BodyFrame.LocalToWorld((up * height).xzy).xzy + body.position;
       FlightCamera.fetch.transform.SetPositionAndRotation(at, Quaternion.LookRotation(turned * (Vector3)ahead, turned * (Vector3)up));
