@@ -141,6 +141,7 @@ namespace Nova.Client.Planet {
         if (at != ground) Open(at, camera);
         foreach (Globe g in globes) if (g != globe) Idle(g);
         if (ground != null && !MapView.MapIsEnabled) Draw(camera, memory);
+        Lava.Draw(camera);
       } catch (Exception) {
         watch?.Threw();
         throw;
@@ -206,6 +207,7 @@ namespace Nova.Client.Planet {
         made.Fading = GroundMaterial.Fading(made.Material);
         made.Hiding = made.Fading.Length > 1 ? new[] { made.Fading[1] } : made.Fading;
         Sea.Add(g, made.Material);
+        Lava.Add(g, made.Material);
         Fades(made);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
         FindCave(made);

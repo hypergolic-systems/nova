@@ -35,6 +35,8 @@
     <Compile Include="../Nova.Client/Planet/PatchTree.cs" Link="Client/PatchTree.cs" />
     <Compile Include="../Nova.Client/Planet/GroundChanges.cs" Link="Client/GroundChanges.cs" />
     <Compile Include="../Nova.Client/Planet/SeaWaves.cs" Link="Client/SeaWaves.cs" />
+    <Compile Include="../Nova.Client/Planet/LavaFlow.cs" Link="Client/LavaFlow.cs" />
+    <Compile Include="../Nova.Client/Planet/HeldRange.cs" Link="Client/HeldRange.cs" />
     <Compile Include="../Nova.Client/Connection.cs" Link="Client/Connection.cs" />
     <Compile Include="../Nova.Client/Outbox.cs" Link="Client/Outbox.cs" />
     <Compile Include="../Nova.Client/Switches.cs" Link="Client/Switches.cs" />

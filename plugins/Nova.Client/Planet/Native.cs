@@ -12,7 +12,7 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 5;
+    public const uint Version = 7;
     // nova_terrain_ffi::VOLUME: the face of a key that is a cave's.
     public const uint CaveFace = 6;
 

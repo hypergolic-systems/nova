@@ -79,6 +79,12 @@ namespace Nova.ViewerCases {
       Run("the sea: whole across the planet and through time", SeaCases.Whole);
       Run("the sea: phases stay small and true in a long game", SeaCases.Wrap);
       Run("the sea: its clock stops in a pause and does not race in warp", SeaCases.Clock);
+      Run("held camera: where it may stand KSP's two cameras leave no hole between them", HeldCases.Range);
+      Run("lava: the client reads the library's structs where they are", LavaCases.Layouts);
+      Run("lava: its ribbon is each stream's width, whole, and ends at the sea", LavaCases.Ribbon);
+      Run("lava: an edit takes it away where it is and moves none", LavaCases.Edited);
+      Run("lava: a craft is lit from the lava nearest to it", LavaCases.Nearest);
+      Run("lava: its time wraps without a jump and stops in a pause", LavaCases.Time);
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);

@@ -27,6 +27,7 @@ namespace Nova.Client.Planet {
     public int Kept;
     public float Morph = -1f;
     public Water Water;
+    public Molten Molten;
     public Material[] Drawn;
   }
 
@@ -122,7 +123,10 @@ namespace Nova.Client.Planet {
       p.Renderer.shadowCastingMode = view.Key.Face == Native.CaveFace ? ShadowCastingMode.TwoSided : ShadowCastingMode.Off;
       // Of the mesh as it now is, so an edit's new mesh has its own. A cave has
       // none, nor has a patch that is all opening.
-      if (!empty && view.Key.Face != Native.CaveFace) Sea.Fill(p, ref view, material);
+      if (!empty && view.Key.Face != Native.CaveFace) {
+        Sea.Fill(p, ref view, material);
+        Lava.Fill(p, ref view, material);
+      }
       p.Drawn = null;
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
@@ -156,6 +160,7 @@ namespace Nova.Client.Planet {
       block.SetVector(TexOffsetId, new Vector4(PatchTree.Wrap(p.Centre.x), PatchTree.Wrap(p.Centre.y), PatchTree.Wrap(p.Centre.z), 0f));
       p.Renderer.SetPropertyBlock(block);
       Sea.SetMorph(p, morph);
+      Lava.SetMorph(p, morph);
     }
 
     public static void Fade(Patch p, Material[] materials) {
@@ -169,6 +174,7 @@ namespace Nova.Client.Planet {
       p.Shown = shown;
       p.Renderer.enabled = shown && p.Mesh != null;
       Sea.Show(p);
+      Lava.Show(p);
     }
 
     public static void Free(Patch p) {
@@ -177,6 +183,7 @@ namespace Nova.Client.Planet {
       Show(p, false);
       p.Filter.sharedMesh = null;
       Sea.Free(p);
+      Lava.Free(p);
       if (p.Mesh != null) Object.Destroy(p.Mesh);
       p.Mesh = null;
       spare.Push(p);

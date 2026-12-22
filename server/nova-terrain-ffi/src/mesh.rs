@@ -7,6 +7,8 @@ use std::ffi::c_void;
 
 use nova_terrain::{PatchKey, PatchMesh, Terrain, CELLS, MATERIALS};
 
+use crate::lava::{flow, Flow};
+
 /// A material weight of one.
 pub const WHOLE: u8 = 255;
 
@@ -75,6 +77,8 @@ pub struct Built {
     pub centre: [f64; 3],
     pub vertices: Vec<Vertex>,
     pub indices: Indices,
+    /// What flows over it, if anything does.
+    pub lava: Option<Flow>,
     pub bounds: [[f32; 3]; 2],
     pub error_m: f32,
     pub build_ms: f32,
@@ -82,10 +86,11 @@ pub struct Built {
 
 impl Built {
     pub fn failed(job: Job) -> Built {
-        Built { job, centre: [0.0; 3], vertices: Vec::new(), indices: Indices::Short(Vec::new()), bounds: [[0.0; 3]; 2], error_m: 0.0, build_ms: 0.0 }
+        Built { job, centre: [0.0; 3], vertices: Vec::new(), indices: Indices::Short(Vec::new()), lava: None, bounds: [[0.0; 3]; 2], error_m: 0.0, build_ms: 0.0 }
     }
     pub fn bytes(&self) -> u64 {
-        (std::mem::size_of_val(&self.vertices[..]) + self.indices.len() * self.indices.bytes()) as u64
+        let lava = self.lava.as_ref().map_or(0, |l| std::mem::size_of_val(&l.vertices[..]) + std::mem::size_of_val(&l.indices[..]));
+        (std::mem::size_of_val(&self.vertices[..]) + self.indices.len() * self.indices.bytes() + lava) as u64
     }
 }
 
@@ -127,33 +132,38 @@ pub fn build(terrain: &Terrain, job: Job) -> Built {
         }
     }
     let indices = Indices::of(indices, vertices.len());
-    Built { job, centre: mesh.centre, vertices, indices, bounds, error_m: mesh.error_m, build_ms: 0.0 }
+    // A patch's indices are always short; a cave has no lava.
+    let lava = match (job, &indices) {
+        (Job::Patch(key), Indices::Short(triangles)) => flow(terrain, key, triangles),
+        _ => None,
+    };
+    Built { job, centre: mesh.centre, vertices, indices, lava, bounds, error_m: mesh.error_m, build_ms: 0.0 }
+}
+
+/// The vertices along each side, in the order that has the patch on its left,
+/// seen from the sky (x crossed with y points down: `nova_terrain::PatchKey`).
+/// A skirt hangs from each, its vertices after the patch's own in this order.
+pub fn hems() -> [[usize; CELLS + 1]; 4] {
+    const N: usize = CELLS + 1;
+    let back = |k: usize| N - 1 - k;
+    [std::array::from_fn(|k| k * N), std::array::from_fn(|k| N * (N - 1) + k), std::array::from_fn(|k| back(k) * N + N - 1), std::array::from_fn(back)]
 }
 
 fn skirt(mesh: &PatchMesh, drops: [[f32; CELLS + 1]; 4], up: [f32; 3], vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
-    const N: usize = CELLS + 1;
     let up = swap(up);
-    // Each side in the order that has the patch on its left, seen from the
-    // sky (x crossed with y points down: `nova_terrain::PatchKey`).
-    let [x_low, x_high, y_low, y_high] = drops;
-    let back = |k: usize| N - 1 - k;
-    let sides: [[(usize, f32); N]; 4] = [
-        std::array::from_fn(|k| (k * N, x_low[k])),
-        std::array::from_fn(|k| (N * (N - 1) + k, y_high[k])),
-        std::array::from_fn(|k| (back(k) * N + N - 1, x_high[back(k)])),
-        std::array::from_fn(|k| (back(k), y_low[back(k)])),
-    ];
+    let [x_low, mut x_high, mut y_low, y_high] = drops;
+    x_high.reverse();
+    y_low.reverse();
     // Where a cave is open to the sky at a patch's side nothing hangs.
     let whole = mesh.triangles.len() == CELLS * CELLS * 2;
     let edges: HashSet<(u32, u32)> = if whole { HashSet::new() } else { mesh.triangles.iter().flat_map(|[a, b, c]| [(*a, *b), (*b, *c), (*c, *a)]).flat_map(|(a, b)| [(a, b), (b, a)]).collect() };
-    for side in sides {
+    for (side, drops) in hems().into_iter().zip([x_low, y_high, x_high, y_low]) {
         let first = vertices.len() as u32;
-        for (top, drop) in side {
+        for (top, drop) in side.into_iter().zip(drops) {
             let v = vertices[top];
             let position = std::array::from_fn(|c| v.position[c] - up[c] * drop);
             vertices.push(Vertex { position, ..v });
         }
-        let side = side.map(|(top, _)| top);
         for k in 0..CELLS {
             let (a, b) = (side[k] as u32, side[k + 1] as u32);
             if !whole && !edges.contains(&(a, b)) {

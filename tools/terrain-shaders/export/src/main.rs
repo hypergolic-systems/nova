@@ -84,6 +84,28 @@ fn main() {
     // For the sea: each centre above its level, which the sum of its three
     // coordinates is too coarse to give in single precision.
     patches.iter().for_each(|(_, p)| out.extend(((length(p.centre) - planet.radius_m) as f32).to_le_bytes()));
+    // For the lava: where the eye is, each patch's figures (none: 0), and the
+    // streams' nodes, as nova-terrain-ffi gives both.
+    eye.iter().for_each(|c| out.extend(c.to_le_bytes()));
+    for (k, _) in &patches {
+        let lava = t.patch_lava(*k);
+        out.extend((lava.is_some() as i32).to_le_bytes());
+        for v in lava.iter().flatten() {
+            v3(&mut out, v.flow.map(f64::from));
+            [v.speed_m_s, v.along_m, v.travel_s, v.across_m, v.edge_m, v.share, v.crust, v.parents_edge_m, v.parents_share].iter().for_each(|c| out.extend(c.to_le_bytes()));
+        }
+    }
+    let live: Vec<_> = t.lava().map_or(&[][..], |l| l.streams()).iter().filter(|s| s.age == nova_terrain::lava::Age::Live).collect();
+    out.extend((live.iter().map(|s| s.nodes.len()).sum::<usize>() as i32).to_le_bytes());
+    for (i, s) in live.iter().enumerate() {
+        for n in &s.nodes {
+            let d = t.lava().unwrap().direction(n.at);
+            [d[0], d[1], d[2], n.level_m].iter().for_each(|c| out.extend(c.to_le_bytes()));
+            [n.wide_m, n.speed_m_s, n.crust, n.along_m, n.travel_s].iter().for_each(|c| out.extend((*c as f32).to_le_bytes()));
+            out.extend((i as i32).to_le_bytes());
+            out.extend((n.wide_m > 300.0).then_some(1i32).unwrap_or(0).to_le_bytes());
+        }
+    }
     std::fs::write(text("-o").expect("-o"), out).unwrap();
     println!("{} patches, levels {} to {}", patches.len(), patches.iter().map(|p| p.0.level).min().unwrap(), patches.iter().map(|p| p.0.level).max().unwrap());
 }

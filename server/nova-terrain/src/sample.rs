@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::edit::{self, Edit, EditError, Edits};
+use crate::lava::{self, Lava};
 use crate::math::{scale, Detail, V};
 use crate::sphere::{PatchKey, CELLS};
 use crate::volume::{self, Volume};
@@ -56,13 +57,15 @@ pub struct Terrain {
     pub(crate) edits: Arc<Edits>,
     pub(crate) volumes: Arc<[Volume]>,
     pub(crate) openings: Arc<[PatchKey]>,
+    pub(crate) lava: Option<Arc<Lava>>,
 }
 
 impl Terrain {
     /// The planet's ground with `edits` applied in id order. One that is not
     /// valid is left out; of two with one id the later stands.
     pub fn new(planet: Planet, edits: Vec<Edit>) -> Terrain {
-        let mut t = Terrain { edits: Arc::default(), planet, volumes: Arc::new([]), openings: Arc::new([]) };
+        let mut t = Terrain { edits: Arc::default(), planet, volumes: Arc::new([]), openings: Arc::new([]), lava: None };
+        t.lava = lava::of(&t.planet);
         t.volumes = volume::of(t.planet.name, t.planet.radius_m, t.planet.max_level, |dir| t.surface(dir, 0.0).height_m).into();
         t.edits = Arc::new(Edits::new(edits, t.planet.radius_m));
         t.openings = t.find_openings().into();
@@ -134,6 +137,18 @@ impl Terrain {
     pub fn edit_is_under(&self, edit: &Edit, key: PatchKey) -> bool {
         edit.is_valid() && edit::reaches_within(edit, key, self.planet.radius_m, 2)
     }
+    /// The planet's lava, if it has any: where it flows, and how.
+    pub fn lava(&self) -> Option<&Lava> {
+        self.lava.as_deref()
+    }
+    /// How far the edits take ground `h` high from there, m.
+    pub fn moved_m(&self, dir: V, h: f64, spacing_m: f64) -> f64 {
+        if self.edits.list().is_empty() {
+            return 0.0;
+        }
+        let mut detail = Detail::new(spacing_m.max(self.spacing(self.planet.max_level)));
+        (self.edits.apply(dir, self.planet.radius_m, self.planet.max_relief_m, h, &mut [0.0; MATERIALS], &mut detail) - h).abs()
+    }
     pub fn planet(&self) -> &Planet {
         &self.planet
     }
@@ -176,9 +191,11 @@ impl Terrain {
         let s = (self.planet.surface)(&self.planet, dir, &mut detail);
         let sum: f32 = s.material.iter().sum();
         let mut material = if sum > 0.0 { s.material.map(|w| w / sum) } else { std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }) };
+        let (made_m, on_lava) = self.lava.as_ref().map_or((s.height_m, false), |l| l.shape(dir, s.height_m, &mut material, &mut detail));
+        let zone = if on_lava { lava::ZONE } else { s.zone };
         let recipe_m = detail.omitted_m;
-        let height_m = self.edits.apply(dir, self.planet.radius_m, self.planet.max_relief_m, s.height_m, &mut material, &mut detail);
-        (Sample { height_m, material, zone: s.zone, omitted_m: detail.omitted_m }, recipe_m)
+        let height_m = self.edits.apply(dir, self.planet.radius_m, self.planet.max_relief_m, made_m, &mut material, &mut detail);
+        (Sample { height_m, material, zone, omitted_m: detail.omitted_m }, recipe_m)
     }
     /// The finest ground's height above the radius, m.
     pub fn height(&self, dir: V) -> f64 {

@@ -63,7 +63,7 @@ namespace Nova.Client {
         // Holds the flight camera over a place of the ground, for pictures.
         case "planet_look":
           return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),
-            Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "free", "false") == "true", Text(args, "on", "true") == "true");
+            Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "free", "false") == "true", Text(args, "on", "true") == "true", Text(args, "far", "false") == "true");
         // Asks the server for a change to the ground of `body` at `latitude`,
         // `longitude` (degrees): `shape` crater, mound or flatten, `radius`
         // and `height` (a crater's depth), m.
@@ -95,6 +95,8 @@ namespace Nova.Client {
           return Planet.Sea.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null, flag("drawn"), flag("tiles"), flag("twice"),
             args.ContainsKey("slant") ? Number(args, "slant", 2) : (double?)null, reach?.ToArray());
         }
+        // The same of the lava; `slant` and `parts` as Lava.Hook has them.
+        case "lava": return Planet.Lava.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null, args.ContainsKey("slant") ? Number(args, "slant", 2) : (double?)null, args.ContainsKey("parts") ? Text(args, "parts", "all") : null);
         // How long frames have taken since the last call.
         case "frame_times": return Planet.FrameTimes.Read(Text(args, "on", "true") == "true");
         // From there on, `frames` pictures `step` s apart into `directory`;
