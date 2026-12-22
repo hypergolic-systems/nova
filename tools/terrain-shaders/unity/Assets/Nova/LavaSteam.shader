@@ -60,7 +60,7 @@ Shader "Nova/LavaSteam" {
         a *= smoothstep(0.6, 2.0, away / size) * smoothstep(40000, 20000, away);
         o.puff = float4(a, f, dot(p - v.vertex.xyz, up), o.pos.w);
         // Lit through by the Sun, and from below by the lava while it is low.
-        float3 sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
+        float3 sun = to_sun(up);
         float set = dot(sun, up), night = night_of(up, sun);
         float3 ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
         float3 beam = _LightColor0.rgb * smoothstep(-0.06, 0.10, set);

@@ -44,7 +44,7 @@ float4 frag (v2f i) : SV_Target {
   once(i.at.w);
   float3 at = i.at.xyz, up = normalize(_Up.xyz * _Up.w + at), eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
   float away = distance(eye, at), near = smoothstep(NEAR_TO, NEAR_MID, away);
-  float3 to = (eye - at) / away, sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
+  float3 to = (eye - at) / away, sun = to_sun(up);
   float night = night_of(up, sun), edge = i.edge.x;
   float2 lake = _FromLake.xy + float2(dot(at, _East), dot(at, _North));
   float2 lx = float2(dot(ddx(at), _East), dot(ddx(at), _North)), ly = float2(dot(ddy(at), _East), dot(ddy(at), _North));

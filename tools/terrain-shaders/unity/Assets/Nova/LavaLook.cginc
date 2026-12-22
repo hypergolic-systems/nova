@@ -15,7 +15,7 @@ float _NearEnds, _PlanetRadius, _HazeDensity, _HazeScaleHeight;
 
 // A texture's width, m; LavaTime.PeriodS, LavaTime.Periods.
 #define LAVA_TILE 44.0
-#define PERIOD_S 14.0
+#define PERIOD_S 9.0
 #define PERIODS 64.0
 // The patches' lava gives way to the ribbon between these distances, m: the
 // ribbon is whole before the patches begin to fade.
@@ -125,6 +125,12 @@ float3 glow (float heat, float night) {
 float bare_of (float crust) { return 0.22 + 1 - cover_of(crust); }
 float3 far_glow (float crust, float night) { return lerp(glow(0.12, night), glow(0.70, night), bare_of(crust)); }
 
+// The Sun's way (object). KSP puts it out at night, and there is none then.
+float3 to_sun (float3 up) {
+  float3 s = mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz);
+  float l = length(s);
+  return l > 1e-9 ? s / l : -up;
+}
 float night_of (float3 up, float3 sun) { return 1 - smoothstep(-0.12, 0.12, dot(up, sun)); }
 
 // What is seen of a skin: rock in the Sun, and what it gives off.

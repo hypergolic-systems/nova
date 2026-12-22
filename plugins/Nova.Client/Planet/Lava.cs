@@ -289,6 +289,9 @@ namespace Nova.Client.Planet {
       for (int i = 0; i + 2 < view.IndexCount; i += 3) {
         ushort* t = view.Indices + i;
         if (!Lit(all + t[0]) && !Lit(all + t[1]) && !Lit(all + t[2])) continue;
+        // A skirt is there for lava to have no gap; the light on the ground
+        // is added, and would be twice there along every patch's side.
+        if ((t[0] >= Surface || t[1] >= Surface || t[2] >= Surface) && !IsLava(all + t[0]) && !IsLava(all + t[1]) && !IsLava(all + t[2])) continue;
         for (int k = 0; k < 3; k++) {
           int v = t[k];
           if (placed[v] == 0) {
@@ -325,6 +328,9 @@ namespace Nova.Client.Planet {
       fills++;
     }
     static Vector4 Edge(NtLavaVertex* l) => new Vector4(l->EdgeM, l->Share, l->ParentsEdgeM, l->ParentsShare);
+    // A patch's own vertices; its skirts follow.
+    const int Surface = 33 * 33;
+    static bool IsLava(NtLavaVertex* l) => l->EdgeM > 0f || l->ParentsEdgeM > 0f;
     static bool Lit(NtLavaVertex* l) => LavaMeshes.Drawn(Edge(l));
 
     static Molten New() {

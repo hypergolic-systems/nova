@@ -82,7 +82,7 @@ float4 frag (v2f i) : SV_Target {
   float3 at = i.at.xyz, up = normalize(_Up.xyz * _Up.w + at), eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
   float lake = i.flow.w, away = distance(eye, at), part = max(smoothstep(NEAR_FROM, NEAR_MID, away), _Alone) * i.flow.z;
   clip(min(part - 1e-3, lake > 0.5 ? 1 : length(at) - _LakeM));
-  float3 to = (eye - at) / away, sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
+  float3 to = (eye - at) / away, sun = to_sun(up);
   float night = night_of(up, sun);
   float d = length(i.across.xy) - i.across.z;
   float cover = saturate(0.5 - d / max(fwidth(d), 1e-3));

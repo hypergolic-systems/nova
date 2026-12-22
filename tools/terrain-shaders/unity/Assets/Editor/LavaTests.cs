@@ -27,6 +27,7 @@ public static class LavaTests {
     The_line_takes_over_unseen();
     Its_light_is_the_same_near_and_far();
     The_line_is_whole_from_any_height();
+    Night_is_night_with_the_Sun_put_out();
     A_moved_origin_changes_nothing();
     Two_cameras_see_what_one_does();
     It_flows_without_a_jump();
@@ -185,6 +186,26 @@ public static class LavaTests {
         float least = Enumerable.Range(0, bright.Count - along + 1).Min(i => bright.Skip(i).Take(along).Average());
         Check("from " + high + " m at night it is a line without a gap", least > 0.12f && wide >= 1, "at its dimmest " + least.ToString("0.00") + ", at its narrowest " + wide + " pixels");
       }
+    }
+  }
+
+  // As KSP does.
+  static void Night_is_night_with_the_Sun_put_out() {
+    using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Ground(l, Straight); Line(l, false);
+      var plume = new GameObject("a plume");
+      plume.transform.SetParent(s.root.transform, false);
+      var mouth = new LavaRibbon { Middle = new Vec3(0, R, 0) };
+      mouth.Mouths.Add(new KeyValuePair<Vec3, float>(new Vec3(-60, 0, 0), 15));
+      l.steam.SetVector("_Up", new Vector4(0, 1, 0, (float)R));
+      plume.AddComponent<MeshFilter>().sharedMesh = LavaMeshes.Steam(mouth);
+      plume.AddComponent<MeshRenderer>().sharedMaterial = l.steam;
+      Look(s, 250);
+      var set = s.Shoot(W, W);
+      s.sun.enabled = false;
+      var none = Keep("sun-out", s.Shoot(W, W));
+      var d = Apart(set, none);
+      Check("with the Sun put out it is as with the Sun set", d[0] < 1 && Mean(set.GetPixels()).r > 0.05f, Said(d));
     }
   }
 

@@ -96,6 +96,11 @@ namespace Nova.ViewerCases {
     // What the shaders are given is small, stops in a pause, and goes on
     // smoothly past where it wraps.
     public static string Time() {
+      string look = File.ReadAllText("tools/terrain-shaders/unity/Assets/Nova/LavaLook.cginc");
+      foreach (var (name, value) in new[] { ("PERIOD_S", LavaTime.PeriodS), ("PERIODS", LavaTime.Periods) }) {
+        Match m = Regex.Match(look, @"#define " + name + @" ([\d.]+)");
+        if (!m.Success || double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) != value) return "the shaders' " + name + " is not the client's " + value;
+      }
       foreach (var (name, f, of, rate) in new (string, Func<double, double>, double, double)[] {
         ("the flow", LavaTime.Flow, LavaTime.Periods, 1 / LavaTime.PeriodS), ("the lake", LavaTime.Lake, 2 * Math.PI, 2 * Math.PI / LavaTime.LakeTurnS), ("the steam", LavaTime.Steam, LavaTime.Periods, 1 / LavaTime.PuffS) })
         for (double t = 0; t < 1e11; t = t * 1.37 + 0.123) {

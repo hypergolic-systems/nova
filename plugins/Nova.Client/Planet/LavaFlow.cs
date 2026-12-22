@@ -137,7 +137,7 @@ namespace Nova.Client.Planet {
     // The pattern is carried so long before it is taken up anew (another
     // half a period on covers for it), s; and after so many it is the first
     // again.
-    public const double PeriodS = 14.0, Periods = 64.0;
+    public const double PeriodS = 9.0, Periods = 64.0;
     // The lake turns as a whole, a turn in this, s: 0.4 m/s at its rim.
     public const double LakeTurnS = 5200.0;
     // A plume's puffs rise for so long, s.
