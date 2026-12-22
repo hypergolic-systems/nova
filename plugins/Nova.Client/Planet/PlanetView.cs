@@ -73,6 +73,9 @@ namespace Nova.Client.Planet {
       public int Frames, Uploads, Built, Released, Failed;
       public double Ms, WorstMs, UploadMs, WorstUploadMs, SelectMs, BuildMs, WorstBuildMs;
       public long Garbage;
+      public readonly float[] Samples = new float[4096];
+      public long HeightCalls = NovaTerrain.HeightCalls, HeightTicks = NovaTerrain.HeightTicks;
+      public int Coarser, MostDrawn, MostHeld;
       public float Since, FirstViewS = -1f, OpenedAt;
     }
     internal Figures figures = new Figures();
@@ -113,7 +116,9 @@ namespace Nova.Client.Planet {
       Select();
       double ms = clock.Elapsed.TotalMilliseconds;
       figures.SelectMs += ms - beforeSelect;
-      figures.Frames++;
+      figures.Samples[figures.Frames++ % figures.Samples.Length] = (float)ms;
+      if (waitingFor > 0) figures.Coarser++;
+      figures.MostDrawn = Math.Max(figures.MostDrawn, shown.Count);
       figures.Ms += ms;
       figures.WorstMs = Math.Max(figures.WorstMs, ms);
       long more = GC.GetTotalMemory(false) - memory;
@@ -329,10 +334,11 @@ namespace Nova.Client.Planet {
     // ---- TEST HOOKS ONLY (op=planet, op=planet_look) --------------------------
 
     // Holds the flight camera at a place over the ground: latitude,
-    // longitude, metres above the ground, heading and pitch, degrees.
+    // longitude, metres above the ground, heading and pitch, degrees; then
+    // falling (to 2 m) and going east at so many m/s.
     static double[] look;
-    internal static object HookLook(double latitude, double longitude, double above, double heading, double pitch, bool on) {
-      look = on ? new[] { latitude, longitude, above, heading, pitch } : null;
+    internal static object HookLook(double latitude, double longitude, double above, double heading, double pitch, double fall, double along, bool on) {
+      look = on ? new[] { latitude, longitude, above, heading, pitch, fall, along } : null;
       if (on) FlightCamera.fetch.DeactivateUpdate(); else FlightCamera.fetch.ActivateUpdate();
       return true;
     }
@@ -341,6 +347,8 @@ namespace Nova.Client.Planet {
       if (look == null || !HighLogic.LoadedSceneIsFlight) return;
       CelestialBody body = FlightGlobals.currentMainBody;
       const double rad = Math.PI / 180.0;
+      look[2] = Math.Max(Math.Min(look[2], 2.0), look[2] - look[5] * Time.unscaledDeltaTime);
+      look[1] += look[6] * Time.unscaledDeltaTime / body.Radius / rad;
       Vector3d up = new Vector3d(Math.Cos(look[0] * rad) * Math.Cos(look[1] * rad), Math.Sin(look[0] * rad), Math.Cos(look[0] * rad) * Math.Sin(look[1] * rad));
       double r = body.pqsController.GetSurfaceHeight(up) + look[2];
       Vector3d north = (Vector3d.up - up * up.y).normalized, east = new Vector3d(-Math.Sin(look[1] * rad), 0.0, Math.Cos(look[1] * rad));
@@ -409,6 +417,15 @@ namespace Nova.Client.Planet {
       };
     }
 
+    static double Share(Figures f, double share) {
+      int n = Math.Min(f.Frames, f.Samples.Length);
+      if (n == 0) return 0.0;
+      var sorted = new float[n];
+      Array.Copy(f.Samples, sorted, n);
+      Array.Sort(sorted);
+      return sorted[Math.Min(n - 1, (int)(share * n))];
+    }
+
     internal static object Hook(bool reset) {
       PlanetView v = instance;
       if (v == null) return null;
@@ -432,6 +449,9 @@ namespace Nova.Client.Planet {
         ["drawn"] = v.shown.Count, ["held"] = held, ["triangles"] = triangles, ["mesh_mb"] = bytes / 1e6,
         ["levels"] = string.Join(" ", Array.ConvertAll(levels, l => l.ToString())),
         ["seconds"] = seconds, ["frames"] = f.Frames, ["ms_a_frame"] = f.Ms / frames, ["worst_ms"] = f.WorstMs,
+        ["median_ms"] = Share(f, 0.5), ["ms_95"] = Share(f, 0.95), ["most_drawn"] = f.MostDrawn, ["frames_waiting"] = f.Coarser,
+        ["height_calls_a_frame"] = (NovaTerrain.HeightCalls - f.HeightCalls) / frames,
+        ["height_ms_a_frame"] = (NovaTerrain.HeightTicks - f.HeightTicks) * 1e3 / Stopwatch.Frequency / frames,
         ["select_ms_a_frame"] = f.SelectMs / frames, ["upload_ms_a_mesh"] = f.UploadMs / Math.Max(1, f.Uploads), ["worst_upload_ms"] = f.WorstUploadMs,
         ["uploads"] = f.Uploads, ["built"] = f.Built, ["released"] = f.Released, ["failed"] = f.Failed,
         ["build_ms_a_patch"] = f.BuildMs / Math.Max(1, f.Built), ["worst_build_ms"] = f.WorstBuildMs,

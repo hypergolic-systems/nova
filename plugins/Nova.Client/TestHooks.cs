@@ -56,7 +56,7 @@ namespace Nova.Client {
         case "planet_check": return Planet.PlanetView.HookCheck((int)Number(args, "places", 100), Number(args, "within", 50));
         // Holds the flight camera over a place of the ground, for pictures.
         case "planet_look":
-          return Planet.PlanetView.HookLook(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Text(args, "on", "true") == "true");
+          return Planet.PlanetView.HookLook(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0), Text(args, "on", "true") == "true");
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
         // what was recorded and clears it.

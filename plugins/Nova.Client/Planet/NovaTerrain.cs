@@ -16,13 +16,33 @@ namespace Nova.Client.Planet {
     public static readonly string Problem = wanted ? Native.Problem() : null;
     public static readonly bool On = wanted && Problem == null;
 
+    // For the test hooks: the heights asked for on the main thread.
+    public static long HeightCalls, HeightTicks;
+
     public sealed class Ground {
       public CelestialBody Body;
       public IntPtr Handle;
       public Native.Info Info;
       // The finest ground's distance from the centre along a direction in
       // the PQS's axes (+Y north), m.
-      public double Radius(Vector3d dir) => Info.Radius + Native.Height(Handle, dir.x, dir.z, dir.y);
+      // Stock asks some ten times a physics step, mostly for the same
+      // vessel's: the last few answers are kept.
+      public double Radius(Vector3d dir) {
+        for (int i = 0; i < Kept; i++)
+          if (lastDir[i].x == dir.x && lastDir[i].y == dir.y && lastDir[i].z == dir.z) return lastRadius[i];
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        double r = Info.Radius + Native.Height(Handle, dir.x, dir.z, dir.y);
+        HeightTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start;
+        HeightCalls++;
+        next = (next + 1) % Kept;
+        lastDir[next] = dir;
+        lastRadius[next] = r;
+        return r;
+      }
+      const int Kept = 16;
+      readonly Vector3d[] lastDir = new Vector3d[Kept];
+      readonly double[] lastRadius = new double[Kept];
+      int next;
     }
 
     static readonly Dictionary<PQS, Ground> grounds = new Dictionary<PQS, Ground>();
