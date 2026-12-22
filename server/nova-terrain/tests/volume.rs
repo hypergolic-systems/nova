@@ -334,6 +334,23 @@ fn deep_rock_is_not_open_and_the_sky_is() {
     assert!(!t.is_open([0.0; 3], 0.0) && !t.is_open(scale(f.up, -100.0), 0.0));
 }
 
+/// In the cave is under the plain and in air: under the open skylight too,
+/// where there is no ground over it, and under one that was buried.
+#[test]
+fn in_the_cave_is_not_above_it_and_not_in_the_rock() {
+    let hill = Edit { id: 1, dir: mun(vec![]).volumes()[0].opening, shape: EditShape::Mound { radius_m: 300.0, height_m: 200.0 } };
+    for (t, what) in [(mun(vec![]), "as it was"), (mun(vec![hill]), "buried")] {
+        let f = Frame::new(&mun(vec![]));
+        for x in [0.0, 20.0, 90.0] {
+            assert!(t.is_in_volume(f.at([x, 0.0, -40.0]), 0.0), "{what}: {x} m along");
+            assert!(!t.is_in_volume(f.at([x, 0.0, -100.0]), 1.5), "{what}: under its floor");
+            assert!(!t.is_in_volume(f.at([x, 0.0, 300.0]), 1.5), "{what}: in the sky");
+        }
+        assert!(!t.is_in_volume(f.at([90.0, 0.0, -5.0]), 1.5), "{what}: in its roof");
+        assert!(!t.is_in_volume(f.at([2_000.0, 0.0, -0.5]), 1.5), "{what}: just under the plain, far off");
+    }
+}
+
 #[test]
 fn a_volume_is_the_same_on_any_thread() {
     let t = mun(vec![]);

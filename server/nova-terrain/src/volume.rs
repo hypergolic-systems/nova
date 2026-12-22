@@ -313,6 +313,13 @@ impl Terrain {
         }
         self.volumes.iter().any(|v| v.rock(p) < margin_m) || up - self.planet().radius_m > self.surface(scale(p, 1.0 / up), 0.0).height_m - margin_m
     }
+    /// Whether a point is in a volume's air (or within `margin_m` of it) and
+    /// under where the ground would be if every volume were closed: in the
+    /// cave, not above it, also where the cave is open to the sky.
+    pub fn is_in_volume(&self, p: V, margin_m: f64) -> bool {
+        let up = length(p);
+        up > 0.0 && self.volumes.iter().any(|v| v.rock(p) < margin_m) && up - self.planet().radius_m < self.surface(scale(p, 1.0 / up), 0.0).height_m
+    }
     /// Whether the finest patches have a hole where the ground would be: to
     /// within a fraction of a cell at its edge.
     pub fn is_opening(&self, dir: V) -> bool {
