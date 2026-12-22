@@ -355,7 +355,7 @@ fn burn_lifts_off_and_books_propellant() {
 fn sas_holds_attitude_in_crosswind_free_space() {
     let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
     let (mut rig, v) = Rig::in_orbit("sas", "attitude", orbit);
-    rig.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
+    rig.command(cp::command::Op::SetSas(cp::SetSas { vessel: v, on: true }));
     rig.tick();
     let struck = nova_server::world::Kinematics { angular_velocity: [0.15, -0.1, 0.05], ..rig.kinematics(v) };
     rig.core.set_motion_for_test(v, struck);
@@ -516,7 +516,7 @@ fn aero_drag_matches_evaluator() {
 fn rcs_impulse_is_what_the_hydrazine_booked_gives() {
     let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
     let (mut rig, v) = Rig::in_orbit("rcs-impulse", "attitude", orbit);
-    rig.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
+    rig.command(cp::command::Op::SetRcs(cp::SetRcs { vessel: v, on: true }));
     let body = kerbin(&rig.core);
     let mut thrust_impulse = 0.0;
     let (mut given, mut received) = ([0.0; 3], [0.0; 3]);

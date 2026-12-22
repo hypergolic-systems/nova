@@ -2242,7 +2242,7 @@ fn angular_acceleration(a: &Motion, b: &Motion) -> [f64; 3] {
 }
 
 /// Switch SAS or RCS as the player does, through stock's action group
-/// (the client turns it into ToggleSas / ToggleRcs), and wait for the
+/// (the client turns it into SetSas / SetRcs), and wait for the
 /// server to say so on VESSEL_CONTROL and KSP to mirror it.
 pub(crate) fn switch(ctx: &mut Ctx, id: u32, group: &str, on: bool) -> Result<tp::VesselControl> {
     ctx.call("action_group", json!({"group": group, "on": on}))?;

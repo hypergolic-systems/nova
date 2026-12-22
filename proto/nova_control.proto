@@ -16,6 +16,38 @@
 // sends ServerToClient. (This is protobuf-net's PrefixStyle.Fixed32.) A
 // length above 16 MiB is a protocol error and closes the connection.
 //
+// What may overtake what
+// ----------------------
+// The client's messages arrive in the order they were made, but for the
+// large ones that nothing the player does waits on: a command must reach the
+// server about as soon as the link allows, whatever is being uploaded. Each
+// message the client sends is in one of four lanes. Within a lane order is
+// kept. Between messages of different lanes the client sends the first lane
+// that has one, except where the list below holds it back:
+//
+//   0  everything not named here: Hello, every command, ReportInstall,
+//      StructureChanged, BelowTerrain, Goodbye
+//   1  TerrainQuads: vessels are held until it comes
+//   2  KspLog, DevEvalResult, DevScreenshotResult
+//   3  ReportPartGeometry, Scenery
+//
+//   - What is held back until the ReportPartGeometry made before it have
+//     gone: NewGame, LoadGame, RequestScene, Launch, StructureChanged,
+//     OpenCraft and DevPlace. The vessel or craft they make takes its shape
+//     and its actuators from the parts' geometry. (Lane 0 keeps its order,
+//     so a command made after one of these waits with it.)
+//   - Goodbye goes after the KspLog made before it: the server ends with it.
+//   - SwitchTo, Quickload, the reverts, Stage, SetSas and the rest are held
+//     back by nothing. TerrainQuads a new timeline or a new active vessel
+//     overtook answer a request the server has let go or still has: either is
+//     answered (SUPERSEDED or OK) and neither is a fault. Scenery is the
+//     site's, not a timeline's, and may come at any time.
+//
+// So that a message can be overtaken while it is being sent, one of more than
+// 4 KiB is sent as Pieces, and the client keeps the socket's send buffer
+// small (32 KiB asked of the system): what the system has been handed
+// cannot be overtaken either.
+//
 // Session
 // -------
 // 1. The client sends Hello. The server answers Welcome, or Reject and closes.
@@ -65,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 37;
+  PROTOCOL_VERSION_CURRENT = 39;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,7 +119,27 @@ message ClientToServer {
     // asked (proto/nova_debug.proto) and the core never sees them.
     DevEvalResult dev_eval_result = 6;
     DevScreenshotResult dev_screenshot_result = 7;
+    Piece piece = 8;
   }
+}
+
+// Part of a ClientToServer too large to send at once ("What may overtake
+// what"): the server's network layer puts the message together and hands the
+// core the whole of it, when its last piece comes; the core never sees a
+// piece. The pieces of one message are sent in order, and other messages,
+// or pieces of another lane's, may come between them. A message of up to
+// 16 MiB, as unframed.
+//
+// Closes the connection, as a frame that does not decode does: a lane above
+// 3; a piece that is not its lane's next (a first one, index 0, while the
+// lane's last message is unfinished, or an index out of turn); no data, or
+// more than `size` in all; a `size` of 0, above 16 MiB, or that differs from
+// the first piece's; a whole that does not decode, or is a Piece itself.
+message Piece {
+  uint32 lane = 1;
+  uint32 index = 2;  // from 0
+  uint32 size = 3;   // bytes of the whole message
+  bytes data = 4;
 }
 
 message ServerToClient {
@@ -493,8 +545,8 @@ message Command {
     SwitchTo switch_to = 25;
     Stage stage = 26;
     // KSP's SAS and RCS keys; vessel 0 is the active one.
-    ToggleSas toggle_sas = 27;
-    ToggleRcs toggle_rcs = 28;
+    SetSas set_sas = 27;
+    SetRcs set_rcs = 28;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
@@ -534,11 +586,19 @@ message SetPaused {
   bool paused = 1;
 }
 
-message ToggleSas {
+// The state the player wants, never "the other one": a key press that is
+// late, or that crosses a change from the UI, cannot undo what the player
+// asked for, and one already so changes nothing (SAS goes on holding what it
+// holds). What a press asks for is the client's to say: the opposite of what
+// the last press not yet answered asked for, or, with none, of what the
+// server last sent (VesselControlState), which is what the player sees.
+message SetSas {
   uint32 vessel = 1;
+  bool on = 2;
 }
-message ToggleRcs {
+message SetRcs {
   uint32 vessel = 1;
+  bool on = 2;
 }
 
 message NewGame {

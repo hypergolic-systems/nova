@@ -2977,6 +2977,8 @@ impl Core {
             // it on (net.rs). One that reaches the core changes nothing.
             // So are the answers to the debug channel's relays.
             Kind::KspLog(_) | Kind::DevEvalResult(_) | Kind::DevScreenshotResult(_) => {}
+            // The network layer puts pieces together (pieces.rs).
+            Kind::Piece(_) => {}
             Kind::Goodbye(_) => {
                 log::info!(target: "control", "control client said goodbye");
                 self.out.goodbye = true;
@@ -3950,14 +3952,8 @@ impl Core {
                 }
                 Outcome::ok()
             }
-            Op::ToggleSas(t) => match self.control_target(t.vessel).map(|v| v.attitude.sas) {
-                Some(on) => self.op_set_sas(self.control_target_id(t.vessel), !on),
-                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
-            },
-            Op::ToggleRcs(t) => match self.control_target(t.vessel).map(|v| v.attitude.rcs) {
-                Some(on) => self.op_set_rcs(self.control_target_id(t.vessel), !on),
-                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
-            },
+            Op::SetSas(c) => self.op_set_sas(self.control_target_id(c.vessel), c.on),
+            Op::SetRcs(c) => self.op_set_rcs(self.control_target_id(c.vessel), c.on),
             Op::ReportInstall(r) => self.op_report_install(r),
             Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
             Op::NewCraft(_) => self.op_new_craft(),
@@ -6457,10 +6453,6 @@ impl Core {
     /// The vessel a switch is for: `vessel`, or the active one for 0.
     fn control_target_id(&self, vessel: VesselId) -> VesselId {
         if vessel == 0 { self.world.active_vessel } else { vessel }
-    }
-
-    fn control_target(&self, vessel: VesselId) -> Option<&world::Vessel> {
-        self.world.vessels.get(&self.control_target_id(vessel))
     }
 
     /// Switch SAS on or off (control.md CTL-7). On, it holds the attitude

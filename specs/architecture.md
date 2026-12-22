@@ -121,6 +121,8 @@ It is apart from the development commands (`--dev-commands`): those add tools an
 
 **Control channel (KSP ↔ server).** TCP on 127.0.0.1 (not a Unix-domain socket: Unity's Mono has plain sockets on every platform KSP runs on). Each message is a 4-byte little-endian length followed by that many bytes of protobuf (protobuf-net's `PrefixStyle.Fixed32`); a length above 16 MiB closes the connection. It carries everything that must arrive: commands, client reports, directives (reconcile, structure changes) and the parts' state as it changes. [`proto/nova_control.proto`](../proto/nova_control.proto) is the normative definition; §5 is a summary of it.
 
+What the player does goes ahead of what is being uploaded: a command reaches the server about as soon as the link allows, whatever else is being sent. The client sends in four lanes, the first that has anything first, in order within each: commands and everything not named here; terrain; logs and development answers; the parts' geometry and scenery. A large message goes in pieces, and the client keeps the socket's send buffer small, since what the system has been handed cannot be overtaken either. What a command depends on is never overtaken by it: the commands that make a vessel or a craft wait for the parts' geometry reported before them. The rule, message by message, is `proto/nova_control.proto`, "What may overtake what". Pieces are put together in the network layer; the core and the black box have whole messages only.
+
 **Real-time channel (KSP ↔ server, D32).** UDP, carrying protobuf ([`proto/nova_realtime.proto`](../proto/nova_realtime.proto), its normative definition): snapshots of motion from the server every tick, the player's input from the client every frame (§5.1). The client's first datagram names the session key `Welcome` gave; a datagram with another key, from another timeline (epoch), or that does not parse is dropped. Nothing on it needs to arrive: a lost snapshot is covered by the next, and every input packet repeats the samples before it. One lost packet never holds up the ones behind it, as it would on TCP. The key travels in clear, as the control channel's token does: anyone who can see the traffic can send input and redirect the snapshots, so the channel is trusted only on loopback or a private tunnel (#221).
 
 **Topic channel (UI ↔ server).** WebSocket carrying protobuf, generated for Rust and TypeScript from one schema ([`proto/nova_topics.proto`](../proto/nova_topics.proto), D17) and specified in [`topic-protocol.md`](topic-protocol.md). Topics are cut per vessel subsystem (all tanks on a vessel is one topic), not per part. Operations from the UI go to the server on this channel, including game-level ones: quicksave, load, revert, switch vessel.
@@ -175,13 +177,13 @@ Carried on the control channel. Each is answered with a status.
 
 ### 5.3 Commands (client → server)
 
-Each is answered by exactly one result, in order.
+Each is answered by exactly one result, in the order they come.
 
 Game: `NewGame`, `LoadGame(name)`, `Quicksave`, `Quickload`, `SaveAs(name)`, and `RequestScene(scene)`: the player asked to change scene, and the server grants it with `EnterScene` and `Reconcile`.
 
 Clock: `SetWarp(rate)`, `SetPaused(paused)`. Stock's warp keys and warp controls, in every scene, are patched into them; the server sets its own rate (§6) and the client follows it.
 
-Flight: `Launch(craft, site, crew)` (crew seat by seat; none: the server's suggestion, `design/crew.md` CREW-14), `RevertToLaunch`, `RevertToEditor`, `Recover(vessel)`, `Terminate(vessel)`, `SwitchTo(vessel)`, `Stage`, `ToggleSas(vessel)`, `ToggleRcs(vessel)` (stock's SAS and RCS keys, patched into commands as the editor's undo keys are).
+Flight: `Launch(craft, site, crew)` (crew seat by seat; none: the server's suggestion, `design/crew.md` CREW-14), `RevertToLaunch`, `RevertToEditor`, `Recover(vessel)`, `Terminate(vessel)`, `SwitchTo(vessel)`, `Stage`, `SetSas(vessel, on)`, `SetRcs(vessel, on)` (stock's SAS and RCS keys, patched into commands as the editor's undo keys are; a press names the state the player wants, the opposite of what the last press not yet answered asked for or else of what the server last said, so one that comes late or twice cannot invert it).
 
 - `Recover`: the vessel must be standing (landed, splashed, on its launch site) on the body the launch sites are on; it is removed, and the answer says what came back (parts, dry mass, each resource). What it is worth is open (§13 item 8). Anything else is refused. `Terminate` removes any vessel.
 

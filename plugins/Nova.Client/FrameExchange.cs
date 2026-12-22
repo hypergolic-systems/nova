@@ -66,6 +66,7 @@ namespace Nova.Client {
       pendingDirectives.RemoveAll(p => p.Epoch != newEpoch);
       outputs.Clear();
       controlStates.Clear();
+      switches.Clear();
       ViewerTimeline(newEpoch);
     }
 

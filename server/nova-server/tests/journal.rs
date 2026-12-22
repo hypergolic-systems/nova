@@ -862,8 +862,8 @@ fn sas_after_kick(s: &mut Session, seconds: f64) {
     s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
     tick_for(s, 0.2);
     assert!(s.core.physics().holds(v), "the vessel is in the physics");
-    s.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
-    s.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
+    s.command(cp::command::Op::SetSas(cp::SetSas { vessel: v, on: true }));
+    s.command(cp::command::Op::SetRcs(cp::SetRcs { vessel: v, on: true }));
     tick_for(s, 0.2);
     let k = s.core.world().vessels[&v].kinematics;
     let d = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
