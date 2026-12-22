@@ -9,7 +9,7 @@ use crate::vessel::{hull_shapes, Before, LegBody, LegShape, Part, Vessel};
 use crate::*;
 use rapier3d_f64::prelude::*;
 use rapier3d_f64::pipeline::SubstepBody;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 /// Restitution of every collider, as of the ground: none.
@@ -113,6 +113,7 @@ impl World {
                 contacts: Vec::new(),
                 solved: Vec::new(),
                 pressed: false,
+                foot_pressed: false,
                 foot_down: false,
                 shown: (0.0, 0.0),
                 held: (0.0, 0.0),
@@ -572,6 +573,50 @@ impl World {
         b.set_linvel(velocity, true);
     }
 
+    /// Move the vessel by `by` as it is, its motion and what it is kept
+    /// apart from unchanged. Before a step only.
+    pub fn shift(&mut self, h: VesselHandle, by: V3) {
+        let Some(v) = self.vessels.get_mut(&h.0) else { return };
+        // Its loads are not read across the move.
+        v.fresh = true;
+        let b = &mut self.rapier.bodies[v.body];
+        let pose = Pose::from_parts(b.translation() + by, *b.rotation());
+        b.set_position(pose, true);
+        let colliders = b.colliders().to_vec();
+        for c in colliders {
+            if let Some(c) = self.rapier.colliders.get_mut(c) {
+                if let Some(local) = c.position_wrt_parent().copied() {
+                    c.set_position(pose * local);
+                }
+            }
+        }
+    }
+
+    /// Whether `a` and `b` have hulls no further apart than `within`, m, or
+    /// would come to if `a` moved by `by` past `b`.
+    pub fn meet(&self, a: VesselHandle, b: VesselHandle, by: V3, within: f64) -> bool {
+        use rapier3d_f64::parry::query::{self, ShapeCastOptions};
+        let (Some(va), Some(vb)) = (self.vessels.get(&a.0), self.vessels.get(&b.0)) else { return false };
+        // Each where it is on its body now: a leg's shape as it stands, its
+        // strut where the last step left it (Rapier puts a collider that has
+        // moved on its body in its place in the next).
+        let shapes = |v: &Vessel| -> Vec<(Pose, &dyn Shape)> {
+            let b = &self.rapier.bodies[v.body];
+            let mine = b.colliders().iter().filter_map(|&c| self.rapier.colliders.get(c)).filter(|c| c.is_enabled());
+            mine.map(|c| (c.position_wrt_parent().map_or(*c.position(), |&local| *b.position() * local), c.shape())).collect()
+        };
+        let others = shapes(vb);
+        let options = ShapeCastOptions { max_time_of_impact: 1.0, target_distance: within, ..Default::default() };
+        shapes(va).into_iter().any(|(at, x)| {
+            let near = x.compute_aabb(&at).loosened(within);
+            let near = near.merged(&Aabb::new(near.mins + by, near.maxs + by));
+            others.iter().filter(|(to, y)| near.intersects(&y.compute_aabb(to))).any(|&(to, y)| {
+                query::distance(&at, x, &to, y).is_ok_and(|d| d.distance <= within)
+                    || (by != V3::ZERO && matches!(query::cast_shapes(&at, by, x, &to, V3::ZERO, y, options), Ok(Some(_))))
+            })
+        })
+    }
+
     /// The planet's rotation now (body-fixed to inertial axes) and its
     /// angular velocity: the ground is put there and turns at that rate
     /// through the next step.
@@ -755,7 +800,8 @@ impl World {
             let Some(v) = self.vessels.get(&t.vessel) else {
                 continue;
             };
-            if t.part >= v.parts.len() || v.parts[t.part].pressed {
+            // A leg that stands on its foot has not struck with the rest of it.
+            if v.parts.get(t.part).is_none_or(|p| if t.leg.is_some() { p.foot_pressed } else { p.pressed }) {
                 continue;
             }
             // The contact is where the step left it, the motion from before
@@ -784,12 +830,14 @@ impl World {
             let e = impacts.entry((t.vessel, t.part)).or_insert(0.0);
             *e = e.max(speed);
         }
+        let given_way = self.crush(&impacts, &touches, spin);
         for v in self.vessels.values_mut() {
             v.leaning = false;
             for p in &mut v.parts {
                 p.contacts.clear();
                 p.solved.clear();
                 p.pressed = false;
+                p.foot_pressed = false;
                 p.foot_down = false;
             }
             v.ground.legs.iter_mut().for_each(|l| l.held = false);
@@ -803,7 +851,7 @@ impl World {
             if let Some(p) = v.parts.get_mut(t.part) {
                 if t.leg.is_some() {
                     // What it bears is known (`Leg::impulse`).
-                    p.pressed |= t.pressed;
+                    p.foot_pressed |= t.pressed;
                     p.foot_down |= t.touching;
                     continue;
                 }
@@ -824,7 +872,7 @@ impl World {
                 *t = !p.contacts.is_empty() || p.foot_down;
             }
             let b = &mut self.rapier.bodies[v.body];
-            if !v.touching.iter().any(|&t| t) && !v.parts.iter().any(|p| p.pressed) && v.gravity != V3::ZERO {
+            if !v.touching.iter().any(|&t| t) && !v.parts.iter().any(|p| p.pressed || p.foot_pressed) && v.gravity != V3::ZERO {
                 // The rest of velocity Verlet (above): Rapier moved the body
                 // (n+1)/(2n)·g·dt² for gravity, Verlet ½·g·dt². Only in free
                 // flight all the step; in contact the ground holds the
@@ -835,21 +883,14 @@ impl World {
             }
             // What the ground did through the legs is no jolt, and known.
             let on_legs = v.leg_loads(b, dt);
-            let legs_dv = on_legs.iter().map(|l| l.force).sum::<V3>() * (dt * b.mass_properties().local_mprops.inv_mass);
-            let legs_dw = if on_legs.is_empty() {
-                V3::ZERO
-            } else {
-                let (com, rot) = (b.center_of_mass(), *b.rotation());
-                let torque = on_legs.iter().map(|l| (l.at - com).cross(l.force) + l.torque).sum::<V3>();
-                rot * (b.mass_properties().local_mprops.reconstruct_inverse_inertia_matrix() * (rot.inverse() * torque)) * dt
-            };
+            let (legs_dv, legs_dw) = change_of_motion(b, &on_legs, dt);
             let jump_v = (b.linvel() - v.before.linvel - v.before.dv - legs_dv).length();
             let jump_w = (b.angvel() - v.before.angvel - v.before.dw - legs_dw).length();
             let cut = v.fresh || jump_v > CUT_DV_M_S || jump_w > CUT_DW_RAD_S;
             // What the step's contacts did to the body: its change of
             // motion beyond what the known forces make (Rapier keeps the
             // normal impulses it applied, not the friction).
-            let (contact_force, contact_torque) = if v.parts.iter().any(|p| !p.solved.is_empty() || p.pressed) {
+            let (contact_force, contact_torque) = if v.parts.iter().any(|p| !p.solved.is_empty() || p.pressed || p.foot_pressed) {
                 let rot = v.before.pose.rotation;
                 let inertia = b.mass_properties().local_mprops.reconstruct_inertia_matrix();
                 let dw = b.angvel() - v.before.angvel - v.before.dw;
@@ -919,7 +960,7 @@ impl World {
             for (&(vid, i), &speed) in impacts.range((id, 0)..=(id, usize::MAX)) {
                 debug_assert_eq!(vid, id);
                 let p = &mut v.parts[i];
-                if !p.crashed && speed > p.spec.crash_tolerance_m_s {
+                if p.crashes_at(speed) {
                     p.crashed = true;
                     crashed.push(i);
                     impact_speeds.push(speed);
@@ -932,6 +973,15 @@ impl World {
                     p.crashed = true;
                     crashed.push(l.part);
                     impact_speeds.push(impacts.get(&(id, l.part)).copied().unwrap_or(0.0));
+                }
+            }
+
+            // What stood under it gave way: whatever of it meets the ground
+            // or another vessel from here strikes at the speed it has left,
+            // though it was against it in this step.
+            if given_way.contains(&id) {
+                for p in &mut v.parts {
+                    (p.pressed, p.foot_pressed) = (false, false);
                 }
             }
 
@@ -957,6 +1007,105 @@ impl World {
             });
         }
         report
+    }
+
+    /// A part destroyed by its impact stops its vessel only as far as it
+    /// could: by the energy its own mass has at its crash tolerance. The
+    /// step just taken has stopped the vessel whole (nothing in it gave
+    /// way); where parts are destroyed and that took more energy than they
+    /// had to give, every contact impulse of the step is cut down, all by
+    /// one share, to what they had. Vessels against each other are taken
+    /// together, so that what each gives the other stays equal.
+    ///
+    /// What the legs that still stand gave through their struts in the step
+    /// (LEG-9, LEG-14) is theirs, and not of this: their suspension passes
+    /// on what it bears and no more, whatever crumples beside it. It is a
+    /// known force on the motion, as gravity is. A leg destroyed by its
+    /// strike is a part like any other, and what it bore is cut down with
+    /// the rest.
+    ///
+    /// Between the motion with no contact and the one with all of it, the
+    /// energy falls all the way (the contacts only take it out), so there is
+    /// one such share, a crash never adds energy, and no point closes faster
+    /// than it would have with nothing in its way.
+    ///
+    /// Returns the vessels whose contacts were cut down.
+    fn crush(&mut self, impacts: &BTreeMap<(u32, usize), f64>, touches: &[Touch], spin: V3) -> BTreeSet<u32> {
+        let mut given: BTreeMap<u32, f64> = BTreeMap::new();
+        for (&(vessel, part), &speed) in impacts {
+            let p = &self.vessels[&vessel].parts[part];
+            if p.crashes_at(speed) {
+                *given.entry(vessel).or_default() += 0.5 * p.spec.mass_kg.max(0.0) * p.spec.crash_tolerance_m_s.max(0.0).powi(2);
+            }
+        }
+        let wrecked = |v: &Vessel, id: u32, part: usize| impacts.get(&(id, part)).is_some_and(|&speed| v.parts[part].crashes_at(speed));
+        let mut cut = BTreeSet::new();
+        while let Some((&first, _)) = given.first_key_value() {
+            let mut group = BTreeSet::from([first]);
+            loop {
+                let n = group.len();
+                for t in touches {
+                    if let Other::Vessel(o) = t.other {
+                        if group.contains(&t.vessel) || group.contains(&o) {
+                            group.extend([t.vessel, o]);
+                        }
+                    }
+                }
+                if group.len() == n {
+                    break;
+                }
+            }
+            let budget: f64 = group.iter().filter_map(|v| given.remove(v)).sum();
+            // Each vessel's motion had it met nothing, and what its contacts
+            // changed of it; and the energy they took, about the ground:
+            // `a` − `b` of all of them, `a`·s − `b`·s² of a share s.
+            let (mut a, mut b) = (0.0, 0.0);
+            let mut motions = Vec::with_capacity(group.len());
+            for &id in &group {
+                let v = &self.vessels[&id];
+                let body = &self.rapier.bodies[v.body];
+                let inertia = body.mass_properties().local_mprops.reconstruct_inertia_matrix();
+                let inverse = body.mass_properties().local_mprops.reconstruct_inverse_inertia_matrix();
+                let (was, now) = (v.before.pose.rotation, *body.rotation());
+                let about = |q: Q, m: &Matrix, w: V3| q * (*m * (q.inverse() * w));
+                let free = (
+                    v.before.linvel + v.before.dv,
+                    about(now, &inverse, about(was, &inertia, v.before.angvel + v.before.dw)),
+                );
+                let mut stand = v.leg_loads(body, self.params.dt);
+                stand.retain(|l| !wrecked(v, id, l.part));
+                let legs = change_of_motion(body, &stand, self.params.dt);
+                let free = (free.0 + legs.0, free.1 + legs.1);
+                let change = (body.linvel() - free.0, body.angvel() - free.1);
+                let over = (free.0 - spin.cross(body.center_of_mass()), free.1 - spin);
+                let turned = about(now, &inertia, change.1);
+                a -= body.mass() * over.0.dot(change.0) + over.1.dot(turned);
+                b += 0.5 * (body.mass() * change.0.length_squared() + change.1.dot(turned));
+                motions.push((id, free, change));
+            }
+            if !(a - b > budget) {
+                continue;
+            }
+            let share = 2.0 * budget / (a + (a * a - 4.0 * b * budget).max(0.0).sqrt());
+            if !share.is_finite() {
+                continue;
+            }
+            for (id, free, change) in motions {
+                let v = self.vessels.get_mut(&id).expect("in the group");
+                let body = &mut self.rapier.bodies[v.body];
+                body.set_linvel(free.0 + change.0 * share, true);
+                body.set_angvel(free.1 + change.1 * share, true);
+                let standing: Vec<bool> = v.ground.legs.iter().map(|l| !wrecked(v, id, l.part)).collect();
+                for (l, _) in v.ground.legs.iter_mut().zip(&standing).filter(|(_, &stands)| !stands) {
+                    (l.impulse, l.moment) = (l.impulse * share, l.moment * share);
+                }
+                for t in v.ground.touched.iter_mut().filter(|t| !t.leg.is_some_and(|l| standing[l])) {
+                    t.impulse *= share;
+                }
+            }
+            cut.append(&mut group);
+        }
+        cut
     }
 
     /// Every contact point solved in the step, with the ground and between
@@ -1229,4 +1378,16 @@ struct Touch {
 enum Other {
     Vessel(u32),
     Ground,
+}
+
+/// What `loads` on the body `b` over a step of `dt` change of its velocity
+/// and its rate.
+fn change_of_motion(b: &RigidBody, loads: &[PartLoad], dt: f64) -> (V3, V3) {
+    if loads.is_empty() {
+        return (V3::ZERO, V3::ZERO);
+    }
+    let (com, rot, own) = (b.center_of_mass(), *b.rotation(), b.mass_properties().local_mprops);
+    let force = loads.iter().map(|l| l.force).sum::<V3>();
+    let torque = loads.iter().map(|l| (l.at - com).cross(l.force) + l.torque).sum::<V3>();
+    (force * (dt * own.inv_mass), rot * (own.reconstruct_inverse_inertia_matrix() * (rot.inverse() * torque)) * dt)
 }

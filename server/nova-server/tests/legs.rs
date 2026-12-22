@@ -9,7 +9,7 @@ use nova_physics::{Q, V3};
 use nova_proto::{control as cp, save as ps, topics as tp};
 use nova_server::catalog::Catalog;
 use nova_server::crafts::POD_LANDER;
-use nova_server::world::{Kinematics, LegState, Vessel};
+use nova_server::world::{Kinematics, LegState, Situation, Vessel};
 use prost::Message;
 use tp::command::Op;
 
@@ -274,7 +274,7 @@ fn load_with_charge(s: &mut Session, joules: f64) {
 #[test]
 fn a_leg_stops_where_the_power_ends() {
     let (mut s, v) = on_the_pad("legs-power");
-    put(&mut s, v, 400.0, 0.0, 0.0, 0.0);
+    put(&mut s, v, 2000.0, 0.0, 0.0, 0.0);
     set_legs(&mut s, v, true);
     run(&mut s, 0.5);
     let drawn: Vec<f64> = vessel(&s, v).parts.iter().filter(|p| p.leg.is_some()).map(|p| p.devices.leg).collect();
@@ -503,4 +503,103 @@ fn the_air_sees_the_settled_leg() {
     run(&mut s, 6.0);
     assert!(key(&s).iter().all(|k| *k == ShapeKey::Extended));
     assert!((mass(&s, v) - was).abs() < 0.5, "a leg weighs what it does");
+}
+
+/// KSP's scenery at the launch pad: a slab whose top is `offset` m above
+/// the site's altitude.
+fn scenery(s: &mut Session, offset: f64) {
+    let site = s.core.catalog().site("LaunchPad").unwrap().clone();
+    let radius = s.core.bodies().bodies().iter().find(|b| b.id.0 == KERBIN).unwrap().radius;
+    let (lat, lon) = (site.latitude, site.longitude);
+    let up = V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let east = V3::new(-lon.sin(), lon.cos(), 0.0);
+    let north = up.cross(east);
+    let mut vertices = Vec::new();
+    for depth in [2.0, 0.0] {
+        for (e, n) in [(-9.0, -9.0), (-9.0, 9.0), (9.0, -9.0), (9.0, 9.0)] {
+            let p = up * (radius + site.altitude + offset - depth) + east * e + north * n;
+            vertices.push(cp::Vec3d { x: p.x, y: p.y, z: p.z });
+        }
+    }
+    let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
+    let triangles = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+    let slab = nova_scripted_client::ground::named(cp::Scenery { site: site.name, vertices, triangles, ..Default::default() });
+    s.command(cp::command::Op::OfferScenery(cp::OfferScenery { site: slab.site.clone(), name: slab.name.clone() }));
+    s.command(cp::command::Op::Scenery(slab));
+}
+
+/// The scenery comes with its top at `offset`: by how much the craft is
+/// moved at once, its legs being as they were, and the fastest it goes up or
+/// down in the 2 s after, m/s.
+fn scenery_under(s: &mut Session, v: u32, offset: f64) -> (f64, f64) {
+    let (at, before, parts) = (position(s, v).length(), legs(s, v), vessel(s, v).parts.len());
+    scenery(s, offset);
+    let moved = position(s, v).length() - at;
+    assert_eq!(legs(s, v), before, "{offset}: its legs are as they were");
+    let mut fastest = 0.0f64;
+    for _ in 0..100 {
+        run(s, 0.02);
+        fastest = fastest.max(speed(s, v).0.abs());
+    }
+    println!("scenery at {offset}: moved {moved:.4} m, then {fastest:.3} m/s at most");
+    assert_eq!(vessel(s, v).parts.len(), parts, "{offset}: nothing breaks");
+    (moved, fastest)
+}
+
+/// Architecture §5.10, LEG-11: scenery that comes under a craft standing on
+/// its legs before its launch, higher or lower than what it stood on, has it
+/// by its feet: moved by just that much at once, not by what its hull or its
+/// folded legs would need, it stands on as it stood.
+#[test]
+fn scenery_comes_under_a_craft_on_its_legs() {
+    let (mut s, v) = on_the_pad("legs-scenery");
+    set_legs(&mut s, v, true);
+    run(&mut s, 15.0);
+    let mut top = 0.0;
+    for offset in [-0.3, 0.0, 0.05, 1.0, 0.7] {
+        let (moved, fastest) = scenery_under(&mut s, v, offset);
+        assert!((moved - (offset - top)).abs() < 0.01, "from {top} to {offset}: moved {moved} m");
+        assert!(fastest < 0.05, "it stands on: {fastest} m/s");
+        assert_eq!(vessel(&s, v).kinematics.situation, Situation::Prelaunch);
+        top = offset;
+    }
+    stands(&mut s, v);
+}
+
+/// The same while its legs are still lifting it: they go on.
+#[test]
+fn scenery_comes_while_the_legs_lift() {
+    for offset in [-0.3, 0.3] {
+        let (mut s, v) = on_the_pad(&format!("legs-scenery-lifting-{offset}"));
+        set_legs(&mut s, v, true);
+        run(&mut s, 0.02);
+        while !legs(&s, v).iter().all(|l| l.out && l.down) {
+            run(&mut s, 0.02);
+        }
+        run(&mut s, 0.5);
+        assert!(legs(&s, v).iter().all(|l| l.wants()));
+        let (moved, fastest) = scenery_under(&mut s, v, offset);
+        assert!((moved - offset).abs() < 0.01, "to {offset}: moved {moved} m");
+        assert!(fastest < 0.25, "no faster than its legs lift it: {fastest} m/s");
+        run(&mut s, 12.0);
+        stands(&mut s, v);
+    }
+}
+
+/// Architecture §5.10: a craft that has landed on its legs is lifted by its
+/// feet out of scenery that stands higher, and where it is lower keeps its
+/// place, and comes down on its feet.
+#[test]
+fn scenery_comes_under_a_craft_landed_on_its_legs() {
+    for offset in [-0.3, 0.3] {
+        let (mut s, v) = airborne(&format!("legs-scenery-landed-{offset}"));
+        land(&mut s, v, 2.0, 0.0, 0.0);
+        assert_eq!(vessel(&s, v).kinematics.situation, Situation::Landed);
+        let (moved, fastest) = scenery_under(&mut s, v, offset);
+        assert!((moved - offset.max(0.0)).abs() < 0.01, "to {offset}: moved {moved} m");
+        let fall = (2.0 * 9.81 * (-offset).max(0.0)).sqrt();
+        assert!(fastest < fall + 0.05, "to {offset}: {fastest} m/s");
+        run(&mut s, 10.0);
+        stands(&mut s, v);
+    }
 }

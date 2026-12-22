@@ -48,6 +48,16 @@ const PAD_CLEARANCE_M: f64 = 0.001;
 /// stands on, so this is well clear of rest and well short of what a
 /// building or a pad standing above the terrain puts a vessel into.
 const SCENERY_PENETRATION_M: f64 = 0.005;
+/// Vessels no further apart than this stand on each other, m: a piece just
+/// pushed off another, or bouncing on it, has not left it.
+const STANDING_ON_M: f64 = 0.02;
+/// A launched vessel stands as it was launched while its root is this near
+/// where it was stood, m, turned no more than this, rad, and slower over
+/// the ground than this, m/s: it settles and rocks by less, and an engine
+/// that has begun to lift it is past the last.
+const AS_LAUNCHED_M: f64 = 0.1;
+const AS_LAUNCHED_RAD: f64 = 0.035;
+const AS_LAUNCHED_M_S: f64 = 0.1;
 
 /// A vessel in the physics.
 struct Held {
@@ -209,9 +219,8 @@ pub struct Physics {
     cut: BTreeSet<VesselId>,
     /// The vessels that touched anything at the end of the last step.
     touching: BTreeSet<VesselId>,
-    /// Vessels on the ground near scenery that arrived while they were
-    /// not held: lifted out of it, if they are in it, when they are next
-    /// held ([`Physics::lift_out_of_scenery`]).
+    /// Vessels near scenery that has arrived, not yet seen to because they
+    /// were not held: when they next are ([`Physics::settle_on_scenery`]).
     lift_on_entry: BTreeSet<VesselId>,
     /// The world was replaced ([`Physics::clear`]): the pairs it keeps
     /// apart are kept apart again once its vessels are held.
@@ -1019,7 +1028,7 @@ impl Physics {
             self.forget(id);
         }
         self.shapes.retain(|id, _| world.vessels.contains_key(id));
-        self.lift_on_entry.retain(|id| world.vessels.get(id).is_some_and(|v| v.landed()));
+        self.lift_on_entry.retain(|id| world.vessels.get(id).is_some_and(|v| !v.on_rails()));
         let was_waiting = std::mem::take(&mut self.waiting);
         let ut = world.ut;
         let kerbal_kg = world.kerbal_mass_kg;
@@ -1111,12 +1120,6 @@ impl Physics {
                     state.position += up * n;
                     moved = true;
                 }
-            } else if !wait && self.lift_on_entry.remove(id) && landed {
-                if let Some((up, n)) = self.ground_lift(b, &state, &standing_points(&parts, &legs), ut).filter(|&(_, n)| n - PAD_CLEARANCE_M > SCENERY_PENETRATION_M) {
-                    log::info!(target: "physics", "vessel {id} ({}) is {:.3} m into scenery that came after it: lifted out", v.name, n - PAD_CLEARANCE_M);
-                    state.position += up * n;
-                    moved = true;
-                }
             }
             let Some(v) = world.vessels.get_mut(id) else { continue };
             // A body the world's mirror says it had, carried on exactly
@@ -1173,6 +1176,9 @@ impl Physics {
                 continue;
             }
             v.placed = false;
+            if stand && k.situation == Situation::Prelaunch {
+                v.stood = Some(stood(b, &s, ut));
+            }
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
             self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings, untouched: 0 });
         }
@@ -1180,6 +1186,7 @@ impl Physics {
         if std::mem::take(&mut self.restore_apart) {
             self.restore_kept_apart(world);
         }
+        self.settle_on_scenery(world, bodies);
         self.mirror_kept_apart(world);
         out
     }
@@ -1337,38 +1344,101 @@ impl Physics {
         need.map(|n| (turn * up, n))
     }
 
-    /// Scenery has just come (architecture §5.10, D33) where `vessel` is on
-    /// the ground: a vessel that is in it deeper than
-    /// [`SCENERY_PENETRATION_M`] (a landed vessel loaded before the scenery
-    /// came, resting on the terrain or the stand-in pad under where the
-    /// scenery stands) is lifted straight up out of it by its penetration,
-    /// keeping its velocity and attitude, and its body is made again there;
-    /// one resting on it, or clear of it, is left exactly as it is. A
-    /// vessel not held now is checked when it is next held. The rule is
-    /// the launch's ([`Physics::ground_lift`]), taken only upward.
-    pub fn lift_out_of_scenery(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, vessel: VesselId) {
-        let Some(h) = self.held.get(&vessel) else {
-            self.lift_on_entry.insert(vessel);
-            return;
-        };
-        let (body, handle) = (h.body, h.handle);
-        let ut = world.ut;
-        let kerbal_kg = world.kerbal_mass_kg;
-        let Some(v) = world.vessels.get_mut(&vessel) else { return };
-        let Some(b) = crate::trajectory::body(bodies, body) else { return };
-        let Some(parts) = part_specs(v, ut, kerbal_kg) else { return };
-        let legs = leg_specs(v);
-        let Some(w) = self.worlds.get(&body) else { return };
-        let state = w.state(handle);
-        let Some((up, n)) = self.ground_lift(b, &state, &standing_points(&parts, &legs), ut) else { return };
-        if !(n - PAD_CLEARANCE_M > SCENERY_PENETRATION_M) {
+    /// Scenery has just come (architecture §5.10, D33) at a site `vessels`
+    /// are near: they are settled on it now if every one of them is held
+    /// as the world has it, else as they are next held.
+    pub fn scenery_came(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, vessels: &[VesselId]) {
+        self.lift_on_entry.extend(vessels);
+        let current = |id: &VesselId| self.held.get(id).zip(world.vessels.get(id)).is_some_and(|(h, v)| h.revision == v.revision);
+        if vessels.iter().all(current) {
+            self.settle_on_scenery(world, bodies);
+        }
+    }
+
+    /// Settle the vessels held of [`Physics::scenery_came`] on the scenery,
+    /// by the one rule of architecture §5.10:
+    ///
+    /// - A vessel that still stands as it was launched
+    ///   ([`stands_as_launched`]) and touches no other is stood on
+    ///   the new ground by its colliders as a launch is, up or down.
+    /// - Every other vessel is moved only if it is in the scenery deeper
+    ///   than [`SCENERY_PENETRATION_M`]: straight up, out of it.
+    /// - Vessels that stand on or in each other, or would come to by such
+    ///   a move, move as one, by the most any of them needs to be out of
+    ///   the scenery, so their places relative to each other are kept.
+    ///
+    /// Velocity and attitude are kept throughout, and nothing is moved
+    /// that has no need to be.
+    fn settle_on_scenery(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris) {
+        struct One {
+            id: VesselId,
+            handle: VesselHandle,
+            up: V3,
+            need: f64,
+            as_launched: bool,
+        }
+        let ids: Vec<VesselId> = self.lift_on_entry.iter().copied().filter(|id| self.held.contains_key(id)).collect();
+        if ids.is_empty() {
             return;
         }
-        log::info!(target: "physics", "vessel {vessel} ({}) is {:.3} m into scenery that came after it: lifted out", v.name, n - PAD_CLEARANCE_M);
-        let lifted = RigidState { position: state.position + up * n, ..state };
-        v.kinematics = kinematics_of(body, &lifted, v.kinematics.situation);
-        v.carried = None;
-        self.forget(vessel);
+        let (ut, kerbal_kg) = (world.ut, world.kerbal_mass_kg);
+        let mut by_body: BTreeMap<u32, Vec<One>> = BTreeMap::new();
+        for id in ids {
+            self.lift_on_entry.remove(&id);
+            let (Some(h), Some(v)) = (self.held.get(&id), world.vessels.get(&id)) else { continue };
+            let Some(b) = crate::trajectory::body(bodies, h.body) else { continue };
+            let Some(parts) = part_specs(v, ut, kerbal_kg) else { continue };
+            let Some(w) = self.worlds.get(&h.body) else { continue };
+            let state = w.state(h.handle);
+            let (up, n) = self.ground_lift(b, &state, &standing_points(&parts, &leg_specs(v)), ut).unwrap_or((state.position.normalize_or_zero(), PAD_CLEARANCE_M));
+            // How far it is from resting on what is there: nothing, for one
+            // that does.
+            let need = if (n - PAD_CLEARANCE_M).abs() > SCENERY_PENETRATION_M { n } else { 0.0 };
+            let as_launched = v.kinematics.situation == Situation::Prelaunch && v.stood.is_some_and(|s| stands_as_launched(b, &s, &state, ut, if legs_move(v) { LIFT_M_S } else { 0.0 }));
+            by_body.entry(h.body).or_default().push(One { id, handle: h.handle, up, need, as_launched });
+        }
+        for (body, ones) in by_body {
+            let Some(b) = crate::trajectory::body(bodies, body) else { continue };
+            let Some(w) = self.worlds.get_mut(&body) else { continue };
+            if ones.iter().all(|o| o.need == 0.0) {
+                continue;
+            }
+            let mut group: Vec<usize> = (0..ones.len()).collect();
+            let shift_of = |group: &[usize], g: usize| -> f64 {
+                let mut of = (0..ones.len()).filter(|&i| group[i] == g);
+                match (of.next(), of.next()) {
+                    (Some(i), None) if ones[i].as_launched => ones[i].need,
+                    _ => (0..ones.len()).filter(|&i| group[i] == g).map(|i| ones[i].need).fold(0.0, f64::max),
+                }
+            };
+            // Joining a group can change how it moves, and so what it meets:
+            // until none does. Each round joins two, so it ends.
+            let meeting = |group: &[usize]| {
+                (0..ones.len()).flat_map(|i| (i + 1..ones.len()).map(move |j| (i, j))).find(|&(i, j)| {
+                    group[i] != group[j] && w.meet(ones[i].handle, ones[j].handle, ones[i].up * (shift_of(group, group[i]) - shift_of(group, group[j])), STANDING_ON_M)
+                })
+            };
+            while let Some((i, j)) = meeting(&group) {
+                let (to, from) = (group[i].min(group[j]), group[i].max(group[j]));
+                group.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
+            }
+            for (i, one) in ones.iter().enumerate() {
+                let n = shift_of(&group, group[i]);
+                if n == 0.0 {
+                    continue;
+                }
+                let Some(v) = world.vessels.get_mut(&one.id) else { continue };
+                // One way for all of a group: its first vessel's up.
+                w.shift(one.handle, ones[group[i]].up * n);
+                let state = w.state(one.handle);
+                v.kinematics = kinematics_of(body, &state, v.kinematics.situation);
+                v.carried = None;
+                if v.stood.is_some() && one.as_launched {
+                    v.stood = Some(stood(b, &state, ut));
+                }
+                log::info!(target: "physics", "vessel {} ({}) is moved {n:.3} m up, onto scenery that came after it", one.id, v.name);
+            }
+        }
     }
 
     /// One step of [`STEP_S`] from `ut`: the planets turned to `ut`, every
@@ -1558,6 +1628,13 @@ impl Physics {
                     stepped.situation.insert(*id);
                 }
                 v.kinematics = k;
+                // Its legs lift it and let it down where it stands: it
+                // stands there as it was launched still.
+                if let Some(was) = v.stood.filter(|_| touched && legs_move(v)) {
+                    if stands_as_launched(b, &was, &s, ut + STEP_S, LIFT_M_S) {
+                        v.stood = Some(world::Stood { position: stood(b, &s, ut + STEP_S).position, ..was });
+                    }
+                }
                 let drives = leg_drives(v, ut + STEP_S);
                 for (l, d) in w.legs(h.handle).iter().zip(&drives) {
                     let Some(p) = v.parts.get_mut(l.part) else { continue };
@@ -1765,12 +1842,33 @@ impl Physics {
     }
 }
 
-
 /// Whether a vessel is on the ground after a step: it touched something,
 /// or it was on the ground and has touched nothing for fewer than
 /// [`LEAVE_GROUND_STEPS`] steps in a row (`untouched`, this one counted).
 fn still_on_ground(was_on_ground: bool, touched: bool, untouched: u32) -> bool {
     touched || (was_on_ground && untouched < LEAVE_GROUND_STEPS)
+}
+
+/// Where `s` stands on the turning body.
+fn stood(b: &nova_sim::Body, s: &RigidState, ut: f64) -> world::Stood {
+    let back = planet(b, ut).0.inverse();
+    let q = (back * s.rotation).normalize();
+    world::Stood { position: arr(back * s.position), rotation: [q.x, q.y, q.z, q.w] }
+}
+
+/// Whether a leg of `v` that is out is on its way.
+fn legs_move(v: &Vessel) -> bool {
+    v.parts.iter().filter_map(|p| p.leg.as_ref()).any(|l| l.out && l.deploy.position.rate != 0.0)
+}
+
+/// Whether a vessel in state `s` is still where it was stood, and still but
+/// for the `lift`, m/s, its legs may move it at.
+fn stands_as_launched(b: &nova_sim::Body, was: &world::Stood, s: &RigidState, ut: f64, lift: f64) -> bool {
+    let now = stood(b, s, ut);
+    let over_ground = s.velocity - planet(b, ut).1.cross(s.position);
+    (v3(now.position) - v3(was.position)).length() <= AS_LAUNCHED_M
+        && quat(now.rotation).angle_between(quat(was.rotation)) <= AS_LAUNCHED_RAD
+        && over_ground.length() <= AS_LAUNCHED_M_S + lift
 }
 
 /// A vessel's kinematics from its body's state.

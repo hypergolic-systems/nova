@@ -850,6 +850,19 @@ pub struct Vessel {
     /// such as an engine's bell can reach below). Every other vessel on the
     /// ground resumes exactly where it stood.
     pub placed: bool,
+    /// Where a launch was stood on its ground, before its launch, until its
+    /// structure changes, as its landing legs have moved it since: a vessel
+    /// still there has not moved otherwise
+    /// (`stands_as_launched` in physics.rs).
+    pub stood: Option<Stood>,
+}
+
+/// Where a vessel was stood on the ground: its root's place and attitude in
+/// the body's turning frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stood {
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
 }
 
 /// What a vessel in the server's physics carries from step to step beyond
@@ -1813,6 +1826,7 @@ impl World {
                 held_for_ground: false,
                 carried: None,
                 placed: true,
+                stood: None,
                 attitude: Default::default(),
             },
         );
@@ -1913,6 +1927,7 @@ impl World {
                 held_for_ground: false,
                 carried: None,
                 placed: false,
+                stood: None,
                 // A vessel that separates keeps the switches (CTL-7) and
                 // the frame (CTL-25); SAS holds what the piece has at its
                 // first controlled frame.
@@ -1931,6 +1946,7 @@ impl World {
         }
         if let Some(v) = self.vessels.get_mut(&vessel) {
             v.revision += 1;
+            v.stood = None;
             v.dirty = true;
             v.normalise();
             v.kind = v.classify(&self.roster);
@@ -1977,6 +1993,7 @@ impl World {
         self.crew_lost(&aboard);
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
         v.parts.retain(|p| !gone.contains(&p.id));
+        v.stood = None;
         let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = heads.into_iter().map(|(head, k)| (subtree(v, head), k)).collect();
         v.revision += 1;
         v.dirty = true;

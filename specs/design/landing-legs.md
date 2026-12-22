@@ -39,7 +39,7 @@ Open: suspension between two vessels.
 
 **LEG-14.** At the end of its travel the strut meets its *stop*, which bears whatever the leg can: with it the leg bears up to its *strength*, and no more. A leg pressed harder gives way in its stop at that load; one pressed through its stop breaks and is destroyed. So a leg that breaks has taken out of the landing what it could, and has never passed on to the part it is on more than its strength along its axis.
 
-**LEG-15.** A foot coming down along its leg does not strike: the suspension takes it. Only the part of its speed across the axis counts against the leg's crash tolerance (VES-1): a leg dragged sideways into a wall is wrecked by it, one set down hard is not until it is through its stop.
+**LEG-15.** A foot coming down along its leg does not strike: the suspension takes it. Only the part of its speed across the axis counts against the leg's crash tolerance (VES-1): a leg dragged sideways into a wall is wrecked by it, one set down hard is not until it is through its stop. A leg wrecked by a strike takes from the craft's motion what any destroyed part does (VES-3); what a leg's suspension takes, until it breaks (LEG-14), is besides that, and a leg goes on bearing its load whatever else of the craft crumples in the same moment.
 
 **LEG-16.** The leg's joint to its craft can fail under its load as any joint can (VES-1, VES-2).
 

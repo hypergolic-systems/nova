@@ -28,6 +28,9 @@ pub(crate) struct Part {
     pub solved: Vec<Contact>,
     /// It was pushed at one of them: the first step of that is its impact.
     pub pressed: bool,
+    /// The same of the foot of a leg on its strut, which is not in
+    /// `pressed`.
+    pub foot_pressed: bool,
     /// It touches the ground with a leg's strut after the last step.
     pub foot_down: bool,
     /// The joint's two shares of strength, smoothed for the gauge and for
@@ -58,6 +61,11 @@ impl Part {
 }
 
 impl Part {
+    /// An impact at `speed`, m/s, destroys it (and has not already).
+    pub fn crashes_at(&self, speed: f64) -> bool {
+        !self.crashed && speed > self.spec.crash_tolerance_m_s
+    }
+
     /// Where the world pushed on it in the last step: its points touching,
     /// else every point the solver acted on.
     pub fn support(&self) -> &[Contact] {

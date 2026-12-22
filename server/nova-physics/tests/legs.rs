@@ -548,3 +548,139 @@ fn stands_on_another_vessel() {
     assert!(s.lean() < 0.5 && (s.com() - com).length() < 5e-3);
     assert!(s.world.contacts(s.h).iter().all(|c| c.part >= 3));
 }
+
+/// What meets another vessel is a leg as it stands: its foot where its strut
+/// has it when it is out, its folded shape when it is folded, and never the
+/// other shape.
+#[test]
+fn a_leg_meets_what_it_would_touch() {
+    let slab = |x: f64| -> Vec<V3> { prism(8, x - 0.5, x, 6.0) };
+    for (out, short) in [(true, 0.0), (true, 0.3), (false, 0.0)] {
+        // Its lowest is `gap` over the deck: the foot, or the bell.
+        for gap in [0.01, 0.1, 0.4] {
+            let craft = Craft { out, short, ..hopper(LT1) };
+            let mut s = sim(&craft, 0.0, false, dropped(5.0));
+            let deck = PartSpec { id: 100, parent: None, pose: (V3::ZERO, Q::IDENTITY), hulls: vec![slab(0.0)], mass_kg: 1e4, joint: None, crash_tolerance_m_s: 50.0 };
+            let state = RigidState { position: X * (R + 5.0 - gap), velocity: V3::ZERO, rotation: Q::from_rotation_arc(V3::Y, X), angular_velocity: V3::ZERO };
+            let d = s.world.add_vessel(vec![deck], state, false);
+            let what = format!("out {out}, drawn in {short}, {gap} m over the deck");
+            assert_eq!(s.world.meet(s.h, d, V3::ZERO, 0.02), gap < 0.02, "{what}");
+            assert!(s.world.meet(s.h, d, -X * gap, 0.02), "{what}, moved onto it");
+            assert_eq!(s.world.meet(s.h, d, -X * (gap / 2.0), 0.02), gap / 2.0 < 0.02, "{what}, moved half way");
+            // Shifted onto it, it stands there with its legs as they were.
+            s.world.shift(s.h, -X * (gap - 0.01));
+            assert!(s.world.meet(s.h, d, V3::ZERO, 0.02), "{what}, shifted onto it");
+            assert!(!s.world.meet(s.h, d, X * 0.1, 0.0), "{what}, shifted and clear of it");
+        }
+    }
+}
+
+impl Sim {
+    /// The energy of its motion alone, J, and what gravity gives it in the
+    /// next step.
+    fn motion(&self) -> (f64, f64) {
+        let u = self.world.centre_of_mass_velocity(self.h);
+        let turning = 0.5 * self.world.angular_momentum(self.h).dot(self.world.state(self.h).angular_velocity);
+        (0.5 * self.mass * u.length_squared() + turning, self.mass * (G * DT * -u.x + 0.5 * (G * DT).powi(2)))
+    }
+
+    /// What the parts destroyed can take out of a motion (VES-3), J.
+    fn worth(&self, gone: &[usize]) -> f64 {
+        gone.iter().map(|&i| 0.5 * self.parts[i].mass_kg * self.parts[i].crash_tolerance_m_s.powi(2)).sum()
+    }
+
+    /// Until something is destroyed: that step's report, and the speed
+    /// down before it.
+    fn until_a_loss(&mut self) -> Option<(VesselReport, (f64, f64), f64)> {
+        for _ in 0..150 {
+            let (motion, down) = (self.motion(), -self.world.centre_of_mass_velocity(self.h).x);
+            self.step();
+            if !self.last.crashed.is_empty() {
+                return Some((self.last.clone(), motion, down));
+            }
+        }
+        None
+    }
+}
+
+/// VES-3, LEG-15: a craft that comes down on its side wrecks the legs under
+/// it. They take no more out of its motion than they are worth, the rest
+/// keeps the rest of its speed, and what the wrecked legs bore, and so what
+/// they pulled on the tank with, is only what slowed it.
+#[test]
+fn a_leg_wrecked_by_a_strike_takes_what_it_is_worth() {
+    for out in [true, false] {
+        for down in [14.0, 20.0, 50.0, 90.0] {
+            let what = format!("out {out}, {down} m/s");
+            let craft = Craft { out, ..hopper(LT1) };
+            let mut s = sim(&craft, 0.0, false, Arrival { down, lean: std::f64::consts::FRAC_PI_2, ..dropped(0.05) });
+            let (r, (before, given), speed) = s.until_a_loss().expect("the legs strike");
+            assert!(r.crashed.iter().any(|&i| i >= 3), "{what}: a leg: {:?}", r.crashed);
+            let (after, worth) = (s.motion().0, s.worth(&r.crashed));
+            let took = before + given - after;
+            println!("{what}: {:?} destroyed took {took:.0} J of {worth:.0}", r.crashed);
+            assert!(took > 0.99 * worth && took < 1.01 * worth + 1e-6 * before, "{what}: took {took} J, worth {worth}");
+            let left = -s.world.centre_of_mass_velocity(s.h).x;
+            let force = s.mass * ((speed - left) / DT + G);
+            for l in s.world.joint_loads(s.h).iter().filter(|l| r.crashed.contains(&l.part)) {
+                let on = (l.axial_n.powi(2) + l.shear_n.powi(2)).sqrt();
+                assert!(on < 1.05 * force + 1e3, "{what}: {on} N on leg {}'s joint by {force} N", l.part);
+            }
+            assert!(r.broken.iter().all(|i| r.crashed.contains(i)), "{what}: joints broken: {:?}", r.broken);
+        }
+    }
+}
+
+/// VES-3 with LEG-14: a bell that crumples while the legs still press takes
+/// what it is worth and no more, besides what the legs give in the same
+/// step, which is theirs: they go on bearing what they report.
+#[test]
+fn a_bell_crumples_between_standing_legs() {
+    let mut seen = 0;
+    for down in [9.0, 10.0, 12.0, 15.0, 25.0, 50.0] {
+        for leg in [LT1, LT2, LT05] {
+            let craft = Craft { clear: 0.3, ..hopper(leg) };
+            let mut s = sim(&craft, 0.0, false, Arrival { down, ..dropped(0.01) });
+            let Some((r, _, speed)) = s.until_a_loss() else { continue };
+            if r.crashed != [2] {
+                continue;
+            }
+            seen += 1;
+            let left = -s.world.centre_of_mass_velocity(s.h).x;
+            let legs: f64 = s.loads().iter().sum::<f64>() * DT / s.mass;
+            assert!(legs > 0.0);
+            let on_legs = speed + G * DT - legs;
+            let took = 0.5 * s.mass * (on_legs * on_legs - left * left);
+            let worth = s.worth(&[2]);
+            println!("{down} m/s on {} kg legs: {speed:.2} to {left:.2} m/s, the legs {legs:.2}; the bell took {took:.0} J of {worth:.0}", leg.mass);
+            assert!(took > 0.98 * worth && took < 1.02 * worth, "{down} m/s: took {took} J, worth {worth}");
+        }
+    }
+    assert!(seen > 6, "{seen}");
+}
+
+/// LEG-14: legs pressed through their stops have slowed the craft by their
+/// strength and no more, and it goes on with the rest of its speed.
+#[test]
+fn legs_pressed_through_pass_on_no_more_than_their_strength() {
+    for leg in [LT1, LT2, LT05] {
+        for down in [15.0, 25.0, 50.0, 90.0] {
+            let mut s = sim(&Craft { clear: 1.5, ..hopper(leg) }, 0.0, false, Arrival { down, ..dropped(0.01) });
+            let mut fell = 0.0;
+            while s.last.crashed.is_empty() && fell < 100.0 {
+                s.step();
+                fell += 1.0;
+            }
+            if s.last.crashed.is_empty() {
+                assert!(down < 25.0, "the legs hold {down} m/s");
+                continue;
+            }
+            let r = s.last.clone();
+            assert!(r.crashed.iter().all(|&i| i >= 3), "{down} m/s: {:?}", r.crashed);
+            let left = -s.world.centre_of_mass_velocity(s.h).x;
+            let most = fell * DT * (4.0 * leg.strength / s.mass - G);
+            println!("{down} m/s on {} kg legs: goes on at {left:.2} m/s", leg.mass);
+            assert!(left >= down - most - 0.01 && left < down + G * DT * fell, "{down} m/s: left at {left}, {most} at most taken");
+        }
+    }
+}

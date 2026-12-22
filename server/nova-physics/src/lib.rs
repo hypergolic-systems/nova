@@ -187,7 +187,11 @@ pub struct VesselReport {
     pub broken: Vec<usize>,
     /// Parts destroyed in this step: their first contact with anything
     /// outside the vessel was faster than their crash tolerance. Each part
-    /// is reported once.
+    /// is reported once. They have taken out of the vessel's motion no more
+    /// than the energy of their own mass at their crash tolerance: the
+    /// caller is to take them out before the next step, and what is left
+    /// goes on from the state it is in, to strike in its turn. (Left in
+    /// place they are not destroyed again, and hold the vessel up.)
     pub crashed: Vec<usize>,
     /// The speed each part of `crashed` struck at, m/s, in its order.
     pub impact_speeds: Vec<f64>,
@@ -219,7 +223,8 @@ pub struct ContactPoint {
     /// How deep the shapes overlap, m; negative: apart (still closing, or
     /// moved off since it pushed).
     pub depth_m: f64,
-    /// The normal impulse at the point over the step, N·s.
+    /// The normal impulse at the point over the step, N·s; against another
+    /// vessel, what it was before a part destroyed there gave way.
     pub impulse_n_s: f64,
 }
 
