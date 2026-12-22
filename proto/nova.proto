@@ -772,6 +772,15 @@ message FlightState {
   // and not yet in its physics; when it first enters it is stood on the
   // ground by its colliders (architecture §5.10).
   bool placed = 12;
+  // nova-server: where a launch was stood on its ground, until its structure
+  // changes (architecture §5.10). Absent for every other vessel.
+  Stood stood = 13;
+}
+
+// A place on a body's ground, in the body's turning frame.
+message Stood {
+  Vec3D position = 1;  // the root part's, m
+  QuatD rotation = 2;
 }
 
 message RigidCarried {

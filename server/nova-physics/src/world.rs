@@ -450,6 +450,43 @@ impl World {
         b.set_linvel(velocity, true);
     }
 
+    /// Move the vessel by `by` as it is, its motion and what it is kept
+    /// apart from unchanged. Before a step only.
+    pub fn shift(&mut self, h: VesselHandle, by: V3) {
+        let Some(v) = self.vessels.get_mut(&h.0) else { return };
+        // Its loads are not read across the move.
+        v.fresh = true;
+        let b = &mut self.rapier.bodies[v.body];
+        let pose = Pose::from_parts(b.translation() + by, *b.rotation());
+        b.set_position(pose, true);
+        let colliders = b.colliders().to_vec();
+        for c in colliders {
+            if let Some(c) = self.rapier.colliders.get_mut(c) {
+                if let Some(local) = c.position_wrt_parent().copied() {
+                    c.set_position(pose * local);
+                }
+            }
+        }
+    }
+
+    /// Whether `a` and `b` have hulls no further apart than `within`, m, or
+    /// would come to if `a` moved by `by` past `b`.
+    pub fn meet(&self, a: VesselHandle, b: VesselHandle, by: V3, within: f64) -> bool {
+        use rapier3d_f64::parry::query::{self, ShapeCastOptions};
+        let (Some(va), Some(vb)) = (self.vessels.get(&a.0), self.vessels.get(&b.0)) else { return false };
+        let shapes = |v: &Vessel| -> Vec<&Collider> { self.rapier.bodies[v.body].colliders().iter().filter_map(|&c| self.rapier.colliders.get(c)).collect() };
+        let others = shapes(vb);
+        let options = ShapeCastOptions { max_time_of_impact: 1.0, target_distance: within, ..Default::default() };
+        shapes(va).into_iter().any(|x| {
+            let near = x.compute_aabb().loosened(within);
+            let near = near.merged(&Aabb::new(near.mins + by, near.maxs + by));
+            others.iter().filter(|y| near.intersects(&y.compute_aabb())).any(|y| {
+                query::distance(x.position(), x.shape(), y.position(), y.shape()).is_ok_and(|d| d.distance <= within)
+                    || (by != V3::ZERO && matches!(query::cast_shapes(x.position(), by, x.shape(), y.position(), V3::ZERO, y.shape(), options), Ok(Some(_))))
+            })
+        })
+    }
+
     /// The planet's rotation now (body-fixed to inertial axes) and its
     /// angular velocity: the ground is put there and turns at that rate
     /// through the next step.

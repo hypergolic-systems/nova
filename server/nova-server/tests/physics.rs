@@ -1876,6 +1876,236 @@ fn a_vessel_stands_on_its_pads_scenery_when_it_comes() {
     assert!((before - hi - 0.3).abs() < 0.01, "on the scenery, 30 cm lower: {} m", before - hi);
 }
 
+/// A two-stage craft on the server's stand-in pad, its decoupler staged
+/// (engines cold) and `ticks` ticks run since: the two vessels.
+fn staged_on_the_pad(name: &str, ticks: usize) -> (Rig, [u32; 2]) {
+    let mut rig = Rig::new(name);
+    let upper = rig.command(cp::command::Op::Launch(cp::Launch { craft: "two-stage".into(), ..Default::default() }));
+    for _ in 0..100 {
+        rig.tick();
+    }
+    for _ in 0..3 {
+        if rig.core.world().vessels.len() == 1 {
+            rig.command(cp::command::Op::Stage(cp::Stage {}));
+        }
+    }
+    let ids: Vec<u32> = rig.core.world().vessels.keys().copied().collect();
+    assert_eq!(ids.len(), 2, "the decoupler made two vessels");
+    let lower = *ids.iter().find(|id| **id != upper).unwrap();
+    for _ in 0..ticks {
+        rig.tick();
+    }
+    (rig, [upper, lower])
+}
+
+/// Where `b` is from `a`, and how it moves past it, world axes.
+fn between(rig: &Rig, [a, b]: [u32; 2]) -> ([f64; 3], [f64; 3]) {
+    let (a, b) = (rig.kinematics(a), rig.kinematics(b));
+    (sub(b.position, a.position), sub(b.velocity, a.velocity))
+}
+
+fn part_count(rig: &Rig) -> usize {
+    rig.core.world().vessels.values().map(|v| v.parts.len()).sum()
+}
+
+/// Architecture §5.10: the pad's scenery comes just after a staging on the
+/// stand-in pad. Both pieces are still before their launch, but neither
+/// stands as it was launched: they keep their places relative to each
+/// other, are lifted together where the scenery stands higher, gain no
+/// speed by it, and nothing breaks.
+#[test]
+fn scenery_that_comes_after_a_staging_keeps_the_pieces_together() {
+    for ticks in [0, 1, 2, 50] {
+        for offset in [-0.3, 0.0, 0.3, 1.0] {
+            let name = format!("scenery-staged-{ticks}-{}", (offset * 10.0) as i32);
+            // The same flight with no scenery, for what it would have done.
+            let (mut plain, pair) = staged_on_the_pad(&format!("{name}-plain"), ticks);
+            let (mut rig, same) = staged_on_the_pad(&name, ticks);
+            assert_eq!(pair, same);
+            let parts = part_count(&rig);
+            let (at, moving) = between(&rig, pair);
+            let height = norm(rig.kinematics(pair[1]).position);
+            ksp_pad_scenery_at(&mut rig, offset);
+            let (at_then, moving_then) = between(&rig, pair);
+            assert!(norm(sub(at_then, at)) < 1e-6 && norm(sub(moving_then, moving)) < 1e-6, "{name}: moved past each other by {} m", norm(sub(at_then, at)));
+            let lift = norm(rig.kinematics(pair[1]).position) - height;
+            assert!((lift - offset.max(0.0)).abs() < 0.02, "{name}: lifted by {lift} m");
+            let (mut fastest, mut fastest_plain) = (0.0f64, 0.0f64);
+            for _ in 0..50 {
+                for v in pair {
+                    let (f, _) = over_the_ground(&mut rig, v, 1);
+                    fastest = fastest.max(f);
+                    let (f, _) = over_the_ground(&mut plain, v, 1);
+                    fastest_plain = fastest_plain.max(f);
+                }
+            }
+            println!("{name}: lifted {lift:.4} m; fastest {fastest:.3} m/s, {fastest_plain:.3} with no scenery");
+            assert_eq!(part_count(&rig), parts, "{name}: nothing is destroyed");
+            // Where the scenery is lower they fall to it, no faster than
+            // the fall gives.
+            let fall = (2.0 * G0 * (-offset).max(0.0)).sqrt();
+            assert!(fastest < fastest_plain + fall + 0.1, "{name}: {fastest} m/s against {fastest_plain}");
+        }
+    }
+}
+
+
+/// The vessel's root put `east` and `up` metres from where it is, still
+/// over the ground.
+fn put_aside(rig: &mut Rig, v: u32, from: nova_server::world::Kinematics, east: f64, up: f64) {
+    let p = nova_physics::V3::from_array(from.position);
+    let u = p.normalize();
+    let e = nova_physics::V3::Z.cross(u).normalize();
+    let p = p + e * east + u * up;
+    let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&kerbin(&rig.core)));
+    let w = spin.cross(p);
+    let v3 = |a: nova_physics::V3| Some(cp::Vec3d { x: a.x, y: a.y, z: a.z });
+    let r = from.rotation;
+    rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel: v,
+        position: v3(p),
+        velocity: v3(w),
+        rotation: Some(cp::Quatd { x: r[0], y: r[1], z: r[2], w: r[3] }),
+        angular_velocity: v3(spin),
+        translation_only: false,
+    }));
+}
+
+fn launch_dart(rig: &mut Rig) -> u32 {
+    rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }))
+}
+
+/// Architecture §5.10, two vessels at one site when its scenery comes. A
+/// launch still standing is stood on it, up or down; one moved by hand
+/// since its launch is not set down on lower scenery, but is lifted out of
+/// higher. Neither moves the other.
+#[test]
+fn only_a_launch_that_still_stands_is_set_down_on_lower_scenery() {
+    for offset in [-0.3, 0.3] {
+        let mut rig = Rig::new(&format!("scenery-two-{}", (offset * 10.0) as i32));
+        let moved = launch_dart(&mut rig);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        let k = rig.kinematics(moved);
+        put_aside(&mut rig, moved, k, 3.5, 0.0);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        let stands = launch_dart(&mut rig);
+        assert_ne!(moved, stands);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        let parts = part_count(&rig);
+        let height = |rig: &Rig, v: u32| norm(rig.kinematics(v).position);
+        let before = [moved, stands].map(|v| height(&rig, v));
+        ksp_pad_scenery_at(&mut rig, offset);
+        let by = [height(&rig, moved) - before[0], height(&rig, stands) - before[1]];
+        println!("scenery at {offset}: the moved one by {:.4} m, the launch by {:.4} m", by[0], by[1]);
+        assert!((by[1] - offset).abs() < 0.01, "the launch is stood on it: {} m", by[1]);
+        assert!((by[0] - offset.max(0.0)).abs() < 0.01, "the one moved is only lifted: {} m", by[0]);
+        for _ in 0..200 {
+            rig.tick();
+        }
+        assert_eq!(part_count(&rig), parts, "nothing is destroyed");
+        for (v, was) in [(moved, before[0]), (stands, before[1])] {
+            assert!((height(&rig, v) - was - offset).abs() < 0.02, "vessel {v} rests on the scenery");
+        }
+    }
+}
+
+/// Architecture §5.10: a vessel resting on a launch that still stands. The
+/// launch is not set down from under it, nor lifted into it.
+#[test]
+fn a_launch_with_a_vessel_on_it_moves_with_it() {
+    for offset in [-0.3, 0.3] {
+        let mut rig = Rig::new(&format!("scenery-upon-{}", (offset * 10.0) as i32));
+        let over = launch_dart(&mut rig);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        let k = rig.kinematics(over);
+        // Out of the way while the other is launched, then just over it.
+        put_aside(&mut rig, over, k, 20.0, 0.0);
+        let under = launch_dart(&mut rig);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        // Let down onto it from above, too slowly to break anything.
+        let mut up = 14.0;
+        loop {
+            up -= 0.02;
+            assert!(up > 1.0, "it met the other's top");
+            let k = rig.kinematics(under);
+            put_aside(&mut rig, over, k, 0.0, up);
+            rig.tick();
+            if rig.core.world().vessels[&over].landed() {
+                break;
+            }
+        }
+        assert_eq!(rig.core.world().vessels.len(), 2);
+        let k = rig.kinematics(under);
+        let (at, moving) = between(&rig, [under, over]);
+        ksp_pad_scenery_at(&mut rig, offset);
+        let (at_then, moving_then) = between(&rig, [under, over]);
+        assert!(norm(sub(at_then, at)) < 1e-6 && norm(sub(moving_then, moving)) < 1e-6, "they moved as one");
+        let lift = norm(rig.kinematics(under).position) - norm(k.position);
+        assert!((lift - offset.max(0.0)).abs() < 0.02, "by {lift} m");
+    }
+}
+
+/// Architecture §5.10: an engine burning too weakly to lift its craft has
+/// not moved it: it is stood on the scenery as any launch is.
+#[test]
+fn a_launch_whose_engine_burns_but_has_not_moved_it_is_stood_on_the_scenery() {
+    let mut rig = Rig::new("scenery-burning");
+    let v = launch_dart(&mut rig);
+    for _ in 0..100 {
+        rig.tick();
+    }
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    rig.frame(Some(controls(0.1, 0.0)));
+    for _ in 0..25 {
+        rig.tick();
+    }
+    assert!(rig.core.world().vessels[&v].landed() && rig.core.world().vessels[&v].parts.iter().any(|p| p.thrust_fraction > 0.0), "it burns on the pad");
+    let before = norm(rig.kinematics(v).position);
+    ksp_pad_scenery_at(&mut rig, -0.3);
+    let by = norm(rig.kinematics(v).position) - before;
+    assert!((by + 0.3).abs() < 0.01, "set down on it: {by} m");
+}
+
+/// Architecture §5.10: a joint broken on the pad leaves two pieces standing
+/// in each other: neither is stood on its own.
+#[test]
+fn scenery_that_comes_after_a_break_on_the_pad_keeps_the_pieces_together() {
+    let mut rig = Rig::new("scenery-broken");
+    let v = launch_dart(&mut rig);
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let part = rig.core.world().vessels[&v].parts.iter().find(|p| p.parent != 0 && p.name.to_lowercase().contains("fin")).expect("a fin").id;
+    rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part, factor: 1e-6 }));
+    for _ in 0..10 {
+        if rig.core.world().vessels.len() == 2 {
+            break;
+        }
+        rig.tick();
+    }
+    let ids: Vec<u32> = rig.core.world().vessels.keys().copied().collect();
+    let pair = [ids[0], ids[1]];
+    let parts = part_count(&rig);
+    let (at, _) = between(&rig, pair);
+    ksp_pad_scenery_at(&mut rig, 0.3);
+    let (at_then, _) = between(&rig, pair);
+    assert!(norm(sub(at_then, at)) < 1e-6, "they moved as one");
+    for _ in 0..200 {
+        rig.tick();
+    }
+    assert_eq!(part_count(&rig), parts, "nothing is destroyed");
+}
+
 /// The dart placed landed on the launch pad (not before its launch: as
 /// one landed back on it, or on the runway, would be), let settle on the
 /// server's stand-in pad, quicksaved, and loaded by a new server, which has

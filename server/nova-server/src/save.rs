@@ -324,6 +324,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 wings: c.wings.iter().map(|(&part_index, &stall)| pb::WingStall { part_index, stall }).collect(),
             }),
             placed: v.placed,
+            stood: v.stood.map(|s| pb::Stood { position: v3(s.position), rotation: q4(s.rotation) }),
             ..Default::default()
         }),
         ..Default::default()
@@ -787,6 +788,16 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         held_for_ground: false,
         carried: None,
         placed: flight.placed,
+        stood: match &flight.stood {
+            Some(s) => {
+                let position = from_v3(&s.position);
+                for x in &position {
+                    finite(*x, "where it was stood")?;
+                }
+                Some(crate::world::Stood { position, rotation: from_q4(&s.rotation) })
+            }
+            None => None,
+        },
         attitude: crate::world::Attitude {
             sas: control.sas,
             sas_mode: crate::world::SasMode::Hold,
@@ -1088,6 +1099,7 @@ mod tests {
             gauges: flown.parts.iter().enumerate().map(|(i, _)| [0.1 * i as f64, 0.2, 0.3, 0.4]).collect(),
             wings: [(2, 0.5), (3, 0.0)].into_iter().collect(),
         });
+        flown.stood = Some(crate::world::Stood { position: [600_000.5, 1.25, -2.0], rotation: [0.0, 0.6, 0.0, 0.8] });
         w.clock_anchor = (480.0, 1_000);
         w
     }
