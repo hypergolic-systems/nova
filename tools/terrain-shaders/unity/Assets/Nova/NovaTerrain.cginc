@@ -27,13 +27,37 @@ struct v2f {
   // Shares, which sum to 1.
   float4 w0 : TEXCOORD0;
   float4 w1 : TEXCOORD1;
-  float3 at : TEXCOORD2;
+  // w: what the haze takes, 0 to 1.
+  float4 at : TEXCOORD2;
   float3 normal : TEXCOORD3;
   float3 world : TEXCOORD4;
   UNITY_LIGHTING_COORDS(5, 6)
   // The mean colour of all but material 4, linear, times their share.
-  float3 tint : TEXCOORD7;
+  // w: how much of the Sun is up.
+  float4 tint : TEXCOORD7;
 };
+
+// The share of the light from the ground that the haze takes on its way.
+float haze (float3 at) {
+  float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
+  float3 centre = _Up.xyz * _Up.w;
+  float from = length(centre + eye) - _PlanetRadius, to = length(centre + at) - _PlanetRadius;
+  float h = max(_HazeScaleHeight, 1);
+  float a = exp(-max(from, 0) / h), b = exp(-max(to, 0) / h);
+  float climb = (to - from) / h;
+  float mean = abs(climb) < 0.01 ? 0.5 * (a + b) : (a - b) / climb;
+  return 1 - exp(-_HazeDensity * max(mean, 0) * distance(eye, at));
+}
+
+// The Sun is behind the planet, whatever a slope faces. From a height the
+// horizon, taken to be at altitude 0, is lower.
+float risen (float3 at) {
+  if (_WorldSpaceLightPos0.w != 0) return 1;
+  float3 up = normalize(_Up.xyz * _Up.w + at), sun = mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz);
+  float high = max(length(_Up.xyz * _Up.w + at) - _PlanetRadius, 0);
+  float dip = sqrt(high * (2 * _PlanetRadius + high)) / max(_PlanetRadius + high, 1);
+  return smoothstep(-0.06, 0.04, dot(up, sun) + dip);
+}
 
 v2f vert (appdata v) {
   v2f o;
@@ -45,9 +69,12 @@ v2f vert (appdata v) {
   float sum = dot(v.w0, 1) + dot(v.w1, 1) + 1e-5;
   o.w0 = v.w0 / sum;
   o.w1 = v.w1 / sum;
-  o.tint = o.w0.x * _Palette[0].rgb + o.w0.y * _Palette[1].rgb + o.w0.z * _Palette[2].rgb + o.w0.w * _Palette[3].rgb
+  o.tint.rgb = o.w0.x * _Palette[0].rgb + o.w0.y * _Palette[1].rgb + o.w0.z * _Palette[2].rgb + o.w0.w * _Palette[3].rgb
     + o.w1.y * _Palette[5].rgb + o.w1.z * _Palette[6].rgb + o.w1.w * _Palette[7].rgb;
-  o.at = v.vertex.xyz;
+  o.at.xyz = v.vertex.xyz;
+  // Both change little across a triangle.
+  o.at.w = _HazeDensity > 0 ? haze(v.vertex.xyz) : 0;
+  o.tint.w = risen(v.vertex.xyz);
   o.normal = v.normal + v.lean * (2 * _Morph);
   o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
   UNITY_TRANSFER_LIGHTING(o, float2(0, 0));
@@ -175,7 +202,7 @@ struct Ground { float3 albedo, normal, up; };
 Ground ground (v2f i) {
   Ground g;
   float3 n = normalize(i.normal);
-  g.up = normalize(_Up.xyz * max(_Up.w, 1) + i.at);
+  g.up = normalize(_Up.xyz * max(_Up.w, 1) + i.at.xyz);
 
   // What it is made of. Steep ground is rock, and the steeper the darker
   // (nova_terrain::bake, for the globe too).
@@ -184,7 +211,7 @@ Ground ground (v2f i) {
   float shade = lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
   float4 w0 = i.w0 * (1 - rock), w1 = i.w1 * (1 - rock);
   w1.x += rock;
-  float3 tint = i.tint * (1 - rock) + _Palette[4].rgb * (shade * w1.x);
+  float3 tint = i.tint.rgb * (1 - rock) + _Palette[4].rgb * (shade * w1.x);
 
   // The two that count most are textured, less the third's share, so that
   // nothing jumps where one takes another's place.
@@ -202,9 +229,9 @@ Ground ground (v2f i) {
   float layer_a = _LayerOf[a], layer_b = _LayerOf[b];
 
   Position p;
-  p.at = i.at;
-  p.dx = ddx(i.at);
-  p.dy = ddy(i.at);
+  p.at = i.at.xyz;
+  p.dx = ddx(p.at);
+  p.dy = ddy(p.at);
   p.offset = _TexOffset.xyz;
   p.planes = max(abs(n) - 0.35, 0);
   p.planes *= p.planes;
@@ -281,8 +308,8 @@ Ground ground (v2f i) {
   detail *= exp2(patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
   float faced = _Beds * rocky * smoothstep(0.86, 0.6, upright);
   [branch] if (faced > 0) {
-    float rise = dot(i.at, _Up.xyz);
-    float height = _Up.w - _PlanetRadius + rise + (dot(i.at, i.at) - rise * rise) / (2 * _PlanetRadius);
+    float rise = dot(p.at, _Up.xyz);
+    float height = _Up.w - _PlanetRadius + rise + (dot(p.at, p.at) - rise * rise) / (2 * _PlanetRadius);
     float pixel = max(abs(dot(p.dx, _Up.xyz)), abs(dot(p.dy, _Up.xyz)));
     // They lie a little aslant.
     detail *= exp2(0.75 * beds(height + 28 * field(0, 1, p.at, p.offset), pixel) * faced * _Detail * fades);
@@ -295,33 +322,12 @@ Ground ground (v2f i) {
   return g;
 }
 
-// The share of the light from the ground that the haze takes on its way.
-float haze (v2f i, out float3 up) {
-  float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
-  float3 centre = _Up.xyz * _Up.w;
-  float from = length(centre + eye) - _PlanetRadius, to = length(centre + i.at) - _PlanetRadius;
-  up = normalize(centre + i.at);
-  float h = max(_HazeScaleHeight, 1);
-  float a = exp(-max(from, 0) / h), b = exp(-max(to, 0) / h);
-  float climb = (to - from) / h;
-  float mean = abs(climb) < 0.01 ? 0.5 * (a + b) : (a - b) / climb;
-  return 1 - exp(-_HazeDensity * max(mean, 0) * distance(eye, i.at));
-}
-
-// The Sun is behind the planet, whatever a slope faces. From a height the
-// horizon, taken to be at altitude 0, is lower.
-float risen (float3 at, float3 up, float3 sun) {
-  float high = max(length(_Up.xyz * _Up.w + at) - _PlanetRadius, 0);
-  float dip = sqrt(high * (2 * _PlanetRadius + high)) / max(_PlanetRadius + high, 1);
-  return smoothstep(-0.06, 0.04, dot(up, sun) + dip);
-}
-
 float4 base (v2f i) : SV_Target {
   Ground g = ground(i);
-  float3 n = UnityObjectToWorldNormal(g.normal), up = UnityObjectToWorldNormal(g.up);
+  float3 n = mul((float3x3)unity_ObjectToWorld, g.normal), up = mul((float3x3)unity_ObjectToWorld, g.up);
   float3 sun = _WorldSpaceLightPos0.xyz;
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * risen(i.at, up, sun));
+  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * i.tint.w);
   light += max(ShadeSH9(float4(n, 1)), 0);
 #ifdef VERTEXLIGHT_ON
   light += Shade4PointLights(unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0,
@@ -333,25 +339,18 @@ float4 base (v2f i) : SV_Target {
 #endif
   float3 c = g.albedo * light;
   [branch] if (_HazeDensity > 0) {
-    float3 hup;
-    float k = haze(i, hup);
     float3 glow = _HazeColour.rgb * (_LightColor0.rgb * saturate(dot(up, sun) * 2 + 0.2));
-    c = lerp(c, glow, k);
+    c = lerp(c, glow, i.at.w);
   }
   return float4(c, _Opacity);
 }
 
 float4 add (v2f i) : SV_Target {
   Ground g = ground(i);
-  float3 n = UnityObjectToWorldNormal(g.normal), up = UnityObjectToWorldNormal(g.up);
+  float3 n = mul((float3x3)unity_ObjectToWorld, g.normal);
   float3 to = normalize(UnityWorldSpaceLightDir(i.world));
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  if (_WorldSpaceLightPos0.w == 0) lit *= risen(i.at, up, to);
-  float3 c = g.albedo * _LightColor0.rgb * (max(dot(n, to), 0) * lit);
-  [branch] if (_HazeDensity > 0) {
-    float3 hup;
-    c *= 1 - haze(i, hup);
-  }
+  float3 c = g.albedo * _LightColor0.rgb * (max(dot(n, to), 0) * lit * i.tint.w * (1 - i.at.w));
   return float4(c * _Opacity, 0);
 }
 #endif
