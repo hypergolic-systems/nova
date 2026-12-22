@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use nova_terrain::landform::{CraterLaw, Craters, Volcano};
+use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
 use nova_terrain::math::{Detail, add, cross, direction, length, normalize, scale, V};
 use nova_terrain::{recipe, Terrain};
 
@@ -239,6 +239,10 @@ fn islands_are_not_torn() {
     no_tears("Kerbin", &in_zone("Kerbin", "Archipelago", 500));
 }
 #[test]
+fn steppes_are_not_torn() {
+    no_tears("Kerbin", &in_zone("Kerbin", "Steppe", 1_000));
+}
+#[test]
 fn dunes_are_not_torn() {
     no_tears("Duna", &in_zone("Duna", "Dune Sea", 300));
     no_tears("Kerbin", &in_zone("Kerbin", "Desert", 300));
@@ -276,16 +280,113 @@ fn river_mouths_are_not_torn() {
     }
     no_tears("Kerbin", &walks);
 }
-/// Along and across the great canyon, over the insides of its bends.
+/// Over the bends of the great canyon's troughs, where they join and where
+/// they end, over the maze at its head and the fallen ground at its mouth.
 #[test]
 fn canyon_bends_are_not_torn() {
     let mut walks = Vec::new();
-    for (lat, lon) in [(-8.0, -80.0), (-11.94, -80.88), (-12.0, -66.0), (-10.0, -50.0), (-6.0, -50.0)] {
+    for (lat, lon) in [(-7.4, -86.0), (-7.8, -73.0), (-10.8, -60.0), (-12.0, -38.0), (-2.4, -69.0), (-7.6, -65.0), (3.0, -70.0), (-6.4, -56.0), (3.5, -28.0), (-15.0, -59.0), (-5.4, -101.0), (-8.0, -33.0)] {
         for k in 0..12 {
-            walks.push((direction(lat + k as f64 * 0.31 - 1.7, lon), 90.0, 10.0, 3_000));
-            walks.push((direction(lat, lon + k as f64 * 0.31 - 1.7), 0.0, 10.0, 5_000));
+            let aside = k as f64 * 0.9 - 5.0;
+            walks.push((direction(lat + aside, lon), 90.0, 10.0, 6_000));
+            walks.push((direction(lat, lon + aside), 0.0, 10.0, 6_000));
         }
     }
+    no_tears("Duna", &walks);
+}
+
+/// What is scattered is met from anywhere it reaches, half a cell off, also
+/// where a cell is so large that the planet curves away within it: otherwise
+/// its outer parts are cut off at a wall.
+#[test]
+fn scattered_things_are_met_everywhere_they_reach() {
+    // The largest craters' cells on the Mun are over half its radius.
+    for (cells_to_a_radius, seeds) in [(1.48f64, 400), (2.96, 100), (3.5, 60), (6.0, 20), (20.0, 2)] {
+        for seed in 0..seeds {
+            let mut centres = HashMap::new();
+            for d in spread((60.0 * cells_to_a_radius * cells_to_a_radius) as usize) {
+                scattered(seed, d, cells_to_a_radius, 1.0, |c, k| {
+                    centres.insert(k, c);
+                });
+            }
+            assert!(!centres.is_empty());
+            for (&k, &c) in &centres {
+                let east = normalize(cross([0.0, 0.0, 1.0], c));
+                let north = cross(c, east);
+                // Straight across, not along the ground.
+                let turn = 2.0 * (0.5 * 0.4999 / cells_to_a_radius).asin();
+                for i in 0..32 {
+                    let (s, co) = (i as f64 * std::f64::consts::TAU / 32.0).sin_cos();
+                    let there = add(scale(c, turn.cos()), scale(add(scale(east, s), scale(north, co)), turn.sin()));
+                    let mut met = false;
+                    scattered(seed, there, cells_to_a_radius, 1.0, |_, other| met |= other == k);
+                    assert!(met, "{cells_to_a_radius} cells to a radius, seed {seed}: one at {c:?} is not met from {there:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Walks of 6 km across the edge of a zone, wherever it is met.
+fn across_the_edge(name: &str, zone: &str, most: usize) -> Vec<(V, f64, f64, usize)> {
+    let t = terrain(name);
+    let zone = t.planet().zones.iter().position(|z| *z == zone).unwrap() as u16;
+    let inside = |d: V| t.sample(d, 500.0).zone == zone;
+    let mut walks = Vec::new();
+    for d in spread(60_000).filter(|d| inside(*d)) {
+        for k in 0..4 {
+            let north = k as f64 * 90.0;
+            let east = normalize([-d[1], d[0], 0.0]);
+            let go = add(scale(east, north.to_radians().sin()), scale(cross(d, east), north.to_radians().cos()));
+            let off = |m: f64| normalize(add(d, scale(go, m / t.planet().radius_m)));
+            if !inside(off(5_000.0)) {
+                walks.push((off(2_500.0), north, 4.0, 1_500));
+                break;
+            }
+        }
+    }
+    // From pole to pole, not the first that are met.
+    let every = walks.len().div_ceil(most).max(1);
+    walks.into_iter().step_by(every).collect()
+}
+/// Where lava laps the highlands and the walls of its basins.
+#[test]
+fn shores_of_the_maria_are_not_torn() {
+    no_tears("Mun", &across_the_edge("Mun", "Mare", 300));
+}
+/// The scarp between Duna's highlands and lowlands, wall and slope and where
+/// one turns into the other.
+#[test]
+fn dunas_scarp_is_not_torn() {
+    no_tears("Duna", &across_the_edge("Duna", "Northern Lowlands", 300));
+}
+/// From bare ground onto each of Duna's ice sheets. The sheet's own edge, not
+/// the frost's round it, which is only a colour: a polar cap by its zone
+/// begins at the frost.
+#[test]
+fn edges_of_dunas_ice_are_not_torn() {
+    let (from, to) = (0.90f64.asin().to_degrees(), 0.98f64.asin().to_degrees());
+    let long = (to - from).to_radians() * terrain("Duna").planet().radius_m;
+    let step = 5.0;
+    let walks: Vec<_> = (0..240).map(|k| (direction(if k % 2 == 0 { 0.5 } else { -0.5 } * (from + to), k as f64 * 1.5), 0.0, step, (long / step) as usize)).collect();
+    no_tears("Duna", &walks);
+}
+
+/// Out from the middle of the great canyon to where nothing of it is left:
+/// over its brink, and over every line past which the recipe stops asking
+/// how far away it is.
+#[test]
+fn ground_round_the_great_canyon_is_not_torn() {
+    let t = terrain("Duna");
+    let r = t.planet().radius_m;
+    let mut walks = Vec::new();
+    for (i, d) in spread(12_000).enumerate() {
+        let (lat, lon) = (d[2].asin().to_degrees(), d[1].atan2(d[0]).to_degrees());
+        if (-36.0..22.0).contains(&lat) && (-125.0..-8.0).contains(&lon) {
+            walks.push((d, i as f64 * 77.0, 8.0, 1_500));
+        }
+    }
+    assert!(walks.len() as f64 * 12_000.0 > r);
     no_tears("Duna", &walks);
 }
 
@@ -312,7 +413,7 @@ fn crater_middles(craters: &Craters, radius_m: f64, simple: usize) -> Vec<V> {
 #[test]
 fn middles_of_the_muns_craters_are_not_torn() {
     let mun = recipe::mun();
-    let mut middles = crater_middles(&recipe::mun_since(&mun), mun.radius_m, 300);
+    let mut middles: Vec<V> = recipe::mun_since(&mun).iter().flat_map(|c| crater_middles(c, mun.radius_m, 300)).collect();
     middles.extend(crater_middles(&recipe::mun_before(&mun), mun.radius_m, 0));
     // Two of the rayed ones.
     middles.extend([direction(-43.0, -11.0), direction(9.0, -20.0)]);
@@ -361,7 +462,7 @@ fn slopes_vanish_in_the_middle_of_round_things() {
 /// coarse sample too.
 #[test]
 fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
-    for (name, zones) in [("Kerbin", &["Mountains", "Highlands", "Coast"][..]), ("Mun", &["Basin Rim", "Rayed Crater", "Highlands", "Rille"]), ("Duna", &["Great Canyon", "Shield Volcano", "Southern Highlands"])] {
+    for (name, zones) in [("Kerbin", &["Mountains", "Highlands", "Coast", "Archipelago", "Steppe"][..]), ("Mun", &["Basin Rim", "Rayed Crater", "Highlands", "Rille", "Mare"]), ("Duna", &["Great Canyon", "Shield Volcano", "Southern Highlands", "Northern Lowlands", "Dune Sea", "Polar Cap"])] {
         let t = terrain(name);
         for d in zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
             let fine = t.height(d);
