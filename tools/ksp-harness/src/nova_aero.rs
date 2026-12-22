@@ -8,7 +8,7 @@
 //! `just harness-nova-aero` runs them on a clone of its own: the pruned
 //! parts of `just harness-nova` with stock's Mk16 parachute added, given a
 //! stand-in definition (`tools/ksp-harness/fixtures/aero/parachuteSingle.toml`,
-//! never in `data/`). `nova-launch` compares the checked-in attach nodes
+//! never in `data/`). `client/launch` compares the checked-in attach nodes
 //! with every simulated part KSP reports, so it is not run on that clone.
 
 use crate::nova::{command_ok, eval_numbers, f, finish, new_game, nova, part, ready, server_log_lines, set_throttle, switch, to_pad, vec3, vessel, wait_vessels};
@@ -22,12 +22,12 @@ use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
-        name: "nova-aero-drag",
+        name: "aero/drag",
         about: "the slice climbs under SAS and coasts: the air is the server's (its force on the vessel opposes the vessel's motion through the air and is what accelerates it beyond gravity, AERO-3, D28); KSP applies no force and draws the vessel where the server has it; stock's air heats no part (AERO-18)",
         run: drag,
     },
     Scenario {
-        name: "nova-aero-chute",
+        name: "aero/chute",
         about: "a probe on a Mk16 placed by DevPlace falling through 8 km: staged, the server opens its chute semi-deployed above 1,000 m and fully below, KSP shows the canopy, and it comes down at the speed where the air's drag equals its weight (AERO-16); dropped again faster, the server breaks the chute off (AERO-17)",
         run: chute,
     },
@@ -173,7 +173,7 @@ fn convection(ctx: &mut Ctx) -> Result<Convection> {
     Ok(Convection { flux_kw: x[0], temp_multiplier: x[1], _coefficient_w_m2k: x[2], enabled: x[3] == 1.0 })
 }
 
-// ---- nova-aero-drag --------------------------------------------------------
+// ---- aero/drag --------------------------------------------------------
 
 fn drag(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
@@ -257,7 +257,7 @@ fn drag(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-aero-chute -------------------------------------------------------
+// ---- aero/chute -------------------------------------------------------
 
 /// Place the `drop` craft, made active, on rails on the orbit that has it
 /// fall through `DROP_ALTITUDE` at `speed` (straight down over the ground,

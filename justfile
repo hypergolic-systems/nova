@@ -296,11 +296,11 @@ harness *args: harness-build
     KSP_HARNESS_KSP_DIR="{{harness_ksp_dir}}" target/release/ksp-harness "$@"
 
 # Boot KSP headless, run one scenario, quit KSP. Exit code 0 = pass.
-harness-run scenario="smoke": test-driver-install harness-build
+harness-run scenario="stock/smoke": test-driver-install harness-build
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" run {{scenario}}
 
 # The milestone-1 check: stock craft to the pad, warp, launch.
-harness-smoke: (harness-run "smoke")
+harness-smoke: (harness-run "stock/smoke")
 
 # Build the fast-boot test install: a clone of the base install without the
 # expansions and KSPedia, and with only the parts the given stock craft
@@ -313,11 +313,11 @@ harness-fast-install crafts="Jumping Flea": test-driver-install harness-build
 
 # harness-run on the fast-boot install, with texture loading stubbed out.
 # Not for anything that looks at pixels, expansion content or other parts.
-harness-run-fast scenario="smoke" crafts="Jumping Flea": (harness-fast-install crafts)
+harness-run-fast scenario="stock/smoke" crafts="Jumping Flea": (harness-fast-install crafts)
     target/release/ksp-harness --ksp-dir "{{harness_fast_dir}}" --run-dir target/ksp-harness-fast \
         --fast-boot stub-textures run {{scenario}}
 
-harness-smoke-fast: (harness-run-fast "smoke")
+harness-smoke-fast: (harness-run-fast "stock/smoke")
 
 # --- Parts (parts/: build123d -> KSP .mu + .cfg + textures) ---
 
@@ -599,18 +599,18 @@ harness-nova-install: test-driver-install harness-build
 
 # KSP-in-the-loop scenarios for Nova.Client (tools/ksp-harness/src/nova.rs):
 #   just harness-nova                     the whole slice, one KSP
-#   just harness-nova nova-connect        one scenario
-harness-nova scenarios="nova-connect nova-scenes nova-launch nova-pad nova-burn nova-stage nova-break nova-crash nova-saves nova-placement nova-debug nova-attitude": harness-nova-install
+#   just harness-nova client/connect        one scenario
+harness-nova scenarios="client/connect client/scenes client/launch viewer/pad flight/burn flight/stage flight/break flight/crash flight/saves viewer/placement client/debug flight/attitude": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
 # Aerodynamics in KSP (tools/ksp-harness/src/nova_aero.rs), on a clone of
 # its own: the parts of harness-nova and stock's Mk16 parachute, which Nova
 # has no design for and the harness gives a stand-in definition
-# (tools/ksp-harness/fixtures/aero). nova-launch compares the checked-in
+# (tools/ksp-harness/fixtures/aero). client/launch compares the checked-in
 # attach nodes with every simulated part KSP reports, so it is not run here.
 #   just harness-nova-aero                 both scenarios, one KSP (~8 min)
-#   just harness-nova-aero nova-aero-drag  one
+#   just harness-nova-aero aero/drag  one
 harness_nova_aero_dir := env_var_or_default('KSP_HARNESS_NOVA_AERO_DIR', justfile_directory() / 'target/ksp-nova-aero')
 
 harness-nova-aero-install: test-driver-install harness-build
@@ -630,7 +630,7 @@ harness-nova-aero-install: test-driver-install harness-build
     done
     cp tools/ksp-harness/fixtures/aero/*.toml "$parts/Harness/"
 
-harness-nova-aero scenarios="nova-aero-drag nova-aero-chute": harness-nova-aero-install
+harness-nova-aero scenarios="aero/drag aero/chute": harness-nova-aero-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_aero_dir}}" --run-dir target/ksp-harness-nova-aero \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
@@ -640,8 +640,8 @@ harness-nova-aero scenarios="nova-aero-drag nova-aero-chute": harness-nova-aero-
 # rule. Their vessels are put straight into orbit by the server's
 # development placement command, which NOVA_DEV_COMMANDS=1 switches on.
 #   just harness-nova-fleet               all of them, one KSP (~6 min)
-#   just harness-nova-fleet nova-warp     one scenario
-harness-nova-fleet scenarios="nova-ephemeris nova-tracking nova-warp nova-soi nova-rendezvous nova-fleet-saves nova-wreck": harness-nova-install
+#   just harness-nova-fleet fleet/warp     one scenario
+harness-nova-fleet scenarios="fleet/ephemeris fleet/tracking fleet/warp fleet/soi fleet/rendezvous fleet/saves fleet/wreck": harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
@@ -652,7 +652,7 @@ harness-nova-fleet scenarios="nova-ephemeris nova-tracking nova-warp nova-soi no
 # having it. One KSP, ~2.5 min, most of it the boot.
 harness_nova_full_dir := env_var_or_default('KSP_HARNESS_NOVA_FULL_DIR', justfile_directory() / 'target/ksp-nova-full')
 
-harness-nova-full scenarios="nova-full-install nova-scenes": test-driver-install harness-build
+harness-nova-full scenarios="full/install client/scenes": test-driver-install harness-build
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_full_dir}}" --force
     just client-install "{{harness_nova_full_dir}}"
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
@@ -663,10 +663,10 @@ harness-nova-full scenarios="nova-full-install nova-scenes": test-driver-install
 # symmetric pair, staged by the server, launched from the document and
 # flown; then a wider sample of the defined parts is put into vessels;
 # Nova's parts browser picks and throws away parts in stock's editor
-# (nova-editor-browser); files, history, loadouts, power and previews;
-# a launcher and its payload launched from the pad (nova-editor-payload).
+# (editor/browser); files, history, loadouts, power and previews;
+# a launcher and its payload launched from the pad (editor/payload).
 #   just harness-nova-editor               every scenario, one KSP (~15 min)
-#   just harness-nova-editor nova-editor   one scenario
+#   just harness-nova-editor editor/build   one scenario
 harness-nova-editor-install: test-driver-install harness-build
     target/release/ksp-harness --ksp-dir "{{harness_ksp_dir}}" clone "{{harness_nova_full_dir}}" --force
     just client-install "{{harness_nova_full_dir}}"
@@ -674,12 +674,12 @@ harness-nova-editor-install: test-driver-install harness-build
 # NOVA_UI=1: the client behaves as if Nova's UI (Nova.Client.Dragonglass)
 # were installed, hiding stock's editor toolbar, parts list and flight staging stack,
 # which the clone (no Dragonglass) would otherwise keep.
-harness-nova-editor scenarios="nova-editor nova-editor-parts nova-editor-browser nova-editor-files nova-editor-history nova-editor-loadout nova-editor-power nova-editor-preview nova-editor-payload nova-editor-crew": harness-nova-editor-install
+harness-nova-editor scenarios="editor/build editor/parts editor/browser editor/files editor/history editor/loadout editor/power editor/preview editor/payload editor/crew": harness-nova-editor-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_full_dir}}" --run-dir target/ksp-harness-nova-full \
         --ksp-env NOVA_DEV_COMMANDS=1 --ksp-env NOVA_UI=1 run {{scenarios}}
 
 # Nova's definitions with one more file, for a part KSP does not have: what
-# nova-missing-part starts the server on.
+# failures/missing-part starts the server on.
 harness_missing_part_dir := justfile_directory() / 'target/nova-missing-part-definitions'
 
 # The ways Nova can fail to take charge, each in its own KSP: the server
@@ -689,13 +689,13 @@ harness_missing_part_dir := justfile_directory() / 'target/nova-missing-part-def
 # KSP does not have is a warning, and the game goes on.
 harness-nova-failures: harness-nova-install
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
-        --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run nova-no-server --allow-log-errors
+        --fast-boot stub-textures --ksp-env NOVA_SERVER_BIN=/nonexistent/nova-server run failures/no-server --allow-log-errors
     rm -rf "{{harness_missing_part_dir}}" && cp -R "{{harness_nova_dir}}/GameData/Nova/Data" "{{harness_missing_part_dir}}"
     printf 'part = "novaHarnessNoSuchPart"\ngroup = "structural.separation"\ndry_mass_kg = 1\n[structure]\nbreaking_force_kn = 22\nbreaking_torque_knm = 22\ncrash_tolerance_m_s = 9\n' > "{{harness_missing_part_dir}}/Parts/noSuchPart.toml"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
-        --fast-boot stub-textures --ksp-env NOVA_DEFINITIONS="{{harness_missing_part_dir}}" run nova-missing-part
+        --fast-boot stub-textures --ksp-env NOVA_DEFINITIONS="{{harness_missing_part_dir}}" run failures/missing-part
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
-        --fast-boot stub-textures run nova-server-lost --allow-log-errors
+        --fast-boot stub-textures run failures/server-lost --allow-log-errors
 
 # The mod attached to a server it did not start (NOVA_SERVER_ATTACH, as
 # GameData/Nova/attach.txt does on the laptop): the handshake and a launch
@@ -714,16 +714,16 @@ harness-nova-attach: harness-nova-install server-build
     server=$!
     trap 'kill $server 2>/dev/null || true' EXIT
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \
-        --ksp-env NOVA_SERVER_ATTACH=127.0.0.1:47610 --ksp-env NOVA_SERVER_TOKEN=attachtest run nova-connect nova-launch
+        --ksp-env NOVA_SERVER_ATTACH=127.0.0.1:47610 --ksp-env NOVA_SERVER_TOKEN=attachtest run client/connect client/launch
     test -f "$log" || { echo "FAIL: KSP's log did not reach the server: no $log"; exit 1; }
     grep -q "attaching to nova-server at 127.0.0.1:47610" "$log" || { echo "FAIL: $log does not say the mod attached"; exit 1; }
     grep -q "connected to nova-server" "$log" || { echo "FAIL: $log does not say the mod connected"; exit 1; }
     grep -q "\[HighLogic\]: =* Scene Change" "$log" || { echo "FAIL: $log has none of stock's own lines"; exit 1; }
     echo "KSP's log reached the server: $log ($(wc -l < "$log") lines)"
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \
-        --ksp-env NOVA_SERVER_ATTACH=127.0.0.1:47619 --ksp-env NOVA_SERVER_TOKEN=attachtest run nova-no-server --allow-log-errors
+        --ksp-env NOVA_SERVER_ATTACH=127.0.0.1:47619 --ksp-env NOVA_SERVER_TOKEN=attachtest run failures/no-server --allow-log-errors
     target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir "$run/ksp" --fast-boot stub-textures \
-        --ksp-env NOVA_SERVER_ATTACH=localhost run nova-no-server --allow-log-errors
+        --ksp-env NOVA_SERVER_ATTACH=localhost run failures/no-server --allow-log-errors
 
 # Regenerate the attach nodes checked in for servers that run with no KSP
 # (server/nova-server/fixtures/extracted/attach-nodes.toml): boot KSP, and
@@ -733,7 +733,7 @@ harness-nova-attach: harness-nova-install server-build
 # with Nova.Client for all of stock).
 extract-attach-nodes parts="simulated" out=(justfile_directory() / "server/nova-server/fixtures/extracted/attach-nodes.toml"): harness-nova-install
     NOVA_EXTRACT_OUT="{{out}}" NOVA_EXTRACT_PARTS="{{parts}}" target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" \
-        --run-dir target/ksp-harness-nova --fast-boot stub-textures run nova-extract-nodes
+        --run-dir target/ksp-harness-nova --fast-boot stub-textures run tool/extract-nodes
 
 # --- Release packaging ---
 

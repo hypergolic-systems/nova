@@ -28,72 +28,72 @@ use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
-        name: "nova-connect",
+        name: "client/connect",
         about: "the mod starts nova-server on Nova's definition files, handshakes, reports what KSP loaded (part names and attach nodes), and exchanges frames; KSP's save path writes nothing",
         run: connect,
     },
     Scenario {
-        name: "nova-scenes",
+        name: "client/scenes",
         about: "every scene change is granted by the server, and KSP moves between scenes on a Game that exists only in memory",
         run: scenes,
     },
     Scenario {
-        name: "nova-launch",
+        name: "client/launch",
         about: "launch through the server: the craft is materialised from the server's definition with the server's ids, stock behaviour off",
         run: launch,
     },
     Scenario {
-        name: "nova-burn",
+        name: "flight/burn",
         about: "fly under server-computed thrust and mass; burn the booster tank to exact depletion",
         run: burn,
     },
     Scenario {
-        name: "nova-stage",
+        name: "flight/stage",
         about: "stage: the server splits its world and sends Separate with the result; KSP carries it out and takes the ids; a quicksave in the window; parts and mass conserved",
         run: stage,
     },
     Scenario {
-        name: "nova-break",
+        name: "flight/break",
         about: "which vessel is flown is the server's choice (a stock switch is a request it grants; stock's own pick does nothing); a joint overloaded in flight (DevOverloadJoint) is broken by the server's physics and KSP shows the two vessels it sends, under its ids, neither piece jumping as it is drawn",
         run: breakage,
     },
     Scenario {
-        name: "nova-crash",
+        name: "flight/crash",
         about: "a hard landing: destroyed parts and broken joints reach the server as events, and both sides end with the same wreckage, flying the vessel the server chose",
         run: crash,
     },
     Scenario {
-        name: "nova-saves",
+        name: "flight/saves",
         about: "quicksave, quickload (part trees reused), quickload across a staging (rebuilt), revert to launch",
         run: saves,
     },
     Scenario {
-        name: "nova-attitude",
+        name: "flight/attitude",
         about: "attitude control (specs/design/control.md), the server's and drawn by KSP: a stock craft in orbit turned by its wheel, then by wheel and RCS, translated by RCS alone, held by SAS switched through stock's action group, and steered by its engine's gimbal; the server's axes are stock's",
         run: attitude,
     },
     Scenario {
-        name: "nova-no-server",
+        name: "failures/no-server",
         about: "(start KSP with NOVA_SERVER_BIN pointing nowhere, or NOVA_SERVER_ATTACH at an address nothing listens on, and --allow-log-errors) a server that cannot start or be reached is reported to the player, and the game stays stock",
         run: no_server,
     },
     Scenario {
-        name: "nova-missing-part",
+        name: "failures/missing-part",
         about: "(start KSP with NOVA_DEFINITIONS pointing at definitions with one more file, for a part KSP does not have) the definition is reported as a warning naming the part and the file, on both sides, and the game goes on: the craft launches",
         run: missing_part,
     },
     Scenario {
-        name: "nova-full-install",
+        name: "full/install",
         about: "(on an install with every stock part and all of Nova's definitions: `just harness-nova-full`) every stock part that has a definition is taken over and no other; the only warnings are for definitions of parts this install lacks (ReStock Plus's); the craft launches and flies among them",
         run: full_install,
     },
     Scenario {
-        name: "nova-extract-nodes",
+        name: "tool/extract-nodes",
         about: "(with NOVA_EXTRACT_OUT=<file> in the harness's environment) write the attach nodes KSP compiled, for the parts the server simulates (NOVA_EXTRACT_PARTS=all: every part), as a Nova definition file for servers that run with no KSP",
         run: extract_nodes,
     },
     Scenario {
-        name: "nova-server-lost",
+        name: "failures/server-lost",
         about: "(run it last, with --allow-log-errors) the server dies in flight: the game is paused and the player is told",
         run: server_lost,
     },
@@ -841,7 +841,7 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     let later = nova(ctx, "vessels", json!({}))?;
     let w = vessel(&later, id)?;
     let moved = surface_distance(w, &v);
-    ctx.check(moved < 0.05 && f(&w["tilt_deg"]) < 2.0, format!("it has not moved ({moved:.4} m in 3 s; nova-pad measures its rest)"))?;
+    ctx.check(moved < 0.05 && f(&w["tilt_deg"]) < 2.0, format!("it has not moved ({moved:.4} m in 3 s; viewer/pad measures its rest)"))?;
     let situation = server_situation(ctx, id)?;
     ctx.check(situation == tp::Situation::Prelaunch, format!("the server has it PRELAUNCH ({situation:?})"))?;
     ctx.check(f(&w["thrust"]) == 0.0 && f(&w["drawn_thrust"]) == 0.0, "no thrust before staging")?;
@@ -2000,7 +2000,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-attitude: wheels, RCS and gimbal (specs/design/control.md) -------
+// ---- flight/attitude: wheels, RCS and gimbal (specs/design/control.md) -------
 
 /// The `attitude-stock` craft (server/nova-server/src/crafts.rs): OKTO,
 /// FL-T400, LV-T45, four RV-105 blocks and a Stratus-V, in that order.

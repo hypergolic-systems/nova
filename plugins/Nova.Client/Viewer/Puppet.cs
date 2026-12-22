@@ -362,7 +362,7 @@ namespace Nova.Client {
     // camera, the floating origin): where stock has each puppet's root
     // part, as latitude, longitude and altitude, against where the pose it
     // was placed from is at its UT (Frames.Surface): the frame rule
-    // checked end to end (Task 16's nova-placement).
+    // checked end to end (Task 16's viewer/placement).
     internal void ViewerLate() {
       if (!Active || !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) return;
       Observe();

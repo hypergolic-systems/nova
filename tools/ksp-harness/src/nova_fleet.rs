@@ -26,37 +26,37 @@ use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
-        name: "nova-ephemeris",
+        name: "fleet/ephemeris",
         about: "the server's ephemeris and Kepler propagation against KSP's own: body positions over ten years, the Sun's direction, body rotation, a stock-propagated orbit over a thousand turns, and stock's patched conics for a Mun flyby",
         run: ephemeris,
     },
     Scenario {
-        name: "nova-tracking",
+        name: "fleet/tracking",
         about: "the tracking station lists exactly the server's vessels, as ghosts with the server's ids, names and orbits; selection and hover report the server's ids; Terminate and Recover go to the server; Fly materialises an orbiting vessel and a landed one where the server has them",
         run: tracking,
     },
     Scenario {
-        name: "nova-warp",
+        name: "fleet/warp",
         about: "time warp on rails: the orbit is handed to the server and back (OnRails, SetOrbit), KSP warps through many orbits with a ghost in the map view, and off rails the vessel is where the server's orbit says",
         run: warp,
     },
     Scenario {
-        name: "nova-soi",
+        name: "fleet/soi",
         about: "a sphere-of-influence change under warp: the server makes it, at the instant its patches said, KSP follows by SetOrbit for the flown vessel and for a ghost, and warp is held down through it",
         run: soi,
     },
     Scenario {
-        name: "nova-rendezvous",
+        name: "fleet/rendezvous",
         about: "physics range is the server's decision: a ghost that comes within range of the active vessel is materialised where its orbit has it, and torn down to a ghost again when it leaves; the active vessel's part tree is kept throughout",
         run: rendezvous,
     },
     Scenario {
-        name: "nova-fleet-saves",
+        name: "fleet/saves",
         about: "quicksave, quickload and revert with several vessels: materialised vessels that match are reused, ghosts come back on their orbits, and a launch among them reverts to the pad",
         run: fleet_saves,
     },
     Scenario {
-        name: "nova-wreck",
+        name: "fleet/wreck",
         about: "the active vessel's root is destroyed: with a controllable vessel standing nearby the server flies that; with nothing controllable left it ends the flight at the tracking station, where the wreckage is listed, and says why",
         run: wreck,
     },
@@ -353,7 +353,7 @@ fn mun_transfer(eph: &Ephemeris, lead_deg: f64, start: f64) -> Result<OrbitalEle
     orbit::from_state(kerbin.mu, [rp * cos, rp * sin, 0.0], [-vp * sin, vp * cos, 0.0], start).ok_or_else(|| anyhow!("no transfer orbit"))
 }
 
-// ---- nova-ephemeris -----------------------------------------------------------
+// ---- fleet/ephemeris -----------------------------------------------------------
 
 /// Nova's air (the install's `GameData/Nova/Data/Bodies`, what the server
 /// reads) against stock's own at the altitudes the `bodies` hook samples:
@@ -414,7 +414,7 @@ fn ephemeris(ctx: &mut Ctx) -> Result<()> {
         // Rotation: where the prime meridian points now.
         // Rotation: how far the body has turned by now. (Which way the
         // meridian then points is checked in flight, where stock turns the
-        // bodies: nova-tracking.)
+        // bodies: fleet/tracking.)
         if body.rotation.rotates {
             let angle = nova_server::world::meridian(body, now);
             let d = (angle - f(&b["rotation_angle"])).rem_euclid(std::f64::consts::TAU);
@@ -508,7 +508,7 @@ fn ephemeris(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-tracking ---------------------------------------------------------------
+// ---- fleet/tracking ---------------------------------------------------------------
 
 fn tracking(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
@@ -692,7 +692,7 @@ fn tracking(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-warp -------------------------------------------------------------------
+// ---- fleet/warp -------------------------------------------------------------------
 
 /// Time warp at stock's rails `index` (0: real time), asked as the
 /// player's warp keys ask (`SetWarp`, Patches.cs 40): the server's clock is
@@ -841,7 +841,7 @@ fn warp(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-soi --------------------------------------------------------------------
+// ---- fleet/soi --------------------------------------------------------------------
 
 fn soi(ctx: &mut Ctx) -> Result<()> {
     // KSP (headless) logs this native error as the camera follows the flown
@@ -987,7 +987,7 @@ fn soi(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-rendezvous ---------------------------------------------------------------
+// ---- fleet/rendezvous ---------------------------------------------------------------
 
 fn rendezvous(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
@@ -1110,7 +1110,7 @@ fn rendezvous(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-fleet-saves ----------------------------------------------------------------
+// ---- fleet/saves ----------------------------------------------------------------
 
 fn fleet_saves(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
@@ -1201,7 +1201,7 @@ fn fleet_saves(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-wreck ------------------------------------------------------------------------
+// ---- fleet/wreck ------------------------------------------------------------------------
 
 fn root_of(ctx: &mut Ctx, id: u32) -> Result<u32> {
     let v = nova(ctx, "vessels", json!({}))?;

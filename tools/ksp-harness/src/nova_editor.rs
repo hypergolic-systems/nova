@@ -24,52 +24,52 @@ use crate::scenario::{Ctx, Scenario};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
-        name: "nova-editor",
+        name: "editor/build",
         about: "a craft is built in stock's editor from stock parts, with a symmetric pair: the server's document follows every change (ids, held parts, deletion), stages it, launches it from stock's launch button, it flies through its stages, and a revert to the editor gives the craft back",
         run: editor,
     },
     Scenario {
-        name: "nova-editor-parts",
+        name: "editor/parts",
         about: "a wider sample of the stock parts Nova defines (pods, legs, panels, docking ports, parts with no physics of their own) is built into craft in the editor, launched and left to stand: what each side then holds",
         run: parts,
     },
     Scenario {
-        name: "nova-editor-browser",
+        name: "editor/browser",
         about: "Nova's parts browser in place of stock's parts list: stock's list is hidden, and a pick and a throw-away sent on the UI's channel are carried out by stock's editor through the server: a picked part is held and attached into the document, a pick while a part is held throws it away and picks nothing up, the held part is thrown away on its own, and a part the catalogue lacks is refused",
         run: browser,
     },
     Scenario {
-        name: "nova-editor-files",
+        name: "editor/files",
         about: "craft files are the server's: a craft is built and configured, saved with stock's Save button, the editor emptied with New, the craft opened again and rebuilt in stock's editor from the server's document (tree, poses, symmetry, ids, staging, loadouts), worked on, launched, flown, and rebuilt again on a revert to the editor",
         run: files,
     },
     Scenario {
-        name: "nova-editor-history",
+        name: "editor/history",
         about: "undo and redo are the document's history on the server, behind stock's keys: a placement, a staging change (the editor is not rebuilt), the deletion of a configured part; a copied part has its source's configuration; the root, offset and rotate tools are followed and undone",
         run: history,
     },
     Scenario {
-        name: "nova-editor-power",
+        name: "editor/power",
         about: "electrical power in the game (specs/design/power.md): a craft with two retractable panels, one that does not retract, a fuel cell with hydrogen and oxygen, a Z-100 and an OKTO is built and launched; the panels start folded, are extended and retracted from the UI's channel while KSP poses their animation from the server's ramp and they make power only once out; the OKTO's test load then drains the batteries under warp until the fuel cell starts at a fifth of their total and stops at four fifths",
         run: power,
     },
     Scenario {
-        name: "nova-editor-preview",
+        name: "editor/preview",
         about: "the editor's previews (STAGE-29, POW-28): the slice craft built in the editor has a power budget and a delta-v and thrust-to-weight on each stage from the server; the same document placed in a high orbit (DevPlace) and flown there in vacuum, with SAS off, at full throttle, staged as each stage's tanks run dry, the delta-v KSP's own thrust and mass give each burning stage is the preview's within 1 %",
         run: preview,
     },
     Scenario {
-        name: "nova-editor-loadout",
+        name: "editor/loadout",
         about: "starting amounts, the craft's name and description, craft files renamed and deleted, the explosive node: a craft with its decoupler upside down and its tank a quarter full is renamed and described from the UI's channel (stock's fields follow), saved, its file renamed and deleted, opened again, launched at the mass the document gave, burnt to the predicted burn-out, and staged: the decoupler stays with the pod",
         run: loadout,
     },
     Scenario {
-        name: "nova-editor-payload",
+        name: "editor/payload",
         about: "a launcher and its payload (the launch dialog's design): a payload craft on a Payload Adapter and a launcher with a Payload part are built and saved; the Payload is resized from the UI's channel and KSP redraws it from the server's shape; from the space centre the pad is Nova's, and the mission set up on LAUNCH_SETUP is launched: one vessel without the Payload or the adapter, which lifts off, drops the launcher at its decoupler and leaves the payload flying on its own engine",
         run: payload,
     },
     Scenario {
-        name: "nova-editor-crew",
+        name: "editor/crew",
         about: "crew seats (docs/superpowers/specs/2026-12-16-crew-seats-design.md): a Mk1-3 pod on the slice stack has its seats titled Pilot, Engineer and Scientist in the editor; the Launch dialog's draft pre-fills Jebediah, Bill and Bob, the player puts Valentina in the pilot's seat and launches; KSP seats the three in the pod in seat order, VESSEL_CREW names Valentina at Flight Controls, the vessel's authority is the pilot's, the engine burns without the probe core's store spending a byte, and a revert to launch keeps everyone in their seat",
         run: crew,
     },
@@ -264,7 +264,7 @@ fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
     crate::nova::finish(ctx, log_from, warnings_before)
 }
 
-// ---- nova-editor -------------------------------------------------------------
+// ---- editor/build -------------------------------------------------------------
 
 fn editor(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
@@ -500,7 +500,7 @@ fn editor(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-editor-browser -------------------------------------------------------
+// ---- editor/browser -------------------------------------------------------
 
 /// Send an editor action on the UI's channel and wait until KSP has
 /// carried it out. Returns the mod's status then.
@@ -588,7 +588,7 @@ fn browser(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-// ---- nova-editor-parts ---------------------------------------------------------
+// ---- editor/parts ---------------------------------------------------------
 
 /// How one part of a sample craft is attached.
 enum How {
@@ -907,7 +907,7 @@ fn parts(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-editor-files, nova-editor-history -----------------------------------
+// ---- editor/files, editor/history -----------------------------------
 
 /// One part as stock's editor holds it: what a rebuilt craft is compared by.
 #[derive(Clone, Debug)]
@@ -1406,7 +1406,7 @@ fn history(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-editor-loadout ---------------------------------------------------------
+// ---- editor/loadout ---------------------------------------------------------
 
 /// A topic command that the server is expected to turn down this way.
 fn ui_refused(ctx: &mut Ctx, op: tp::command::Op, want: tp::CommandStatus, what: &str) -> Result<()> {
@@ -1823,7 +1823,7 @@ fn burn_out(ctx: &mut Ctx, id: u32, limit_s: u64) -> Result<f64> {
 
 /// Kerbin's index among the bodies KSP reports.
 const KERBIN: u32 = 1;
-/// The orbit nova-editor-preview burns from: 2,400 km up, so that a burn
+/// The orbit editor/preview burns from: 2,400 km up, so that a burn
 /// of the slice's whole delta-v in any direction stays far above the air.
 const VACUUM_ORBIT_RADIUS_M: f64 = 3_000_000.0;
 
@@ -1898,7 +1898,7 @@ fn preview(ctx: &mut Ctx) -> Result<()> {
     crate::nova::finish(ctx, log_from, warnings)
 }
 
-// ---- nova-editor-payload -----------------------------------------------------
+// ---- editor/payload -----------------------------------------------------
 
 /// The height and the width of the mesh NovaShapeModule drew for an editor
 /// part, metres, through the C# evaluator; None while there is none.
@@ -2102,7 +2102,7 @@ fn wait_mesh(ctx: &mut Ctx, part: u32, want: impl Fn(f64, f64) -> bool) -> Resul
     }
 }
 
-// ---- nova-editor-crew --------------------------------------------------------
+// ---- editor/crew --------------------------------------------------------
 
 /// A kerbal's mass, from the design (data/Crew/kerbal.toml).
 const KERBAL_MASS_KG: f64 = 45.0;

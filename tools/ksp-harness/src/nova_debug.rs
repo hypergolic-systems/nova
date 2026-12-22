@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const ALL: &[Scenario] = &[Scenario {
-    name: "nova-debug",
+    name: "client/debug",
     about: "the debug channel's relay into KSP: C# evaluated in the flight scene names the vessel the server flies, compile errors and exceptions are errors, a variable lasts from one evaluation to the next, a deep object is written within its limits, and a headless KSP answers a screenshot with \"no graphics device\"",
     run: debug,
 }];
@@ -42,7 +42,7 @@ impl Peer {
         let stream = TcpStream::connect(addr).with_context(|| format!("connecting to the debug channel at {addr}"))?;
         stream.set_read_timeout(Some(Duration::from_secs(60)))?;
         let mut peer = Peer { stream, next: 1 };
-        let hello = dp::Hello { protocol: dp::PROTOCOL, token: token.to_string(), client: "ksp-harness nova-debug".into() };
+        let hello = dp::Hello { protocol: dp::PROTOCOL, token: token.to_string(), client: "ksp-harness client/debug".into() };
         match peer.ask(debug_request::Kind::Hello(hello))? {
             debug_response::Kind::Welcome(_) => Ok(peer),
             other => bail!("the debug channel did not welcome the harness: {other:?}"),

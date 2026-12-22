@@ -427,7 +427,7 @@ pub fn add_known(catalog: &mut Catalog) {
 /// destroyed, `Core::choose_active_after`), never when a split leaves it
 /// uncontrollable, though VES-1 says wreckage is never flown. That is a
 /// defect of the active-vessel rule, not of the parachute; the harness's
-/// `nova-aero-chute` checks AERO-17, so it flies the craft that leaves the
+/// `aero/chute` checks AERO-17, so it flies the craft that leaves the
 /// rule out of it.
 fn drop(catalog: &Catalog) -> Option<CraftDef> {
     let stacked = stack(catalog, DROP, "Nova Drop", &[("parachuteSingle", Some(0)), ("probeCoreOcto.v2", None)])?;

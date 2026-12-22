@@ -665,7 +665,7 @@ namespace Nova.Client {
           ["ocean"] = body.ocean,
           ["highest_terrain_m"] = HighestTerrain(body),
           // Stock's own air, for the harness to hold Nova's data against
-          // (nova-ephemeris); nothing of Nova's reads it.
+          // (fleet/ephemeris); nothing of Nova's reads it.
           ["air"] = StockAir(body),
           // Where the scene has it now, from its transform: what is drawn,
           // and what a vessel's position is measured from.

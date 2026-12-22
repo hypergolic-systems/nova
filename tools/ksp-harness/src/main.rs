@@ -187,7 +187,7 @@ fn real_main() -> Result<bool> {
     match cli.command {
         Command::List => {
             for s in scenarios::all() {
-                println!("{:10} {}", s.name, s.about);
+                println!("{:20} {}", s.name, s.about);
             }
             Ok(true)
         }

@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
-        name: "nova-pad",
+        name: "viewer/pad",
         about: "launch from KSP's real pad scenery: the vessel stands still on it in the server's physics (no creep, no bounce) for a minute, through a physics-warp change and a quicksave and quickload, then lifts off (Review Focus 1)",
         run: pad,
     },
     Scenario {
-        name: "nova-placement",
+        name: "viewer/placement",
         about: "every frame of an ascent, through floating-origin shifts, physics warp included, stock has the puppet's root within 2 mm of the server's pose it was placed from, beyond a constant of the read-back (design §8)",
         run: placement,
     },

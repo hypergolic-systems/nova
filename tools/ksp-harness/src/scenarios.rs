@@ -11,16 +11,16 @@ use serde_json::json;
 pub const HARNESS_SAVE: &str = "nova-harness";
 
 pub const ALL: &[Scenario] = &[
-    Scenario { name: "boot", about: "boot to the main menu and quit (startup-time measurement)", run: boot },
-    Scenario { name: "cycle", about: "per-test cost of reusing one KSP: reset through the main menu, and revert to launch", run: cycle },
-    Scenario { name: "pad", about: "new sandbox game and a stock craft on the pad, nothing else (startup-time measurement)", run: pad },
+    Scenario { name: "stock/boot", about: "boot to the main menu and quit (startup-time measurement)", run: boot },
+    Scenario { name: "stock/cycle", about: "per-test cost of reusing one KSP: reset through the main menu, and revert to launch", run: cycle },
+    Scenario { name: "stock/pad", about: "new sandbox game and a stock craft on the pad, nothing else (startup-time measurement)", run: pad },
     Scenario {
-        name: "smoke",
+        name: "stock/smoke",
         about: "new sandbox game, stock craft on the pad, rails warp, launch, physics warp",
         run: smoke,
     },
     Scenario {
-        name: "reload",
+        name: "stock/reload",
         about: "save from the space centre, return to main menu, load the save back",
         run: reload,
     },
