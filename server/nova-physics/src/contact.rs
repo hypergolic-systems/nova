@@ -69,6 +69,8 @@ const STAGES: usize = 8;
 /// friction limits.
 const NEWTON: usize = 40;
 const LIMITS: usize = 12;
+/// And on how often a substep's motion is solved for the turn it makes.
+const BENDS: usize = 5;
 
 type V6 = [f64; 6];
 
@@ -215,7 +217,7 @@ impl VesselGround {
             };
             let t1 = p.normal.any_orthonormal_vector();
             let t2 = p.normal.cross(t1);
-            Row { n: along(p.normal), t: [along(t1), along(t2)], short: bound - rel.dot(p.normal), slip: [rel.dot(t1), rel.dot(t2)], limit, push: 0.0, off: 0.0 }
+            Row { n: along(p.normal), t: [along(t1), along(t2)], bound, short: bound - rel.dot(p.normal), slip: [rel.dot(t1), rel.dot(t2)], limit, push: 0.0, off: 0.0 }
         };
         let limits = std::mem::take(&mut self.limits);
         let limit = |p: &Point| limits.binary_search_by(|l| l.0.cmp(&p.key)).map_or(0.0, |i| limits[i].1);
@@ -295,29 +297,42 @@ impl VesselGround {
             }
             self.points = points.into_iter().map(|p| p.0).collect();
         } else if im > 0.0 && !self.points.is_empty() {
-            let mut rows: Vec<Row> = self
-                .points
-                .iter()
-                .map(|p| {
-                    let r = at * p.body - com;
-                    let bound = if biased {
-                        // A turning body's point falls behind the straight
-                        // line by its centripetal acceleration.
-                        let gap = p.gap + 0.5 * h * h * p.normal.dot(w.cross(w.cross(r)));
-                        if gap > NO_GAP_M {
+            let mut rows: Vec<Row> = self.points.iter().map(|p| row(p, (u, w), 0.0, limit(p))).collect();
+            // A turning body's points do not go as straight as their
+            // velocities say. How far off depends on the turn, which the
+            // ground changes: a foot that trips goes from none to a fast one
+            // within the substep, and taken as it was before, the foot would
+            // end off the ground and be thought not to touch it.
+            let mut off = vec![0.0; self.points.len()];
+            for again in 0..BENDS {
+                let turned = turn_over(w + change.1, h);
+                let mut far = 0.0f64;
+                if biased {
+                    for ((p, r), off) in self.points.iter().zip(&mut rows).zip(&mut off) {
+                        let x = at * p.body - com;
+                        let bent = p.normal.dot(turned * x - x - (w + change.1).cross(x) * h);
+                        let gap = p.gap + bent;
+                        let bound = if gap > NO_GAP_M {
                             -gap / h
                         } else if p.gap < -NO_GAP_M {
                             (-p.gap * PUSH_OUT / h).min(PUSH_OUT_M_S)
                         } else {
                             0.0
-                        }
-                    } else {
-                        0.0
-                    };
-                    row(p, (u, w), bound, limit(p))
-                })
-                .collect();
-            change = solved(&mut rows);
+                        };
+                        r.short += bound - r.bound;
+                        r.bound = bound;
+                        far = far.max((bent - *off).abs());
+                        *off = bent;
+                    }
+                }
+                if again > 0 && far <= 0.01 * ON_M {
+                    break;
+                }
+                change = solved(&mut rows);
+                if !biased {
+                    break;
+                }
+            }
             pushes = rows.iter().map(|r| (r.push, true)).collect();
             self.limits.extend(self.points.iter().zip(&rows).map(|(p, r)| (p.key, r.limit)));
             self.limits.sort_unstable_by_key(|l| l.0);
@@ -382,6 +397,8 @@ impl VesselGround {
 struct Row {
     n: V6,
     t: [V6; 2],
+    /// The least it may leave the ground by, m/s.
+    bound: f64,
     /// How much too slowly it leaves the ground, without the ground, m/s.
     short: f64,
     /// How it slides, without the ground, m/s.
@@ -583,6 +600,12 @@ fn descend(h: &mut [[f64; 6]; 6], g: &V6) -> Option<V6> {
         x[i] /= h[i][i];
     }
     x.iter().all(|x| x.is_finite()).then_some(x)
+}
+
+/// The turn Rapier gives a body at an angular velocity over a substep.
+fn turn_over(w: V3, h: f64) -> Q {
+    let half = w * (0.5 * h);
+    Q::from_xyzw(half.x, half.y, half.z, 1.0).normalize()
 }
 
 /// The lower B with B·Bᵀ = `m`, a positive semidefinite matrix (a direction

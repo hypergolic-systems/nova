@@ -395,6 +395,41 @@ fn a_landing_on_an_edge_turns_the_craft_about_it() {
     }
 }
 
+/// What is on the ground is not falling into it: at the end of every step
+/// each of the craft's points there has been stopped, whatever turn the ground
+/// gave the craft in stopping it. Feet that trip, sliding at up to 6 m/s,
+/// strike with no turn at all and leave with a fast one.
+#[test]
+fn what_is_on_the_ground_is_not_falling_into_it() {
+    let mut worst = 0.0f64;
+    for along in [0.0, 1.0, 3.0, 6.0] {
+        for down in [0.5, 2.0, 5.0] {
+            for lean in [0.0, 0.03, 0.2] {
+                let mut w = World::new(params());
+                ground(&mut w, Mesh::One, (0.0, 0.0));
+                let points = prism(16, 0.0, 3.0, 0.9);
+                let rotation = Q::from_scaled_axis(V3::Z * -lean) * Q::from_rotation_arc(V3::Y, V3::X);
+                let low = points.iter().map(|&q| (rotation * q).x).fold(f64::INFINITY, f64::min);
+                let state = RigidState { position: V3::X * (R - low + 0.013), velocity: V3::Y * along - V3::X * down, rotation, angular_velocity: V3::ZERO };
+                let v = w.add_vessel(body(vec![points.clone()], 3000.0), state, false);
+                for k in 0..150 {
+                    w.step(&[VesselInput { handle: v, loads: vec![], gravity: -V3::X * G0 }]);
+                    let s = w.state(v);
+                    for &p in &points {
+                        let r = s.rotation * p;
+                        if (s.position + r).x - R < 1e-7 {
+                            let closing = -(s.velocity + s.angular_velocity.cross(r)).x;
+                            worst = worst.max(closing);
+                            assert!(closing < 1e-3, "{along} m/s along, {down} down, lean {lean}, step {k}: a point on the ground closes at {closing} m/s");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("closing at no more than {worst:.1e} m/s");
+}
+
 /// Feet that differ: one a few millimetres short of the plane of the other
 /// three is stopped with them, but it has not struck. It is not reported
 /// hit, whatever its tolerance, and at rest it is still off the ground.
