@@ -25,6 +25,7 @@ public static class LavaTests {
     There_is_none_outside_its_edge();
     The_parents_shape_is_a_full_morph();
     Its_skin_is_whole_where_streams_meet();
+    A_skirt_is_the_surface_over_it();
     The_line_takes_over_unseen();
     Its_light_is_the_same_near_and_far();
     The_line_is_whole_from_any_height();
@@ -60,7 +61,7 @@ public static class LavaTests {
     var t = new List<int>();
     for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
       float x = (i / 64f - 1) * half, z = (j / 64f - 1) * half, e = edge(x), pe = parents == null ? e : parents(x);
-      p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = Vector3.forward, Flow = arms && x > 0 ? new Vector4(5030 + z, x - 60, 3, 0.45f) : new Vector4(5330 + z, x, 3, 0.45f), Edge = new Vector4(e, 1, pe, 1) };
+      p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = new Vector4(0, 0, 1, 0), Flow = arms && x > 0 ? new Vector4(5030 + z, x - 60, 3, 0.45f) : new Vector4(5330 + z, x, 3, 0.45f), Edge = new Vector4(e, 1, pe, 1) };
       if (i < n - 1 && j < n - 1) { int k = j * n + i; t.AddRange(new[] { k, k + n, k + 1, k + 1, k + n, k + n + 1 }); }
     }
     l.onGround.SetFloat("_LakeM", 330);
@@ -140,6 +141,33 @@ public static class LavaTests {
       Ground(l, Straight, null, 0, 200, 640, true);
       var d = Apart(whole, Keep("arms", s.Shoot(W, W)));
       Check("its skin is whole where two streams meet", d[0] < 0.5f, Said(d));
+    }
+  }
+
+  // Neighbours of the ground do not quite meet, and a skirt covers what is
+  // between: what is seen on it is what the surface would be there.
+  static void A_skirt_is_the_surface_over_it() {
+    using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      s.camera.backgroundColor = Color.blue;
+      Look(s, 30, 30, 30);
+      s.camera.transform.position -= Vector3.forward * 40;
+      var g = Ground(l, x => 100);
+      var whole = Keep("skirt-none", s.Shoot(W, W));
+      UnityEngine.Object.DestroyImmediate(g.gameObject);
+      const int n = 65;
+      var p = new LavaMeshes.OnGround[2 * n];
+      var t = new List<int>();
+      for (int i = 0; i < n; i++) {
+        float x = (i - 32) * 2;
+        for (int d = 0; d < 2; d++)
+          p[i + d * n] = new LavaMeshes.OnGround { Position = new Vector3(x, -8 * d, 0), Normal = Vector3.up, Way = new Vector4(0, 0, 1, 8 * d), Flow = new Vector4(5330, x, 3, 0.45f), Edge = new Vector4(100, 1, 100, 1) };
+        if (i < n - 1) t.AddRange(new[] { i, i + 1, i + n, i + 1, i + n + 1, i + n });
+      }
+      l.Over(p, t.ToArray(), Vector3.zero, new Vector3(0, 0, 5000), new Vector4(0, 1, 0, (float)R), 200, 0);
+      Color[] a = whole.GetPixels(), b = Keep("skirt", s.Shoot(W, W)).GetPixels();
+      float sum = 0; int covered = 0;
+      for (int i = 0; i < a.Length; i++) if (b[i].b < 0.99f) { covered++; sum += Mathf.Abs(a[i].r - b[i].r) * 255; }
+      Check("on a skirt is what the surface would be there", covered > W * W / 20 && sum / covered < 2, "mean " + (sum / Mathf.Max(covered, 1)).ToString("0.00") + " of 255 over " + covered + " pixels");
     }
   }
 

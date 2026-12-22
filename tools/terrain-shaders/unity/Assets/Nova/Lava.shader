@@ -8,7 +8,8 @@
 //   TEXCOORD0 xyz  the way to its place on the parent patch
 //   TEXCOORD1      metres down the flow; metres right of its middle; m/s; crust
 //   TEXCOORD2      edge_m, share, and both on the parent patch
-//   TEXCOORD3 xyz  the way it flows (object)
+//   TEXCOORD3 xyz  the way it flows (object); w: how far below the surface it
+//                  hangs, a skirt's vertex, m
 // PER PATCH (MaterialPropertyBlock)
 //   _Morph, _Up    the ground's
 //   _Above         the patch's centre above the sea's level, m

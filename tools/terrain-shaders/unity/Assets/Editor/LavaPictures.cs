@@ -70,7 +70,7 @@ public static class LavaPictures {
             for (int i = 0; i < l.Length; i++) {
               var way = v3();
               float speed = r.ReadSingle(), along = r.ReadSingle(), travel = r.ReadSingle(), across = r.ReadSingle(), edge = r.ReadSingle(), share = r.ReadSingle(), crust = r.ReadSingle();
-              l[i] = new LavaMeshes.OnGround { Position = p[i], Normal = nm[i], Morph = mo[i], Way = way, Flow = new Vector4(along, across, speed, crust), Edge = new Vector4(edge, share, r.ReadSingle(), r.ReadSingle()) };
+              l[i] = new LavaMeshes.OnGround { Position = p[i], Normal = nm[i], Morph = mo[i], Way = new Vector4(way.x, way.y, way.z, i < LavaMeshes.Surface ? 0 : Vector3.Distance(p[i], p[LavaMeshes.Top(i)])), Flow = new Vector4(along, across, speed, crust), Edge = new Vector4(edge, share, r.ReadSingle(), r.ReadSingle()) };
             }
             figures.Add(l);
           }

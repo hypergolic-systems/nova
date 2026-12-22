@@ -15,7 +15,9 @@ namespace Nova.Client.Planet {
       public Vector4 Flow;
       // edge_m, share, and the parent's.
       public Vector4 Edge;
-      public Vector3 Way;
+      // The way it flows; how far the vertex hangs below the surface, m: a
+      // skirt's.
+      public Vector4 Way;
     }
     static readonly VertexAttributeDescriptor[] GroundLayout = {
       new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3),
@@ -23,7 +25,7 @@ namespace Nova.Client.Planet {
       new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 3),
       new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 4),
       new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 4),
-      new VertexAttributeDescriptor(VertexAttribute.TexCoord3, VertexAttributeFormat.Float32, 3),
+      new VertexAttributeDescriptor(VertexAttribute.TexCoord3, VertexAttributeFormat.Float32, 4),
     };
     static readonly VertexAttributeDescriptor[] RibbonLayout = {
       new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3),
@@ -33,6 +35,15 @@ namespace Nova.Client.Planet {
       new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 3),
     };
     const MeshUpdateFlags Quiet = MeshUpdateFlags.DontValidateIndices | MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontNotifyMeshUsers | MeshUpdateFlags.DontResetBoneBounds;
+
+    const int Side = 33;
+    // A patch's own vertices; its skirts' follow (nova_terrain_ffi::hems).
+    public const int Surface = Side * Side;
+    // The vertex a skirt's hangs from.
+    public static int Top(int skirt) {
+      int side = (skirt - Surface) / Side, k = (skirt - Surface) % Side, back = Side - 1 - k;
+      return side == 0 ? k * Side : side == 1 ? Side * (Side - 1) + k : side == 2 ? back * Side + Side - 1 : back;
+    }
 
     // Lava farther than this from its edge gives no light the ground shows, m.
     const float LitM = 58f;

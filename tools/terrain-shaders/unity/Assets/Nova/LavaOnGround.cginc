@@ -13,7 +13,7 @@ struct appdata {
   float3 morph : TEXCOORD0;
   float4 flow : TEXCOORD1;
   float4 edge : TEXCOORD2;
-  float3 way : TEXCOORD3;
+  float4 way : TEXCOORD3;
 };
 struct v2f {
   float4 pos : SV_POSITION;
@@ -23,7 +23,7 @@ struct v2f {
   float4 flow : TEXCOORD2;
   // edge_m, share, above the sea's level.
   float3 edge : TEXCOORD3;
-  float3 way : TEXCOORD4;
+  float4 way : TEXCOORD4;
 };
 
 v2f vert (appdata v) {
@@ -46,8 +46,12 @@ float4 frag (v2f i) : SV_Target {
   float away = distance(eye, at), near = smoothstep(NEAR_TO, NEAR_MID, away);
   float3 to = (eye - at) / away, sun = to_sun(up);
   float night = night_of(up, sun), edge = i.edge.x;
-  float2 lake = _FromLake.xy + float2(dot(at, _East), dot(at, _North));
-  float2 lx = float2(dot(ddx(at), _East), dot(ddx(at), _North)), ly = float2(dot(ddy(at), _East), dot(ddy(at), _North));
+  // A skirt fills the step where the ground's patches do not quite meet. What
+  // is seen on it is what the surface would be, were it there: where the way
+  // to the eye comes up through that.
+  float3 on = at + to * (i.way.w / max(dot(to, up), 0.05)), ox = ddx(on), oy = ddy(on);
+  float2 lake = _FromLake.xy + float2(dot(on, _East), dot(on, _North));
+  float2 lx = float2(dot(ox, _East), dot(ox, _North)), ly = float2(dot(oy, _East), dot(oy, _North));
   // The lake's own rim is not quite round; a flow is counted from its middle.
   float in_lake = max(smoothstep(1.06, 0.94, length(lake) / _LakeM), step(i.flow.x, _LakeM + 0.5));
   float pixel = max(length(lx), length(ly)), blur = saturate(pixel / 3 - 0.3);
@@ -55,7 +59,7 @@ float4 frag (v2f i) : SV_Target {
   // It goes black where the sea takes it.
   float sea = smoothstep(7, 0.5, i.edge.z);
   float crust = lerp(i.flow.w, 1.25, sea);
-  float3 n = normalize(i.normal), way = normalize(i.way + up * 1e-4), right = cross(up, way);
+  float3 n = normalize(i.normal), way = normalize(i.way.xyz + up * 1e-4), right = cross(up, way);
 
   float inside = saturate(edge / max(slope, 1e-3) + 0.5);
   clip(max(inside, edge + 60) * near - 1e-3);
@@ -66,7 +70,7 @@ float4 frag (v2f i) : SV_Target {
     float bank = 1 - smoothstep(0, 5, edge);
     crust = saturate(cover_of(crust) + 0.3 * bank);
     Skin s = (Skin)0;
-    [branch] if (in_lake < 1) s = flowing(lake, lx, ly, i.flow.z * float2(dot(i.way, _East), dot(i.way, _North)), crust, blur);
+    [branch] if (in_lake < 1) s = flowing(lake, lx, ly, i.flow.z * float2(dot(i.way.xyz, _East), dot(i.way.xyz, _North)), crust, blur);
     [branch] if (in_lake > 0) {
       Skin l = standing(lake, lx, ly, edge, i.flow.w, saturate(pixel / 14 - 0.3));
       s.heat = lerp(s.heat, l.heat, in_lake); s.slope = lerp(s.slope, l.slope, in_lake); s.grain = lerp(s.grain, l.grain, in_lake); s.height = lerp(s.height, l.height, in_lake);
