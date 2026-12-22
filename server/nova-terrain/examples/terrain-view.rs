@@ -30,9 +30,12 @@ fn workers() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().min(16))
 }
 fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    parallel_on(workers(), items, f)
+}
+fn parallel_on<T: Sync, R: Send>(workers: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let mut out: Vec<(usize, R)> = std::thread::scope(|s| {
-        let hands: Vec<_> = (0..workers())
+        let hands: Vec<_> = (0..workers)
             .map(|_| {
                 s.spawn(|| {
                     let mut mine = Vec::new();
@@ -60,12 +63,26 @@ struct Camera {
     wide: f64,
 }
 
-/// Split until a patch's side is under a share of its distance: the rule
-/// the client draws by.
+/// How many sides away a patch must be to be drawn whole: 1.7 is the rule
+/// the client draws by, and `--split` tries another.
+fn near() -> f64 {
+    static NEAR: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| Args(std::env::args().collect()).number("--split", 1.7));
+    *NEAR
+}
+
+/// With `--rough`, how many sides away a patch must be to be drawn whole if
+/// what it leaves out would be seen.
+fn rough() -> f64 {
+    static ROUGH: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| Args(std::env::args().collect()).number("--rough", 0.0));
+    *ROUGH
+}
+
+/// Split until a patch's side is under a share of its distance.
 fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>, key: PatchKey) {
     let r = t.planet().radius_m;
     let side = PatchKey::side(key.level) * r;
-    let middle = scale(key.centre(), r + if key.level > 4 { t.sample(key.centre(), side).height_m } else { 0.0 });
+    let ground = t.sample(key.centre(), side / CELLS as f64);
+    let middle = scale(key.centre(), r + if key.level > 4 { ground.height_m } else { 0.0 });
     let d = length(sub(middle, eye));
     let bound = side * 0.75 + if key.level < 8 { 8_000.0 } else { side * 0.5 };
     // Beyond the horizon.
@@ -83,7 +100,7 @@ fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>,
             return;
         }
     }
-    if key.level < t.planet().max_level && (key.level < 3 || d < 1.7 * side + if key.level < 7 { side * 0.5 } else { 0.0 }) {
+    if key.level < t.planet().max_level && (key.level < 3 || d < near() * side + if key.level < 7 { side * 0.5 } else { 0.0 } || key.level > 6 && d < rough() * side && ground.omitted_m > 0.012 * d) {
         for c in key.children() {
             select(t, eye, camera, out, c);
         }
@@ -434,6 +451,11 @@ fn bench(t: &Terrain) {
     };
     // New patches a second, from positions a tenth of a second apart.
     let demand = |name: &str, path: &dyn Fn(f64) -> V, seconds: f64| {
+        // All round the eye, not only what is in view.
+        let first: Vec<PatchKey> = selected(path(0.0)).into_iter().collect();
+        let s = Instant::now();
+        std::hint::black_box(parallel_on(4, &first, |k| t.patch(*k)));
+        let first_s = s.elapsed().as_secs_f64();
         let mut had: HashMap<PatchKey, ()> = selected(path(0.0)).into_iter().map(|k| (k, ())).collect();
         let (start, mut new, mut peak, mut second, mut most) = (had.len(), 0, 0, 0, had.len());
         let steps = (seconds * 10.0) as usize;
@@ -449,7 +471,7 @@ fn bench(t: &Terrain) {
                 second = 0;
             }
         }
-        println!("  {name}: {start} at first, at most {most} drawn, {:.0} new a second, {peak} in the worst; needs {:.1} threads in the worst", new as f64 / seconds, peak as f64 * worst_mean / 1e3);
+        println!("  {name}: {start} at first ({first_s:.2} s on 4 threads), at most {most} drawn, {:.0} new a second, {peak} in the worst; needs {:.1} threads in the worst", new as f64 / seconds, peak as f64 * worst_mean / 1e3);
     };
     let r = p.radius_m;
     let mu = [("Kerbin", 3.5316e12), ("Mun", 6.5138e10), ("Duna", 3.0136e11)].iter().find(|x| x.0 == p.name).unwrap().1;
