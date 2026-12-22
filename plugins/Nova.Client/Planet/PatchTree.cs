@@ -184,9 +184,11 @@ namespace Nova.Client.Planet {
     }
 
     // Whether, once `change` is drawn, the cave and its opening can be too:
-    // else a cave would be a pit again for a while.
+    // else a cave that is drawn would be a pit again for a while. One that is
+    // not drawn has nothing to lose. It must not wait for a mesh nobody makes:
+    // Select has them all made (Approach).
     internal bool OpeningReady(GroundChange change) {
-      if (!near) return true;
+      if (!near || !Opened) return true;
       foreach (PatchKey k in nextHoled) {
         if (!all.TryGetValue(k, out PatchNode n) || n.Children == null) return false;
         foreach (PatchNode c in n.Children) if (!c.Failed && !(c.Fresh || (c.Built && c.Change != change))) return false;
@@ -263,6 +265,27 @@ namespace Nova.Client.Planet {
         foreach (PatchNode n in level) Visit(n);
         if (mouths.Count > 0) Open();
       }
+      if (near) foreach (PatchKey k in nextHoled) Approach(k);
+    }
+
+    // Has the four finest patches under `k` made, and all above them, though
+    // they are not to be drawn yet. Those new to the tree that a change
+    // touches come only with it, so what is above them is not split and what
+    // is drawn would never ask for them.
+    void Approach(PatchKey k) {
+      PatchNode n = Roots[k.Face];
+      while (true) {
+        Divide(n);
+        foreach (PatchNode c in n.Children) {
+          c.WantedAt = now;
+          if (c.Built || c.Fresh || c.Failed) continue;
+          Settled = false;
+          if (c.AskedIn != frame) Want(c, Urgency(c));
+        }
+        if (n.Key.Level >= k.Level) return;
+        int up = (int)(k.Level - n.Key.Level) - 1;
+        n = n.Children[(k.X >> up & 1) + 2 * (k.Y >> up & 1)];
+      }
     }
 
     // The patches the opening is in, all of them split or none.
@@ -310,12 +333,23 @@ namespace Nova.Client.Planet {
       }
     }
 
+    void Divide(PatchNode n) {
+      if (n.Children != null) return;
+      uint x = n.Key.X * 2, y = n.Key.Y * 2, l = n.Key.Level + 1, f = n.Key.Face;
+      n.Children = new[] { Add(n, new PatchKey(f, l, x, y)), Add(n, new PatchKey(f, l, x + 1, y)), Add(n, new PatchKey(f, l, x, y + 1)), Add(n, new PatchKey(f, l, x + 1, y + 1)) };
+    }
+
+    // The largest on the screen first, those behind the camera last.
+    float Urgency(PatchNode n) {
+      Vec3 v = n.Middle - eye;
+      double away = v.Length;
+      float p = (float)(n.Side / Math.Max(away, n.Side * 0.1));
+      return forward.Dot(v) < 0.3 * away - n.Side ? p * 0.25f : p;
+    }
+
     // Whether all four children can be drawn; those that cannot are wanted.
     bool Prepared(PatchNode n, double d) {
-      if (n.Children == null) {
-        uint x = n.Key.X * 2, y = n.Key.Y * 2, l = n.Key.Level + 1, f = n.Key.Face;
-        n.Children = new[] { Add(n, new PatchKey(f, l, x, y)), Add(n, new PatchKey(f, l, x + 1, y)), Add(n, new PatchKey(f, l, x, y + 1)), Add(n, new PatchKey(f, l, x + 1, y + 1)) };
-      }
+      Divide(n);
       bool all = true;
       foreach (PatchNode c in n.Children) {
         c.WantedAt = now;
@@ -323,13 +357,7 @@ namespace Nova.Client.Planet {
         if (c.Built) continue;
         all = Settled = false;
         // Fresh: it comes with its change.
-        if (c.Failed || c.Fresh) continue;
-        Vec3 v = c.Middle - eye;
-        double away = v.Length;
-        // The largest on the screen first, those behind the camera last.
-        float p = (float)(c.Side / Math.Max(away, c.Side * 0.1));
-        if (forward.Dot(v) < 0.3 * away - c.Side) p *= 0.25f;
-        Want(c, p);
+        if (!c.Failed && !c.Fresh) Want(c, Urgency(c));
       }
       return all;
     }

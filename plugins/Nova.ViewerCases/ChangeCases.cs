@@ -260,6 +260,88 @@ namespace Nova.ViewerCases {
       return Say(opened + " of " + frames + " frames with the cave open");
     }
 
+    // The finest patches a tunnel under the plain is open within: its
+    // skylight, and wherever it was dug into.
+    static List<PatchKey> Dug(List<Disc> edits) {
+      var open = new HashSet<PatchKey>();
+      void Hole(Vec3 at, double reach) {
+        Vec3 up = at * (1 / at.Length), x = new Vec3(-up.Z, 0, up.X) * (1 / Math.Sqrt(up.X * up.X + up.Z * up.Z)), y = new Vec3(0, 1, 0) + up * -up.Y;
+        y *= 1 / y.Length;
+        for (double a = -reach; a <= reach; a += 10) for (double b = -reach; b <= reach; b += 10)
+          if (a * a + b * b <= reach * reach) open.Add(Cube.Containing(up + x * (a / Radius) + y * (b / Radius), Finest));
+      }
+      Hole(Direction(0, 0), 40);
+      foreach (Disc e in edits) if ((e.Dir - Direction(0, 0)).Length * Radius < e.Reach + 200) Hole(e.Dir, e.Reach * 0.7);
+      return open.ToList();
+    }
+
+    // How many frames a change may take from when its tick is shown and
+    // nothing new is asked for: every level under the roots, one after the
+    // other, and the cave.
+    static int Enough(Ground g) => (int)Finest * (g.Slowest + 3) + g.CaveTakes + 10;
+
+    // The camera comes to the cave while a change there is on its way: it is
+    // drawn all the same, and the cave with it. So for one that digs a second
+    // opening while the first is drawn.
+    public static string Arrivals() {
+      int cases = 0;
+      foreach ((int slowest, int cave) in new[] { (2, 300), (40, 60) })
+        foreach (double off in new[] { 0.0, 1500, 2500, 6000, 40000 }) foreach (int after in new[] { 1, 50, 380 }) foreach ((double east, double reach) in new[] { (30.0, 30.0), (180.0, 40.0), (-60.0, 150.0) }) {
+          var ground = new Ground(slowest, Direction(0, 0), Dug) { CaveTakes = cave };
+          void Run(int frames, Vec3 eye) { for (int i = 0; i < frames; i++) { ground.Tick++; ground.Frame(eye); ground.Judge(); } }
+          string what = off + " m off, there " + after + " frames after, a change " + east + " m along, " + reach + " m wide";
+          Run(Enough(ground), Above(off, 0, 60));
+          Check(ground.Tree.Opened == off < 2000, what + ": the cave at first");
+          ground.Set(new[] { Make(east, 0, reach, ground.Tick + 400) });
+          Run(after, Above(off, 0, 60));
+          Run(400 - after, Above(20, 0, 60));
+          Run(Enough(ground), Above(20, 0, 60));
+          Check(ground.Current, what + ": not drawn, " + ground.Changes.Waiting + " waiting and " + ground.Changes.Missing + " meshes missing");
+          Check(ground.Tree.Opened, what + ": the cave is a pit");
+          cases++;
+        }
+      return Say(cases + " arrivals");
+    }
+
+    // Changes, undone ones, loads and a camera that jumps about, at a cave.
+    public static string Jumps() {
+      int frames = 0, opened = 0;
+      for (int seed = 0; seed < 30; seed++) {
+        var random = new Random(seed);
+        var ground = new Ground(new[] { 0, 4, 20 }[seed % 3], Direction(0, 0), Dug) { CaveTakes = new[] { 10, 60, 200 }[seed / 3 % 3] };
+        Vec3 eye = Above(20, 0, 60);
+        for (int i = 0; i < 900 + Enough(ground); i++) {
+          if (i < 900) {
+            if (random.Next(80) == 0) eye = random.Next(5) switch {
+              0 => Above(0, 0, -50), 1 => Above(20, 0, 60), 2 => Above(2500, 0, 60), 3 => Above(40000, 0, 200), _ => Above(1500 * random.NextDouble(), 900 * random.NextDouble(), 700 * random.NextDouble()) };
+            if (random.Next(50) == 0) {
+              List<Disc> list = ground.List.ToList();
+              switch (random.Next(6)) {
+                case 0: list.Clear(); break;
+                case 1: if (list.Count > 0) list.RemoveAt(random.Next(list.Count)); break;
+                case 2: foreach (Disc e in list) if (e.Tick > ground.Tick) e.Tick = 0; break;
+                default: list.Add(Make(500 * (random.NextDouble() - 0.5), 500 * (random.NextDouble() - 0.5), 10 * Math.Pow(15, random.NextDouble()), ground.Tick + (ulong)random.Next(400))); break;
+              }
+              ground.Set(list);
+            }
+          } else if (i == 900) {
+            eye = seed % 2 == 0 ? Above(20, 0, 60) : Above(300, 200, 100);
+            foreach (Disc e in ground.List) e.Tick = Math.Min(e.Tick, ground.Tick);
+            ground.Set(ground.List.ToList());
+          }
+          ground.Tick++;
+          ground.Frame(eye);
+          ground.Judge();
+          frames++;
+          if (ground.Tree.Opened) opened++;
+        }
+        Check(ground.Current, "seed " + seed + ": not drawn, " + ground.Changes.Waiting + " waiting and " + ground.Changes.Missing + " meshes missing");
+        Check(ground.Tree.Opened, "seed " + seed + ": the cave is a pit");
+      }
+      Check(opened > frames / 4, "the case tests little: " + opened + " of " + frames);
+      return Say(frames + " frames, " + opened + " with the cave open");
+    }
+
     static string Say(string found) {
       Console.WriteLine("     " + found);
       return null;

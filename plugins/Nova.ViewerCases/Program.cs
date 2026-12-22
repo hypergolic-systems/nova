@@ -15,7 +15,8 @@ namespace Nova.ViewerCases {
   // checked against a stream recorded from a real nova-server through a
   // network of 200 ms round trip, 6 ms jitter and 1 % loss each way
   // (tools/scripted-client/tests/prediction.rs), and against made-up
-  // streams. Every case runs; exit 1 if any fails.
+  // streams. Every case runs, or with a second argument those with it in their
+  // name; exit 1 if any fails.
   //
   // The design's numbers (2026-12-17 server physics, Global Constraints and
   // §5.4, §5.7; the viewer notes' measurements, docs/research/2026-12-17-
@@ -23,10 +24,12 @@ namespace Nova.ViewerCases {
   // pacing under 0.35 ms a frame at 60 frames a second.
   static class Program {
     static int failures;
+    static string only = "";
 
     static int Main(string[] args) {
-      if (args.Length != 1) {
-        Console.Error.WriteLine("usage: Nova.ViewerCases <stream.bin>");
+      if (args.Length == 2) only = args[1];
+      if (args.Length != 1 && args.Length != 2) {
+        Console.Error.WriteLine("usage: Nova.ViewerCases <stream.bin> [part of a case's name]");
         return 2;
       }
       Stream stream;
@@ -66,6 +69,8 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: a change is drawn at its tick, everywhere in one frame, with no hole", ChangeCases.Changes);
       Run("Nova's ground: a change of the tick alone is taken; what is undone goes at once", ChangeCases.Ticks);
       Run("Nova's ground: a cave and its opening are drawn together or not at all", ChangeCases.Cave);
+      Run("Nova's ground: a change at the cave is drawn whenever the camera comes there", ChangeCases.Arrivals);
+      Run("Nova's ground: no change at the cave waits for ever", ChangeCases.Jumps);
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);
@@ -78,6 +83,7 @@ namespace Nova.ViewerCases {
     }
 
     static void Run(string name, Func<string> c) {
+      if (!name.Contains(only)) return;
       string failure;
       try {
         failure = c();
