@@ -65,6 +65,7 @@ namespace Nova.ViewerCases {
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
       Run("no interpolation or correction across a cut", Cases.Cut);
       Run("a change of structure revision is a cut", Cases.Revision);
+      Run("a knock between two snapshots held is no jump", Cases.Knock);
       Run("a new timeline within one frame holds nothing of the old", Cases.EpochInFrame);
       Run("an interpolated velocity is the interpolated position's rate", Cases.Velocity);
       Run("extrapolation capped at 0.5 s", Cases.ExtrapolationCap);
@@ -695,6 +696,57 @@ namespace Nova.ViewerCases {
       double offset = (after[1].Pose.Position - raw.Pose.Position).Length;
       if (offset > 1e-9) return F("a correction of {0} m carried across the cut", offset);
       if (Math.Abs(after[1].Pose.Position.X - (-10 + 100 * q.Tau)) > 1e-6) return F("after the cut drawn at x = {0}", after[1].Pose.Position.X);
+      return null;
+    }
+
+    // Architecture §5.11: a cut that changes a vessel's motion and not its
+    // place is seen as no jump, though both snapshots around it are held
+    // before the picture gets there and nothing new corrects it. A piece the
+    // air brakes at 138 m/s² is knocked 4.1 m/s forward by the stage behind
+    // it, and turned by 0.5 rad/s, within one tick, whose way it goes at the
+    // speed it has after (flight/stage-hold). Drawn at 120 frames a second
+    // from every phase of the tick: each frame is where the velocities of the
+    // two around it take the last.
+    public static string Knock() {
+      const double brake = -138, knock = 4.1, spin = 0.5;
+      const int at = 40;
+      for (int phase = 0; phase < 10; phase++) {
+        var p = new Playout();
+        double x = 0, v = 340, turn = 0, w0 = 10 + phase * 0.0008;
+        ulong tick = 0;
+        double worst = 0, worstTurn = 0;
+        Drawn last = default(Drawn);
+        bool any = false;
+        for (int frame = 0; frame < 150; frame++) {
+          double wall = 10 + frame / 120.0;
+          var got = new List<Arrival>();
+          while (w0 + (tick + 1) * Dt <= wall) {
+            tick++;
+            bool hit = tick == at;
+            double was = v;
+            v += brake * Dt + (hit ? knock + -brake * Dt : 0);
+            x += hit ? v * Dt : 0.5 * (was + v) * Dt;
+            double w = tick >= at ? spin : 0;
+            turn += w * Dt;
+            got.Add(new Arrival(Snap(tick, 1, new VesselMotion {
+              Vessel = 1, StructureRevision = 1, Body = 1, Cut = hit,
+              Position = new Vec3d { X = x, Y = 700000 }, Velocity = new Vec3d { X = v }, Acceleration = new Vec3f { X = hit ? 0 : (float)brake },
+              Rotation = new Quatd { Z = Math.Sin(turn / 2), W = Math.Cos(turn / 2) }, AngularVelocity = new Vec3f { Z = (float)w },
+            }), w0 + tick * Dt));
+          }
+          if (!p.Frame(wall, got, new uint[] { 1 }).TryGetValue(1, out Drawn d)) continue;
+          if (any && frame > 20) {
+            double dt = d.Ut - last.Ut, step = d.Pose.Position.X - last.Pose.Position.X;
+            double low = Math.Min(last.Pose.Velocity.X, d.Pose.Velocity.X) * dt, high = Math.Max(last.Pose.Velocity.X, d.Pose.Velocity.X) * dt;
+            worst = Math.Max(worst, Math.Max(low - step, step - high));
+            double turned = (d.Pose.Rotation * last.Pose.Rotation.Conj).Log().Z;
+            worstTurn = Math.Max(worstTurn, Math.Max(-turned, turned - spin * dt));
+          }
+          last = d;
+          any = true;
+        }
+        if (worst > 0.005 || worstTurn > 5e-4) return F("phase {0}: a frame {1:F4} m and {2:F5} rad off the path of the one before", phase, worst, worstTurn);
+      }
       return null;
     }
 

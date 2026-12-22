@@ -24,8 +24,10 @@ namespace Nova.Client.Viewer {
   // - Pose: between the two snapshots around τ, position a cubic Hermite
   //   through their positions and velocities and attitude a Hermite in
   //   rotation vectors through their attitudes and spins; never across a
-  //   `cut` or a change of structure revision (the motion before it is
-  //   carried on instead); past the newest snapshot, extrapolated with its
+  //   `cut` or a change of structure revision. One that leaves the vessel
+  //   where it was (an impulse, a split) happened as the span began: the
+  //   vessel goes straight from the one place to the other. Across one that
+  //   puts it somewhere else the motion before it is carried on; past the newest snapshot, extrapolated with its
   //   acceleration and spin for at most 0.5 s (one cut snapshot after
   //   snapshot, with what those cuts make of its velocity: Pushed); before
   //   the oldest, the oldest.
@@ -564,9 +566,26 @@ namespace Nova.Client.Viewer {
       Snapshot sa = buffer[a], sc = buffer[c];
       VesselMotion ma = Find(sa, vessel), mc = Find(sc, vessel);
       if (mc.Cut || ma.StructureRevision != mc.StructureRevision) {
-        // Not across a discontinuity: the motion before it, carried on, as
-        // far as any extrapolation goes.
-        double dt = (tau - sa.ServerTime) * Rate(sa);
+        double span = sc.Ut - sa.Ut, dt = (tau - sa.ServerTime) * Rate(sa);
+        if (span > 0 && span <= Settings.MaxExtrapolate && !Displaced(ma, mc, span)) {
+          // The server moves a vessel through a tick at the speed the
+          // tick's impulses leave it. Carried on as it went before, it
+          // would be behind at the next snapshot by all they made in the
+          // tick, and jump.
+          Pose from = PoseOf(ma), to = PoseOf(mc);
+          double part = (tau - sa.ServerTime) / (sc.ServerTime - sa.ServerTime);
+          Vec3 velocity = (to.Position - from.Position) * (1 / span), turn = (to.Rotation * from.Rotation.Conj).Log();
+          drawn = new Drawn {
+            Pose = new Pose {
+              Position = from.Position + velocity * (part * span), Velocity = velocity,
+              Rotation = (Quat.Exp(turn * part) * from.Rotation).Normalized(), AngularVelocity = turn * (1 / span),
+            },
+            Mode = PoseMode.Interpolated, Tau = tau, Ut = sa.Ut + part * span, Revision = ma.StructureRevision, Body = ma.Body,
+          };
+          return true;
+        }
+        // Not across a jump: the motion before it, carried on, as far as
+        // any extrapolation goes.
         PoseMode mode = PoseMode.Extrapolated;
         if (dt > Settings.MaxExtrapolate) { dt = Settings.MaxExtrapolate; mode = PoseMode.Capped; }
         drawn = new Drawn { Pose = Carry(ma, dt, Pushed(a, vessel)), Mode = mode, Tau = tau, Ut = sa.Ut + dt, Revision = ma.StructureRevision, Body = ma.Body };
@@ -631,15 +650,18 @@ namespace Nova.Client.Viewer {
       VesselMotion m = Find(fresh, vessel);
       for (int k = buffer.IndexOf(fresh) - 1; k >= 0; k--) {
         VesselMotion before = Find(buffer[k], vessel);
-        if (before == null) continue;
-        if (before.Body != m.Body) return true;
-        double dt = (fresh.ServerTime - buffer[k].ServerTime) * Rate(fresh);
-        Pose on = Carry(before, dt), now = PoseOf(m);
-        double turned = (now.Rotation * on.Rotation.Conj).Log().Length;
-        return (now.Position - on.Position).Length > 0.1 + (now.Velocity - on.Velocity).Length * dt
-          || turned > 0.05 + (now.AngularVelocity - on.AngularVelocity).Length * dt;
+        if (before != null) return Displaced(before, m, (fresh.ServerTime - buffer[k].ServerTime) * Rate(fresh));
       }
       return true;
+    }
+
+    // The same of `m`, `dt` of UT after `before`.
+    static bool Displaced(VesselMotion before, VesselMotion m, double dt) {
+      if (before.Body != m.Body) return true;
+      Pose on = Carry(before, dt), now = PoseOf(m);
+      double turned = (now.Rotation * on.Rotation.Conj).Log().Length;
+      return (now.Position - on.Position).Length > 0.1 + (now.Velocity - on.Velocity).Length * dt
+        || turned > 0.05 + (now.AngularVelocity - on.AngularVelocity).Length * dt;
     }
 
     // One frame at `wall`: the snapshots that arrived since the last

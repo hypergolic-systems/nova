@@ -20,8 +20,10 @@
 //!   plus 1 ms) at up to ±2 % of real time with a gain of 2/s, snapped when
 //!   more than 250 ms off. Position is a cubic Hermite through the
 //!   snapshots' positions and velocities, attitude a Hermite in rotation
-//!   vectors through their attitudes and spins; across a `cut` nothing is
-//!   interpolated; past the newest snapshot it extrapolates with its
+//!   vectors through their attitudes and spins; not across a `cut`: one
+//!   that leaves the vessel where it was happened as the span began, and it
+//!   goes straight from the one place to the other; before one that puts it
+//!   somewhere else its motion is carried on; past the newest snapshot it extrapolates with its
 //!   acceleration and spin for at most 0.5 s (one cut snapshot after
 //!   snapshot is under a push: with what the cuts make of its velocity).
 //! - **Prediction** (the flown vessel): from the newest snapshot, the
@@ -590,13 +592,7 @@ impl Viewer {
     fn displaced(&self, fresh: &rp::Snapshot, vessel: u32) -> bool {
         let Some(m) = fresh.vessels.iter().find(|m| m.vessel == vessel) else { return true };
         let Some((s, before)) = self.motion_before(fresh, vessel) else { return true };
-        if before.body != m.body {
-            return true;
-        }
-        let dt = (fresh.server_time - s.server_time) * rate(fresh);
-        let (on, now) = (carry(before, dt, v3f(&before.acceleration)), pose_of(m));
-        (now.position - on.position).length() > 0.1 + (now.velocity - on.velocity).length() * dt
-            || log(now.rotation * on.rotation.inverse()).length() > 0.05 + (now.angular_velocity - on.angular_velocity).length() * dt
+        moved_elsewhere(before, m, (fresh.server_time - s.server_time) * rate(fresh))
     }
 
     /// `m`'s acceleration, `m` being `vessel`'s motion in `s`. A cut motion
@@ -643,7 +639,21 @@ impl Viewer {
         let ((sa, ma), (sc, mc)) = (&held[i - 1], &held[i]);
         let (a, c) = (pose_of(ma), pose_of(mc));
         if mc.cut || ma.structure_revision != mc.structure_revision {
-            // Not across a discontinuity: the motion before it, carried on.
+            // Moved through the tick at the speed its impulses leave it, as
+            // the server moves it.
+            let span = sc.ut - sa.ut;
+            if span > 0.0 && span <= self.settings.max_extrapolate && !moved_elsewhere(ma, mc, span) {
+                let part = (tau - sa.server_time) / (sc.server_time - sa.server_time);
+                let (way, turn) = (c.position - a.position, log(c.rotation * a.rotation.inverse()));
+                let pose = Pose {
+                    position: a.position + way * part,
+                    velocity: way / span,
+                    rotation: (exp(turn * part) * a.rotation).normalize(),
+                    angular_velocity: turn / span,
+                };
+                return Some((pose, Mode::Interpolated));
+            }
+            // Not across a jump: the motion before it, carried on.
             let dt = (tau - sa.server_time) * rate(sa);
             return Some((carry(ma, dt, self.pushed(sa, ma)), Mode::Extrapolated));
         }
@@ -809,6 +819,17 @@ impl Viewer {
 /// How many snapshots back a push is measured over.
 const PUSHED_OVER: usize = 5;
 
+/// Whether `m`, `dt` of UT after `before`, is somewhere else than `before`
+/// had it going, beyond what the change of its velocity makes in that time.
+fn moved_elsewhere(before: &rp::VesselMotion, m: &rp::VesselMotion, dt: f64) -> bool {
+    if before.body != m.body {
+        return true;
+    }
+    let (on, now) = (carry(before, dt, v3f(&before.acceleration)), pose_of(m));
+    (now.position - on.position).length() > 0.1 + (now.velocity - on.velocity).length() * dt
+        || log(now.rotation * on.rotation.inverse()).length() > 0.05 + (now.angular_velocity - on.angular_velocity).length() * dt
+}
+
 /// `m`'s motion carried on for `dt` of UT with the acceleration `a`.
 fn carry(m: &rp::VesselMotion, dt: f64, a: V3) -> Pose {
     let p = pose_of(m);
@@ -946,6 +967,29 @@ mod tests {
         let drawn = v.frame(wall, vec![(snap(3, -10.0, true), wall), (snap(4, -10.0, false), wall)], &[(1, false, 0.0)])[&1];
         let (raw, _) = v.playout(1, drawn.tau).unwrap();
         assert!((drawn.pose.position - raw.position).length() < 1e-9, "a correction carried across the cut");
+    }
+
+    /// A knock between two snapshots held is no jump as the picture gets to
+    /// the second: the vessel goes through the tick at the speed it is left
+    /// with, as the server moves it.
+    #[test]
+    fn a_knock_between_two_snapshots_is_no_jump() {
+        let snap = |tick: u64, x: f64, v: f64, cut: bool| rp::Snapshot {
+            tick,
+            server_time: tick as f64 * DT,
+            ut: tick as f64 * DT,
+            epoch: 1,
+            warp_rate: 1.0,
+            vessels: vec![rp::VesselMotion { vessel: 1, position: Some(rp::Vec3d { x, y: 0.0, z: 0.0 }), velocity: Some(rp::Vec3d { x: v, y: 0.0, z: 0.0 }), cut, ..Default::default() }],
+            ..Default::default()
+        };
+        let mut v = Viewer::default();
+        v.observe(snap(1, 0.0, 340.0, false), DT);
+        v.observe(snap(2, 344.1 * DT, 344.1, true), 2.0 * DT);
+        for part in [0.0, 0.3, 0.7, 0.999_999, 1.0] {
+            let x = v.playout(1, (1.0 + part) * DT).unwrap().0.position.x;
+            assert!((x - 344.1 * DT * part).abs() < 1e-6, "{part} of the way: {x} m");
+        }
     }
 
     /// A vessel braked by a cut every tick, the snapshots stopping for 0.2 s:
