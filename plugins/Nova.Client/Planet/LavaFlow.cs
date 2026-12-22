@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Nova.Client.Viewer;
+
+namespace Nova.Client.Planet {
+
+  // Lava as the library gives it, and the line of it drawn from far away.
+  // Plain .NET, no Unity: Nova.ViewerCases checks it.
+
+  // nova_terrain_ffi::NtLavaVertex.
+  [StructLayout(LayoutKind.Sequential)]
+  public struct NtLavaVertex {
+    public float FlowX, FlowY, FlowZ, SpeedMS, AlongM, TravelS, AcrossM, EdgeM, Share, Crust, ParentsEdgeM, ParentsShare;
+  }
+
+  // nova_terrain_ffi::LavaView.
+  [StructLayout(LayoutKind.Sequential)]
+  public struct LavaView {
+    public IntPtr Vertices, Indices;
+    public uint VertexCount, IndexCount;
+  }
+
+  // nova_terrain_ffi::NtLavaNode; its direction has +Z north.
+  [StructLayout(LayoutKind.Sequential)]
+  public struct NtLavaNode {
+    public double DirectionX, DirectionY, DirectionZ, LevelM;
+    public float HalfWidthM, SpeedMS, Crust, AlongM, TravelS;
+    public uint Stream, EntersSea, Pad;
+
+    // About the planet's centre in the PQS's axes, m.
+    public Vec3 Place(double radius) => new Vec3(DirectionX, DirectionZ, DirectionY) * (radius + LevelM);
+  }
+
+  // The streams of a planet as ribbons: two points at each node, one either
+  // side of it, which LavaRibbon.shader moves apart. About the lava lake's
+  // middle, m.
+  public sealed class LavaRibbon {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point {
+      public float X, Y, Z;
+      // To the right of the flow, level, as long as 1.
+      public float RightX, RightY, RightZ;
+      // -1 left, 1 right; how far past the ribbon's end, m (a round end);
+      // half its width, m; crust.
+      public float Side, Beyond, HalfM, Crust;
+      public float AlongM, SpeedMS, LevelM, InLake;
+      // The way of the flow.
+      public float WayX, WayY, WayZ;
+    }
+
+    public Vec3 Middle, Up;
+    public readonly List<Point> Points = new List<Point>();
+    public readonly List<ushort> Triangles = new List<ushort>();
+    // Where each stream that ends in the sea meets its level, about the
+    // middle, and half its width there, m.
+    public readonly List<KeyValuePair<Vec3, float>> Mouths = new List<KeyValuePair<Vec3, float>>();
+    // The farthest of it from the middle, m.
+    public double ReachM;
+
+    // Null if nothing flows.
+    public static LavaRibbon Of(NtLavaNode[] nodes, double radius) {
+      if (nodes.Length == 0) return null;
+      var r = new LavaRibbon();
+      // The lake is the stream of two points, wider than any other.
+      int lake = 0;
+      for (int i = 1; i < nodes.Length; i++) if (nodes[i].HalfWidthM > nodes[lake].HalfWidthM) lake = i;
+      uint lakes = nodes[lake].Stream;
+      Vec3 sum = new Vec3(0, 0, 0);
+      int n = 0;
+      foreach (NtLavaNode o in nodes) if (o.Stream == lakes) { sum += o.Place(radius); n++; }
+      r.Middle = sum * (1.0 / n);
+      r.Up = r.Middle * (1.0 / r.Middle.Length);
+      for (int from = 0, to; from < nodes.Length; from = to) {
+        for (to = from; to < nodes.Length && nodes[to].Stream == nodes[from].Stream; ) to++;
+        r.Add(nodes, from, to, radius, nodes[from].Stream == lakes);
+      }
+      return r;
+    }
+
+    void Add(NtLavaNode[] nodes, int from, int to, double radius, bool lake) {
+      var line = new List<NtLavaNode>();
+      var at = new List<Vec3>();
+      for (int i = from; i < to; i++) {
+        NtLavaNode o = nodes[i];
+        Vec3 p = o.Place(radius) - Middle;
+        // It ends at the sea's level.
+        if (o.LevelM < 0.0 && line.Count > 0) {
+          NtLavaNode b = line[line.Count - 1];
+          double t = b.LevelM / (b.LevelM - o.LevelM);
+          Vec3 mouth = at[at.Count - 1] + (p - at[at.Count - 1]) * t;
+          b.HalfWidthM += (float)t * (o.HalfWidthM - b.HalfWidthM);
+          b.AlongM += (float)t * (o.AlongM - b.AlongM);
+          b.LevelM = 0.0;
+          if (b.HalfWidthM > 0f) Mouths.Add(new KeyValuePair<Vec3, float>(mouth, b.HalfWidthM));
+          line.Add(b);
+          at.Add(mouth);
+          break;
+        }
+        line.Add(o);
+        at.Add(p);
+      }
+      if (line.Count < 2) return;
+      int last = line.Count - 1, first = Points.Count;
+      for (int i = 0; i <= last; i++) {
+        Vec3 way = at[Math.Min(i + 1, last)] - at[Math.Max(i - 1, 0)], up = Middle + at[i];
+        up *= 1.0 / up.Length;
+        way -= up * way.Dot(up);
+        way *= 1.0 / way.Length;
+        Vec3 right = up.Cross(way);
+        if (lake && i == 0) Two(at[0], way, right, -1f, line[0], true);
+        Two(at[i], way, right, 0f, line[i], lake);
+        if (lake && i == last) Two(at[i], way, right, 1f, line[i], true);
+      }
+      for (int k = first; k + 3 < Points.Count; k += 2)
+        foreach (int i in new[] { k, k + 2, k + 1, k + 1, k + 2, k + 3 }) Triangles.Add((ushort)i);
+    }
+
+    void Two(Vec3 at, Vec3 way, Vec3 right, float beyond, NtLavaNode o, bool lake) {
+      ReachM = Math.Max(ReachM, at.Length + 3.0 * o.HalfWidthM);
+      for (int side = -1; side <= 1; side += 2)
+        Points.Add(new Point {
+          X = (float)at.X, Y = (float)at.Y, Z = (float)at.Z, RightX = (float)right.X, RightY = (float)right.Y, RightZ = (float)right.Z,
+          Side = side, Beyond = beyond, HalfM = o.HalfWidthM, Crust = o.Crust, AlongM = o.AlongM, SpeedMS = o.SpeedMS, LevelM = (float)o.LevelM, InLake = lake ? 1f : 0f,
+          WayX = (float)way.X, WayY = (float)way.Y, WayZ = (float)way.Z,
+        });
+    }
+  }
+
+  // The lava's motion. It goes by a SeaClock: a pause stops it, and time warp
+  // hurries it only a little. What the shaders are given stays small however
+  // long a game lasts, and repeats without a jump.
+  public static class LavaTime {
+    // The pattern is carried so long before it is taken up anew (another
+    // half a period on covers for it), s; and after so many it is the first
+    // again.
+    public const double PeriodS = 14.0, Periods = 64.0;
+    // The lake turns as a whole, a turn in this, s: 0.4 m/s at its rim.
+    public const double LakeTurnS = 5200.0;
+    // A plume's puffs rise for so long, s.
+    public const double PuffS = 24.0;
+
+    static double Turns(double seconds, double period, double of) {
+      double t = seconds / period;
+      return t - of * Math.Floor(t / of);
+    }
+    // Periods gone by, from 0 to Periods.
+    public static double Flow(double seconds) => Turns(seconds, PeriodS, Periods);
+    // Radians.
+    public static double Lake(double seconds) => 2.0 * Math.PI * Turns(seconds, LakeTurnS, 1.0);
+    // Puffs' lives gone by, from 0 to Periods.
+    public static double Steam(double seconds) => Turns(seconds, PuffS, Periods);
+  }
+}

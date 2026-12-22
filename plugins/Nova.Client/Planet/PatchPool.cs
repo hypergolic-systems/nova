@@ -23,6 +23,7 @@ namespace Nova.Client.Planet {
     public int Kept;
     public float Morph = -1f;
     public Water Water;
+    public Molten Molten;
   }
 
   // Makes patches from the library's meshes and keeps their objects for the
@@ -74,6 +75,7 @@ namespace Nova.Client.Planet {
       p.Level = view.Key.Level;
       p.Renderer.sharedMaterial = material;
       Sea.Fill(p, ref view, material);
+      Lava.Fill(p, ref view, material);
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
       SetMorph(p, 0f);
@@ -103,6 +105,7 @@ namespace Nova.Client.Planet {
       block.SetVector(TexOffsetId, new Vector4(PatchTree.Wrap(p.Centre.x), PatchTree.Wrap(p.Centre.y), PatchTree.Wrap(p.Centre.z), 0f));
       p.Renderer.SetPropertyBlock(block);
       Sea.SetMorph(p, morph);
+      Lava.SetMorph(p, morph);
     }
 
     public static void Show(Patch p, bool shown) {
@@ -110,6 +113,7 @@ namespace Nova.Client.Planet {
       p.Shown = shown;
       p.Renderer.enabled = shown;
       Sea.Show(p);
+      Lava.Show(p);
     }
 
     public static void Free(Patch p) {
@@ -118,6 +122,7 @@ namespace Nova.Client.Planet {
       Show(p, false);
       p.Filter.sharedMesh = null;
       Sea.Free(p);
+      Lava.Free(p);
       Object.Destroy(p.Mesh);
       p.Mesh = null;
       spare.Push(p);

@@ -1,0 +1,148 @@
+// What molten rock looks like, near and far: Lava.shader draws it on the
+// ground's own patches, LavaRibbon.shader as a line from far away. Both ask
+// here, so that one gives way to the other unseen.
+#ifndef NOVA_LAVA_LOOK
+#define NOVA_LAVA_LOOK
+
+#include "UnityCG.cginc"
+#include "Lighting.cginc"
+
+sampler2D _Crust, _Relief;
+// _Clock x: LavaTime.Flow; yz: cosine and sine of LavaTime.Lake.
+float4 _Clock;
+float4 _HazeColour;
+float _NearEnds, _PlanetRadius, _HazeDensity, _HazeScaleHeight;
+
+// A texture's width, m; LavaTime.PeriodS, LavaTime.Periods.
+#define LAVA_TILE 44.0
+#define PERIOD_S 14.0
+#define PERIODS 64.0
+// The patches' lava gives way to the ribbon between these distances, m: the
+// ribbon is whole before the patches begin to fade.
+#define NEAR_FROM 1200.0
+#define NEAR_MID 1700.0
+#define NEAR_TO 2300.0
+
+#ifdef NOVA_COUNT
+static float samples = 0;
+#define SAMPLED samples++
+#else
+#define SAMPLED
+#endif
+
+struct Skin {
+  // 1: bare melt, 0: cold.
+  float heat;
+  // The skin's slope across and along; its height; light and dark.
+  float2 slope;
+  float height, grain;
+};
+
+float2 shift (float n, float k) {
+  return frac(sin(float2(n * 12.9898 + k * 78.233, n * 39.346 + k * 11.135) + 1.7) * 4373.5453);
+}
+
+// One laying of the skin. `crust`: the share of it that is under plates.
+Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
+  Skin s;
+  SAMPLED; SAMPLED;
+  float4 c = tex2Dgrad(_Crust, uv, dx, dy), r = tex2Dgrad(_Relief, uv, dx, dy);
+  float soft = 0.05 + 0.5 * blur;
+  // Bare where no plate has formed yet.
+  float plate = smoothstep(crust + soft, crust - soft, c.g);
+  float wide = lerp(0.36, 0.13, crust);
+  float crack = smoothstep(wide * (1 + blur), wide * (0.35 - 0.35 * blur), c.r + 0.12 * (r.a - 0.5));
+  float fine = smoothstep(0.16, 0.03, c.b) * (1 - crust) * (1 - blur);
+  float melt = 0.90 + 0.34 * (r.b - 0.5) - 0.10 * crust;
+  float cold = 0.06 + (0.40 * exp(-6 * c.r) + 0.10 * c.a + 0.30 * fine) * (1 - 0.72 * crust);
+  s.heat = lerp(melt, cold, plate * (1 - crack));
+  s.slope = (r.rg - 0.5) * lerp(0.6, 1.6, plate);
+  s.height = r.b;
+  s.grain = (c.g - 0.5) * 0.5 + (r.b - 0.5) * 0.9;
+  return s;
+}
+
+// The skin of a flow at a place `q` (across, along), m, that is carried along
+// it at `speed`. The pattern is moved with the flow for a period, then laid
+// anew: two layings half a period apart, each unseen as it starts and ends.
+// Not everywhere at once: when is a matter of place.
+Skin flowing (float2 q, float2 dx, float2 dy, float speed, float crust, float blur) {
+  SAMPLED;
+  float4 slow = tex2Dgrad(_Crust, q / 260 + 0.37, dx / 260, dy / 260);
+  Skin s[2];
+  float w = 0;
+  for (int k = 0; k < 2; k++) {
+    float t = _Clock.x + slow.a + 0.5 * k, n = floor(t), f = t - n;
+    n -= PERIODS * floor(n / PERIODS);
+    float2 moved = q - float2(0, speed * PERIOD_S * (f - 0.5)), other = shift(n, k);
+    // Wide streaks, thick and thin, are carried too.
+    SAMPLED;
+    float streak = tex2Dgrad(_Crust, moved * float2(1.0 / 170, 1.0 / 420) + other.yx, dx * float2(1.0 / 170, 1.0 / 420), dy * float2(1.0 / 170, 1.0 / 420)).a;
+    s[k] = skin_at(moved * float2(1, 0.8) / LAVA_TILE + other, dx / LAVA_TILE, dy / LAVA_TILE, saturate(crust + 0.55 * (streak - 0.5)), blur);
+    if (k == 0) w = 1 - abs(2 * f - 1);
+  }
+  // Plate by plate, not all through each other.
+  w = smoothstep(0.25, 0.75, w + 0.4 * (s[0].grain - s[1].grain));
+  s[1].heat = lerp(s[1].heat, s[0].heat, w);
+  s[1].slope = lerp(s[1].slope, s[0].slope, w);
+  s[1].height = lerp(s[1].height, s[0].height, w);
+  s[1].grain = lerp(s[1].grain, s[0].grain, w);
+  return s[1];
+}
+
+// The lake's, at a place about its middle: wide plates that turn as one, with
+// bright seams between them, and torn open where they meet the shore.
+Skin standing (float2 q, float2 dx, float2 dy, float edge, float crust, float blur) {
+  float2 turned = float2(q.x * _Clock.y + q.y * _Clock.z, q.y * _Clock.y - q.x * _Clock.z);
+  dx = float2(dx.x * _Clock.y + dx.y * _Clock.z, dx.y * _Clock.y - dx.x * _Clock.z);
+  dy = float2(dy.x * _Clock.y + dy.y * _Clock.z, dy.y * _Clock.y - dy.x * _Clock.z);
+  SAMPLED;
+  // Where the seams are open now.
+  float open = tex2Dgrad(_Crust, q / 420 + float2(_Clock.x * 3 / PERIODS, 0), dx / 420, dy / 420).a;
+  float shore = exp(-max(edge, 0) / 7);
+  Skin s = skin_at(turned / (4.5 * LAVA_TILE), dx / (4.5 * LAVA_TILE), dy / (4.5 * LAVA_TILE), saturate(1.05 - 0.5 * open * open - 0.7 * shore), blur * 0.6);
+  SAMPLED;
+  float4 r = tex2Dgrad(_Relief, turned / LAVA_TILE, dx / LAVA_TILE, dy / LAVA_TILE);
+  s.slope = s.slope * 0.4 + (r.rg - 0.5);
+  s.grain += (r.b - 0.5) * 0.8;
+  return s;
+}
+
+// Its light: dark red, orange, yellow. The eye opens at night.
+float3 glow (float heat, float night) {
+  float h = max(heat, 0);
+  float3 e = float3(2.7 * h * h, 1.25 * h * h * h * h, 0.42 * pow(h, 8)) * lerp(0.95, 2.1, night);
+  // Rolled off as film does, so that hot rock is yellow and not white.
+  return 1 - exp(-e);
+}
+// The mean light of a skin too far to see its plates.
+float3 far_glow (float crust, float night) {
+  float bare = 0.09 + 0.85 * (1 - crust) * (1 - crust);
+  return lerp(glow(0.12, night), glow(0.86, night), bare);
+}
+
+float night_of (float3 up, float3 sun) { return 1 - smoothstep(-0.12, 0.12, dot(up, sun)); }
+
+// What is seen of a skin: rock in the Sun, and what it gives off.
+float3 seen (Skin s, float3 n, float3 up, float3 sun, float3 to, float night, float3 ambient) {
+  float3 beam = _LightColor0.rgb * smoothstep(-0.06, 0.04, dot(up, sun));
+  float hot = saturate(s.heat * 1.6 - 0.3);
+  // Fresh crust is glass: it shines like dull metal.
+  float rock = 0.105 + 0.07 * s.grain;
+  float shine = pow(saturate(dot(n, normalize(sun + to))), 18) * 0.20;
+  float3 c = (rock * (max(dot(n, sun), 0) * beam + ambient) + shine * beam) * float3(1, 0.98, 0.98) * (1 - hot);
+  return c + glow(s.heat, night) * (1 - 0.5 * c);
+}
+
+// The ground's haze (NovaTerrain.cginc) between two heights so far apart.
+float haze (float from, float to, float away) {
+  float h = max(_HazeScaleHeight, 1), a = exp(-max(from, 0) / h), b = exp(-max(to, 0) / h), climb = (to - from) / h;
+  float mean = abs(climb) < 0.01 ? 0.5 * (a + b) : (a - b) / climb;
+  return 1 - exp(-_HazeDensity * max(mean, 0) * away);
+}
+float3 haze_colour (float3 up, float3 sun) { return _HazeColour.rgb * (_LightColor0.rgb * saturate(dot(up, sun) * 2 + 0.2)); }
+
+// KSP's camera for what is near draws over the other's picture: what is seen
+// through is left to it, or it would be there twice (Sea.cginc).
+void once (float in_front) { if (_ProjectionParams.y > 10) clip(in_front - _NearEnds * 0.9998); }
+#endif

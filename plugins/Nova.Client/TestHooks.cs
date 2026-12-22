@@ -67,6 +67,8 @@ namespace Nova.Client {
         // Nova's sea: what is drawn and what it costs; `seconds` holds its
         // time there ("NaN" lets it go on).
         case "sea": return Planet.Sea.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null);
+        // The same of the lava.
+        case "lava": return Planet.Lava.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null);
         // How long frames have taken since the last call.
         case "frame_times": return Planet.FrameTimes.Read(Text(args, "on", "true") == "true");
         // From there on, `frames` pictures `step` s apart into `directory`;

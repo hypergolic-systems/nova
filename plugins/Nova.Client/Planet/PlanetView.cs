@@ -122,6 +122,7 @@ namespace Nova.Client.Planet {
         if (at != ground) Open(at, camera);
         foreach (Globe g in globes) if (g != globe) Idle(g);
         if (ground != null && !MapView.MapIsEnabled) Draw(camera, memory);
+        Lava.Draw(camera);
       } catch (Exception) {
         watch?.Threw();
         throw;
@@ -179,6 +180,7 @@ namespace Nova.Client.Planet {
         };
         Fades(made);
         Sea.Add(g, made.Material);
+        Lava.Add(g, made.Material);
         foreach (PatchNode n in made.Tree.Roots) Request(made, (Node)n, 1e9f);
         globes.Add(made);
       }

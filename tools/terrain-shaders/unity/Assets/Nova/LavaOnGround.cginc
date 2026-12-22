@@ -1,0 +1,103 @@
+// Nova/Lava. The interface is in Lava.shader.
+#ifndef NOVA_LAVA_ON_GROUND
+#define NOVA_LAVA_ON_GROUND
+#include "LavaLook.cginc"
+
+float4 _Up, _FromLake;
+float3 _East, _North;
+float _Morph, _Above;
+
+struct appdata {
+  float4 vertex : POSITION;
+  float3 normal : NORMAL;
+  float3 morph : TEXCOORD0;
+  float4 flow : TEXCOORD1;
+  float4 edge : TEXCOORD2;
+  float3 way : TEXCOORD3;
+};
+struct v2f {
+  float4 pos : SV_POSITION;
+  // xyz: the place about the patch's centre; w: how far in front.
+  float4 at : TEXCOORD0;
+  float3 normal : TEXCOORD1;
+  float4 flow : TEXCOORD2;
+  // edge_m, share, above the sea's level.
+  float3 edge : TEXCOORD3;
+  float3 way : TEXCOORD4;
+};
+
+v2f vert (appdata v) {
+  v2f o;
+  v.vertex.xyz += v.morph * _Morph;
+  o.pos = UnityObjectToClipPos(v.vertex);
+  float3 at = v.vertex.xyz;
+  o.at = float4(at, o.pos.w);
+  o.normal = v.normal;
+  o.flow = v.flow;
+  float w = _Up.w, more = 2 * w * dot(at, _Up.xyz) + dot(at, at);
+  o.edge = float3(lerp(v.edge.xy, v.edge.zw, _Morph), _Above + more / (w + sqrt(max(w * w + more, 0))));
+  o.way = v.way;
+  return o;
+}
+
+float4 frag (v2f i) : SV_Target {
+  once(i.at.w);
+  float3 at = i.at.xyz, up = normalize(_Up.xyz * _Up.w + at), eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
+  float away = distance(eye, at), near = smoothstep(NEAR_TO, NEAR_MID, away);
+  float3 to = (eye - at) / away, sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
+  float night = night_of(up, sun), edge = i.edge.x;
+  float2 lake = _FromLake.xy + float2(dot(at, _East), dot(at, _North));
+  float2 lx = float2(dot(ddx(at), _East), dot(ddx(at), _North)), ly = float2(dot(ddy(at), _East), dot(ddy(at), _North));
+  float2 q = i.flow.yx, qx = ddx(q), qy = ddy(q);
+  float in_lake = smoothstep(345, 300, length(lake));
+  float pixel = max(length(lx), length(ly)), blur = saturate(pixel / 3 - 0.3);
+  float slope = fwidth(edge);
+  // It goes black where the sea takes it.
+  float sea = smoothstep(7, 0.5, i.edge.z);
+  float crust = lerp(i.flow.w, 1.25, sea);
+  float3 n = normalize(i.normal), way = normalize(i.way + up * 1e-4), right = cross(up, way);
+
+  float inside = saturate(edge / max(slope, 1e-3) + 0.5);
+  clip(max(inside, edge + 60) * near - 1e-3);
+
+  float3 c = 0;
+  [branch] if (inside > 0) {
+    // Torn, not smooth: thick crust grows in from the banks.
+    float bank = 1 - smoothstep(0, 5, edge);
+    crust = saturate(crust * 1.15 + 0.10 + 0.45 * bank);
+    Skin s = (Skin)0;
+    [branch] if (in_lake < 1) s = flowing(q, qx, qy, i.flow.z, crust, blur);
+    [branch] if (in_lake > 0) {
+      Skin l = standing(lake, lx, ly, edge, i.flow.w, blur);
+      s.heat = lerp(s.heat, l.heat, in_lake); s.slope = lerp(s.slope, l.slope, in_lake); s.grain = lerp(s.grain, l.grain, in_lake); s.height = lerp(s.height, l.height, in_lake);
+      right = normalize(lerp(right, _East, in_lake)); way = normalize(lerp(way, _North, in_lake));
+    }
+    s.heat *= 1 - 0.9 * sea;
+    float bumps = saturate(1.4 - away / 500);
+    float3 m = normalize(n - (right * s.slope.x + way * s.slope.y) * (2.2 * bumps));
+    float3 ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(m), 1)), 0);
+    c = seen(s, m, up, sun, to, night, ambient) * lerp(1, i.edge.y, night * (1 - in_lake));
+  }
+  // The ground beside it, as far as the figures go: from the side the lava is
+  // on, over rock that is all but black.
+  float out_m = max(-edge, 0);
+  float3 toward = normalize(-sign(i.flow.y) * right + up * 0.35);
+  float facing = 0.25 + 0.75 * saturate(dot(n, toward) * 0.9 + 0.1);
+  float much = (1 - smoothstep(25, 58, out_m)) / (1 + out_m * out_m / 90) * facing * i.edge.y * (1 - sea);
+  SAMPLED;
+  float rough = tex2Dgrad(_Relief, lake / 17, lx / 17, ly / 17).b;
+  float3 lit = far_glow(saturate(i.flow.w * 0.8), night) * float3(1, 0.62, 0.5) * (much * (0.35 + 0.9 * rough) * lerp(0.16, 0.42, night));
+
+  c = lerp(lit, c, inside);
+  float solid = inside;
+  [branch] if (_HazeDensity > 0) {
+    float high = length(_Up.xyz * _Up.w + eye) - _PlanetRadius;
+    float k = haze(high, i.edge.z, away);
+    c = c * (1 - k) + haze_colour(up, sun) * (k * solid);
+  }
+#ifdef NOVA_COUNT
+  return float4(samples / 32, 0, 0, 1);
+#endif
+  return float4(c, solid) * near;
+}
+#endif
