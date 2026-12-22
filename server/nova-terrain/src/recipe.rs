@@ -272,7 +272,14 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     // rock, then broken rock on what is steep.
     let calm = smoothstep(5_500.0, 14_000.0, site.v);
     let land = smoothstep(-90.0, 5.0, h.v);
-    let shape = h;
+    let mut shape = h;
+    if belt.v > 0.0 {
+        // In the bottom of a valley between peaks, and on a round top, the
+        // slope turns about within a few metres. Little is cut there, or the
+        // gullies from either side would leave a wall between them.
+        let steep2 = dot(shape.g, shape.g);
+        shape.g = scale(shape.g, steep2 / (steep2 + 0.022 * belt.v * belt.v + 1e-12));
+    }
     let wear = (0.075 + 0.05 * steppe + 0.075 * belt.v.max(isles).max(0.9 * walls).max(1.4 * lava)) * (1.0 - 0.6 * sands) * calm * land * (1.0 - quiet);
     let mut h = shape.v;
     let mut slope = shape.g;
@@ -383,7 +390,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let mut dark = 0.0;
     if faced > 0.0 {
         let sheet = (h + dot(p, [0.31, -0.27, 0.36])) / 620.0;
-        dark = faced * smoothstep(0.02, 0.24, mask(s + 90, add(scale(p, 1.0 / 2_900.0), [0.3 * sheet, 0.5 * sheet, 0.8 * sheet]), 1.0, 5));
+        dark = faced * smoothstep(-0.05, 0.15, mask(s + 90, add(scale(p, 1.0 / 2_900.0), [0.3 * sheet, 0.5 * sheet, 0.8 * sheet]), 1.0, 5));
     }
     // Grass about the space centre, whose own lawns are.
     let woods = woods * smoothstep(5_500.0, 15_000.0, site.v);

@@ -368,8 +368,8 @@ impl Peaks {
     pub fn add(&mut self, h: Field) {
         let v2 = h.v * h.v;
         self.most += v2 * v2 * v2 * v2;
-        self.turned = add(self.turned, scale(h.g, v2));
-        self.all += v2;
+        self.turned = add(self.turned, scale(h.g, h.v));
+        self.all += h.v;
     }
     pub fn get(self) -> Field {
         Field { v: self.most.sqrt().sqrt().sqrt(), g: scale(self.turned, 1.0 / (self.all + 1.0)) }
