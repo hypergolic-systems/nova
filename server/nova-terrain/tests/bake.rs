@@ -70,6 +70,25 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
     }
 }
 
+/// Ground too steep to hold anything is bare rock on the globe as it is under
+/// the ground's shader. Only a map fine enough has such slopes: Duna's
+/// canyon's.
+#[test]
+fn steep_ground_is_rock() {
+    let p = recipe::all().into_iter().find(|p| p.name == "Duna").unwrap();
+    let rock = p.palette[ROCK].map(|c| srgb(c as f64) * 255.0);
+    let g = Terrain::new(p, Vec::new()).bake(4096, 8);
+    let mut steep = 0;
+    for (n, colour) in g.normal.iter().zip(&g.colour) {
+        let [e, u] = n.map(|c| c as f64 / 127.5 - 1.0);
+        if (1.0 - e * e - u * u).max(0.0).sqrt() < 0.66 {
+            steep += 1;
+            assert!((0..3).all(|c| (colour[c] as f64 - rock[c]).abs() < 2.0), "{colour:?}, rock is {rock:?}");
+        }
+    }
+    assert!(steep > 0);
+}
+
 /// Places whose ground is known, found by latitude and longitude.
 #[test]
 fn a_globe_is_the_right_way_up_and_round() {
@@ -121,6 +140,14 @@ fn heights_are_the_grounds_across_the_seam_and_the_poles() {
             let row = &g.height[v * w..(v + 1) * w];
             let (low, high) = row.iter().fold((f32::MAX, f32::MIN), |(a, b), h| (a.min(*h), b.max(*h)));
             assert!(((high - low) as f64) < spacing, "{}: {low} to {high} round a pole", t.planet().name);
+        }
+        // Past it the ground goes on down the meridian across it: the pole
+        // itself has one height, by whatever longitude it is come to.
+        for y in [0.0, 1.0] {
+            for x in [0.0, 0.1, 0.3, 0.45] {
+                let (here, across) = (g.height_at(x, y), g.height_at(x + 0.5, y));
+                assert!((here - across).abs() < 1e-2, "{}: {here} and {across} at a pole", t.planet().name);
+            }
         }
     }
 }
