@@ -434,8 +434,9 @@ fn meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> {
 /// its centre of mass against the height of the ground under it as the
 /// body turns, never the bare radius. It steps by the time in which ground
 /// rising by [`RISE`] could meet it, which passes over nothing but a spire,
-/// unless that takes more than `most` looks: then evenly, and a ridge
-/// between two looks is missed. It never finds ground that is not there.
+/// unless that takes more than `most` looks: then evenly over the time it
+/// is no higher than the highest ground, and a ridge between two looks is
+/// missed. It never finds ground that is not there.
 pub fn meets_ground(terrain: &Terrain, b: &Body, el: &OrbitalElements, from: f64, to: f64, most: usize) -> Option<f64> {
     let shell = b.radius + b.surface.highest_m;
     if orbit::periapsis(el) > shell || !(to >= from) {
@@ -451,6 +452,22 @@ pub fn meets_ground(terrain: &Terrain, b: &Body, el: &OrbitalElements, from: f64
         }
         let turn = nova_physics::Q::from_rotation_z(-crate::world::meridian(b, t));
         Some((Some(r - b.radius - surface_height(terrain, turn * (p / r))), speed))
+    };
+    // How long it is no higher than the highest ground from `t`, where it
+    // is, to `to`: a low pass is a small part of the orbit it belongs to.
+    let low_for = |mut t: f64| -> f64 {
+        /// Passes counted one by one; beyond them, all the time there is.
+        const PASSES: usize = 8;
+        let mut low = 0.0;
+        for _ in 0..PASSES {
+            let Some(up) = orbit::radius_crossing(b.mu, el, shell, true, t).filter(|up| *up < to) else { return low + (to - t) };
+            low += up - t;
+            match orbit::radius_crossing(b.mu, el, shell, false, up) {
+                Some(down) if down < to => t = down,
+                _ => return low,
+            }
+        }
+        low + (to - t)
     };
     let mut above = None;
     let mut t = from;
@@ -475,7 +492,7 @@ pub fn meets_ground(terrain: &Terrain, b: &Body, el: &OrbitalElements, from: f64
                 }
                 return Some(hi);
             }
-            Some(h) => (h / ((1.0 + RISE) * speed.max(1.0))).max(1e-3).max((to - t) / (left.max(1)) as f64 * 0.5),
+            Some(h) => (h / ((1.0 + RISE) * speed.max(1.0))).max(1e-3).max(low_for(t) / left.max(1) as f64),
         };
         if last {
             return None;

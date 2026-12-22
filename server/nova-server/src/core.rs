@@ -1205,9 +1205,17 @@ impl Core {
 
     /// `body`'s ground is `terrain` from the next tick on, in place of what
     /// it was, within `within` of a body-fixed direction or everywhere
-    /// ([`crate::physics::Physics::set_terrain`]).
+    /// ([`crate::physics::Physics::set_terrain`]). Where a trajectory that
+    /// passes `body` ends was found from the ground there was: it is worked
+    /// out anew, and looked at against the new ground in the next tick.
     pub fn set_terrain(&mut self, body: u32, terrain: std::sync::Arc<nova_terrain::Terrain>, within: Option<(nova_physics::V3, f64)>) {
         self.physics.set_terrain(body, terrain, within);
+        let ut = self.world.ut;
+        for v in self.world.vessels.values_mut() {
+            let Some(orbit) = v.orbit.filter(|_| v.trajectory.patches.iter().any(|p| p.orbit.body == body)) else { continue };
+            v.trajectory = trajectory::Trajectory::new(&self.bodies, orbit, ut);
+            self.pending.orbit.insert(v.id);
+        }
     }
 
     /// The materialised vessels' aerodynamic models.
@@ -3684,14 +3692,7 @@ impl Core {
             let known = v.trajectory.patches.len();
             let last = v.trajectory.patches.last().map(|p| (p.end, p.end_kind));
             v.trajectory.seek_ground(&self.bodies, from, |b| self.physics.terrain(b).map(|t| &**t));
-            if let Some(p) = v.trajectory.current().filter(|p| p.end_kind != PatchEnd::Impact) {
-                if let (Some(b), Some(t)) = (trajectory::body(&self.bodies, p.orbit.body), self.physics.terrain(p.orbit.body)) {
-                    if let Some(at) = crate::made_ground::meets_ground(t, b, &p.orbit.elements, from.max(p.start), ut.min(p.end), MOST_LOOKS) {
-                        crashed.push((id, at));
-                        continue;
-                    }
-                }
-            }
+            v.trajectory.meet_ground(&self.bodies, from, ut, MOST_LOOKS, |b| self.physics.terrain(b).map(|t| &**t));
             let happened = v.trajectory.advance(&self.bodies, ut);
             if v.trajectory.patches.len() != known || v.trajectory.patches.last().map(|p| (p.end, p.end_kind)) != last {
                 self.pending.orbit.insert(id);

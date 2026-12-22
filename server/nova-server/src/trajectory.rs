@@ -369,6 +369,29 @@ impl Trajectory {
         }
     }
 
+    /// Look for made ground along what is flown from `from` to `ut`, with
+    /// at most `most` looks a patch, and end the patch that meets it there:
+    /// [`Trajectory::advance`] then reports the impact. Whatever a patch is
+    /// foretold to end in: [`Trajectory::seek_ground`] looks from farther
+    /// and may have passed over a ridge.
+    pub fn meet_ground<'a>(&mut self, bodies: &Ephemeris, from: f64, ut: f64, most: usize, terrain: impl Fn(u32) -> Option<&'a nova_terrain::Terrain>) {
+        /// An end found this close to the one foretold is the same, s.
+        const SAME: f64 = 1e-3;
+        for (i, p) in self.patches.iter_mut().enumerate() {
+            if p.start > ut {
+                return;
+            }
+            let (Some(b), Some(ground)) = (body(bodies, p.orbit.body), terrain(p.orbit.body)) else { continue };
+            let Some(at) = crate::made_ground::meets_ground(ground, b, &p.orbit.elements, from.max(p.start), ut.min(p.end), most) else { continue };
+            if p.end_kind != PatchEnd::Impact || at < p.end - SAME {
+                p.end = at;
+                p.end_kind = PatchEnd::Impact;
+            }
+            self.patches.truncate(i + 1);
+            return;
+        }
+    }
+
     pub fn current(&self) -> Option<&Patch> {
         self.patches.first()
     }
@@ -400,6 +423,8 @@ impl Trajectory {
                     if let Some(p) = self.patches.last_mut() {
                         p.end = end;
                         p.end_kind = end_kind;
+                        // Nobody has looked for ground on what is new of it.
+                        p.ground_sought = false;
                     }
                 }
                 PatchEnd::Escape { to } | PatchEnd::Encounter { to } => {
@@ -744,5 +769,69 @@ mod tests {
         assert!((r(pe) - orbit::periapsis(&o.elements)).abs() < 1e-3);
         assert!((r(ap) - orbit::apoapsis(&o.elements)).abs() < 1e-3);
         assert!(!ev.iter().any(|e| e.kind == EventKind::AtmosphereEntry));
+    }
+
+    /// The Mun's ground, and the bodies as they are with made ground.
+    fn made() -> (Ephemeris, nova_terrain::Terrain) {
+        let mut list = kerbol_bodies();
+        let terrain = crate::made_ground::planets(&mut list).remove(&MUN).expect("the Mun's ground is made");
+        let terrain = std::sync::Arc::try_unwrap(terrain).unwrap_or_else(|t| nova_terrain::Terrain::new(t.planet().clone(), Vec::new()));
+        (Ephemeris::new(list), terrain)
+    }
+
+    /// A patch known further than it was is looked at for ground again: a
+    /// vessel that passed clear of it the first time round may not the
+    /// next.
+    #[test]
+    fn a_patch_made_longer_is_searched_for_ground_again() {
+        let b = bodies();
+        // Out to the Mun's distance and back: its end is a horizon.
+        let (pe, ap) = (700_000.0, 11.0e6);
+        let elements = OrbitalElements { semi_major_axis: 0.5 * (pe + ap), eccentricity: (ap - pe) / (ap + pe), inclination: 1.0, lan: 0.0, arg_periapsis: 1.0, mean_anomaly_at_epoch: 0.0, epoch: 0.0 };
+        let mut t = Trajectory::new(&b, Orbit { body: KERBIN, elements }, 0.0);
+        assert_eq!(t.patches[0].end_kind, PatchEnd::Horizon);
+        let ground = nova_terrain::Terrain::new(nova_terrain::recipe::by_name("Kerbin").unwrap(), Vec::new());
+        t.seek_ground(&b, 0.0, |id| (id == KERBIN).then_some(&ground));
+        let (end, sought) = (t.patches[0].end, t.patches[0].ground_sought);
+        assert!(sought);
+        t.extend(&b, end);
+        assert!(t.patches[0].end > end, "known further");
+        assert!(!t.patches[0].ground_sought, "and what is new of it is still to be searched");
+    }
+
+    /// The looks from afar can miss a ridge before the end they foretell;
+    /// what a vessel flies through is found as it flies, tick by tick.
+    #[test]
+    fn a_ridge_missed_from_afar_is_met_in_flight() {
+        let (b, ground) = made();
+        let mun = body(&b, MUN).unwrap().clone();
+        let mut met = 0;
+        for i in 0..20 {
+            // Coming down at a slant: it meets the ground, and would reach
+            // the lowest there is later.
+            let a = i as f64 * 2.4;
+            let r = mun.radius + 15_000.0;
+            let o = orbit_from(&b, MUN, [r * a.cos(), r * a.sin(), 0.0], [-300.0 * a.sin() - 150.0 * a.cos(), 300.0 * a.cos() - 150.0 * a.sin(), 0.0], 0.0);
+            let mut t = Trajectory::new(&b, o, 0.0);
+            let floor = t.patches[0];
+            assert_eq!(floor.end_kind, PatchEnd::Impact);
+            let truth = crate::made_ground::meets_ground(&ground, &mun, &o.elements, 0.0, floor.end, 100_000).expect("it meets the ground");
+            if truth > floor.end - 1.0 {
+                continue;
+            }
+            met += 1;
+            // Searched, and nothing found.
+            t.patches[0].ground_sought = true;
+            let mut ut = 0.0;
+            let at = loop {
+                t.meet_ground(&b, ut, ut + 0.02, 64, |id| (id == MUN).then_some(&ground));
+                ut += 0.02;
+                if let Some(Advanced::Impact { ut: at }) = t.advance(&b, ut).first() {
+                    break *at;
+                }
+            };
+            assert!((at - truth).abs() < 0.05, "met at {at}, the ground is at {truth}, the lowest there is at {}", floor.end);
+        }
+        assert!(met > 5, "{met}");
     }
 }

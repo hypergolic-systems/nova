@@ -393,6 +393,9 @@ fn main() -> ExitCode {
         core.set_announcement(announcement.clone());
         core.set_realtime_port(realtime_addr.port());
         core.set_sim_workers(args.sim_threads);
+        if args.terrain == Terrain::Nova && args.sim_threads == 1 {
+            log::warn!(target: "server", "--sim-threads 1 with --terrain nova: with no other thread to make ground ahead, a tick makes it all, some 20 ms a patch, and will run long");
+        }
         core.set_lockstep(args.lockstep);
         log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());
         let opts = Options {

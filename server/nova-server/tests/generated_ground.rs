@@ -242,12 +242,12 @@ fn no_terrain_is_asked_of_ksp() {
         rig.tick();
     }
     assert!(rig.core.physics().holds(v) && rig.core.world().vessels[&v].landed(), "it stands on its pad");
+    assert!(rig.core.physics().terrain_quads_held() > 0);
     rig.set_flying(v, 0.0, 1.0, 400.0, [80.0, 0.0, -30.0]);
     for _ in 0..100 {
         rig.tick();
         assert!(rig.core.physics().holds(v), "it flies on: the ground is made ahead of it");
     }
-    assert!(rig.core.physics().terrain_quads_held() > 0);
     assert!(rig.core.world().terrain.is_empty(), "made ground is not the world's to save");
     rig.command(cp::command::Op::BelowTerrain(cp::BelowTerrain { vessel: v }));
     assert!(rig.core.world().vessels.contains_key(&v), "the server's ground is the server's to judge by");
@@ -428,6 +428,240 @@ fn ground_replaced_under_a_vessel_is_there_at_the_next_step() {
     assert!(rig.core.world().vessels[&v].landed());
     let drop = stood.length() - rig.fixed(v).length();
     assert!((1.5..2.5).contains(&drop), "two metres down onto the new ground: {drop} m");
+}
+
+/// `v`'s height above the ground under its root.
+fn height(rig: &Rig, v: u32) -> f64 {
+    let b = rig.kinematics(v).body;
+    let radius = rig.core.bodies().bodies().iter().find(|x| x.id.0 == b).unwrap().radius;
+    let at = rig.fixed(v);
+    at.length() - radius - surface_height(&rig.terrain(b), at.normalize())
+}
+
+/// Ground has no thickness, and a part thinner than a step's fall can be
+/// above it at one step and wholly below it at the next: it has struck the
+/// ground all the same. Whatever the speed and wherever in the step it
+/// meets it, what is left of it is on the ground.
+#[test]
+fn a_thin_part_does_not_fall_through() {
+    let mut rig = Rig::new("thin", 0);
+    let mun = rig.body("Mun").id.0;
+    let (lat, lon) = level(&rig.terrain(mun), 0.3, 0.7);
+    let mut through = Vec::new();
+    for speed in [10.0, 20.0, 30.0, 40.0, 45.0, 49.0] {
+        for i in 0..8 {
+            let v = rig.landed("probe", mun, lat, lon);
+            rig.tick();
+            let start = 3.0 + speed * 0.02 * i as f64 / 8.0;
+            rig.set_flying(v, lat, lon, start, [0.0, 0.0, -speed]);
+            for _ in 0..150 {
+                rig.tick();
+            }
+            for id in rig.core.world().vessels.keys().copied().collect::<Vec<_>>() {
+                let h = height(&rig, id);
+                if h < -1.0 {
+                    through.push((speed, i, h));
+                }
+            }
+            rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        }
+    }
+    assert!(through.is_empty(), "fell through (speed, start, height at the end): {through:?}");
+}
+
+/// Ground raised over a vessel leaves nothing under it: it does not fall
+/// to the middle of the planet, whether it stood there or flew.
+#[test]
+fn a_vessel_left_under_raised_ground_does_not_fall_for_ever() {
+    for flying in [false, true] {
+        let mut rig = Rig::new(&format!("raised-{flying}"), 0);
+        let mun = rig.body("Mun").id.0;
+        let planet = rig.terrain(mun).planet().clone();
+        rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 50.0)(&planet), Vec::new())), None);
+        let v = rig.landed("dart", mun, 0.0, 0.3);
+        for _ in 0..200 {
+            rig.tick();
+        }
+        if flying {
+            rig.set_flying(v, 0.0, 0.3, 30.0, [0.0, 0.0, 0.0]);
+        }
+        rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 150.0)(&planet), Vec::new())), None);
+        for _ in 0..600 {
+            rig.tick();
+        }
+        for id in rig.core.world().vessels.keys() {
+            assert!(height(&rig, *id) > -1.0, "flying {flying}: vessel {id} is at {} m", height(&rig, *id));
+        }
+    }
+}
+
+/// What is on the ground, however it lies, is never taken for something
+/// under it: stood up, tipped over, on a steep slope, on the sea.
+#[test]
+fn a_vessel_on_the_ground_is_not_taken_for_one_under_it() {
+    let steep = |t: &Terrain, lat: f64, lon: f64, wanted: f64| {
+        let r = t.planet().radius_m;
+        let at = |lat: f64, lon: f64| t.height([lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]);
+        let slope = |a: f64, o: f64| ((at(a + 5.0 / r, o) - at(a - 5.0 / r, o)) / 10.0).hypot((at(a, o + 5.0 / r) - at(a, o - 5.0 / r)) / 10.0).atan().to_degrees();
+        (0..20_000)
+            .map(|i| (lat + (i / 141) as f64 * 200.0 / r, lon + (i % 141) as f64 * 200.0 / r))
+            .find(|&(a, o)| (wanted..wanted + 10.0).contains(&slope(a, o)))
+            .unwrap_or_else(|| panic!("no slope of {wanted} degrees"))
+    };
+    let mut rig = Rig::new("not-under", 0);
+    let (mun, kerbin) = (rig.body("Mun").id.0, rig.body("Kerbin").id.0);
+    let t = rig.terrain(mun);
+    let flat_at = level(&t, 0.3, 0.7);
+    let k = rig.terrain(kerbin);
+    let sea = (0..2000)
+        .map(|i| (0.3 * (i as f64 * 0.7).sin(), i as f64 * 2.399963))
+        .find(|&(lat, lon): &(f64, f64)| k.height([lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]) < -100.0)
+        .expect("a sea");
+    for (what, craft, body, (lat, lon), tipped) in [
+        ("stood", "dart", mun, flat_at, false),
+        ("tipped", "dart", mun, flat_at, true),
+        ("thin", "probe", mun, flat_at, true),
+        ("slope", "dart", mun, steep(&t, 0.3, 0.7, 25.0), true),
+        ("slope, thin", "probe", mun, steep(&t, 0.3, 0.7, 25.0), false),
+        ("sea", "dart", kerbin, sea, true),
+        ("sea, thin", "probe", kerbin, sea, false),
+    ] {
+        let v = rig.landed(craft, body, lat, lon);
+        rig.tick();
+        rig.set_flying(v, lat, lon, 3.0, [0.0, 0.0, 0.0]);
+        if tipped {
+            let mut k = rig.kinematics(v);
+            let q = Q::from_xyzw(k.rotation[0], k.rotation[1], k.rotation[2], k.rotation[3]) * Q::from_rotation_x(1.4);
+            k.rotation = [q.x, q.y, q.z, q.w];
+            rig.core.set_motion_for_test(v, k);
+        }
+        let whole = rig.core.world().vessels[&v].parts.len();
+        for _ in 0..1000 {
+            rig.tick();
+        }
+        let left = rig.core.world().vessels.get(&v).map_or(0, |x| x.parts.len());
+        assert_eq!(left, whole, "{what}: parts left");
+        println!("{what}: {:?} at {:.2} m", rig.kinematics(v).situation, height(&rig, v));
+        if body == kerbin {
+            assert_eq!(rig.kinematics(v).situation, Situation::Splashed, "{what}");
+        }
+        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+    }
+}
+
+/// A craft on KSP's scenery of its pad stands there as on any ground.
+#[test]
+fn a_craft_on_ksps_scenery_stays() {
+    for offset in [0.0, -0.3] {
+        let mut rig = Rig::new(&format!("scenery{offset}"), 0);
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
+        rig.tick();
+        let site = rig.core.catalog().site("LaunchPad").unwrap().clone();
+        let body = rig.body("Kerbin");
+        // A 10 m square slab at the site, as KSP might send its pad.
+        let (lat, lon) = (site.latitude, site.longitude);
+        let up = V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+        let east = V3::new(-lon.sin(), lon.cos(), 0.0);
+        let north = up.cross(east);
+        let mut vertices = Vec::new();
+        for depth in [2.0, 0.0] {
+            for e in [-5.0, 5.0] {
+                for n in [-5.0, 5.0] {
+                    let p = up * (body.radius + site.altitude + offset - depth) + east * e + north * n;
+                    vertices.push(cp::Vec3d { x: p.x, y: p.y, z: p.z });
+                }
+            }
+        }
+        let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
+        let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
+        rig.command(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
+        for _ in 0..1000 {
+            rig.tick();
+        }
+        assert_eq!(rig.core.world().vessels.get(&v).map_or(0, |x| x.parts.len()), 9, "{offset}");
+        assert!(rig.core.world().vessels[&v].landed());
+    }
+}
+
+/// When a vessel on `el` first meets the ground after `from`, looked for
+/// every 0.05 s, and how deep it then goes within the next seconds.
+fn truth(t: &Terrain, b: &nova_sim::Body, el: &nova_sim::OrbitalElements, from: f64, to: f64) -> Option<(f64, f64)> {
+    let h = |at: f64| {
+        let p = V3::from_array(nova_server::orbit::state_at(b.mu, el, at).unwrap().0);
+        if p.length() > b.radius + b.surface.highest_m {
+            return f64::INFINITY;
+        }
+        p.length() - b.radius - surface_height(t, Q::from_rotation_z(-nova_server::world::meridian(b, at)) * p.normalize())
+    };
+    let n = ((to - from) / 0.05) as usize;
+    let first = (0..n).map(|i| from + i as f64 * 0.05).find(|&at| h(at) <= 0.0)?;
+    let deepest = (0..40).map(|i| h(first + i as f64 * 0.05)).fold(0.0, f64::min);
+    Some((first, -deepest))
+}
+
+/// A low pass is short beside the orbit it belongs to: the looks go where
+/// the ground is, and the mountain in the way is foretold, for an orbit
+/// that comes down from far out and for one that comes from outside.
+#[test]
+fn a_low_pass_is_foretold_its_mountain() {
+    let mut rig = Rig::new("low-pass", 0);
+    let mun = rig.body("Mun");
+    let t = rig.terrain(mun.id.0);
+    let (mut met, mut clear, mut missed) = ([0, 0], [0, 0], Vec::new());
+    for i in 0..120 {
+        let flyby = i % 2;
+        let pe = mun.radius - 200.0 + 25.0 * i as f64;
+        let e = if flyby == 1 { [1.8, 1.1][i / 2 % 2] } else { 1.0 - 2.0 * pe / (pe + mun.radius + 800_000.0) };
+        let a = pe / (1.0 - e);
+        let n = (mun.mu / a.abs().powi(3)).sqrt();
+        // Periapsis 3000 s from now.
+        let at_pe = rig.core.ut() + 3_000.0;
+        let el = nova_sim::OrbitalElements { semi_major_axis: a, eccentricity: e, inclination: 0.1 * i as f64, lan: 0.7 * i as f64, arg_periapsis: 1.3 * i as f64, mean_anomaly_at_epoch: -n * 3_000.0, epoch: rig.core.ut() };
+        let Some((at, deep)) = truth(&t, &mun, &el, at_pe - 300.0, at_pe + 300.0) else {
+            clear[flyby] += 1;
+            continue;
+        };
+        if deep < 50.0 {
+            continue;
+        }
+        met[flyby] += 1;
+        let v = rig.in_orbit(mun.id.0, el);
+        rig.tick();
+        let last = *rig.core.world().vessels[&v].trajectory.patches.last().unwrap();
+        if last.end_kind != nova_server::trajectory::PatchEnd::Impact || (last.end - at).abs() > 0.5 {
+            missed.push((i, at, deep, last.end, last.end_kind));
+        }
+    }
+    println!("met {met:?}, clear {clear:?}");
+    assert!(met.iter().all(|n| *n >= 3), "{met:?}");
+    assert!(missed.is_empty(), "(case, meets it at, how deep, foretold end): {missed:?}");
+}
+
+/// New ground, new ends: what was foretold of the ground there was goes
+/// with it, both ways.
+#[test]
+fn new_ground_is_foretold_anew() {
+    use nova_server::trajectory::PatchEnd;
+    let mut rig = Rig::new("foretold-anew", 0);
+    let mun = rig.body("Mun");
+    let planet = rig.terrain(mun.id.0).planet().clone();
+    let low = Arc::new(Terrain::new(flat(|_| 50.0)(&planet), Vec::new()));
+    let high = Arc::new(Terrain::new(flat(|_| 3_000.0)(&planet), Vec::new()));
+    rig.core.set_terrain(mun.id.0, low.clone(), None);
+    let (pe, ap) = (mun.radius + 2_000.0, mun.radius + 50_000.0);
+    let a = 0.5 * (pe + ap);
+    let el = nova_sim::OrbitalElements { semi_major_axis: a, eccentricity: (ap - pe) / (ap + pe), inclination: 0.3, lan: 0.0, arg_periapsis: 0.0, mean_anomaly_at_epoch: std::f64::consts::PI, epoch: rig.core.ut() };
+    let v = rig.in_orbit(mun.id.0, el);
+    rig.tick();
+    let end = |rig: &Rig| rig.core.world().vessels[&v].trajectory.patches[0].end_kind;
+    let first = rig.core.world().vessels[&v].trajectory.clone();
+    assert_ne!(end(&rig), PatchEnd::Impact);
+    rig.core.set_terrain(mun.id.0, high, None);
+    rig.tick();
+    assert_eq!(end(&rig), PatchEnd::Impact, "a plain higher than its periapsis");
+    rig.core.set_terrain(mun.id.0, low, None);
+    rig.tick();
+    assert_eq!(rig.core.world().vessels[&v].trajectory, first, "as it was foretold before");
 }
 
 /// A real server started with `--terrain nova`: a launch, a flight and a

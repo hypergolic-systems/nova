@@ -55,7 +55,10 @@
 //!   `preview`, `preview_of`, `editor_aero`.
 //! - `physics`'s made ground (`crate::made_ground`): which bodies have it
 //!   follows from `cfg` and `bodies`; its patches are let go at a load, live
-//!   and in replay, and made again under the new world's vessels.
+//!   and in replay, and made again under the new world's vessels. That
+//!   holds only while nothing changes the ground a planet starts with
+//!   (`Core::set_terrain`): once the ground can be edited, the edits must
+//!   be carried here, or a replay runs on ground the recording did not.
 //! - `aero`: models kept by what they were built from; a rebuild is the
 //!   same bits (the spec's choice).
 //! - `held_save`: a restored core's, consumed by its first input.

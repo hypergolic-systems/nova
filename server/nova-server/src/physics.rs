@@ -49,10 +49,17 @@ const PAD_CLEARANCE_M: f64 = 0.001;
 /// building or a pad standing above the terrain puts a vessel into.
 const SCENERY_PENETRATION_M: f64 = 0.005;
 
-/// A centre of mass that moves farther than this over the ground in a step
-/// (50 m/s), m, may pass through the ground between two of them; one slower
-/// is stopped by its colliders.
+/// A centre of mass that goes through the ground moving farther than this
+/// over it in a step (50 m/s), m, struck it, whatever its colliders did.
+/// Slower, it did if it is under the ground now and touches nothing: a
+/// vessel standing astride a rock that reaches past its centre of mass
+/// touches it.
 const THROUGH_M: f64 = 1.0;
+
+/// How much farther under made ground than its own reach a vessel's centre
+/// of mass is, m, when nothing of the vessel can be on that ground: more
+/// than its flat triangles are off its height.
+const UNDER_M: f64 = 5.0;
 
 /// A vessel in the physics.
 struct Held {
@@ -859,7 +866,7 @@ impl Physics {
                     // An orbit is the centre of mass's: the root is within
                     // the bounds of it.
                     bound_m: if v.orbit.is_some() { 2.0 * bound } else { bound },
-                    accel: if mass > 0.0 { shape.thrust_n / mass } else { 0.0 } + gravity(b.mu, at).length(),
+                    accel: if mass > 0.0 { lit_thrust(v) / mass } else { 0.0 } + gravity(b.mu, at).length(),
                 };
                 vessels.push(crate::made_ground::Needs { vessel: *id, sweep, entering: !known.contains(id) });
             }
@@ -1527,18 +1534,31 @@ impl Physics {
                     ));
                 }
             }
-            // Ground has no thickness: what is fast enough to be on either
-            // side of it from one step to the next touches nothing. Its
-            // centre of mass went through: it struck the ground, whole.
+            // Ground has no thickness: what is thin or fast enough to be on
+            // either side of it from one step to the next touches nothing.
+            // Its centre of mass went through: it struck the ground, whole.
+            // So it did if it is simply under the ground, however it came
+            // there (ground raised over it).
             let after = planet(b, ut + STEP_S).0.inverse();
+            let terrain = self.made.get(&body).map(|m| m.terrain().clone());
             for (id, from) in before {
                 let Some(h) = self.held.get(&id) else { continue };
-                let moved = after * w.centre_of_mass(h.handle) - from;
+                let Some(terrain) = &terrain else { continue };
+                let com = after * w.centre_of_mass(h.handle);
+                let moved = com - from;
                 let far = moved.length();
-                if !(far > THROUGH_M) || w.cast_ground(from, moved / far, far).is_none() {
+                let touches = self.touching.contains(&id);
+                let through = far > 0.0
+                    && w.cast_ground(from, moved / far, far).is_some()
+                    && (far > THROUGH_M || (!touches && depth_under(terrain, b, com) > 0.0));
+                let lost = || {
+                    let reach = self.shapes.get(&id).and_then(|s| s.bound_m).unwrap_or(0.0);
+                    !touches && h.untouched >= LEAVE_GROUND_STEPS && depth_under(terrain, b, com) > reach + UNDER_M
+                };
+                if !(through || lost()) {
                     continue;
                 }
-                log::info!(target: "physics", "vessel {id} went through the ground at {:.0} m/s: it struck it", far / STEP_S);
+                log::info!(target: "physics", "vessel {id} {} the ground, at {:.0} m/s: it struck it", if through { "went through" } else { "is under" }, far / STEP_S);
                 stepped.crashed.retain(|(v, _)| *v != id);
                 stepped.broken.retain(|(v, _)| *v != id);
                 stepped.impact_speeds.extend(h.parts.iter().map(|p| (*p, far / STEP_S)));
@@ -1593,6 +1613,28 @@ impl Physics {
         self.mirror_kept_apart(world);
         stepped
     }
+}
+
+/// How far under `b`'s made ground a body-fixed point is, m; 0 where it is
+/// not under it. The one judge of what is under the ground: what may be
+/// there (a cave) is told from what may not here.
+fn depth_under(terrain: &nova_terrain::Terrain, b: &nova_sim::Body, at: V3) -> f64 {
+    let r = at.length();
+    if !(r > 0.0) || r > b.radius + b.surface.highest_m.max(terrain.planet().max_relief_m) {
+        return 0.0;
+    }
+    (b.radius + crate::made_ground::surface_height(terrain, at / r) - r).max(0.0)
+}
+
+/// What the engines of `v` that are lit can push with, N. One lit later
+/// is a new sweep, with time to make its ground: a craft starts slowly.
+fn lit_thrust(v: &world::Vessel) -> f64 {
+    v.parts
+        .iter()
+        .filter(|p| p.ignited && !p.shut_down)
+        .filter_map(|p| p.def()?.engine.as_ref().map(|e| e.max_thrust))
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .sum()
 }
 
 /// `h`'s joints in `w`: each one's load in the last step with its
