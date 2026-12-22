@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use ksp_harness::cond::Cond;
 use ksp_harness::driver::Driver;
+use ksp_harness::distant::DistantServer;
 use ksp_harness::process::{FASTBOOT_ENV, ksp_log_problems, running_ksp_pids, tail, Ksp, LaunchOptions};
 use ksp_harness::scenario::{self, RunOptions};
 use ksp_harness::{scenarios, AUTO_PORT};
@@ -60,6 +61,11 @@ enum Command {
         /// Do not fail on errors/exceptions logged during the scenario.
         #[arg(long)]
         allow_log_errors: bool,
+        /// Put a network between KSP and its server: the harness starts the
+        /// install's nova-server itself, and both the control and the
+        /// real-time channel take this round trip, milliseconds.
+        #[arg(long, value_name = "MS", conflicts_with = "attach")]
+        rtt_ms: Option<f64>,
         /// Print the phase-by-phase boot profile (wall, frames, CPU).
         #[arg(long)]
         boot_profile: bool,
@@ -221,7 +227,7 @@ fn real_main() -> Result<bool> {
             }
             Ok(true)
         }
-        Command::Run { scenarios: names, attach, allow_log_errors, boot_profile } => {
+        Command::Run { scenarios: names, attach, allow_log_errors, rtt_ms, boot_profile } => {
             let mut list = Vec::new();
             for name in &names {
                 let Some(scn) = scenarios::find(name) else {
@@ -229,7 +235,13 @@ fn real_main() -> Result<bool> {
                 };
                 list.push(scn);
             }
-            scenario::run(&list, &RunOptions { launch: launch(false), attach, allow_log_errors, boot_profile })
+            let mut launch = launch(false);
+            // Lives until the scenarios are done, and KSP with them.
+            let distant = rtt_ms.map(|ms| DistantServer::start(&cli.ksp_dir, ms / 1e3, &launch.env)).transpose()?;
+            if let Some(server) = &distant {
+                launch.env.extend(server.ksp_env());
+            }
+            scenario::run(&list, &RunOptions { launch, attach, allow_log_errors, boot_profile })
         }
         Command::Start { no_wait } => {
             let started = Instant::now();
