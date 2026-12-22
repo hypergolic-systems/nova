@@ -54,7 +54,7 @@ namespace Nova.Client.Planet {
 
     // TEST HOOKS ONLY: keep each mesh readable, to compare it with the
     // ground (op=planet_check). It doubles the meshes' memory.
-    static readonly bool Readable = System.Environment.GetEnvironmentVariable("NOVA_TERRAIN_READABLE") == "1";
+    internal static readonly bool Readable = System.Environment.GetEnvironmentVariable("NOVA_TERRAIN_READABLE") == "1";
 
     public static Patch Make(ref Native.MeshView view, Transform parent, Material material) {
       Patch p = spare.Count > 0 ? spare.Pop() : New();

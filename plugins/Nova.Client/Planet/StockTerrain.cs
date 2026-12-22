@@ -10,9 +10,10 @@ namespace Nova.Client.Planet {
   //      StockQuads (the quads sent to a server that asks KSP for ground):
   //      the height is nt_height's. A quad stock builds for itself keeps
   //      stock's heights: nobody sees it.
-  //  T2. PQS.UpdateQuads: nothing is subdivided, so nothing finer than the
-  //      few quads a sphere starts with is built, and no quad reaches the
-  //      depth at which stock gives it a collider.
+  //  T2. PQS.UpdateQuads: nothing is subdivided as the camera moves.
+  //      PQS.UpdateQuadsInit, which starts a sphere, would subdivide to the
+  //      full depth round the camera by itself, and stock gives quads of
+  //      that depth colliders: it stops at the sphere's least level.
   //  T3. PQ.SetVisible, PQ.SetMasterVisible: those few are not drawn.
   //  T4. ScaledSpaceFader.Update: the globe in scaled space is hidden while
   //      Nova's surface covers all of the body that can be seen.
@@ -38,6 +39,20 @@ namespace Nova.Client.Planet {
     static class UpdateQuads {
       static bool Prepare() => NovaTerrain.On;
       static bool Prefix(PQS __instance) => !Ours(__instance);
+    }
+
+    [HarmonyPatch(typeof(PQS), "UpdateQuadsInit")]
+    static class UpdateQuadsInit {
+      static bool Prepare() => NovaTerrain.On;
+      static void Prefix(PQS __instance, out (int max, int now) __state) {
+        __state = (__instance.maxLevel, __instance.maxLevelAtCurrentTgtSpeed);
+        if (Ours(__instance)) __instance.maxLevel = __instance.maxLevelAtCurrentTgtSpeed = __instance.minLevel;
+      }
+      // A finalizer, so that the levels come back whatever stock throws.
+      static void Finalizer(PQS __instance, (int max, int now) __state) {
+        __instance.maxLevel = __state.max;
+        __instance.maxLevelAtCurrentTgtSpeed = __state.now;
+      }
     }
 
     [HarmonyPatch(typeof(PQ), nameof(PQ.SetVisible))]

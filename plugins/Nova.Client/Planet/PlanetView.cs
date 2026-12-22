@@ -336,6 +336,10 @@ namespace Nova.Client.Planet {
     // Holds the flight camera at a place over the ground: latitude,
     // longitude, metres above the ground, heading and pitch, degrees; then
     // falling (to 2 m) and going east at so many m/s.
+    // Keep the vessel near the place: KSP's world origin is at the vessel, and
+    // a camera hundreds of kilometres from it has holes in the ground some
+    // 400 m away, where its near camera ends (single precision against a near
+    // plane of 0.21 m). A player's camera is always beside the vessel.
     static double[] look;
     internal static object HookLook(double latitude, double longitude, double above, double heading, double pitch, double fall, double along, bool on) {
       look = on ? new[] { latitude, longitude, above, heading, pitch, fall, along } : null;
@@ -366,6 +370,7 @@ namespace Nova.Client.Planet {
     internal static object HookCheck(int places, double within) {
       PlanetView v = instance;
       if (v == null || v.ground == null) return null;
+      if (!PatchPool.Readable) throw new InvalidOperationException("the meshes cannot be read back: start KSP with NOVA_TERRAIN_READABLE=1");
       CelestialBody body = v.ground.Body;
       // The hook runs in Update, after stock moved the body and before this
       // frame's LateUpdate, which is what is drawn.
