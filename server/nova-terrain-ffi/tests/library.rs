@@ -59,7 +59,11 @@ fn every_request_is_answered_once() {
     let mut ids = HashSet::new();
     for _ in 0..asked.len() {
         let m = wait(h);
-        assert!(asked.remove(&(m.key.face, m.key.x)), "not asked for, or answered before: {:?}", m.key);
+        assert!(
+            asked.remove(&(m.key.face, m.key.x)),
+            "not asked for, or answered before: {:?}",
+            m.key
+        );
         assert!(ids.insert(m.mesh_id));
         assert!(m.vertex_count > 0);
     }
@@ -70,7 +74,10 @@ fn every_request_is_answered_once() {
         assert!(!unsafe { nt_release(h, id) }, "freed twice");
     }
     let s = stats(h);
-    assert_eq!((s.waiting, s.building, s.ready, s.held, s.bytes), (0, 0, 0, 0, 0));
+    assert_eq!(
+        (s.waiting, s.building, s.ready, s.held, s.bytes),
+        (0, 0, 0, 0, 0)
+    );
     unsafe { nt_close(h) };
 }
 
@@ -107,7 +114,10 @@ fn closing_with_work_in_flight_is_clean() {
         wait(h);
         let start = Instant::now();
         unsafe { nt_close(h) };
-        assert!(start.elapsed() < Duration::from_secs(5), "closing waited for all the work");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "closing waited for all the work"
+        );
     }
 }
 
@@ -135,7 +145,15 @@ fn a_bad_argument_is_refused() {
             assert!(nt_info(h, i.as_mut_ptr()));
             i.assume_init().max_level
         };
-        for bad in [key(6, 0, 0, 0), key(256, 0, 0, 0), key(0, 0, 1, 0), key(0, 3, 0, 8), key(0, deepest + 1, 0, 0), key(0, 256, 0, 0), key(0, u32::MAX, u32::MAX, u32::MAX)] {
+        for bad in [
+            key(6, 0, 0, 0),
+            key(256, 0, 0, 0),
+            key(0, 0, 1, 0),
+            key(0, 3, 0, 8),
+            key(0, deepest + 1, 0, 0),
+            key(0, 256, 0, 0),
+            key(0, u32::MAX, u32::MAX, u32::MAX),
+        ] {
             assert!(!nt_request(h, bad, 0.0), "{bad:?}");
         }
         assert!(!nt_request(h, key(0, 0, 0, 0), f32::NAN));
@@ -154,11 +172,20 @@ fn heights_are_the_generators() {
     let ground = Terrain::new(recipe::mun(), Vec::new());
     let h = open("Mun", 1);
     for i in 0..50 {
-        let d = PatchKey { face: (i % 6) as u8, level: 5, x: i % 32, y: (i * 7) % 32 }.centre();
+        let d = PatchKey {
+            face: (i % 6) as u8,
+            level: 5,
+            x: i % 32,
+            y: (i * 7) % 32,
+        }
+        .centre();
         // Of any length; to the last bits of the direction's own.
         for length in [1.0, 200_000.0] {
             let d = d.map(|c| c * length);
-            assert!((unsafe { nt_height(h, d.as_ptr()) } - ground.height(d.map(|c| c / length))).abs() < 1e-6);
+            assert!(
+                (unsafe { nt_height(h, d.as_ptr()) } - ground.height(d.map(|c| c / length))).abs()
+                    < 1e-6
+            );
         }
     }
     unsafe { nt_close(h) };
@@ -171,11 +198,25 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
     let r = ground.planet().radius_m;
     let h = open("Mun", 2);
     let deepest = ground.planet().max_level as u32;
-    for k in [key(0, 0, 0, 0), key(3, 5, 9, 30), key(2, deepest, 4000, 77), key(5, deepest, 0, 0)] {
+    for k in [
+        key(0, 0, 0, 0),
+        key(3, 5, 9, 30),
+        key(2, deepest, 4000, 77),
+        key(5, deepest, 0, 0),
+    ] {
         assert!(unsafe { nt_request(h, k, 0.0) });
         let m = wait(h);
         let v = vertices(&m);
-        let world: Vec<[f64; 3]> = v.iter().map(|v| [m.centre[0] + v.position[0] as f64, m.centre[1] + v.position[2] as f64, m.centre[2] + v.position[1] as f64]).collect();
+        let world: Vec<[f64; 3]> = v
+            .iter()
+            .map(|v| {
+                [
+                    m.centre[0] + v.position[0] as f64,
+                    m.centre[1] + v.position[2] as f64,
+                    m.centre[2] + v.position[1] as f64,
+                ]
+            })
+            .collect();
         let surface = (CELLS + 1) * (CELLS + 1);
         for (p, v) in world[..surface].iter().zip(v) {
             for c in 0..3 {
@@ -189,7 +230,11 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
             if k.level == deepest {
                 assert!(off < 0.01, "{off} m off the ground");
             } else {
-                assert!(off < m.error_m as f64 + 0.1, "{off} m off, said to be within {}", m.error_m);
+                assert!(
+                    off < m.error_m as f64 + 0.1,
+                    "{off} m off, said to be within {}",
+                    m.error_m
+                );
             }
         }
         // In Unity's axes a front is clockwise: by the left-hand rule its
@@ -199,8 +244,15 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
         assert_eq!(i.len() % 3, 0);
         for t in i[..CELLS * CELLS * 6].chunks(3) {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| v[i as usize].position.map(|c| c as f64));
-            let (e, f) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-            let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+            let (e, f) = (
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+            );
+            let n = [
+                e[1] * f[2] - e[2] * f[1],
+                e[2] * f[0] - e[0] * f[2],
+                e[0] * f[1] - e[1] * f[0],
+            ];
             assert!(n[0] * up[0] + n[1] * up[1] + n[2] * up[2] > 0.0);
         }
         unsafe { nt_release(h, m.mesh_id) };
@@ -213,32 +265,44 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
 #[test]
 fn skirts_reach_below_a_coarser_neighbour() {
     let h = open("Mun", 4);
-    for level in [3u32, 6, 9, 11, 13] {
-        for n in 0..12u32 {
-            let k = key(n % 6, level, (n * 2654435761u32.wrapping_shr(3)) % (1 << level), (n * 977) % (1 << level));
-            assert!(unsafe { nt_request(h, k, 0.0) });
-            let m = wait(h);
-            let v = vertices(&m);
-            let c = m.centre;
-            let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-            let up = [c[0] / l, c[2] / l, c[1] / l];
-            let height = |p: [f32; 3]| p[0] as f64 * up[0] + p[1] as f64 * up[1] + p[2] as f64 * up[2];
-            // The skirts' feet follow the surface, side by side; each is
-            // joined to the vertex above it by the first triangle's edge.
-            let surface = (CELLS + 1) * (CELLS + 1);
-            let mut hung = HashSet::new();
-            for t in indices(&m)[CELLS * CELLS * 6..].chunks(6) {
-                for (top, foot) in [(t[0], t[2]), (t[1], t[4])] {
-                    assert!((top as usize) < surface && foot as usize >= surface);
-                    hung.insert(top);
-                    let (top, foot) = (&v[top as usize], &v[foot as usize]);
-                    assert!(height(foot.position) < height(top.position));
-                    let parents = std::array::from_fn(|c| top.position[c] + top.morph[c]);
-                    assert!(height(foot.position) < height(parents), "level {level}: the parent's surface shows under the skirt");
+    for level in 2u8..=13 {
+        for n in 0..8 {
+            // Side by side about a crater's rim, and all over.
+            let a = n as f64;
+            let near = nova_terrain::math::direction(
+                10.0 + 0.012 * (a % 5.0),
+                95.0 + 0.012 * (a / 5.0).floor(),
+            );
+            let far = nova_terrain::math::direction((a * 53.0) % 170.0 - 85.0, a * 137.5);
+            for k in [near, far].map(|d| PatchKey::containing(d, level).into()) {
+                assert!(unsafe { nt_request(h, k, 0.0) });
+                let m = wait(h);
+                let v = vertices(&m);
+                let c = m.centre;
+                let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                let up = [c[0] / l, c[2] / l, c[1] / l];
+                let height =
+                    |p: [f32; 3]| p[0] as f64 * up[0] + p[1] as f64 * up[1] + p[2] as f64 * up[2];
+                // The skirts' feet follow the surface, side by side; each is
+                // joined to the vertex above it by the first triangle's edge.
+                let surface = (CELLS + 1) * (CELLS + 1);
+                let mut hung = HashSet::new();
+                for t in indices(&m)[CELLS * CELLS * 6..].chunks(6) {
+                    for (top, foot) in [(t[0], t[2]), (t[1], t[4])] {
+                        assert!((top as usize) < surface && foot as usize >= surface);
+                        hung.insert(top);
+                        let (top, foot) = (&v[top as usize], &v[foot as usize]);
+                        assert!(height(foot.position) < height(top.position));
+                        let parents = std::array::from_fn(|c| top.position[c] + top.morph[c]);
+                        assert!(
+                            height(foot.position) < height(parents),
+                            "level {level}: the parent's surface shows under the skirt"
+                        );
+                    }
                 }
+                assert_eq!(hung.len(), CELLS * 4, "a skirt all round");
+                unsafe { nt_release(h, m.mesh_id) };
             }
-            assert_eq!(hung.len(), CELLS * 4, "a skirt all round");
-            unsafe { nt_release(h, m.mesh_id) };
         }
     }
     unsafe { nt_close(h) };
@@ -254,8 +318,15 @@ fn skirts_face_away_from_the_patch() {
         let v = vertices(&m);
         for t in indices(&m)[CELLS * CELLS * 6..].chunks(3) {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| v[i as usize].position.map(|c| c as f64));
-            let (e, f) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-            let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+            let (e, f) = (
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+            );
+            let n = [
+                e[1] * f[2] - e[2] * f[1],
+                e[2] * f[0] - e[0] * f[2],
+                e[0] * f[1] - e[1] * f[0],
+            ];
             // The vertices are about the patch's centre.
             assert!(n[0] * a[0] + n[1] * a[1] + n[2] * a[2] > 0.0, "face {face}");
         }
