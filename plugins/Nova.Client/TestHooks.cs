@@ -65,8 +65,15 @@ namespace Nova.Client {
           return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),
             Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "on", "true") == "true");
         // Nova's sea: what is drawn and what it costs; `seconds` holds its
-        // time there ("NaN" lets it go on).
-        case "sea": return Planet.Sea.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null);
+        // time there ("NaN" lets it go on); `drawn`, `tiles`, `twice`,
+        // `slant` and `reach` leave parts of it out (Sea.Hook).
+        case "sea": {
+          Func<string, bool?> flag = name => args.ContainsKey(name) ? Text(args, name, "") == "true" : (bool?)null;
+          List<double> reach = args.ContainsKey("reach") ? Numbers(args, "reach") : null;
+          if (reach != null && reach.Count != 4) throw new ArgumentException("reach wants four numbers: swell, chop, ripples, foam, m");
+          return Planet.Sea.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null, flag("drawn"), flag("tiles"), flag("twice"),
+            args.ContainsKey("slant") ? Number(args, "slant", 2) : (double?)null, reach?.ToArray());
+        }
         // How long frames have taken since the last call.
         case "frame_times": return Planet.FrameTimes.Read(Text(args, "on", "true") == "true");
         // From there on, `frames` pictures `step` s apart into `directory`;
