@@ -43,7 +43,9 @@ def summary(r):
     f = sorted(r["frame_ms"])
     if not f:
         raise BenchError("no frame was recorded")
-    out = {"frames": len(f), "median": quantile(f, 0.5), "p95": quantile(f, 0.95), "p99": quantile(f, 0.99), "worst": f[-1], "collections": sum(r["gc"])}
+    # The mean is the machine's pace. Where the processor waits for the GPU,
+    # single frames come in turns (3 ms, then 38 ms), and a median says little.
+    out = {"frames": len(f), "mean": sum(f) / len(f), "median": quantile(f, 0.5), "p95": quantile(f, 0.95), "p99": quantile(f, 0.99), "worst": f[-1], "collections": sum(r["gc"])}
     for key in ("main_cpu_ms", "process_cpu_ms", "gpu_ms"):
         v = sorted(r[key])
         out[key] = quantile(v, 0.5) if v else None
@@ -159,16 +161,16 @@ def limited_by(row):
     """What holds the frame up, from the small window: the GPU if fewer pixels made it much shorter."""
     if "small" not in row:
         return ""
-    if row["small"]["median"] < 0.8 * row["median"]:
+    if row["small"]["mean"] < 0.8 * row["mean"]:
         return "GPU"
     return "CPU" if max(row["gpu_use"]) < 90 else "GPU (not its pixels)"
 
 
-HEAD = f"{'place':<8}{'above m':>8}{'pass':>5}{'median':>8}{'95 %':>7}{'99 %':>7}{'worst':>7}{'main':>7}{'all CPU':>8}{'GPU %':>7}{'small':>7}  limit"
+HEAD = f"{'place':<8}{'above m':>8}{'pass':>5}{'mean':>8}{'median':>8}{'95 %':>7}{'99 %':>7}{'worst':>7}{'main':>7}{'all CPU':>8}{'GPU %':>7}{'small':>7}  limit"
 
 
 def line(row):
-    small = f"{row['small']['median']:.1f}" if "small" in row else "-"
+    small = f"{row['small']['mean']:.1f}" if "small" in row else "-"
     main = f"{row['main_cpu_ms']:.1f}" if row["main_cpu_ms"] is not None else "-"
     process = f"{row['process_cpu_ms']:.1f}" if row["process_cpu_ms"] is not None else "-"
     gpu = max((g for g in row["gpu_use"] if g is not None), default=0)
@@ -179,7 +181,7 @@ def line(row):
         notes.append("others at work: " + ", ".join(f"{n} {c:.0f} %" for c, n in row["machine"]["others_cpu"]))
     if abs(row["view"]["sun_elevation"] - SUN) > 5:
         notes.append(f"Sun at {row['view']['sun_elevation']:.0f}")
-    return (f"{row['place']:<8}{row['above']:>8.0f}{row['pass']:>5}{row['median']:>8.1f}{row['p95']:>7.1f}{row['p99']:>7.1f}{row['worst']:>7.1f}"
+    return (f"{row['place']:<8}{row['above']:>8.0f}{row['pass']:>5}{row['mean']:>8.1f}{row['median']:>8.1f}{row['p95']:>7.1f}{row['p99']:>7.1f}{row['worst']:>7.1f}"
             f"{main:>7}{process:>8}{gpu:>7}{small:>7}  {limited_by(row)} {'; '.join(notes)}").rstrip()
 
 
@@ -226,12 +228,12 @@ def table(result, path):
     rows = result["rows"]
     spread = {}
     for r in rows:
-        spread.setdefault((r["place"], r["above"]), []).append(r["median"])
+        spread.setdefault((r["place"], r["above"]), []).append(r["mean"])
     with open(path, "w") as f:
-        f.write(f"{result['install']}, {result['began']}; ms a frame; main, all CPU: processor time a frame; small: median in a {SMALL[0]}x{SMALL[1]} window\n")
+        f.write(f"{result['install']}, {result['began']}; ms a frame; main, all CPU: processor time a frame; small: mean in a {SMALL[0]}x{SMALL[1]} window\n")
         f.write(json.dumps(result.get("info")) + "\n\n" + HEAD + "\n")
         f.writelines(line(r) + "\n" for r in rows)
-        f.write("\nMedian of each pass, and how far apart they are:\n")
+        f.write("\nMean of each pass, and how far apart they are:\n")
         for (name, above), m in spread.items():
             if len(m) > 1:
                 f.write(f"{name:<8}{above:>8.0f}  {' '.join(f'{x:7.1f}' for x in m)}   {100 * (max(m) - min(m)) / min(m):.1f} %\n")

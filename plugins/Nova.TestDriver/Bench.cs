@@ -85,6 +85,7 @@ namespace Nova.TestDriver {
     static object Place(Args a) {
       Flying();
       FlightGlobals.fetch.SetVesselPosition(FlightGlobals.Bodies.IndexOf(Body(a)), a.RequireNum("latitude"), a.RequireNum("longitude"), a.Num("height", 5), 0.0, 90.0, true, true);
+      ForgetTheWay();
       return true;
     }
 
@@ -94,8 +95,14 @@ namespace Nova.TestDriver {
       CelestialBody body = Body(a);
       double anomaly = (a.Num("longitude", 0) + body.rotationAngle) * Math.PI / 180.0;
       FlightGlobals.fetch.SetShipOrbit(FlightGlobals.Bodies.IndexOf(body), 0.0, body.Radius + a.RequireNum("altitude"), 0.0, 0.0, anomaly, 0.0, 0.0);
+      ForgetTheWay();
       return true;
     }
+
+    // As stock's cheat menu does after such a jump. The ground's shader adds
+    // up every shift of the origin in single precision: with a planet's
+    // distance in it the textures are drawn in smears, and in less time.
+    static void ForgetTheWay() => FloatingOrigin.ResetTerrainShaderOffset();
 
     [Command("bench_angle", "How far a body has turned, degrees: a longitude and this make an angle in its orbits' plane. Args: body.")]
     static object Angle(Args a) => Body(a).rotationAngle;
@@ -140,6 +147,37 @@ namespace Nova.TestDriver {
         result["stock_triangles_drawn"] = triangles;
       }
       return result;
+    }
+
+    [Command("bench_scene", "What a frame draws, to compare two that ought to take as long: cameras, lights, shadow settings, reflection probes, bodies whose terrain is alive, and the renderers seen, by layer and by material's shader.")]
+    static object Scene(Args a) {
+      var cameras = new List<object>();
+      foreach (Camera c in Camera.allCameras)
+        cameras.Add(c.name + " mask " + c.cullingMask.ToString("x") + " near " + c.nearClipPlane + " far " + c.farClipPlane + " path " + c.actualRenderingPath + " hdr " + c.allowHDR + " msaa " + c.allowMSAA + " depth " + c.depthTextureMode + (c.targetTexture != null ? " to " + c.targetTexture.width : ""));
+      var lights = new List<object>();
+      foreach (Light l in UnityEngine.Object.FindObjectsOfType<Light>())
+        if (l.enabled && l.gameObject.activeInHierarchy) lights.Add(l.name + " " + l.type + " " + l.intensity + " shadows " + l.shadows + " " + l.shadowStrength + " resolution " + l.shadowResolution + " mask " + l.cullingMask.ToString("x"));
+      var probes = new List<object>();
+      foreach (ReflectionProbe p in UnityEngine.Object.FindObjectsOfType<ReflectionProbe>())
+        probes.Add(p.name + " enabled " + p.enabled + " " + p.refreshMode + " " + p.timeSlicingMode + " resolution " + p.resolution + " mask " + p.cullingMask.ToString("x"));
+      var alive = new List<object>();
+      foreach (PQS p in UnityEngine.Object.FindObjectsOfType<PQS>())
+        if (p.isAlive) alive.Add(p.name + " active " + p.isActive + " quads " + p.quadCount + " to " + p.maxLevel + " target " + (p.target != null ? p.target.name : null) + " material " + (p.surfaceMaterial != null ? p.surfaceMaterial.shader.name : null));
+      var seen = new SortedDictionary<string, int>();
+      foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>()) {
+        if (!r.isVisible || !r.enabled) continue;
+        string key = LayerMask.LayerToName(r.gameObject.layer) + " / " + (r.sharedMaterial != null ? r.sharedMaterial.shader.name : "none") + " / casts " + r.shadowCastingMode;
+        seen.TryGetValue(key, out int n);
+        seen[key] = n + 1;
+      }
+      var renderers = new SortedDictionary<string, object>();
+      foreach (var kv in seen) renderers[kv.Key] = kv.Value;
+      return new Dictionary<string, object> {
+        ["cameras"] = cameras, ["lights"] = lights, ["probes"] = probes, ["terrain"] = alive, ["renderers"] = renderers,
+        ["shadow_distance"] = QualitySettings.shadowDistance, ["shadow_cascades"] = QualitySettings.shadowCascades,
+        ["shadow_projection"] = QualitySettings.shadowProjection.ToString(), ["shadow_resolution"] = QualitySettings.shadowResolution.ToString(),
+        ["anti_aliasing"] = QualitySettings.antiAliasing, ["lod_bias"] = QualitySettings.lodBias,
+      };
     }
 
     [Command("bench_picture", "Write what KSP draws to a PNG. Args: file (absolute). Done when the file is there.")]

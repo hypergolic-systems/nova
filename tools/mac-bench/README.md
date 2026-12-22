@@ -21,10 +21,13 @@ Out come `<install>.txt` (the table, and how far the passes are apart),
 - The clock is paused, KSP's UI hidden, a small vessel stands 40 m behind the
   camera, the Sun is 35 degrees up. No physics runs, so a frame is what
   drawing costs. In play each frame costs more.
+- `mean`: the machine's pace, the figure to compare. Where the processor
+  waits for the GPU, frames come in turns (3 ms, 38 ms, ...), so the median
+  can mislead.
 - `median`, `95 %`, `99 %`, `worst`: from one `Update` to the next, no vsync, no frame cap.
 - `main`: processor time of the main thread a frame; `all CPU`: of all threads. A driver that waits by spinning counts as busy.
 - `GPU %`: how busy macOS says the GPU is, just after the record. KSP has OpenGL here and Unity has no GPU timer for it.
-- `small`: the median in a 400 x 225 window: about what the processor alone needs. `limit` is `GPU` where that is under 80 % of the full window's.
+- `small`: the mean in a 400 x 225 window: about what the processor alone needs. `limit` is `GPU` where that is under 80 % of the full window's.
 - What else used the processor before each view is in the JSON, and in the table when it is over 40 % of a core.
 
 The settings are in `mac.py` (`SETTINGS`, terrain detail High) and are
