@@ -26,6 +26,8 @@
     <OutputPath>build/</OutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>portable</DebugType>
+    <!-- Planet/: meshes handed over from the terrain library without a copy. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
     <NoStdLib>true</NoStdLib>
     <NoWarn>$(NoWarn);CS0649</NoWarn>

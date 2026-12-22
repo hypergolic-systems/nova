@@ -50,6 +50,8 @@ namespace Nova.Client {
         // snapshot's UT; the flown vessel's response model, present only
         // while the server's physics holds it).
         case "snapshot": return HookSnapshot();
+        // What drawing Nova's planets costs, since the last reset.
+        case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true");
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
         // what was recorded and clears it.
