@@ -14,8 +14,9 @@ namespace Nova.Client.Planet {
     public GameObject Object;
     public MeshFilter Filter;
     public MeshRenderer Renderer;
-    // All of the patch is so deep that it cannot be seen from above.
-    public bool Deep;
+    // All of the patch is so deep that it cannot be seen from above; and so
+    // is what it leaves out.
+    public bool Hidden, Deep;
     // Its bed cannot be seen well enough for its skirts to show.
     public bool Skirts;
     // The patch's centre above the sea's level, m.
@@ -55,7 +56,7 @@ namespace Nova.Client.Planet {
       // The haze over the ground, given back when the eye leaves the water.
       public float Haze, HazeHeight;
       public Color HazeColour, Inside;
-      public float Opacity = -1f;
+      public float Opacity = -1f, NearEnds;
     }
 
     static Shader sea, waves;
@@ -76,7 +77,7 @@ namespace Nova.Client.Planet {
     static int frames;
 
     static readonly int MorphId = Shader.PropertyToID("_Morph"), UpId = Shader.PropertyToID("_Up"), TexOffsetId = Shader.PropertyToID("_TexOffset"),
-      SkirtsId = Shader.PropertyToID("_Skirts"), AboveId = Shader.PropertyToID("_Above"), SurfId = Shader.PropertyToID("_Surf"), OpacityId = Shader.PropertyToID("_Opacity"), InsideId = Shader.PropertyToID("_Inside"),
+      SkirtsId = Shader.PropertyToID("_Skirts"), AboveId = Shader.PropertyToID("_Above"), SurfId = Shader.PropertyToID("_Surf"), OpacityId = Shader.PropertyToID("_Opacity"), NearEndsId = Shader.PropertyToID("_NearEnds"), InsideId = Shader.PropertyToID("_Inside"),
       WaveId = Shader.PropertyToID("_Wave"), HazeId = Shader.PropertyToID("_HazeDensity"), HazeHeightId = Shader.PropertyToID("_HazeScaleHeight"), HazeColourId = Shader.PropertyToID("_HazeColour");
 
     // Loads its shaders; why it cannot be drawn, or null.
@@ -179,8 +180,9 @@ namespace Nova.Client.Planet {
 
     // ---- Each frame, once the patches to draw are chosen
 
-    // `eye`: about the planet's centre in the PQS's axes, m.
-    public static void Draw(NovaTerrain.Ground ground, Vector3d eye, float opacity, List<Patch> shown) {
+    // `eye`: about the planet's centre in the PQS's axes, m. `camera`: KSP's,
+    // or the nearer of its two.
+    public static void Draw(NovaTerrain.Ground ground, Vector3d eye, Camera camera, float opacity, List<Patch> shown) {
       long start = Stopwatch.GetTimestamp();
       Body b = null;
       foreach (Body o in bodies) if (o.Ground == ground) b = o;
@@ -199,7 +201,12 @@ namespace Nova.Client.Planet {
         b.Bed.SetColor(HazeColourId, under ? b.Inside : b.HazeColour);
         foreach (Patch p in shown) Show(p);
       }
-      if (b.Opacity != opacity) b.Ocean.SetFloat(OpacityId, b.Opacity = opacity);
+      if (b.Opacity != opacity) {
+        b.Ocean.SetFloat(OpacityId, b.Opacity = opacity);
+        // Fading, before the ground and all it draws first: Sea.shader.
+        b.Ocean.renderQueue = opacity < 1f ? (int)RenderQueue.Geometry - 50 : -1;
+      }
+      if (b.NearEnds != camera.farClipPlane) b.Ocean.SetFloat(NearEndsId, b.NearEnds = camera.farClipPlane);
       double surf = seconds / 7.0;
       b.Ocean.SetFloat(SurfId, (float)(surf - Math.Floor(surf)));
       DrawTiles(seconds, altitude);
@@ -251,6 +258,7 @@ namespace Nova.Client.Planet {
       Water w = spare.Count > 0 ? spare.Pop() : New();
       w.Of = b;
       w.Above = (float)above;
+      w.Hidden = highest < -HidesM;
       w.Deep = highest + view.ErrorM < -HidesM;
       w.Skirts = highest < -20.0;
       w.Filter.sharedMesh = p.Mesh;
@@ -290,7 +298,7 @@ namespace Nova.Client.Planet {
     }
 
     // Whether a patch's ground is left out: its sea hides it.
-    public static bool Hides(Patch p) => p.Water != null && p.Water.Deep && !inside && !(p.Water.Renderer == null);
+    public static bool Hides(Patch p) => p.Water != null && p.Water.Hidden && !inside && !(p.Water.Renderer == null);
 
     // After a patch is shown or hidden.
     public static void Show(Patch p) {

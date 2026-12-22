@@ -140,7 +140,7 @@ namespace Nova.Client.Planet {
       Collect(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
-      Sea.Draw(ground, eye, opacity, shown);
+      Sea.Draw(ground, eye, camera, opacity, shown);
       double ms = clock.Elapsed.TotalMilliseconds;
       figures.SelectMs += ms - beforeSelect;
       figures.Samples[figures.Frames++ % figures.Samples.Length] = (float)ms;

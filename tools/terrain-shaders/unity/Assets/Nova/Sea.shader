@@ -29,9 +29,13 @@
 //               (nova_terrain::bake), and _Clear, clear water close to.
 //   _SkyHigh, _SkyLow, _SkyDusk   the sky it mirrors: overhead, at the
 //               horizon, and there toward a low Sun.
+//   _NearEnds   float  the far plane of the nearer of KSP's two cameras,
+//               which draws over the other's picture.
 //   _Inside     float  1: the eye is under the water, whose colour is _Below.
 //
-// Drawn after the ground, over it; it writes depth. It takes no shadow and
+// Drawn after the ground, over it; while it fades (_Opacity under 1) the
+// client draws it before the ground instead, whose bed it then hides, so that
+// only the globe shows through. It writes depth. It takes no shadow and
 // no light but the Sun's and the ambient. Texture samples a pixel: at most
 // 11 where one plane counts (nearly everywhere), 22 where two do.
 Shader "Nova/Sea" {
@@ -54,10 +58,11 @@ Shader "Nova/Sea" {
     _HazeColour ("Haze colour", Color) = (0.67,0.78,0.90,1)
     _Deep ("Deep water", Color) = (0.046,0.117,0.214,1)
     _Shallow ("Shallows", Color) = (0.100,0.243,0.349,1)
-    _Clear ("Clear shallows, close to", Color) = (0.13,0.40,0.42,1)
+    _Clear ("Clear shallows, close to", Color) = (0.16,0.50,0.52,1)
     _SkyHigh ("Sky overhead", Color) = (0.16,0.24,0.42,1)
     _SkyLow ("Sky at the horizon", Color) = (0.56,0.72,0.84,1)
     _SkyDusk ("Sky toward a low Sun", Color) = (0.90,0.52,0.28,1)
+    _NearEnds ("Where the near camera's picture ends", Float) = 0
     _Inside ("The eye is under water", Range(0,1)) = 0
     _Below ("Inside the water", Color) = (0.0,0.20,0.29,1)
   }

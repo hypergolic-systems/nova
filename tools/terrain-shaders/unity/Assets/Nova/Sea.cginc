@@ -10,7 +10,7 @@ float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
 float4 _Rough, _TexOffset, _Up, _HazeColour;
 float3 _Deep, _Shallow, _Clear, _SkyHigh, _SkyLow, _SkyDusk, _Below;
-float _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
+float _NearEnds, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 #define PERIOD 12500.0
 
@@ -32,8 +32,9 @@ struct v2f {
   float4 pos : SV_POSITION;
   // On the level sea; how high the water stands over it there.
   float4 flat : TEXCOORD0;
-  // The ground above the level, and how steep it is; more than 0 on a skirt.
-  float3 bed : TEXCOORD1;
+  // The ground above the level, and how steep it is; more than 0 on a skirt;
+  // how far in front of the camera.
+  float4 bed : TEXCOORD1;
 };
 
 float2 times (float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
@@ -92,7 +93,7 @@ v2f vert (appdata v) {
   float h = share.x * height_of(_Swell, _Lay[0], _Swell_TexelSize, at, planes, away)
     + share.y * height_of(_Chop, _Lay[1], _Chop_TexelSize, at, planes, away);
   bool skirt = v.id >= 33u * 33u;
-  o.bed = float3(bed, 0, skirt);
+  o.bed = float4(bed, 0, skirt, 0);
   // The ground's skirts, which come after its own vertices, are the sea's:
   // they close the hair between patches of two sizes. Where the bed is seen
   // through the water a skirt would show, and is left out.
@@ -101,6 +102,7 @@ v2f vert (appdata v) {
   float upright = saturate(dot(normalize(v.normal + v.lean * (2 * _Morph)), up));
   o.bed.y = sqrt(1 - upright * upright) / max(upright, 0.1);
   o.pos = UnityObjectToClipPos(float4(at + up * h, 1));
+  o.bed.w = o.pos.w;
   return o;
 }
 
@@ -212,6 +214,10 @@ float4 frag (v2f i) : SV_Target {
   float shore = depth / clamp(i.bed.y, 0.015, 1.5), turns = shore / 13;
   float across_turn = fwidth(turns);
   clip(min(depth, _Skirts - i.bed.z));
+  // Where the camera for what is near draws over this one's picture, the sea
+  // is that camera's: drawn by both it would be twice as thick over a bed
+  // that only this one sees.
+  if (_ProjectionParams.y > 10) clip(i.bed.w - _NearEnds * 0.9998);
 
   float3 share = shares(-i.bed.x);
   Waves w = (Waves)0;
@@ -267,7 +273,10 @@ float4 frag (v2f i) : SV_Target {
   float c2 = max(dot(n, half_way), 1e-3); c2 *= c2;
   float glint = exp((1 - 1 / c2) / (2 * finer)) / (2 * UNITY_PI * finer * c2 * c2);
   float half_mirror = 0.02 + 0.98 * pow(1 - saturate(dot(to, half_way)), 5);
-  shown += beam * min(glint * half_mirror / (4 * max(facing, 0.12)), 6) * smoothstep(-0.02, 0.10, set);
+  // It is far brighter than a screen: rolled off, so that its middle keeps
+  // some of the waves.
+  glint *= half_mirror / (4 * max(facing, 0.12));
+  shown += beam * (1.15 * glint / (glint + 1.3)) * smoothstep(-0.02, 0.10, set);
 
   // ---- The water, and the bed through it
   float path = depth * (1 + 0.6 * (1 - dot(to, up)));
@@ -292,6 +301,7 @@ float4 frag (v2f i) : SV_Target {
   front_line = lerp(front_line, 0.29, saturate(across_turn * 2 - 0.3));
   float foam = at_shore * front_line * 1.5;
   // The water's edge itself.
+  foam *= lerp(1, 0.6, smoothstep(80, 500, away));
   foam = max(foam, 0.95 * smoothstep(0.16, 0.02, depth) * saturate(1 - across_turn));
   // And here and there a crest, out at sea, while it is more than a speck.
   float crest = smoothstep(0.70, 1.25, w.height * gust) * share.x * smoothstep(1500, 500, away);
@@ -306,8 +316,10 @@ float4 frag (v2f i) : SV_Target {
   float kept = through * (1 - mirror);
   float3 sand = float3(0.50, 0.46, 0.38) * light;
   float3 c = LinearToGammaSpace(shown + GammaToLinearSpace(water) * (1 - through) * (1 - mirror) + GammaToLinearSpace(sand) * kept);
-  c = max(c - sand * kept, 0);
-  float solid = 1 - kept;
+  // Fading, it is drawn before the ground and hides its bed: it keeps that
+  // sand of its own, or the bed would show through it over the globe.
+  if (_Opacity >= 1) c = max(c - sand * kept, 0);
+  float solid = _Opacity < 1 ? 1 : 1 - kept;
   c = lerp(c, 0.92 * light, foam);
   solid = lerp(solid, 1, foam);
   c *= edge; solid *= edge;

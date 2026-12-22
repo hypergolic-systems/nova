@@ -22,6 +22,8 @@ public static class SeaTests {
     Patches_of_all_sizes_leave_no_gap();
     Patches_meet_without_a_seam();
     A_moved_origin_changes_nothing();
+    Two_cameras_see_what_one_does();
+    Fading_it_shows_the_globe_and_not_its_bed();
     Nothing_flickers_from_a_height();
     Waves_move_near_the_eye();
     No_repeat_shows();
@@ -244,6 +246,56 @@ public static class SeaTests {
       s.root.transform.position = new Vector3(-1536, 512, 2304);
       var d = Apart(before, s.Shoot(W, W));
       Check("a moved origin changes nothing", d[0] < 1.5f, "mean " + d[0] + ", worst " + d[1] + " of 255");
+    }
+  }
+
+  // KSP draws what is far with one camera and what is near over it with
+  // another; they overlap by three metres.
+  static void Two_cameras_see_what_one_does() {
+    using (var s = Lit()) using (var sea = new SeaScene(s)) {
+      Patch(s, sea, 0, 0, 1500, (x, z) => -9, true);
+      Look(s, 300, 50);
+      var seen = new Texture2D[2];
+      for (int two = 0; two < 2; two++) {
+        var rt = new RenderTexture(W, W, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        s.camera.targetTexture = rt;
+        for (int k = 0; k <= two; k++) {
+          s.camera.nearClipPlane = two == 0 ? 1 : k == 0 ? 397 : 1;
+          s.camera.farClipPlane = two == 1 && k == 1 ? 400 : 5000;
+          s.camera.clearFlags = k == 0 ? CameraClearFlags.SolidColor : CameraClearFlags.Depth;
+          sea.ocean.SetFloat("_NearEnds", two == 0 ? 0 : 400);
+          s.camera.Render();
+        }
+        RenderTexture.active = rt;
+        seen[two] = new Texture2D(W, W, TextureFormat.RGB24, false);
+        seen[two].ReadPixels(new Rect(0, 0, W, W), 0, 0);
+        seen[two].Apply();
+        RenderTexture.active = null;
+        s.camera.targetTexture = null;
+        s.camera.clearFlags = CameraClearFlags.SolidColor;
+      }
+      var d = Apart(seen[0], seen[1]);
+      Check("two cameras see what one does", d[0] < 0.2f && d[1] < 12, "mean " + d[0] + ", worst " + d[1] + " of 255");
+    }
+  }
+
+  // The same whether there is ground under it or not.
+  static void Fading_it_shows_the_globe_and_not_its_bed() {
+    using (var s = Lit()) using (var sea = new SeaScene(s)) {
+      s.camera.backgroundColor = new Color(0.03f, 0.1f, 0.2f);
+      s.ground.SetFloat("_Opacity", 0.5f);
+      sea.ocean.SetFloat("_Opacity", 0.5f);
+      sea.ocean.renderQueue = 1950;
+      var seen = new List<Texture2D>();
+      foreach (bool ground in new[] { false, true }) {
+        Patch(s, sea, 0, 0, 40000, (x, z) => -12, ground);
+        Look(s, 30000, 60);
+        seen.Add(s.Shoot(W, W));
+        UnityEngine.Object.DestroyImmediate(s.root.transform.Find("sea").gameObject);
+      }
+      var d = Apart(seen[0], seen[1]);
+      Check("fading it shows the globe and not its bed", d[1] < 2, "with ground and without: mean " + d[0] + ", worst " + d[1] + " of 255");
+      Check("fading it is half the globe", Mean(seen[0]).b > 0.12f, Mean(seen[0]).ToString());
     }
   }
 
