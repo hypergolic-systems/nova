@@ -335,7 +335,7 @@ impl Detail {
                 let (c, s) = stripes(seed.wrapping_add(i as u64 * 7919), scale(p, 1.0 / l), across);
                 // Sharp crests between round gullies, half and half with a
                 // plain wave.
-                let crest = 1.0 - 2.0 * ((1.0 - c) * 0.5).max(0.0).sqrt();
+                let crest = 1.0 - 2.0 * ((1.0 - c) * 0.5).max(0.002).sqrt();
                 let fall = -((1.0 + c) * 0.5).max(0.0).sqrt() * if s < 0.0 { -1.0 } else { 1.0 };
                 sum += w * amplitude * 0.5 * (c + crest);
                 slope = add(slope, scale(across, amplitude * std::f64::consts::TAU / l * 0.5 * (fall - s)));
