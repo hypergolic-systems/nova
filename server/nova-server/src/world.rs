@@ -635,6 +635,9 @@ pub struct Attitude {
     /// `authority` with what it was worked out from, kept until that moves.
     pub authority_kept: Option<crate::attitude::allocate::KeptAuthority>,
     pub integral: [f64; 3],
+    /// Whether it stands on the ground by itself, or SAS holds it there
+    /// (CTL-9).
+    pub rest: crate::attitude::rest::Rest,
     /// The vessel's `revision` the answers above were worked out for: a
     /// change of structure drops them.
     pub revision: u64,
@@ -659,6 +662,7 @@ impl Default for Attitude {
             authority: Authority::default(),
             authority_kept: None,
             integral: [0.0; 3],
+            rest: Default::default(),
             revision: 0,
             controlled_from: None,
         }
@@ -684,6 +688,7 @@ impl Attitude {
             authority: _,
             authority_kept: _,
             integral: _,
+            rest: _,
             revision: _,
             controlled_from: _,
         } = self;

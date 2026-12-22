@@ -211,6 +211,12 @@ pub fn hold_torque(
     control(state, Some(quat_unit(target)), [0.0; 3], [false; 3], [0.0; 3], mass, authority, axes, integral, dt)
 }
 
+/// The angle between two attitudes, rad.
+pub fn angle_between(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let v = turn(quat_unit(a), quat_unit(b));
+    dot(v, v).sqrt()
+}
+
 /// The turn from `state`'s attitude to `target`, a rotation vector in root
 /// axes, rad: the error the hold law acts on.
 pub fn error(state: &State, target: [f64; 4]) -> [f64; 3] {

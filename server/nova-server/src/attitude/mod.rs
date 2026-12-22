@@ -11,6 +11,7 @@ pub mod allocate;
 pub mod frame;
 pub mod lp;
 pub mod mass;
+pub mod rest;
 pub mod sas;
 
 /// A part's pose relative to the vessel's root, in the root's axes.
@@ -222,6 +223,9 @@ pub struct SasExplained {
     /// `hold` (every rotation axis let go: the target held) or `steady`
     /// (the player turning: the axes without input stopped).
     pub mode: &'static str,
+    /// Whether it holds the vessel, is letting it go to see whether it
+    /// stands by itself, or has it at rest on the ground ([`rest`]).
+    pub rest: &'static str,
     /// The attitude held, root's rotation, inertial.
     pub target: Option<[f64; 4]>,
     /// The turn from the vessel's attitude to `target`, a rotation vector
@@ -295,12 +299,17 @@ pub fn control_vessel_explained(
     let mut sas_seen = None;
     let mut torque = if vessel.attitude.sas {
         let foreseen = external(&now, mass.com);
+        let stands = vessel.landed() && sas::released(&input) && !vessel.parts.iter().any(|p| p.thrust_fraction > 0.0);
         let a = &mut vessel.attitude;
-        let torque = sas::sas_torque(&mut a.hold, &mut a.integral, frame, &now, &input, &mass, &authority, &axes, dt, foreseen);
+        a.rest.step(stands, frame.within(now.rotation), &mut a.hold, &mut a.integral, dt);
+        let mut kept = a.integral;
+        let integral = if a.rest.gathers() { &mut a.integral } else { &mut kept };
+        let share = a.rest.share();
+        let torque = sas::sas_torque(&mut a.hold, integral, frame, &now, &input, &mass, &authority, &axes, dt, foreseen).map(|t| t * share);
         if explain.is_some() {
             let mode = if sas::released(&input) { "hold" } else { "steady" };
             let target = a.hold.map(|q| frame.out(q));
-            sas_seen = Some(SasExplained { mode, target, error: target.map(|t| sas::error(&now, t)), foreseen });
+            sas_seen = Some(SasExplained { mode, rest: a.rest.name(), target, error: target.map(|t| sas::error(&now, t)), foreseen });
         }
         torque
     } else {

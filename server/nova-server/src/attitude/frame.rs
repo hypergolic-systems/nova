@@ -8,6 +8,8 @@
 //! keeps its rotation against the stars whatever its frame, so there the
 //! hold is kept in the inertial axes too, and what SAS had left to turn
 //! when the vessel went on rails is what it has left when it comes off.
+//! A vessel standing on the ground turns with it whatever its frame, so
+//! there the hold is kept in the body's axes (CTL-9).
 //! [`settle`] is the one place that moves a hold between axes, always at
 //! one instant and through the inertial attitude, so nothing jumps.
 
@@ -59,7 +61,8 @@ pub fn axes(v: &Vessel, bodies: &nova_sim::Ephemeris, ut: f64) -> Axes {
 /// Put `v`'s hold in the axes its frame and its rails ask for, at `ut`:
 /// the same attitude, from here on fixed in those.
 pub fn settle(v: &mut Vessel, bodies: &nova_sim::Ephemeris, ut: f64) {
-    let body = (v.attitude.frame == ReferenceFrame::Surface && v.orbit.is_none()).then_some(v.kinematics.body);
+    let turns = v.attitude.frame == ReferenceFrame::Surface || v.landed();
+    let body = (turns && v.orbit.is_none()).then_some(v.kinematics.body);
     if body == v.attitude.hold_body {
         return;
     }

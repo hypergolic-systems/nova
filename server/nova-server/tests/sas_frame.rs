@@ -26,6 +26,8 @@ struct Rig {
     shown: Vec<tp::VesselControl>,
     /// The control state as KSP was told it, every one.
     told: Vec<cp::VesselControlState>,
+    /// The last `SetEditorCraft` directive.
+    directive: u32,
 }
 
 fn data_dir(name: &str) -> PathBuf {
@@ -49,7 +51,7 @@ impl Rig {
             rules: Default::default(),
         };
         let core = Core::with_catalog(config, nova_server::catalog::Catalog::builtin().clone());
-        let mut rig = Rig { core, now: 0.0, next_command: 1, shown: Vec::new(), told: Vec::new() };
+        let mut rig = Rig { core, now: 0.0, next_command: 1, shown: Vec::new(), told: Vec::new(), directive: 0 };
         rig.feed(Input::ControlOpened(KSP));
         rig.feed(Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() })) }));
         rig.feed(Input::TopicOpened(UI));
@@ -69,6 +71,7 @@ impl Rig {
                     self.try_command(cp::command::Op::TerrainQuads(quads));
                 }
                 Some(cp::server_to_client::Kind::PartUpdates(u)) => self.told.extend(u.vessels.iter().filter_map(|v| v.control.clone())),
+                Some(cp::server_to_client::Kind::SetEditorCraft(d)) => self.directive = d.directive,
                 _ => {}
             }
         }
@@ -204,6 +207,87 @@ impl Rig {
         let before = self.core.tick();
         self.feed(Input::Tick);
         assert_eq!(self.core.tick(), before + 1, "the clock runs");
+    }
+
+    /// The stick this tick (pitch, yaw, roll), let go after it.
+    fn steer(&mut self, turn: [f64; 3]) {
+        let throttle = self.core.world().vessels[&self.core.world().active_vessel].throttle;
+        let packet = common::controls(&self.core, [turn[0], turn[1], turn[2], 0.0, 0.0, 0.0], throttle);
+        self.feed(packet);
+        self.tick();
+    }
+
+    /// `v` on the pad with SAS off, at rest.
+    fn standing(name: &str) -> (Rig, u32) {
+        let mut rig = Rig::new(name);
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "attitude".into(), ..Default::default() }));
+        rig.run(10.0);
+        assert!(rig.core.physics().holds(v) && rig.vessel(v).landed());
+        (rig, v)
+    }
+
+    /// A mast of eight wheel cores 2.5 m apart, on the pad with SAS off, at
+    /// rest: 17.5 m on a base 0.6 m across, so 3 degrees of lean topple it,
+    /// and wheels enough to hold it there.
+    fn mast(name: &str) -> (Rig, u32) {
+        let mut rig = Rig::new(name);
+        rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+        rig.command(cp::command::Op::NewCraft(cp::NewCraft::default()));
+        let based_on = rig.directive;
+        let parts = (0..8)
+            .map(|i| cp::EditorPart {
+                part_name: "wheelCore".into(),
+                parent: i - 1,
+                position: Some(nova_proto::save::Vec3 { x: 0.0, y: -2.5 * i as f32, z: 0.0 }),
+                ..Default::default()
+            })
+            .collect();
+        rig.command(cp::command::Op::StructureChanged(cp::StructureChanged { name: "Mast".into(), based_on, parts, root_height: 17.8, ..Default::default() }));
+        let v = rig.command(cp::command::Op::Launch(cp::Launch::default()));
+        rig.run(10.0);
+        assert!(rig.core.physics().holds(v) && rig.vessel(v).landed());
+        (rig, v)
+    }
+
+    /// Put `v` where it stood at `(ut, then)`, turned with the body since,
+    /// leaning by `degrees` and lifted by `up` m, still against the ground.
+    fn lean(&mut self, v: u32, (ut, then): (f64, Kinematics), degrees: f64, up: f64) {
+        let w = self.spin();
+        let turned = w * (self.core.world().ut - ut);
+        let about = [0.0, 0.0, (turned / 2.0).sin(), (turned / 2.0).cos()];
+        let r = norm(then.position);
+        let (s, c) = turned.sin_cos();
+        let up = then.position.map(|x| x * (r + up) / r);
+        let p = [c * up[0] - s * up[1], s * up[0] + c * up[1], up[2]];
+        let half = degrees.to_radians() / 2.0;
+        let q = mul(mul(about, then.rotation), [half.sin(), 0.0, 0.0, half.cos()]);
+        let vec = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+        self.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+            vessel: v,
+            position: vec(p),
+            velocity: vec([-w * p[1], w * p[0], 0.0]),
+            rotation: Some(cp::Quatd { x: q[0], y: q[1], z: q[2], w: q[3] }),
+            angular_velocity: vec([0.0, 0.0, w]),
+            translation_only: false,
+        }));
+    }
+
+    /// Lean `v`, standing at rest, by `degrees` with its low edge just on
+    /// the ground.
+    fn lean_on_its_edge(&mut self, v: u32, degrees: f64) {
+        let stood = (self.core.world().ut, self.kinematics(v));
+        let (mut touches, mut clear) = (-0.1, 0.5);
+        while clear - touches > 1e-4 {
+            let up = (touches + clear) / 2.0;
+            self.lean(v, stood, degrees, up);
+            self.tick();
+            if self.vessel(v).landed() {
+                touches = up;
+            } else {
+                clear = up;
+            }
+        }
+        self.lean(v, stood, degrees, clear);
     }
 
     fn vessel(&self, v: u32) -> &nova_server::world::Vessel {
@@ -494,4 +578,169 @@ fn ctl_25_a_piece_keeps_the_frame() {
     for id in pieces {
         assert_eq!(rig.frame(id), ReferenceFrame::Surface, "piece {id}");
     }
+}
+
+/// Whether SAS is holding `v`, letting it go or has it at rest.
+fn rest(rig: &Rig, v: u32) -> &'static str {
+    rig.vessel(v).attitude.rest.name()
+}
+
+/// CTL-9: a craft that comes to rest 0.085 degrees off the attitude SAS
+/// was switched on at (as a landed pod does) is held as it rests, and asks
+/// next to nothing of its wheels for twenty minutes, no more at the end
+/// than at the start. Before, it wound up to all they have. (Five minutes
+/// in a debug build, where a minute's flight takes as long as twenty do in
+/// a release one.)
+#[test]
+fn ctl_9_a_craft_that_settles_off_its_hold_asks_nothing() {
+    let (mut rig, v) = Rig::standing("offset");
+    let stood = (rig.core.world().ut, rig.kinematics(v));
+    rig.lean(v, stood, 0.085, 0.002);
+    rig.sas(v);
+    rig.run(10.0);
+    assert_eq!(rest(&rig, v), "resting");
+    let start = rig.over_the_ground(v);
+    let mut peaks = Vec::new();
+    let minutes = if cfg!(debug_assertions) { 5 } else { 20 };
+    for _ in 0..minutes {
+        let mut peak: f64 = 0.0;
+        for _ in 0..60 * TICKS_PER_S {
+            rig.tick();
+            peak = peak.max(rig.wheel_torque(v));
+            assert_eq!(rest(&rig, v), "resting", "it does not go back and forth");
+        }
+        peaks.push(peak);
+    }
+    let turned = between(start, rig.over_the_ground(v)).to_degrees();
+    println!("wheels' most each minute, N m: {peaks:.2?}; turned {turned:.5} degrees");
+    let authority = rig.vessel(v).attitude.authority.torque_pos[0];
+    assert!(peaks.iter().all(|p| *p < 2e-3 * authority), "{peaks:?} N m of {authority}");
+    assert!(peaks[minutes / 2..].iter().all(|p| *p <= peaks[0]), "it grows: {peaks:?}");
+    assert!(turned < 0.01, "{turned} degrees");
+}
+
+/// CTL-9: a craft that stands only because SAS holds it is not let fall,
+/// leaning either way of its balance: SAS finds out by letting go, takes it
+/// back before it has gone a third of a degree, and tries ever more rarely.
+/// Without SAS it falls.
+#[test]
+fn ctl_9_a_craft_only_sas_holds_up_is_held() {
+    for degrees in [1.0, 3.0] {
+        let (mut rig, v) = Rig::mast(&format!("mast-{degrees}"));
+        let up = rig.over_the_ground(v);
+        rig.lean_on_its_edge(v, degrees);
+        rig.sas(v);
+        // SAS takes it: its integral finds the torque.
+        rig.run(8.0);
+        let (mut trials, mut off, mut was) = (Vec::new(), 0.0f64, "holding");
+        for i in 0..240 * TICKS_PER_S {
+            rig.tick();
+            let now = rest(&rig, v);
+            assert_ne!(now, "resting", "it does not stand by itself");
+            if was == "holding" && now == "letting_go" {
+                trials.push(8.0 + i as f64 / TICKS_PER_S as f64);
+            }
+            was = now;
+            off = off.max((between(up, rig.over_the_ground(v)).to_degrees() - degrees).abs());
+        }
+        println!("mast at {degrees} degrees: let go at {trials:.0?} s; at most {off:.3} degrees off its hold");
+        assert!(off < 0.34, "it went {off} degrees off");
+        assert!((2..=8).contains(&trials.len()), "{trials:?}");
+        assert!(trials.windows(3).skip(2).all(|t| t[2] - t[1] > 1.5 * (t[1] - t[0])), "ever more rarely: {trials:?}");
+        rig.run(40.0);
+        let lean = between(up, rig.over_the_ground(v)).to_degrees();
+        assert!((lean - degrees).abs() < 0.05, "after a trial it is held where it was: {lean}");
+    }
+    let (mut rig, v) = Rig::mast("mast-falls");
+    let up = rig.over_the_ground(v);
+    rig.lean_on_its_edge(v, 3.0);
+    rig.run(5.0);
+    let fell = !rig.core.world().vessels.contains_key(&v) || between(up, rig.over_the_ground(v)).to_degrees() > 20.0;
+    assert!(fell, "without SAS it falls");
+}
+
+/// CTL-9, CTL-10: a craft rocking on its base has all of SAS's help: it is
+/// let go only once it has been still for two seconds.
+#[test]
+fn ctl_9_a_rocking_craft_is_held_in_full() {
+    let (mut rig, v) = Rig::standing("rocking");
+    let up = rig.over_the_ground(v);
+    rig.lean_on_its_edge(v, 3.0);
+    rig.sas(v);
+    let (mut path, mut swing) = (vec![rig.over_the_ground(v)], 0.0f64);
+    while rest(&rig, v) == "holding" {
+        rig.tick();
+        path.push(rig.over_the_ground(v));
+        assert!(path.len() < 60 * TICKS_PER_S, "it comes to rest");
+    }
+    let last = &path[path.len() - 2 * TICKS_PER_S..];
+    for q in &path {
+        swing = swing.max(between(up, *q).to_degrees());
+    }
+    let still = last.iter().map(|q| between(last[0], *q).to_degrees()).fold(0.0, f64::max);
+    println!("rocked by {swing:.2} degrees, let go after {:.2} s, within {still:.4} degrees for two", path.len() as f64 / TICKS_PER_S as f64);
+    assert!(swing > 2.0 && still <= 0.1);
+    rig.run(10.0);
+    assert_eq!(rest(&rig, v), "resting");
+    assert!(between(up, rig.over_the_ground(v)).to_degrees() < 1.0, "it stands");
+}
+
+/// CTL-9: from rest, the stick acts as ever, with all the wheels have, and
+/// let go SAS holds the attitude the craft has then.
+#[test]
+fn ctl_9_the_stick_turns_a_craft_at_rest() {
+    let (mut rig, v) = Rig::standing("stick");
+    rig.sas(v);
+    rig.run(10.0);
+    assert_eq!(rest(&rig, v), "resting");
+    let authority = rig.vessel(v).attitude.authority.torque_pos[0];
+    for _ in 0..10 {
+        rig.steer([1.0, 0.0, 0.0]);
+        assert!((rig.wheel_torque(v) - authority).abs() < 0.01 * authority, "{} N m of {authority}", rig.wheel_torque(v));
+        assert_eq!((rig.vessel(v).attitude.hold, rest(&rig, v)), (None, "holding"));
+    }
+    let then = rig.over_the_ground(v);
+    rig.steer([0.0; 3]);
+    let hold = rig.vessel(v).attitude.hold.expect("a hold");
+    assert!(between(then, hold).to_degrees() < 1e-6, "held where it was let go");
+    rig.run(20.0);
+    assert_eq!(rest(&rig, v), "resting", "and it comes to rest again");
+}
+
+/// CTL-9: a craft at rest that leaves the ground is held at the attitude
+/// it rested at, with no jump in what SAS asks; and in the orbit frame,
+/// chosen on the ground, it stands as in surface and is held against the
+/// stars from the moment it leaves.
+#[test]
+fn ctl_9_leaving_the_ground_from_rest_has_no_jump() {
+    for frame in [tp::ReferenceFrame::Surface, tp::ReferenceFrame::Orbit] {
+        let (mut rig, v) = Rig::standing(&format!("leaving-{frame:?}"));
+        rig.choose(v, frame);
+        rig.sas(v);
+        rig.run(120.0);
+        assert_eq!(rest(&rig, v), "resting");
+        let stood = rig.wheel_torque(v);
+        let from = |rig: &Rig| if frame == tp::ReferenceFrame::Surface { rig.over_the_ground(v) } else { rig.kinematics(v).rotation };
+        rig.lift(v, 2000.0, 100.0);
+        let (start, mut last, mut most, mut step) = (from(&rig), rig.wheel_torque(v), 0.0f64, (rig.wheel_torque(v) - stood).abs());
+        for _ in 0..5 * TICKS_PER_S {
+            rig.tick();
+            let now = rig.wheel_torque(v);
+            step = step.max((now - last).abs());
+            (last, most) = (now, most.max(between(start, from(&rig)).to_degrees()));
+        }
+        assert!(!rig.vessel(v).landed());
+        println!("{frame:?}: {stood:.3} N m at rest; after leaving, {step:.3} N m at most from one tick to the next, {most:.5} degrees off");
+        assert!(stood < 5.0 && step < 25.0 && most < 0.05);
+    }
+}
+
+/// CTL-25: a vessel that comes into being between the two limits starts in
+/// surface; above them, in orbit.
+#[test]
+fn ctl_25_between_the_limits_a_new_vessel_is_in_surface() {
+    let (rig, v) = Rig::in_orbit("between", "attitude", 34_500.0);
+    assert_eq!(rig.frame(v), ReferenceFrame::Surface);
+    let (rig, v) = Rig::in_orbit("above", "attitude", 36_500.0);
+    assert_eq!(rig.frame(v), ReferenceFrame::Orbit);
 }

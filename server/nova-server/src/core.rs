@@ -594,6 +594,7 @@ fn drop_stale_answers(v: &mut Vessel) {
     let a = &mut v.attitude;
     a.revision = v.revision;
     a.integral = [0.0; 3];
+    a.rest = Default::default();
     a.told = Allocation::default();
     if std::mem::take(&mut a.applied) != Allocation::default() {
         v.dirty = true;
@@ -6510,6 +6511,7 @@ impl Core {
         attitude::frame::settle(v, &self.bodies, ut);
         v.attitude.hold = on.then(|| attitude::frame::axes(v, &self.bodies, ut).within(rotation));
         v.attitude.integral = [0.0; 3];
+        v.attitude.rest = Default::default();
         v.dirty = true;
         self.pending.control.insert(vessel);
         Outcome::ok()
@@ -6887,8 +6889,8 @@ fn explained_json(e: &attitude::Explained, result: serde_json::Value, rotation: 
         })
         .collect();
     let sas = match &e.sas {
-        Some(s) => serde_json::json!({ "mode": s.mode, "target": s.target, "error": s.error, "foreseen_moment": s.foreseen }),
-        None => serde_json::json!({ "mode": "off", "target": null, "error": null, "foreseen_moment": null }),
+        Some(s) => serde_json::json!({ "mode": s.mode, "rest": s.rest, "target": s.target, "error": s.error, "foreseen_moment": s.foreseen }),
+        None => serde_json::json!({ "mode": "off", "rest": null, "target": null, "error": null, "foreseen_moment": null }),
     };
     serde_json::json!({
         "rotation": rotation,
