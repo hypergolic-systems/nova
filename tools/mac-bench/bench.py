@@ -64,6 +64,7 @@ class Stock:
         d.until("the space centre", lambda s: s["scene"] == "SPACECENTER" and not s["transitioning"])
         d("launch", craft=CRAFT, crew=False)  # no portraits: each is a camera more
         d.until("the pad", lambda s: s["scene"] == "FLIGHT" and not s["transitioning"] and s["flight_ready"])
+        d.unmasked()
 
     def pause(self, on):
         self.d("pause", on=on)
@@ -138,6 +139,7 @@ def measure(ksp, world, p, above, args, picture, small):
     d = ksp.driver
     d("bench_camera", latitude=p["lat"], longitude=p["lon"], above=above, heading=p["heading"], pitch=p["pitch"], **world.camera)
     ground = settle(world)
+    d("bench_ui", on=False)  # a new window size may have brought it back
     busy = others(ksp.pid)
     raw = record(ksp, args.seconds)
     row = {"place": p["name"], "above": above, "ground": ground, "machine": busy, "screen": raw["screen"], "vsync": raw["vsync"],

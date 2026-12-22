@@ -131,6 +131,7 @@ namespace Nova.TestDriver {
         ["vessel_height_m"] = v.heightFromTerrain,
         ["paused"] = FlightDriver.Pause,
         ["cameras"] = Camera.allCamerasCount,
+        ["loading_mask"] = Loading(),
       };
       PQS pqs = body.pqsController;
       if (pqs != null) {
@@ -187,6 +188,14 @@ namespace Nova.TestDriver {
       if (File.Exists(file)) File.Delete(file);
       new GameObject("Bench picture").AddComponent<BenchPicture>().File = file;
       return file;
+    }
+
+    // Stock's loading screen, which stays over a flight whose vessels are all
+    // packed (as Nova's are) for 400 frames, and shows the UI as it goes.
+    static bool Loading() {
+      foreach (LoadingBufferMask m in UnityEngine.Object.FindObjectsOfType<LoadingBufferMask>())
+        if (m.camera != null && m.camera.enabled) return true;
+      return false;
     }
 
     static void Flying() {

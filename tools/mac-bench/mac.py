@@ -132,6 +132,14 @@ class Driver:
             time.sleep(every)
         raise BenchError(f"gave up after {limit} s waiting for {what}; last status: {json.dumps(status)[:600]}")
 
+    def unmasked(self, limit=120):
+        """Waits until stock's loading screen is gone from the flight."""
+        end = time.time() + limit
+        while self("bench_view")["loading_mask"]:
+            if time.time() > end:
+                raise BenchError(f"the loading screen stayed for {limit} s")
+            time.sleep(0.5)
+
     def close(self):
         self.tunnel.terminate()
 

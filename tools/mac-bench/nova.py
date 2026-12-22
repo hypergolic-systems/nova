@@ -45,6 +45,7 @@ class Nova:
         time.sleep(1)
         self.hook("request_scene", scene="FLIGHT")
         self.d.until(f"the flight at {name}", lambda s: s["scene"] == "FLIGHT" and not s["transitioning"] and s["flight_ready"] and s["vessel"]["name"] == name, 180)
+        self.d.unmasked()
 
     def pause(self, on):
         self.d("pause", on=on)
