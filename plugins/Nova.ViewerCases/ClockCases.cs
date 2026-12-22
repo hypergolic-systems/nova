@@ -42,6 +42,16 @@ namespace Nova.ViewerCases {
     // Pieces that press on each other after the split: a knock, m/s, in
     // every tick, each a cut of both motions.
     public double Knocks;
+    // How much later than sent the client's packets are taken in, s: a
+    // loaded machine's, which its lead then makes up for.
+    public double InputLate;
+    // After the split the air brakes the light flown piece harder than the
+    // one behind it, until they touch, 0.1 m on: from then on they go as one.
+    public bool Meets;
+    // Of the flown piece and the one behind it: how far apart they are at
+    // each UT since the split, and how far off that they were drawn at worst.
+    readonly SortedList<double, double> apart = new SortedList<double, double>();
+    public double WorstApart;
     double nextTick = 10;
 
     // ---- The wire ----
@@ -70,7 +80,7 @@ namespace Nova.ViewerCases {
     double standing;
     // The first frame that placed both pieces.
     public bool Parted;
-    public double PartedGap, PartedUtApart;
+    public double PartedWrong, PartedUtApart;
 
     public World(double oneWay) {
       OneWay = oneWay;
@@ -95,7 +105,7 @@ namespace Nova.ViewerCases {
           CentreOfMass = new Vec3f(), Force = new Vec3f { X = (float)(1000 * f.A) }, Torque = new Vec3f(),
           Controls = new ControlSample { Vessel = Active }, Contact = Contact,
         };
-      s.EchoClientTime = Wall - OneWay;
+      s.EchoClientTime = Wall - OneWay - InputLate;
       s.EchoArrivedTick = Tick;
       return s;
     }
@@ -108,6 +118,19 @@ namespace Nova.ViewerCases {
       if (Knocks != 0 && bodies.TryGetValue(Piece, out Body piece)) {
         bodies[Flown].V -= Knocks; piece.V -= Knocks / 2;
         bodies[Flown].Cut = piece.Cut = true;
+      }
+      if (bodies.TryGetValue(Piece, out Body behind)) {
+        Body f = bodies[Flown];
+        if (apart.Count == 0) apart[ut - step] = Behind;
+        if (Meets) { f.A = -140; behind.A = -50; }
+        if (Meets && f.X - behind.X <= Behind - 0.1) {
+          Contact = true;
+          if (f.V != behind.V) f.Cut = behind.Cut = true;
+          f.X = behind.X + Behind - 0.1;
+          f.V = behind.V = (f.V + 3 * behind.V) / 4;
+          f.A = behind.A = -72;
+        }
+        apart[ut] = f.X - behind.X;
       }
       Snapshot s = Snap();
       if (losing > 0) losing--; else if (!Dead) wire.Add(new Arrival(s, Math.Max(Wall + OneWay + Late(), wire.Count > 0 ? wire[wire.Count - 1].At : 0)));
@@ -151,6 +174,7 @@ namespace Nova.ViewerCases {
       Epoch++;
       ut = 500;
       bodies.Remove(Piece);
+      apart.Clear();
       foreach (Body b in bodies.Values) { b.X = -1000; b.V = 300; b.A = Thrust; b.Revision = 1; }
       uint epoch = Epoch;
       Tell(() => {
@@ -233,9 +257,17 @@ namespace Nova.ViewerCases {
         Drawn++;
       }
       if (d.TryGetValue(Flown, out Drawn f) && d.TryGetValue(Beside, out Drawn o) && Active == Flown) WorstBehind = Math.Max(WorstBehind, o.Ut - f.Ut);
+      if (d.TryGetValue(Piece, out Drawn q) && q.Revision == live[Piece] && f.Revision == live[Flown] && apart.Count > 1) {
+        int i = 1;
+        while (i < apart.Count - 1 && apart.Keys[i] < f.Ut) i++;
+        double t = (f.Ut - apart.Keys[i - 1]) / (apart.Keys[i] - apart.Keys[i - 1]);
+        double has = apart.Values[i - 1] + (apart.Values[i] - apart.Values[i - 1]) * Math.Min(1, Math.Max(0, t));
+        double wrong = Math.Abs(f.Pose.Position.X - q.Pose.Position.X - has);
+        WorstApart = Math.Max(WorstApart, wrong);
+        if (!Parted) PartedWrong = wrong;
+      }
       if (!Parted && d.TryGetValue(Piece, out Drawn p) && p.Revision == live[Piece] && f.Revision == live[Flown]) {
         Parted = true;
-        PartedGap = f.Pose.Position.X - p.Pose.Position.X;
         PartedUtApart = Math.Abs(f.Ut - p.Ut);
       }
       ulong? tag = Realtime.Tag(Playout, Wall);
@@ -303,8 +335,7 @@ namespace Nova.ViewerCases {
     static string Both(World w, double apart = 0.05) {
       if (!w.Parted) return "the pieces were never drawn";
       if (w.PartedUtApart > 1e-9) return F("the pieces begin {0} s apart", w.PartedUtApart);
-      // Parting at 0.6 m/s and 5 m/s² for the time the prediction was ahead.
-      return Math.Abs(w.PartedGap - World.Behind) < apart ? null : F("the pieces begin {0} m apart, not {1}", w.PartedGap, World.Behind);
+      return w.PartedWrong < apart ? null : F("the pieces begin {0} m off how far apart they are", w.PartedWrong);
     }
 
     // Each of `cases` run at the server's own machine and at 80 ms.
@@ -453,6 +484,38 @@ namespace Nova.ViewerCases {
         if (failure != null) return Say(oneWay, w, F("seed {0}: ", seed) + failure);
         if (worst == null || w.WorstJump > worst.WorstJump) worst = w;
       }
+      return Say(oneWay, worst, null);
+    });
+
+    // The air parts the pieces and presses them together again within a few
+    // ticks. However far ahead of the stream the picture stood when the
+    // stage was pressed, they are drawn as far apart as they are, never one
+    // through the other.
+    public static string StageMeets() => Each(oneWay => {
+      World worst = null;
+      foreach (double late in new[] { 0, 0.05, 0.1, 0.2, 0.3 }) {
+        for (int phase = 0; phase < 12; phase++) {
+          var w = new World(oneWay) { InputLate = late, Meets = true };
+          w.Run(4);
+          for (int i = 0; i < phase; i++) w.Step(0.005);
+          w.Watch();
+          w.Stage();
+          w.Run(2);
+          // The picture stood past the split by the lead, and the flown
+          // piece's 160 m/s² less was not foreseen: a sixth of what that
+          // makes is eased away in a 60th of a second.
+          double past = 2 * oneWay + late + 0.05;
+          string failure = w.Smooth(0.05 + 0.175 * 0.5 * 160 * past * past);
+          // Up to 40 ms past the stream, at 90 m/s² between them, is 0.07 m
+          // nobody can know of, and what is eased away is the two's alike.
+          if (failure == null && w.WorstApart > 0.15) failure = F("the pieces drawn {0:F2} m off how far apart they are", w.WorstApart);
+          if (failure == null && w.Playout.Hold.TimedOut > 0) failure = "the hold ran out";
+          if (failure == null && w.Stood > 2 * oneWay + late + 0.12) failure = F("stood {0:F3} s", w.Stood);
+          if (failure != null) return Say(oneWay, w, F("samples {0} s late, phase {1}: ", late, phase) + failure);
+          if (worst == null || w.WorstApart > worst.WorstApart) worst = w;
+        }
+      }
+      Console.WriteLine(F("     at worst {0:F3} m off how far apart they are", worst.WorstApart));
       return Say(oneWay, worst, null);
     });
 

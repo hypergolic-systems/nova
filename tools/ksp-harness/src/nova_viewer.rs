@@ -507,10 +507,39 @@ const DRAWN_STEP_M: f64 = 0.25;
 /// Instants ease at up to one and a half times real time: beyond real time
 /// by half a frame's way, and the frames of a loaded machine are uneven.
 const EASED_LEAP_FRAMES_S: f64 = 0.05;
-/// How far two pieces may be from where they were in the whole on the first
-/// frame that draws them, m: that is up to a tenth of a second past the
-/// split, and the air brakes them differently, by tens of m/s².
-const FIRST_GAP_M: f64 = 0.25;
+/// How much nearer or farther apart two pieces may be drawn than the server
+/// has them at the UT they are drawn at, m. Until they meet, the air brakes
+/// the upper one by 92 m/s² more than the lower: a picture 0.05 s past the
+/// snapshot it goes on from is 0.12 m wrong. As much again for the knocks
+/// where they touch, one a tick, which no snapshot foretells.
+const PIECES_OFF_M: f64 = 0.25;
+
+/// The frames that drew both pieces, and how far apart: as drawn, and as the
+/// server had them at that UT, between the two snapshots around it
+/// (`op=heard`). Frames past the last snapshot heard are left out.
+fn pieces_apart(tracked: &Value, heard: &Value, a: u32, b: u32) -> Vec<(f64, f64)> {
+    let gap = |x: &Value, y: &Value| dist(vec3(&x["position"]), vec3(&y["position"]));
+    let server: Vec<(f64, f64)> = heard
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let of = |id: u32| s["vessels"].as_array()?.iter().find(|m| f(&m["vessel"]) as u32 == id);
+            Some((f(&s["ut"]), gap(of(a)?, of(b)?)))
+        })
+        .collect();
+    let frames: Vec<&Value> = tracked.as_array().into_iter().flatten().collect();
+    let of = |id: u32| frames.iter().filter(move |t| f(&t["vessel"]) as u32 == id);
+    of(b)
+        .filter_map(|y| {
+            let x = of(a).find(|x| x["frame"] == y["frame"])?;
+            let ut = f(&y["ut"]);
+            let w = server.windows(2).find(|w| w[0].0 <= ut && ut <= w[1].0 && w[0].0 < w[1].0)?;
+            let part = (ut - w[0].0) / (w[1].0 - w[0].0);
+            Some((gap(x, y), w[0].1 + (w[1].1 - w[0].1) * part))
+        })
+        .collect()
+}
 
 fn motion_metrics(ctx: &mut Ctx, what: &str, m: &DrawnMotion) {
     ctx.metric(&format!("{what}_back_m"), format!("{:.3}", m.back_m));
@@ -578,6 +607,8 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("the decoupler staged with the booster burning");
     let split = watched(ctx, "split", |ctx| command_ok(ctx, "stage", "stage", json!({})).map(drop))?;
+    let heard = nova(ctx, "heard", json!({}))?;
+    std::fs::write(ctx.report.dir.join("heard-split.json"), heard.to_string())?;
     let v = nova(ctx, "vessels", json!({}))?;
     let piece = v["vessels"].as_array().into_iter().flatten().find(|x| x["id"] != id).map(|x| f(&x["id"]) as u32).ok_or_else(|| anyhow!("no second vessel: {v}"))?;
     let (upper, lower) = (drawn_motion(&split, id, 0.0), drawn_motion(&split, piece, 0.0));
@@ -594,6 +625,11 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
     let first = both.next().ok_or_else(|| anyhow!("no frame drew both pieces"))?;
     let last = both.last().unwrap_or(first);
     ctx.metric("split_first_frame_gap_m", format!("{:.4} (in the whole {rest_gap:.4})", first.0));
+    let gaps = pieces_apart(&split, &heard, id, piece);
+    let gap = *gaps.first().ok_or_else(|| anyhow!("no frame drew both pieces between two snapshots of them"))?;
+    let worst = gaps.iter().map(|(drawn, server)| (drawn - server).abs()).fold(0.0, f64::max);
+    ctx.metric("split_first_frame_off_server_m", format!("{:.4} (the server's {:.4})", gap.0 - gap.1, gap.1));
+    ctx.metric("split_worst_off_server_m", format!("{worst:.4} ({} frames)", gaps.len()));
     ctx.metric("split_first_frame_ut_apart_ms", format!("{:.3}", first.1));
     ctx.metric("split_after_2s_ut_apart_ms", format!("{:.3}", last.1));
 
@@ -610,7 +646,8 @@ fn stage_flight(ctx: &mut Ctx) -> Result<()> {
     for (what, tracked) in [("a pause", &paused), ("a split", &split), ("an engine lit", &lit)] {
         ctx.check(scene_back(tracked) < 1e-6, format!("KSP's UT never went back through {what}"))?;
     }
-    ctx.check(first.1 < 1e-3 && (first.0 - rest_gap).abs() < FIRST_GAP_M, format!("both pieces are first drawn at one instant, where they were in the whole ({:.3} m apart, {rest_gap:.3} m)", first.0))?;
+    ctx.check(first.1 < 1e-3 && (gap.0 - gap.1).abs() < PIECES_OFF_M, format!("both pieces are first drawn at one instant, as far apart as the server has them then ({:.3} m, {:.3} m)", gap.0, gap.1))?;
+    ctx.check(gaps.len() > 60 && worst < PIECES_OFF_M, format!("and as far apart as the server has them in every frame after ({worst:.3} m off at most, {} frames)", gaps.len()))?;
     ctx.check(last.1 < 1e-3, "and are still drawn at one instant two seconds later")?;
     ctx.check(f(&after["holds"]) - f(&hold["holds"]) == 1.0 && after["holds_timed_out"] == hold["holds_timed_out"], "each stage was held once, and ended by its answer")?;
     set_throttle(ctx, 0.0)?;
@@ -643,5 +680,19 @@ mod tests {
         let m = drawn_motion(&frames(&path), 1, 0.0);
         assert!((m.path_m - 0.4).abs() < 1e-6, "{m:?}");
         assert!(drawn_motion(&frames(&path), 1, 0.2).path_m < 1e-9, "before `from_ut`");
+    }
+
+    /// Pieces are held against the server's at the UT they are drawn at,
+    /// not at the split's: what has truly parted since is no fault.
+    #[test]
+    fn pieces_are_compared_at_the_instant_they_are_drawn_at() {
+        let motion = |id: u32, x: f64| json!({"vessel": id, "position": [x, 0.0, 0.0]});
+        let heard: Value = (0..10).map(|i| i as f64 * 0.02).map(|t| json!({"ut": t, "vessels": [motion(1, 300.0 * t), motion(2, 290.0 * t - 2.0)]})).collect();
+        let tracked: Value = [0.05, 0.11, 0.3].iter().enumerate().flat_map(|(i, &t)| [(1, 300.0 * t), (2, 290.0 * t - 2.5)].map(|(id, x)| json!({"frame": i, "vessel": id, "ut": t, "position": [x, 0.0, 0.0]}))).collect();
+        let gaps = pieces_apart(&tracked, &heard, 1, 2);
+        assert_eq!(gaps.len(), 2, "the last is past what was heard");
+        for ((drawn, server), t) in gaps.into_iter().zip([0.05, 0.11]) {
+            assert!((server - (2.0 + 10.0 * t)).abs() < 1e-9 && (drawn - server - 0.5).abs() < 1e-9);
+        }
     }
 }
