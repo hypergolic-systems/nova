@@ -301,11 +301,14 @@ pub fn control_vessel_explained(
         let foreseen = external(&now, mass.com);
         let stands = vessel.landed() && sas::released(&input) && !vessel.parts.iter().any(|p| p.thrust_fraction > 0.0);
         let a = &mut vessel.attitude;
-        a.rest.step(stands, frame.within(now.rotation), &mut a.hold, &mut a.integral, dt);
+        let strength = sas::strength(a.sas_torque, &mass, &authority, &axes, dt);
+        a.rest.step(stands, &strength, frame.within(now.rotation), &mut a.hold, &mut a.integral, dt);
         let mut kept = a.integral;
         let integral = if a.rest.gathers() { &mut a.integral } else { &mut kept };
         let share = a.rest.share();
-        let torque = sas::sas_torque(&mut a.hold, integral, frame, &now, &input, &mass, &authority, &axes, dt, foreseen).map(|t| t * share);
+        let torque = sas::sas_torque(&mut a.hold, integral, frame, &now, &input, &mass, &authority, &axes, dt, foreseen);
+        a.sas_torque = torque;
+        let torque = torque.map(|t| t * share);
         if explain.is_some() {
             let mode = if sas::released(&input) { "hold" } else { "steady" };
             let target = a.hold.map(|q| frame.out(q));

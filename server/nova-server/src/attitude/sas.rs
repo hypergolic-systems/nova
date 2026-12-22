@@ -279,6 +279,33 @@ pub fn sas_torque(
     }
 }
 
+/// The linear loop's gains for steps of `dt`: of the rate (1/s), and of the
+/// error to the rate wanted (1/s), critically damped.
+fn gains(dt: f64) -> (f64, f64) {
+    let k_v = 1.0 / (RATE_STEPS * dt);
+    (k_v, k_v / 4.0)
+}
+
+/// What the hold has to spare ([`super::rest::Strength`]) when it asks for
+/// `torque` (root axes).
+pub fn strength(torque: [f64; 3], mass: &MassProps, authority: &Authority, axes: &[[f64; 3]; 3], dt: f64) -> super::rest::Strength {
+    let (k_v, k) = gains(dt);
+    let mut s = super::rest::Strength { asked: 0.0, reach: f64::INFINITY };
+    for (i, a) in axes.iter().enumerate() {
+        let (pos, neg) = (authority.torque_pos[i], authority.torque_neg[i]);
+        let t = dot(*a, torque);
+        let limit = if t > 0.0 { pos } else { neg };
+        if t != 0.0 && limit > 0.0 {
+            s.asked = s.asked.max(t.abs() / limit);
+        }
+        let i_c = dot(*a, mat_vec(&mass.inertia, *a));
+        if pos.min(neg) > 0.0 && i_c > 0.0 {
+            s.reach = s.reach.min(pos.min(neg) / (4.0 * i_c * k_v * k));
+        }
+    }
+    s
+}
+
 /// Whether the rows of `axes` are orthonormal.
 fn orthonormal(axes: &[[f64; 3]; 3]) -> bool {
     axes.iter().all(finite)
@@ -322,8 +349,7 @@ fn control(
     let pos = authority.torque_pos.map(limit);
     let neg = authority.torque_neg.map(limit);
 
-    let k_v = 1.0 / (RATE_STEPS * dt);
-    let k = k_v / 4.0; // critical damping of the linear loop
+    let (k_v, k) = gains(dt);
     let k_i = k_v * k_v * k / 16.0; // a sixteenth of the integral gain that would make it oscillate
 
     let q = quat_unit(state.rotation);

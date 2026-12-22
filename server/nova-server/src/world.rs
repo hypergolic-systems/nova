@@ -638,6 +638,9 @@ pub struct Attitude {
     /// Whether it stands on the ground by itself, or SAS holds it there
     /// (CTL-9).
     pub rest: crate::attitude::rest::Rest,
+    /// What SAS's hold asked for in the last step, all of it, root axes,
+    /// N m.
+    pub sas_torque: [f64; 3],
     /// The vessel's `revision` the answers above were worked out for: a
     /// change of structure drops them.
     pub revision: u64,
@@ -663,6 +666,7 @@ impl Default for Attitude {
             authority_kept: None,
             integral: [0.0; 3],
             rest: Default::default(),
+            sas_torque: [0.0; 3],
             revision: 0,
             controlled_from: None,
         }
@@ -689,6 +693,7 @@ impl Attitude {
             authority_kept: _,
             integral: _,
             rest: _,
+            sas_torque: _,
             revision: _,
             controlled_from: _,
         } = self;
