@@ -4,14 +4,14 @@
 //! range, and the active-vessel rule.
 //!
 //! They need an install with Nova.Client in it and a server that accepts
-//! the development placement command (`just harness-nova` starts KSP with
+//! the development placement command (the pruned install is started with
 //! NOVA_DEV_COMMANDS=1): the vessels these scenarios work with are put
 //! straight into their orbits. Each asserts on both sides: KSP's, through
 //! the driver's `nova` command (ksp_vessels, tracking, pointer, bodies,
 //! orbit_probe, stock_patch), and the server's, through the topic channel.
 
 use crate::nova::{command_ok, dist, f, finish, new_game, nova, ready, server_log_lines, status, to_pad, topics, vec3, wait_status};
-use crate::scenario::{Ctx, Scenario};
+use crate::scenario::{Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Result};
 use nova_proto::control as cp;
 use nova_proto::topics as tp;
@@ -28,37 +28,37 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "fleet/ephemeris",
         about: "the server's ephemeris and Kepler propagation against KSP's own: body positions over ten years, the Sun's direction, body rotation, a stock-propagated orbit over a thousand turns, and stock's patched conics for a Mun flyby",
-        run: ephemeris,
+        ..Scenario::ksp(Needs::PRUNED, ephemeris)
     },
     Scenario {
         name: "fleet/tracking",
         about: "the tracking station lists exactly the server's vessels, as ghosts with the server's ids, names and orbits; selection and hover report the server's ids; Terminate and Recover go to the server; Fly materialises an orbiting vessel and a landed one where the server has them",
-        run: tracking,
+        ..Scenario::ksp(Needs::PRUNED, tracking)
     },
     Scenario {
         name: "fleet/warp",
         about: "time warp on rails: the orbit is handed to the server and back (OnRails, SetOrbit), KSP warps through many orbits with a ghost in the map view, and off rails the vessel is where the server's orbit says",
-        run: warp,
+        ..Scenario::ksp(Needs::PRUNED, warp)
     },
     Scenario {
         name: "fleet/soi",
         about: "a sphere-of-influence change under warp: the server makes it, at the instant its patches said, KSP follows by SetOrbit for the flown vessel and for a ghost, and warp is held down through it",
-        run: soi,
+        ..Scenario::ksp(Needs::PRUNED, soi)
     },
     Scenario {
         name: "fleet/rendezvous",
         about: "physics range is the server's decision: a ghost that comes within range of the active vessel is materialised where its orbit has it, and torn down to a ghost again when it leaves; the active vessel's part tree is kept throughout",
-        run: rendezvous,
+        ..Scenario::ksp(Needs::PRUNED, rendezvous)
     },
     Scenario {
         name: "fleet/saves",
         about: "quicksave, quickload and revert with several vessels: materialised vessels that match are reused, ghosts come back on their orbits, and a launch among them reverts to the pad",
-        run: fleet_saves,
+        ..Scenario::ksp(Needs::PRUNED, fleet_saves)
     },
     Scenario {
         name: "fleet/wreck",
         about: "the active vessel's root is destroyed: with a controllable vessel standing nearby the server flies that; with nothing controllable left it ends the flight at the tracking station, where the wreckage is listed, and says why",
-        run: wreck,
+        ..Scenario::ksp(Needs::PRUNED, wreck)
     },
 ];
 

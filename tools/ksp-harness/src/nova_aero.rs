@@ -5,15 +5,15 @@
 //! model's force, the air's among it), the parts' state it sends (a
 //! parachute's), and Nova's air from the body files in the clone.
 //!
-//! `just harness-nova-aero` runs them on a clone of its own: the pruned
-//! parts of `just harness-nova` with stock's Mk16 parachute added, given a
+//! They run on an install of their own (`Install::Aero`): the pruned
+//! install's parts with stock's Mk16 parachute added, given a
 //! stand-in definition (`tools/ksp-harness/fixtures/aero/parachuteSingle.toml`,
 //! never in `data/`). `client/launch` compares the checked-in attach nodes
 //! with every simulated part KSP reports, so it is not run on that clone.
 
 use crate::nova::{command_ok, eval_numbers, f, finish, new_game, nova, part, ready, server_log_lines, set_throttle, switch, to_pad, vec3, vessel, wait_vessels};
 use crate::nova_fleet::{enter, ephemeris_of};
-use crate::scenario::{Ctx, Scenario};
+use crate::scenario::{Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Result};
 use nova_server::{aero, orbit, trajectory};
 use nova_sim::Atmosphere;
@@ -24,12 +24,12 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "aero/drag",
         about: "the slice climbs under SAS and coasts: the air is the server's (its force on the vessel opposes the vessel's motion through the air and is what accelerates it beyond gravity, AERO-3, D28); KSP applies no force and draws the vessel where the server has it; stock's air heats no part (AERO-18)",
-        run: drag,
+        ..Scenario::ksp(Needs::AERO, drag)
     },
     Scenario {
         name: "aero/chute",
         about: "a probe on a Mk16 placed by DevPlace falling through 8 km: staged, the server opens its chute semi-deployed above 1,000 m and fully below, KSP shows the canopy, and it comes down at the speed where the air's drag equals its weight (AERO-16); dropped again faster, the server breaks the chute off (AERO-17)",
-        run: chute,
+        ..Scenario::ksp(Needs::AERO, chute)
     },
 ];
 

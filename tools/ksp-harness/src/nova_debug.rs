@@ -5,10 +5,10 @@
 //! The scenario is a debug peer itself: it finds the server the mod started
 //! through `server.json` in the server's data directory, says Hello with
 //! the server's token, and asks. It needs development commands on, which
-//! the harness recipes set (NOVA_DEV_COMMANDS=1).
+//! the pruned install is started with (NOVA_DEV_COMMANDS=1).
 
 use crate::nova::{finish, server_log_lines, status, to_pad};
-use crate::scenario::{Ctx, Scenario};
+use crate::scenario::{Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_proto::debug as dp;
 use nova_proto::framing;
@@ -21,7 +21,7 @@ use std::time::Duration;
 pub const ALL: &[Scenario] = &[Scenario {
     name: "client/debug",
     about: "the debug channel's relay into KSP: C# evaluated in the flight scene names the vessel the server flies, compile errors and exceptions are errors, a variable lasts from one evaluation to the next, a deep object is written within its limits, and a headless KSP answers a screenshot with \"no graphics device\"",
-    run: debug,
+    ..Scenario::ksp(Needs::PRUNED, debug)
 }];
 
 /// A debug peer of the server, blocking.
