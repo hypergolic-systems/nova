@@ -57,6 +57,9 @@
 //!   [foot](VesselState::foot).
 //! - Speeds "against the ground" are relative to the turning body.
 
+// `!(x > 0.0)` is how a NaN is refused along with what is too small.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 mod flight;
 mod guidance;
 mod pilot;

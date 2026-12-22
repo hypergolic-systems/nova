@@ -9,11 +9,20 @@
 mod common;
 
 use common::TestServer;
-use nova_autopilot::{Autopilot, Body, Limits, Place, Program, Status};
+use nova_autopilot::{plan, Autopilot, Body, Limits, Place, Program, Status, Vec3d};
 use nova_proto::control as cp;
 use nova_scripted_client::autopilot::{fly_step, standing_foot, synthetic_ground, vessel_state, Site};
+use nova_scripted_client::client::DT;
 use nova_scripted_client::math::IDENTITY;
 use nova_scripted_client::ScriptedClient;
+use nova_sim::kepler;
+
+/// A server on the shipped definitions, with no GameData: every part is
+/// taken on trust, on the attach nodes extracted from a real KSP.
+fn server() -> TestServer {
+    let (shipped, extracted) = (common::shipped_definitions(), common::extracted_definitions());
+    TestServer::start(&["--definitions", shipped.to_str().unwrap(), "--definitions", extracted.to_str().unwrap()])
+}
 
 /// On the pad, SAS off, the engine lit at no throttle, and where it is.
 fn on_the_pad(server: &TestServer) -> (ScriptedClient, Site, Place) {
@@ -31,7 +40,7 @@ fn on_the_pad(server: &TestServer) -> (ScriptedClient, Site, Place) {
     let ground = synthetic_ground(&c).unwrap();
     let p = c.vessels[&v].position;
     let foot = standing_foot(&body, p, ground);
-    let place = Place::under(&body, nova_autopilot::Vec3d::new(p[0], p[1], p[2]), c.ut);
+    let place = Place::under(&body, Vec3d::new(p[0], p[1], p[2]), c.ut);
     (c, Site { body, control: IDENTITY, foot, ground }, place)
 }
 
@@ -70,10 +79,7 @@ fn fair(s: &Status, speed: f64) {
 /// Take `flight` from the pad to a touchdown at `speed`, and check that the
 /// landing was a fair one and that nothing broke on the way.
 fn flies(flight: impl Fn(&Site, Place) -> Vec<Program>, speed: f64) {
-    // No GameData: every shipped part is taken on trust, on the attach
-    // nodes extracted from a real KSP.
-    let (shipped, extracted) = (common::shipped_definitions(), common::extracted_definitions());
-    let server = TestServer::start(&["--definitions", shipped.to_str().unwrap(), "--definitions", extracted.to_str().unwrap()]);
+    let server = server();
     let (mut c, mut site, pad) = on_the_pad(&server);
     let parts = c.active().unwrap().parts.len();
     let from = c.ut;
@@ -125,4 +131,81 @@ fn out_and_back_onto_the_pad() {
         },
         1.0,
     );
+}
+
+/// As it is flown with KSP between: a step every other tick, its command in
+/// force six ticks (0.12 s) after its state.
+#[test]
+fn a_hop_with_inputs_that_act_late() {
+    const LATE: u64 = 6;
+    let server = server();
+    let (mut c, mut site, _) = on_the_pad(&server);
+    let mut autopilot = Autopilot::new(vec![Program::Climb { height: 10.0 }, Program::Descend { speed: 1.0, onto: None }], Limits::default());
+    let mut coming = std::collections::VecDeque::new();
+    for _ in 0..3000 {
+        if c.tick % 2 == 0 {
+            site.ground = synthetic_ground(&c).unwrap();
+            let state = c.last_snapshot.as_ref().and_then(|s| vessel_state(s, c.active_vessel, &site)).unwrap();
+            coming.push_back((c.tick + LATE, autopilot.step(&state, LATE as f64 * DT)));
+        }
+        // What the client sends now is for the next tick.
+        while coming.front().is_some_and(|(at, _)| *at <= c.tick + 1) {
+            let (_, k) = coming.pop_front().unwrap();
+            c.input = [k.pitch, k.yaw, k.roll, k.x, k.y, k.z];
+            c.throttle = k.throttle;
+        }
+        c.step().unwrap();
+        if autopilot.status().finished {
+            break;
+        }
+    }
+    fair(autopilot.status(), 1.0);
+}
+
+/// A maneuver executed in orbit: planned on the orbit the server has the
+/// vessel on, pointed at with its wheel, burnt, and judged by the orbit the
+/// server has it on after.
+#[test]
+fn a_maneuver_in_orbit() {
+    let server = server();
+    let mut c = server.client();
+    c.new_game().unwrap();
+    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report())).unwrap();
+    let round = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = c.place_in_orbit(nova_server::crafts::ATTITUDE_STOCK, "Burner", round, true).unwrap();
+    c.request_scene(cp::Scene::Flight).unwrap();
+    c.run_until(10.0, |c| c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).is_some_and(|r| r.vessel == v)).unwrap();
+    c.throttle = 0.0;
+    c.stage().unwrap();
+    c.run_for(0.2).unwrap();
+    let body = Body::of(c.bodies.bodies().iter().find(|b| b.id.0 == 1).unwrap());
+    let site = Site { body, control: IDENTITY, foot: Vec3d::ZERO, ground: 0.0 };
+    let orbit = |c: &ScriptedClient| {
+        let s = c.last_snapshot.as_ref().and_then(|s| vessel_state(s, v, &site)).unwrap();
+        let (r, m) = (s.mass_position(), s.mass_velocity());
+        kepler::from_state(body.mu, [r.x, r.y, r.z], [m.x, m.y, m.z], s.ut).unwrap()
+    };
+    let to = 760_000.0;
+    let before = orbit(&c);
+    // From a circle: anywhere on it is a periapsis, so there is time to turn.
+    let maneuver = {
+        let depart = c.ut + 60.0;
+        let flat = kepler::state_at(body.mu, &before, depart).unwrap().0;
+        let r = nova_scripted_client::math::norm(flat);
+        let speed = (body.mu * (2.0 / r - 2.0 / (r + to))).sqrt() - (body.mu / r).sqrt();
+        plan::Maneuver { ut: depart, prograde: speed, normal: 0.0, radial: 0.0 }
+    };
+    let isp = nova_server::catalog::G0 * 315.0;
+    let mut autopilot = Autopilot::new(vec![Program::Execute { maneuver, exhaust_velocity: isp }], Limits::default());
+    while c.ut < maneuver.ut + 60.0 && !autopilot.status().finished {
+        fly_step(&mut c, &mut autopilot, &site).unwrap().expect("a state to fly on");
+    }
+    c.run_for(0.2).unwrap();
+    let s = autopilot.status();
+    assert!(s.finished && s.fault.is_none(), "{s:?}");
+    let after = orbit(&c);
+    println!("{:.0} x {:.0} m, asked 700000 x {to}", kepler::periapsis(&after), kepler::apoapsis(&after));
+    // 1 m/s here is 1.7 km of apoapsis: a tenth of that.
+    assert!((kepler::apoapsis(&after) - to).abs() < 200.0, "{}", kepler::apoapsis(&after));
+    assert!((kepler::periapsis(&after) - 700_000.0).abs() < 200.0, "{}", kepler::periapsis(&after));
 }
