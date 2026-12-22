@@ -84,6 +84,13 @@ impl PatchKey {
         let cell = |t: f64| ((((t / depth) + 1.0) * 0.5 * n as f64).floor().max(0.0) as u64).min(n - 1) as u32;
         PatchKey { face, level, x: cell(dot(dir, x)), y: cell(dot(dir, y)) }
     }
+    /// Where `dir` is on a face's lattice of the vertices of `level`: how
+    /// many cells from the face's corner, along its x and y.
+    pub(crate) fn on_lattice(face: u8, level: u8, dir: V) -> [f64; 2] {
+        let [c, x, y] = FACES[face as usize];
+        let depth = dot(dir, c).max(1e-300);
+        [x, y].map(|a| (dot(dir, a) / depth + 1.0) * 0.5 * ((CELLS as u64) << level) as f64)
+    }
     /// How far `dir` is from the patch widened by `margin` cells all round,
     /// along the chord of a unit sphere; 0 inside it.
     pub fn distance(&self, dir: V, margin: i64) -> f64 {

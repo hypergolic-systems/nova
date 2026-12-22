@@ -16,8 +16,10 @@ pub mod recipe;
 mod mesh;
 mod sample;
 mod sphere;
+mod volume;
 
 pub use edit::{Edit, EditShape};
 pub use mesh::PatchMesh;
 pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS, ROCK};
 pub use sphere::{PatchKey, Side, CELLS};
+pub use volume::{Volume, MUN_CAVE_LATITUDE, MUN_CAVE_LONGITUDE};

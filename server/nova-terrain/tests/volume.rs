@@ -1,0 +1,295 @@
+//! What holds of a cave: that it is joined to the ground, that a lander
+//! gets in, and that what is asked about it agrees with what is drawn.
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+use nova_terrain::math::{add, cross, dot, length, normalize, scale, sub, V};
+use nova_terrain::{recipe, Edit, EditShape, PatchKey, PatchMesh, Terrain, CELLS};
+
+const N: usize = CELLS + 1;
+
+fn mun(edits: Vec<Edit>) -> Terrain {
+    Terrain::new(recipe::mun(), edits)
+}
+fn world(m: &PatchMesh, i: u32) -> V {
+    std::array::from_fn(|k| m.centre[k] + m.positions[i as usize][k] as f64)
+}
+/// East, north and up from the middle of the skylight, on the plain.
+struct Frame {
+    up: V,
+    east: V,
+    north: V,
+    r: f64,
+}
+impl Frame {
+    fn new(t: &Terrain) -> Frame {
+        let up = t.volumes()[0].opening;
+        let east = normalize([-up[1], up[0], 0.0]);
+        // The plain beside the skylight, not the floor below it.
+        let beside = normalize(add(up, scale(east, 90.0 / t.planet().radius_m)));
+        Frame { up, east, north: cross(up, east), r: t.planet().radius_m + t.height(beside) }
+    }
+    fn at(&self, p: V) -> V {
+        add(scale(self.up, self.r + p[2]), add(scale(self.east, p[0]), scale(self.north, p[1])))
+    }
+}
+/// The finest patches round a volume's opening and beside them, all of one
+/// face.
+fn finest_round(t: &Terrain, reach_m: f64) -> Vec<PatchKey> {
+    let f = Frame::new(t);
+    let mut out = BTreeSet::new();
+    let n = (reach_m / 20.0) as i32;
+    for i in -n..=n {
+        for j in -n..=n {
+            out.insert(PatchKey::containing(normalize(f.at([i as f64 * 20.0, j as f64 * 20.0, 0.0])), t.planet().max_level));
+        }
+    }
+    out.into_iter().collect()
+}
+/// The directed edges that no triangle runs the other way along.
+fn open_edges<T: Copy + Eq + std::hash::Hash>(triangles: impl Iterator<Item = [T; 3]>) -> Vec<(T, T)> {
+    let mut n: HashMap<(T, T), i32> = HashMap::new();
+    for [a, b, c] in triangles {
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            *n.entry((p, q)).or_default() += 1;
+            *n.entry((q, p)).or_default() -= 1;
+        }
+    }
+    n.into_iter().flat_map(|(e, n)| std::iter::repeat_n(e, n.max(0) as usize)).collect()
+}
+
+/// Every edge the patches' holes end at is run the other way by one of the
+/// volume's, and the volume has no other open edge. Returns how many.
+fn check_rim(t: &Terrain) -> usize {
+    let keys = finest_round(t, 330.0);
+    let have: HashSet<PatchKey> = keys.iter().copied().collect();
+    let meshes: Vec<PatchMesh> = std::thread::scope(|s| keys.chunks(keys.len().div_ceil(8)).map(|c| s.spawn(|| c.iter().map(|k| t.patch(*k)).collect::<Vec<_>>())).collect::<Vec<_>>().into_iter().flat_map(|h| h.join().unwrap()).collect());
+    // Patches welded by their place on the lattice.
+    let mut place: HashMap<(u32, u32), V> = HashMap::new();
+    let mut all = Vec::new();
+    for (k, m) in keys.iter().zip(&meshes) {
+        let id = |v: u32| (k.x * CELLS as u32 + v % N as u32, k.y * CELLS as u32 + v / N as u32);
+        for tri in &m.triangles {
+            all.push(tri.map(id));
+            tri.iter().for_each(|v| {
+                place.insert(id(*v), world(m, *v));
+            });
+        }
+        assert_eq!(m.triangles.len() % 2, 0);
+        if m.triangles.len() < 2 * CELLS * CELLS {
+            assert!(t.meets_opening(*k) && t.volumes_under(*k) == [0], "{k:?} has a hole nobody was told of");
+        }
+    }
+    // Not the edge of the patches we took.
+    let outer = |a: (u32, u32), b: (u32, u32)| {
+        let c = CELLS as u32;
+        let level = t.planet().max_level;
+        let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+        let has = |x: u32, y: u32| have.contains(&PatchKey { face: keys[0].face, level, x, y });
+        (a.0 == b.0 && a.0 % c == 0 && !(has(a.0 / c, y / c) && has(a.0 / c - 1, y / c))) || (a.1 == b.1 && a.1 % c == 0 && !(has(x / c, a.1 / c) && has(x / c, a.1 / c - 1)))
+    };
+    let mut hole: Vec<(V, V)> = open_edges(all.into_iter()).into_iter().filter(|(a, b)| !outer(*a, *b)).map(|(a, b)| (place[&a], place[&b])).collect();
+    let volume = t.volume_mesh(0);
+    // Both are single precision about their centres.
+    let tolerance = 4.0 * f32::EPSILON as f64 * (volume.bounds_m + meshes[0].bounds_m) as f64;
+    let rim = open_edges(volume.triangles.iter().copied());
+    assert_eq!(rim.len(), hole.len(), "as many edges");
+    for (a, b) in &rim {
+        let (a, b) = (world(&volume, *a), world(&volume, *b));
+        let i = hole.iter().position(|(p, q)| length(sub(*p, b)) <= tolerance && length(sub(*q, a)) <= tolerance);
+        hole.swap_remove(i.unwrap_or_else(|| panic!("the volume ends at {a:?}, where the ground does not")));
+    }
+    rim.len()
+}
+
+#[test]
+fn the_rim_has_no_gap() {
+    assert!(check_rim(&mun(vec![])) > 60);
+}
+
+#[test]
+fn the_skylight_is_the_only_hole_and_is_wide_enough() {
+    // Holds the site to what the recipe puts there, whatever that becomes.
+    let t = mun(vec![]);
+    let f = Frame::new(&t);
+    let v = &t.volumes()[0];
+    let around = t.sample(normalize(f.at([100.0, 0.0, 0.0])), 0.0);
+    assert_eq!(t.planet().zones[around.zone as usize], "Mare");
+    assert!(dot(f.up, [1.0, 0.0, 0.0]) > 0.5 && f.up[2].abs() < 0.25, "near the equator, Kerbin in the sky");
+    let (mut lowest, mut highest) = (f64::MAX, f64::MIN);
+    for i in -60..=60 {
+        for j in -60..=60 {
+            let (x, y) = (i as f64 * 4.0, j as f64 * 4.0);
+            let d = normalize(f.at([x, y, 0.0]));
+            let far = (x * x + y * y).sqrt();
+            if far < 30.0 {
+                assert!(t.is_opening(d), "closed {far} m from its middle");
+            }
+            if far > v.opening_m {
+                assert!(!t.is_opening(d), "open at {x}, {y}");
+                let h = t.height(d);
+                (lowest, highest) = (lowest.min(h), highest.max(h));
+            }
+        }
+    }
+    assert!(highest - lowest < 30.0, "{} m of relief round it", highest - lowest);
+}
+
+#[test]
+fn a_lander_reaches_the_cave_from_outside() {
+    let t = mun(vec![]);
+    let f = Frame::new(&t);
+    // Places with 5 m clear all round, from 40 m over the plain.
+    const STEP: f64 = 5.0;
+    let clear = |c: [i32; 3]| t.is_open(f.at(c.map(|c| c as f64 * STEP)), -5.0);
+    let start = [0, 0, 8];
+    assert!(clear(start));
+    let mut seen = HashSet::from([start]);
+    let mut next = VecDeque::from([start]);
+    while let Some(c) = next.pop_front() {
+        for (a, d) in [(0, 1), (0, -1), (1, 1), (1, -1), (2, 1), (2, -1)] {
+            let mut to = c;
+            to[a] += d;
+            // Down the shaft and through the tube, not over the plain.
+            let over = to[2] >= -2 && to[0].abs().max(to[1].abs()) > 5;
+            if to[2] <= 8 && !over && !seen.contains(&to) && clear(to) {
+                seen.insert(to);
+                next.push_back(to);
+            }
+        }
+    }
+    let inside: Vec<_> = seen.iter().filter(|c| c[2] < -6).collect();
+    let span = |a: usize| (inside.iter().map(|c| c[a]).max().unwrap() - inside.iter().map(|c| c[a]).min().unwrap()) as f64 * STEP;
+    assert!(span(0).max(span(1)) > 280.0, "only {} by {} m of it is reached", span(0), span(1));
+    // Across, a hundred metres in from the skylight on both sides: 5 m more
+    // on each side than the places are.
+    for x in [-20, 20] {
+        let across = inside.iter().filter(|c| c[0] == x).map(|c| c[1]);
+        let wide = (across.clone().max().unwrap() - across.min().unwrap()) as f64 * STEP + 10.0;
+        assert!(wide >= 40.0, "{wide} m across");
+    }
+    // Room to stand: 8 m round, less than a metre up and down, 20 m of air.
+    let floor = |x: f64, y: f64| (0..160).map(|k| -40.0 - 0.25 * k as f64).find(|z| !t.is_open(f.at([x, y, *z]), 0.0)).unwrap();
+    let mut flat = 0;
+    for x in (-150..=190).step_by(10) {
+        for y in (-40..=40).step_by(10) {
+            let (x, y) = (x as f64, y as f64);
+            if (x * x + y * y).sqrt() < 45.0 || !(0..5).all(|k| t.is_open(f.at([x, y, -62.0 + 5.0 * k as f64]), -1.0)) {
+                continue;
+            }
+            let z: Vec<f64> = (0..17).map(|k| if k == 0 { floor(x, y) } else { let a = k as f64 * std::f64::consts::FRAC_PI_4; let r = if k > 8 { 8.0 } else { 4.0 }; floor(x + r * a.cos(), y + r * a.sin()) }).collect();
+            flat += (z.iter().fold(f64::MIN, |a, b| a.max(*b)) - z.iter().fold(f64::MAX, |a, b| a.min(*b)) < 1.0) as i32;
+        }
+    }
+    assert!(flat >= 5, "{flat} places to stand");
+}
+
+#[test]
+fn the_mesh_is_the_edge_of_open_space() {
+    let t = mun(vec![]);
+    let m = t.volume_mesh(0);
+    let v = &t.volumes()[0];
+    assert_eq!(m.morph, m.positions);
+    assert_eq!((m.normals.len(), m.material.len()), (m.positions.len(), m.positions.len()));
+    let (mut wrong, mut asked) = (0, 0);
+    for tri in m.triangles.iter().step_by(7) {
+        let [a, b, c] = tri.map(|i| world(&m, i));
+        let n = normalize(cross(sub(b, a), sub(c, a)));
+        let middle = scale(add(a, add(b, c)), 1.0 / 3.0);
+        asked += 1;
+        wrong += (!t.is_open(add(middle, scale(n, 1.0)), 0.0) || t.is_open(sub(middle, scale(n, 1.0)), 0.0)) as usize;
+        // With the margin a server would allow, never in the rock.
+        assert!(t.is_open(add(middle, scale(n, 0.5)), 1.5), "the air at {middle:?} is taken for rock");
+    }
+    assert!(wrong * 50 < asked, "{wrong} of {asked} triangles are a metre off");
+    for (i, n) in m.normals.iter().enumerate() {
+        assert!(length(sub(world(&m, i as u32), v.centre)) < v.half_m);
+        assert!((n.iter().map(|c| c * c).sum::<f32>() - 1.0).abs() < 1e-3);
+        let sum: f32 = m.material[i].iter().sum();
+        assert!((sum - 1.0).abs() < 1e-3 && m.material[i].iter().all(|w| *w >= 0.0));
+    }
+}
+
+#[test]
+fn deep_rock_is_not_open_and_the_sky_is() {
+    let t = mun(vec![]);
+    let f = Frame::new(&t);
+    for (p, open) in [([0.0, 0.0, 30.0], true), ([0.0, 0.0, -30.0], true), ([100.0, 0.0, -45.0], true), ([100.0, 0.0, -8.0], false), ([0.0, 0.0, -90.0], false), ([0.0, 150.0, -45.0], false), ([5_000.0, 0.0, 200.0], true), ([5_000.0, 0.0, -300.0], false)] {
+        assert_eq!(t.is_open(f.at(p), 0.0), open, "{p:?}");
+    }
+    assert!(!t.is_open([0.0; 3], 0.0) && !t.is_open(scale(f.up, -100.0), 0.0));
+}
+
+#[test]
+fn a_volume_is_the_same_on_any_thread() {
+    let t = mun(vec![]);
+    let here = t.volume_mesh(0);
+    std::thread::scope(|s| {
+        for h in (0..3).map(|_| s.spawn(|| mun(vec![]).volume_mesh(0))).collect::<Vec<_>>() {
+            assert!(h.join().unwrap() == here);
+        }
+    });
+}
+
+#[test]
+fn from_afar_the_opening_is_a_pit() {
+    let t = mun(vec![]);
+    let f = Frame::new(&t);
+    let finest = t.planet().max_level;
+    let plain = f.r - t.planet().radius_m;
+    for level in [finest - 1, finest - 2, finest - 3] {
+        let k = PatchKey::containing(f.up, level);
+        let m = t.patch(k);
+        assert_eq!(m.triangles.len(), 2 * CELLS * CELLS, "no hole at level {level}");
+        let lowest = (0..m.positions.len()).map(|i| length(world(&m, i as u32)) - t.planet().radius_m).fold(f64::MAX, f64::min);
+        assert!((-80.0..-40.0).contains(&(lowest - plain)), "{} m deep at level {level}", plain - lowest);
+        assert!(t.meets_opening(k));
+    }
+    // And what a level leaves out of it is counted, across its edge too.
+    for i in -30..=30 {
+        for j in [-20.0, -3.0, 0.0, 11.0] {
+            let d = normalize(f.at([i as f64 * 2.0, j, 0.0]));
+            let fine = t.height(d);
+            for spacing in [3.0, 6.0, 12.0, 20.0, 30.0, 200.0, 3_000.0] {
+                let s = t.sample(d, spacing);
+                assert!((s.height_m - fine).abs() <= s.omitted_m + 1e-6, "{} off, {} left out at {spacing} m", s.height_m - fine, s.omitted_m);
+            }
+        }
+    }
+    let k = PatchKey::containing(f.up, 3);
+    assert!(t.patch(k).error_m > 40.0);
+}
+
+#[test]
+fn digging_into_the_cave_opens_it() {
+    let t = mun(vec![]);
+    let f = Frame::new(&t);
+    let over = normalize(f.at([110.0, 0.0, 0.0]));
+    assert!(!t.is_opening(over));
+    let dig = Edit { id: 1, dir: over, shape: EditShape::Crater { radius_m: 30.0, depth_m: 40.0 } };
+    let before = check_rim(&t);
+    let (dug, _) = t.with_edit(dig);
+    assert!(dug.edit_touches_volume(&dig, 0) && dug.is_opening(over));
+    assert!(check_rim(&dug) > before);
+    // Ground raised or dug at the skylight itself, and dug right through.
+    for shape in [EditShape::Mound { radius_m: 80.0, height_m: 30.0 }, EditShape::Crater { radius_m: 50.0, depth_m: 25.0 }, EditShape::Crater { radius_m: 120.0, depth_m: 150.0 }] {
+        check_rim(&t.with_edit(Edit { id: 2, dir: f.up, shape }).0);
+    }
+    let away = Edit { id: 1, dir: normalize(f.at([2_000.0, 0.0, 0.0])), shape: EditShape::Crater { radius_m: 40.0, depth_m: 10.0 } };
+    assert!(!t.edit_touches_volume(&away, 0));
+}
+
+#[test]
+fn only_what_is_over_the_cave_is_told_of_it() {
+    let t = mun(vec![]);
+    let f = Frame::new(&t);
+    for level in 0..=t.planet().max_level {
+        let k = PatchKey::containing(f.up, level);
+        assert!(t.volumes_under(k) == [0] && t.meets_opening(k));
+        let other = PatchKey::containing(scale(f.up, -1.0), level);
+        assert!(t.volumes_under(other).is_empty() && !t.meets_opening(other));
+    }
+    let along = PatchKey::containing(normalize(f.at([150.0, 0.0, 0.0])), t.planet().max_level);
+    assert!(t.volumes_under(along) == [0] && !t.meets_opening(along), "over the tube, clear of the skylight");
+    assert!(Terrain::new(recipe::kerbin(), vec![]).volumes().is_empty());
+}

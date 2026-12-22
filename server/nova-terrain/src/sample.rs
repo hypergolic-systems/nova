@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use crate::edit::{self, Edit, Edits};
-use crate::math::{Detail, V};
+use crate::math::{scale, Detail, V};
 use crate::sphere::{PatchKey, CELLS};
+use crate::volume::{self, Volume};
 
 /// How many ground materials there are. What each is, is the recipe's.
 pub const MATERIALS: usize = 8;
@@ -53,13 +54,17 @@ pub struct Sample {
 pub struct Terrain {
     planet: Planet,
     edits: Arc<Edits>,
+    pub(crate) volumes: Arc<[Volume]>,
 }
 
 impl Terrain {
     /// The planet's ground with `edits` applied in id order. One that is not
     /// valid is left out; of two with one id the later stands.
     pub fn new(planet: Planet, edits: Vec<Edit>) -> Terrain {
-        Terrain { edits: Arc::new(Edits::new(edits, planet.radius_m)), planet }
+        let mut t = Terrain { edits: Arc::default(), planet, volumes: Arc::new([]) };
+        t.volumes = volume::of(t.planet.name, t.planet.radius_m, t.planet.max_level, |dir| t.surface(dir, 0.0).height_m).into();
+        t.edits = Arc::new(Edits::new(edits, t.planet.radius_m));
+        t
     }
     /// In id order.
     pub fn edits(&self) -> &[Edit] {
@@ -97,8 +102,28 @@ impl Terrain {
         PatchKey::side(level) * self.planet.radius_m / CELLS as f64
     }
     /// The ground in direction `dir` (unit), leaving out what is too small
-    /// to show at `spacing_m`; never finer than the finest patches.
+    /// to show at `spacing_m`; never finer than the finest patches. Where a
+    /// volume is open to the sky it is the floor the sky sees.
     pub fn sample(&self, dir: V, spacing_m: f64) -> Sample {
+        let mut s = self.surface(dir, spacing_m);
+        for v in self.volumes.iter() {
+            let p = scale(dir, self.planet.radius_m + s.height_m);
+            if !v.near(p) {
+                continue;
+            }
+            let rock = v.rock(p);
+            let floor = if rock < 0.0 { v.floor(dir, s.height_m) } else { s.height_m };
+            let deep = s.height_m - floor;
+            let w = Detail::new(spacing_m.max(self.spacing(self.planet.max_level))).shown(v.opening_m);
+            // The finest ground may be across the opening's edge from this.
+            let edge = if rock.abs() < 2.0 * s.omitted_m { v.down_m() } else { 0.0 };
+            s.height_m -= w * deep;
+            s.omitted_m += (1.0 - w) * deep + edge;
+        }
+        s
+    }
+    /// The ground as if every volume were closed.
+    pub(crate) fn surface(&self, dir: V, spacing_m: f64) -> Sample {
         let mut detail = Detail::new(spacing_m.max(self.spacing(self.planet.max_level)));
         let s = (self.planet.surface)(&self.planet, dir, &mut detail);
         let sum: f32 = s.material.iter().sum();
