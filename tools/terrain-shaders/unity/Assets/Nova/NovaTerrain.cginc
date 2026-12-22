@@ -197,12 +197,14 @@ Ground ground (v2f i) {
   // Four candidates, two scales with two shifts each. The two that count most
   // are drawn, less the third's share.
   float4 share = 0, number = 0;
+  float patchy = 0;
   int s;
   for (s = 0; s < 2; s++) {
     float part = s == 0 ? 1 - finer : finer;
     [branch] if (part > 0) {
       float v = field(level + s, p.at, p.offset), low = floor(v);
       float high = smoothstep(0.25, 0.75, v - low);
+      patchy += part * (v / 9 - 0.5);
       if (s == 0) { share.xy = part * float2(1 - high, high); number.xy = float2(low, low + 1); }
       else { share.zw = part * float2(1 - high, high); number.zw = float2(low, low + 1); }
     }
@@ -248,8 +250,12 @@ Ground ground (v2f i) {
   float fades = smoothstep(200000, 30000, away);
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;
   detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - 0.1 * max(x, 0)));
+  // Rock stands out more than soft ground, and is lighter and darker by the
+  // patch, half a tile wide: one even grey has no scale.
+  float rocky = saturate(shown.x * (_LayerOf[a] == 4) + shown.y * (_LayerOf[b] == 4));
+  detail *= exp2(patchy * lerp(0.4, 1.3, rocky) * _Detail * fades);
   g.albedo = LinearToGammaSpace(tint) * max(detail, 0);
-  float3 lean = (la * shown.x + lb * shown.y) * (0.85 * _NormalStrength * fades / (1 + 0.45 * max(x, 0)));
+  float3 lean = (la * shown.x + lb * shown.y) * (lerp(0.85, 1.4, rocky) * _NormalStrength * fades / (1 + lerp(0.35, 0.15, rocky) * max(x, 0)));
   // No axis' texture may tip the ground along that axis's own normal.
   lean -= n * dot(lean, n);
   g.normal = normalize(n + lean);

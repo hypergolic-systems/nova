@@ -47,6 +47,20 @@ public static class Tests {
   static Vector3 Offset(double cx, double cz) { return new Vector3(Wrap(Place[0] + cx), Wrap(Place[1]), Wrap(Place[2] + cz)); }
   static readonly Vector4 Up = new Vector4(0, 1, 0, (float)R);
 
+  // Ground is lighter and darker by the patch, and one view holds few patches:
+  // its colour is its mean over places far apart.
+  const int PLACES = 24;
+  static Color OverPlaces(Scene s, Mesh mesh, Vector3 up) {
+    Color sum = Color.clear;
+    for (int k = 0; k < PLACES; k++) {
+      float far = (float)R + k * 61717;
+      var g = s.Patch(mesh, Vector3.zero, Offset(k * 1370, k * 2110), new Vector4(up.x, up.y, up.z, far), 0);
+      sum += Mean(s.Shoot(W, W));
+      UnityEngine.Object.DestroyImmediate(g.gameObject);
+    }
+    return sum / PLACES;
+  }
+
   static Scene Lit() {
     var s = new Scene(Scene.Kerbin, Palette());
     s.sun.transform.rotation = Quaternion.Euler(35, 30, 0);
@@ -150,13 +164,11 @@ public static class Tests {
       for (int k = 0; k < 8; k++) {
         foreach (float high in new[] { 300f, 20000f }) {
           int m = k;
-          var g = s.Patch(Ground(0, 0, high * 2, (x, z) => 0, (x, z) => m), Vector3.zero, Offset(0, 0), Up, 0);
           Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
-          var c = Mean(s.Shoot(W, W));
+          var c = OverPlaces(s, Ground(0, 0, high * 2, (x, z) => 0, (x, z) => m), Vector3.up);
           var want = ((Color)Palette()[k]).gamma;
           float off = Mathf.Max(Mathf.Abs(c.r - want.r), Mathf.Abs(c.g - want.g), Mathf.Abs(c.b - want.b));
           Check("material " + k + " from " + high + " m is the palette's colour", off < 0.02f, "off by " + off);
-          UnityEngine.Object.DestroyImmediate(g.gameObject);
         }
       }
     }
@@ -170,19 +182,21 @@ public static class Tests {
       s.Ambient(1);
       foreach (float high in new[] { 3f, 2000f }) {
         var seen = new List<Texture2D>();
+        Color mean = Color.clear;
         foreach (float sum in new[] { 1f, 0.4f, 1.6f }) {
           var mesh = Ground(0, 0, high * 2, (x, z) => 0, (x, z) => 0);
           mesh.SetUVs(0, Enumerable.Repeat(new Vector4(0.7f * sum, 0, 0, 0), mesh.vertexCount).ToList());
           mesh.SetUVs(1, Enumerable.Repeat(new Vector4(0, 0, 0.3f * sum, 0), mesh.vertexCount).ToList());
-          var g = s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
           Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
+          if (sum == 0.4f) mean = OverPlaces(s, mesh, Vector3.up);
+          var g = s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
           seen.Add(s.Shoot(W, W));
           UnityEngine.Object.DestroyImmediate(g.gameObject);
         }
         float less = Apart(seen[0], seen[1])[0], more = Apart(seen[0], seen[2])[0];
         Check("weights need not sum to 1, from " + high + " m", less < 0.5f && more < 0.5f, "against a sum of 1: mean " + less + " at 0.4, " + more + " at 1.6, of 255");
         if (high < 1000) continue;
-        var c = Mean(seen[1]);
+        var c = mean;
         var want = ((Color)(0.7f * Palette()[0] + 0.3f * Palette()[6])).gamma;
         float off = Mathf.Max(Mathf.Abs(c.r - want.r), Mathf.Abs(c.g - want.g), Mathf.Abs(c.b - want.b));
         Check("a blend from " + high + " m is its shares' colour", off < 0.02f, "off by " + off);
@@ -194,9 +208,8 @@ public static class Tests {
     using (var s = Lit()) {
       s.sun.enabled = false;
       s.Ambient(1);
-      s.Patch(Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
       Look(s, new Vector3(0, 400, -400), Vector3.zero);
-      var c = Mean(s.Shoot(W, W));
+      var c = OverPlaces(s, Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), Vector3.up);
       var want = ((Color)Palette()[4]).gamma;
       Check("steep ground is rock", Mathf.Abs(c.r - want.r) < 0.02f && Mathf.Abs(c.g - want.g) < 0.02f, c + " for " + want);
     }
@@ -211,10 +224,8 @@ public static class Tests {
       var n = new Vector3(0, 1, -2).normalized;
       var got = new List<Color>();
       foreach (var up in new[] { n, new Vector3(0, 1, 2).normalized }) {
-        var g = s.Patch(Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), Vector3.zero, Offset(0, 0), new Vector4(up.x, up.y, up.z, (float)R), 0);
         Look(s, n * 500, Vector3.zero);
-        got.Add(Mean(s.Shoot(W, W)));
-        UnityEngine.Object.DestroyImmediate(g.gameObject);
+        got.Add(OverPlaces(s, Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), up));
       }
       Color own = ((Color)Palette()[0]).gamma, rock = ((Color)Palette()[4]).gamma;
       Check("steep is measured from the planet's up", Mathf.Abs(got[0].g - own.g) < 0.02f && Mathf.Abs(got[1].g - rock.g) < 0.02f, "level " + got[0].g + " for " + own.g + ", steep " + got[1].g + " for " + rock.g);
