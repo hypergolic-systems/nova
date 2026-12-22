@@ -9,6 +9,8 @@ Shader "Hidden/Nova/Count" {
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)
     _PlanetRadius ("Planet radius", Float) = 600000
     _RockSlope ("Rock begins, rock is all (cosines)", Vector) = (0.86,0.68,0,0)
+    _RockShade ("Rock darkens", Vector) = (0.84,0.36,0.42,0)
+    _Beds ("Beds", Float) = 1
     _Detail ("Texture contrast", Range(0,2)) = 1
     _NormalStrength ("Relief of the textures", Range(0,2)) = 1
     _Opacity ("Opacity", Range(0,1)) = 1

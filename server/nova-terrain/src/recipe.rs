@@ -309,6 +309,9 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     // rock, and snow comes to lie in that, more of it the higher. Low ground
     // is out of reach of both whatever the masks say.
     let steep = length(slope) * ledge;
+    // A ledge on a face is as bare as the face: what grows or lies there
+    // needs more than its few metres.
+    let face = steep.max(0.8 * length(slope));
     let mut up = h;
     if h + 1_500.0 > line - 1_700.0 {
         up += 800.0 * mask(s + 16, p, 6_000.0, 6) + 700.0 * belt.v * mask(s + 60, p, 22_000.0, 5);
@@ -324,7 +327,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         // It does not lie on a face, and wind strips it from the ribs
         // between gullies.
         let rib = smoothstep(0.0, 60.0, h - shape.v);
-        let lies = smoothstep(1.10, 0.45, lerp(steep, steep.max(length(shape.g)), rib) + 0.35 * rib);
+        let lies = smoothstep(1.10, 0.45, lerp(face, face.max(length(shape.g)), rib) + 0.35 * rib);
         let much = smoothstep(snows - 200.0, snows + 2_300.0, deep - 350.0 * rib);
         // It thins out in drifts with rock between them, not in one sheet
         // growing paler.
@@ -332,7 +335,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
             snow = 0.95 * smoothstep(0.26, 0.68, much + 0.40 * mask(s + 101, p, 1_700.0, 5)) * lies;
         }
     }
-    let rock = smoothstep(line - 700.0, line + 300.0, up).max(smoothstep(0.42, 0.75, steep));
+    let rock = smoothstep(line - 700.0, line + 300.0, up).max(smoothstep(0.42, 0.75, face));
     let thin = smoothstep(line - 1_500.0, line - 700.0, up);
     let woods = smoothstep(-0.30, 0.25, 0.8 * mask(s + 15, p, 40_000.0, 6) + 0.8 * wet) * smoothstep(line - 700.0, line - 1_600.0, up);
     // Grass about the space centre, whose own lawns are.

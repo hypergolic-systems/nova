@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use nova_terrain::math::{add, cross, direction, dot, length, noise, normalize, scale, smoothstep, sub, V};
-use nova_terrain::{recipe, PatchKey, PatchMesh, Terrain, CELLS, ROCK};
+use nova_terrain::{recipe, PatchKey, PatchMesh, Terrain, CELLS};
 
 struct Args(Vec<String>);
 impl Args {
@@ -112,13 +112,7 @@ fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>,
 }
 
 fn ground_colour(t: &Terrain, material: &[f32; 8], normal: V, up: V) -> V {
-    let mut c = [0.0; 3];
-    for (w, p) in material.iter().zip(t.planet().palette) {
-        c = add(c, scale(p.map(|v| v as f64), *w as f64));
-    }
-    let rock = smoothstep(0.86, 0.68, dot(normal, up));
-    let bare = t.planet().palette[ROCK].map(|v| v as f64);
-    add(scale(c, 1.0 - rock), scale(bare, rock))
+    t.planet().colour(material, dot(normal, up)).map(|c| c as f64)
 }
 
 fn save(path: &str, w: usize, h: usize, pixels: &[V]) {

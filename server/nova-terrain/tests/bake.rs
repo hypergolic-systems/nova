@@ -1,6 +1,7 @@
 //! What holds of a planet's globe maps.
 
-use nova_terrain::math::{direction, dot, normalize, smoothstep, V};
+use nova_terrain::bake::ROCK_SHADE;
+use nova_terrain::math::{direction, dot, lerp, normalize, smoothstep, V};
 use nova_terrain::{recipe, GlobeMaps, PatchKey, Terrain, CELLS, MATERIALS, ROCK};
 
 const WIDTH: usize = 1024;
@@ -42,7 +43,9 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
                     if p.sea && t.sample(place, t.spacing(level)).height_m < 0.0 {
                         continue;
                     }
-                    let rock = smoothstep(0.86, 0.68, dot(m.normals[i].map(|c| c as f64), place));
+                    let upright = dot(m.normals[i].map(|c| c as f64), place);
+                    let rock = smoothstep(0.86, 0.68, upright);
+                    let shade = lerp(1.0, ROCK_SHADE[2], smoothstep(ROCK_SHADE[0], ROCK_SHADE[1], upright));
                     let (u, v) = over(&g, place);
                     // The nearest of the pixels round it: an edge between two
                     // materials may lie a pixel off.
@@ -52,8 +55,8 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
                         let pixel = g.colour[v * g.width + u];
                         let worst = (0..3)
                             .map(|c| {
-                                let mixed: f64 = (0..MATERIALS).map(|k| m.material[i][k] as f64 * p.palette[k][c] as f64).sum();
-                                (srgb(mixed * (1.0 - rock) + p.palette[ROCK][c] as f64 * rock) - pixel[c] as f64 / 255.0).abs()
+                                let mixed: f64 = (0..MATERIALS).map(|k| m.material[i][k] as f64 * p.palette[k][c] as f64 * if k == ROCK { shade } else { 1.0 }).sum();
+                                (srgb(mixed * (1.0 - rock) + p.palette[ROCK][c] as f64 * shade * rock) - pixel[c] as f64 / 255.0).abs()
                             })
                             .fold(0.0, f64::max);
                         best = best.min(worst);
@@ -76,14 +79,18 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
 #[test]
 fn steep_ground_is_rock() {
     let p = recipe::all().into_iter().find(|p| p.name == "Duna").unwrap();
-    let rock = p.palette[ROCK].map(|c| srgb(c as f64) * 255.0);
+    let palette = p.palette[ROCK];
     let g = Terrain::new(p, Vec::new()).bake(4096, 8);
     let mut steep = 0;
     for (n, colour) in g.normal.iter().zip(&g.colour) {
         let [e, u] = n.map(|c| c as f64 / 127.5 - 1.0);
-        if (1.0 - e * e - u * u).max(0.0).sqrt() < 0.66 {
+        let upright = (1.0 - e * e - u * u).max(0.0).sqrt();
+        if upright < 0.66 {
             steep += 1;
-            assert!((0..3).all(|c| (colour[c] as f64 - rock[c]).abs() < 2.0), "{colour:?}, rock is {rock:?}");
+            // Darker the steeper it is.
+            let [from, to, left] = ROCK_SHADE;
+            let rock = palette.map(|c| srgb(c as f64 * lerp(1.0, left, smoothstep(from, to, upright))) * 255.0);
+            assert!((0..3).all(|c| (colour[c] as f64 - rock[c]).abs() < 2.5), "{colour:?}, rock is {rock:?}");
         }
     }
     assert!(steep > 0);

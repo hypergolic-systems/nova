@@ -204,13 +204,19 @@ public static class Tests {
     }
   }
 
+  // The shader's own defaults, as nova_terrain::bake::ROCK_SHADE.
+  static Color Rock(float upright) {
+    float t = Mathf.Clamp01((0.84f - upright) / (0.84f - 0.36f));
+    return ((Color)Palette()[4]) * Mathf.Lerp(1, 0.42f, t * t * (3 - 2 * t));
+  }
+
   static void Steep_ground_is_rock() {
     using (var s = Lit()) {
       s.sun.enabled = false;
       s.Ambient(1);
       Look(s, new Vector3(0, 400, -400), Vector3.zero);
       var c = OverPlaces(s, Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), Vector3.up);
-      var want = ((Color)Palette()[4]).gamma;
+      var want = Rock(1 / Mathf.Sqrt(5)).gamma;
       Check("steep ground is rock", Mathf.Abs(c.r - want.r) < 0.02f && Mathf.Abs(c.g - want.g) < 0.02f, c + " for " + want);
     }
   }
@@ -227,7 +233,7 @@ public static class Tests {
         Look(s, n * 500, Vector3.zero);
         got.Add(OverPlaces(s, Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), up));
       }
-      Color own = ((Color)Palette()[0]).gamma, rock = ((Color)Palette()[4]).gamma;
+      Color own = ((Color)Palette()[0]).gamma, rock = Rock(-0.6f).gamma;
       Check("steep is measured from the planet's up", Mathf.Abs(got[0].g - own.g) < 0.02f && Mathf.Abs(got[1].g - rock.g) < 0.02f, "level " + got[0].g + " for " + own.g + ", steep " + got[1].g + " for " + rock.g);
     }
   }

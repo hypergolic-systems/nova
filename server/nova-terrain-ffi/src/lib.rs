@@ -22,7 +22,7 @@ mod queue;
 use std::ffi::{c_char, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use nova_terrain::bake::ROCK_SLOPE;
+use nova_terrain::bake::{ROCK_SHADE, ROCK_SLOPE};
 use nova_terrain::{recipe, PatchKey, Terrain, MATERIALS};
 
 pub use globe::*;
@@ -30,7 +30,7 @@ pub use mesh::{Vertex, LEAN, WHOLE};
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub struct Handle {
     queue: Queue,
@@ -57,6 +57,9 @@ pub struct NtInfo {
     /// The cosines of the slopes where bare rock begins to show and where it
     /// is all there is.
     pub rock_slope: [f32; 2],
+    /// `nova_terrain::bake::ROCK_SHADE`.
+    pub rock_shade: [f32; 3],
+    pub _pad: f32,
 }
 
 /// A built patch. With no vertices, the patch could not be built.
@@ -151,7 +154,7 @@ pub unsafe extern "C" fn nt_open(planet: *const c_char, threads: u32) -> *mut Ha
 pub unsafe extern "C" fn nt_info(h: *const Handle, out: *mut NtInfo) -> bool {
     with(h, false, |h| {
         let p = h.queue.terrain().planet();
-        *out.as_mut()? = NtInfo { radius_m: p.radius_m, max_relief_m: p.max_relief_m, max_level: p.max_level as u32, sea: p.sea as u32, palette: p.palette, rock_slope: ROCK_SLOPE.map(|c| c as f32) };
+        *out.as_mut()? = NtInfo { radius_m: p.radius_m, max_relief_m: p.max_relief_m, max_level: p.max_level as u32, sea: p.sea as u32, palette: p.palette, rock_slope: ROCK_SLOPE.map(|c| c as f32), rock_shade: ROCK_SHADE.map(|c| c as f32), _pad: 0.0 };
         Some(true)
     })
 }

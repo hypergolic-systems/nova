@@ -148,6 +148,7 @@ fn a_bad_argument_is_refused() {
             // globe's are baked with.
             assert_eq!(i.palette, nova_terrain::recipe::mun().palette);
             assert_eq!(i.rock_slope, nova_terrain::bake::ROCK_SLOPE.map(|c| c as f32));
+            assert_eq!(i.rock_shade, nova_terrain::bake::ROCK_SHADE.map(|c| c as f32));
             i.max_level
         };
         for bad in [

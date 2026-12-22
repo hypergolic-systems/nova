@@ -54,6 +54,9 @@
 //               client works it out from the camera's altitude. The globe
 //               must be drawn before the ground. At 0 a patch still writes
 //               depth and casts shadows: switch its renderer off.
+//   _RockShade  vector xyz: nova_terrain::bake::ROCK_SHADE, how rock darkens
+//               with its slope.
+//   _Beds       float, 0 to 1: beds of lighter and darker rock in faces.
 //   _HazeDensity      float, 1/m at altitude 0; 0 is off (the default).
 //   _HazeScaleHeight  float, metres.
 //   _HazeColour       colour as seen (gamma), lit by the Sun.
@@ -69,6 +72,8 @@ Shader "Nova/Terrain" {
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)
     _PlanetRadius ("Planet radius", Float) = 600000
     _RockSlope ("Rock begins, rock is all (cosines)", Vector) = (0.86,0.68,0,0)
+    _RockShade ("Rock begins to darken, is darkest (cosines), what is left", Vector) = (0.84,0.36,0.42,0)
+    _Beds ("Beds in steep rock", Range(0,1)) = 0
     _Detail ("Texture contrast", Range(0,2)) = 1
     _NormalStrength ("Relief of the textures", Range(0,2)) = 1
     _Opacity ("Opacity", Range(0,1)) = 1

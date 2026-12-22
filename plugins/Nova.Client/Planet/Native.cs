@@ -12,7 +12,7 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 3;
+    public const uint Version = 4;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Info {
@@ -22,6 +22,9 @@ namespace Nova.Client.Planet {
       public fixed float Palette[8 * 3];
       // The cosines of the slopes where rock begins and is all there is.
       public fixed float RockSlope[2];
+      // And where it begins to darken and is darkest, and what is left of it
+      // there.
+      public fixed float RockShade[4];
     }
 
     [StructLayout(LayoutKind.Sequential)]
