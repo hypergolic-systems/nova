@@ -21,13 +21,13 @@ mod queue;
 use std::ffi::{c_char, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use nova_terrain::{recipe, PatchKey, Terrain};
+use nova_terrain::{recipe, PatchKey, Terrain, MATERIALS};
 
-pub use mesh::{Vertex, WHOLE};
+pub use mesh::{Vertex, LEAN, WHOLE};
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub struct Handle {
     queue: Queue,
@@ -49,6 +49,8 @@ pub struct NtInfo {
     pub max_relief_m: f64,
     pub max_level: u32,
     pub sea: u32,
+    /// Each material's colour, linear red, green and blue.
+    pub palette: [[f32; 3]; MATERIALS],
 }
 
 /// A built patch. With no vertices, the patch could not be built.
@@ -142,7 +144,7 @@ pub unsafe extern "C" fn nt_open(planet: *const c_char, threads: u32) -> *mut Ha
 pub unsafe extern "C" fn nt_info(h: *const Handle, out: *mut NtInfo) -> bool {
     with(h, false, |h| {
         let p = h.queue.terrain().planet();
-        *out.as_mut()? = NtInfo { radius_m: p.radius_m, max_relief_m: p.max_relief_m, max_level: p.max_level as u32, sea: p.sea as u32 };
+        *out.as_mut()? = NtInfo { radius_m: p.radius_m, max_relief_m: p.max_relief_m, max_level: p.max_level as u32, sea: p.sea as u32, palette: p.palette };
         Some(true)
     })
 }

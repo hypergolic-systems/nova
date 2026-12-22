@@ -222,7 +222,6 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
             for c in 0..3 {
                 assert!(m.bounds_min[c] <= v.position[c] && v.position[c] <= m.bounds_max[c]);
             }
-            assert_eq!(v.colour[3], 255);
             let weights: i32 = v.material.iter().map(|w| *w as i32).sum();
             assert!((weights - 255).abs() <= 4, "weights add up to {weights}");
             let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
@@ -262,13 +261,16 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
 
 /// The gap between a patch and a neighbour one or two levels coarser is no
 /// deeper than the skirt: every skirt's foot is below the coarser ground.
-/// (Two is the most KSP's view has beside each other while patches build.)
+/// Two is the most KSP's view ever has beside each other
+/// (`PatchTree.cs`, held by `PatchCases.Neighbours`); at three Kerbin has
+/// gaps of metres.
 #[test]
 fn skirts_reach_below_a_coarser_neighbour() {
     const N: usize = CELLS + 1;
-    for planet in ["Mun", "Kerbin"] {
+    for planet in ["Mun", "Kerbin", "Duna"] {
         let h = open(planet, 4);
-        for level in 2u8..=13 {
+        let finest = recipe::by_name(planet).unwrap().max_level;
+        for level in 1..=finest {
             for n in 0..8 {
                 // Side by side about a crater's rim, and all over.
                 let a = n as f64;
@@ -360,6 +362,39 @@ fn skirts_face_away_from_the_patch() {
             assert!(n[0] * a[0] + n[1] * a[1] + n[2] * a[2] > 0.0, "face {face}");
         }
         unsafe { nt_release(h, m.mesh_id) };
+    }
+    unsafe { nt_close(h) };
+}
+
+/// Drawn wholly in its parent's shape a patch has its parent's normals, as
+/// Unity has them from the vertices.
+#[test]
+fn the_lean_leads_to_the_parents_normal() {
+    const N: usize = CELLS + 1;
+    let h = open("Kerbin", 2);
+    let d = nova_terrain::math::direction(3.0, -136.8);
+    for level in [4u8, 9, 12] {
+        let k = PatchKey::containing(d, level);
+        assert!(unsafe { nt_request(h, k.into(), 0.0) });
+        let m = wait(h);
+        assert!(unsafe { nt_request(h, k.parent().unwrap().into(), 0.0) });
+        let p = wait(h);
+        let (child, parent) = (vertices(&m), vertices(&p));
+        let (ox, oy) = ((k.x % 2) as usize * CELLS / 2, (k.y % 2) as usize * CELLS / 2);
+        let mut most = 0f32;
+        for j in (0..N).step_by(2) {
+            for i in (0..N).step_by(2) {
+                let (v, own) = (child[j * N + i], parent[(oy + j / 2) * N + ox + i / 2].normal);
+                for c in 0..3 {
+                    let off = v.normal[c] + v.lean[c] as f32 / LEAN * 2.0 - own[c];
+                    assert!(off.abs() < 1.01 / LEAN, "level {level} ({i}, {j}): {off} off");
+                    most = most.max((v.normal[c] - own[c]).abs());
+                }
+            }
+        }
+        assert!(most > 0.05, "nothing to lean to at level {level}");
+        unsafe { nt_release(h, m.mesh_id) };
+        unsafe { nt_release(h, p.mesh_id) };
     }
     unsafe { nt_close(h) };
 }

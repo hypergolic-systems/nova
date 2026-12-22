@@ -2,8 +2,7 @@
 //! axes, with skirts hanging from its sides to cover the gap to a coarser
 //! or finer neighbour.
 
-use nova_terrain::math::smoothstep;
-use nova_terrain::{PatchKey, PatchMesh, Terrain, CELLS, MATERIALS, ROCK};
+use nova_terrain::{PatchKey, PatchMesh, Terrain, CELLS, MATERIALS};
 
 /// A material weight of one.
 pub const WHOLE: u8 = 255;
@@ -14,14 +13,17 @@ pub const WHOLE: u8 = 255;
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    /// The materials' colours mixed, sRGB; alpha 255. For stock's shaders,
-    /// until Nova's own is drawn with: that one needs only the weights.
-    pub colour: [u8; 4],
     /// Each material's weight: TEXCOORD0 has 0 to 3, TEXCOORD1 4 to 7.
     pub material: [u8; MATERIALS],
     /// TEXCOORD2: from the vertex to where the parent patch's surface has it.
     pub morph: [f32; 3],
+    /// TEXCOORD3: half the way from the normal to the parent patch's there,
+    /// of [`LEAN`]; the fourth is nothing.
+    pub lean: [i8; 4],
 }
+
+/// A lean of one: Unity's SNorm8.
+pub const LEAN: f32 = 127.0;
 
 pub struct Built {
     pub key: PatchKey,
@@ -47,35 +49,22 @@ fn swap(v: [f32; 3]) -> [f32; 3] {
     [v[0], v[2], v[1]]
 }
 
-fn srgb(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let c = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-    (c * 255.0).round() as u8
-}
-
 pub fn build(terrain: &Terrain, key: PatchKey) -> Built {
     let mesh = terrain.patch(key);
-    let planet = terrain.planet();
     let spacing = terrain.spacing(key.level) as f32;
     let up = key.centre().map(|c| c as f32);
     const N: usize = CELLS + 1;
     let surface = mesh.positions.len() == N * N;
 
     let vertex = |i: usize| {
-        let material = mesh.material[i];
-        // Steep ground is bare rock, as in the viewer's pictures.
-        let n = mesh.normals[i];
-        let rock = smoothstep(0.86, 0.68, (n[0] * up[0] + n[1] * up[1] + n[2] * up[2]) as f64) as f32;
-        let colour = |c: usize| {
-            let ground: f32 = material.iter().zip(&planet.palette).map(|(w, p)| w * p[c]).sum();
-            srgb(ground * (1.0 - rock) + planet.palette[ROCK][c] * rock)
-        };
+        let (n, parents) = (mesh.normals[i], mesh.morph_normals[i]);
+        let lean = swap(std::array::from_fn(|c| (parents[c] - n[c]) * 0.5)).map(|c| (c * LEAN).round() as i8);
         Vertex {
             position: swap(mesh.positions[i]),
             normal: swap(n),
-            colour: [colour(0), colour(1), colour(2), 255],
-            material: material.map(|w| (w * WHOLE as f32).round() as u8),
+            material: mesh.material[i].map(|w| (w * WHOLE as f32).round() as u8),
             morph: swap(std::array::from_fn(|c| mesh.morph[i][c] - mesh.positions[i][c])),
+            lean: [lean[0], lean[1], lean[2], 0],
         }
     };
     let mut vertices: Vec<Vertex> = (0..mesh.positions.len()).map(vertex).collect();
