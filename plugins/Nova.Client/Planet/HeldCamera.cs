@@ -57,8 +57,9 @@ namespace Nova.Client.Planet {
     public static object Filmed() => held == null || held.film == null ? -1 : held.shot;
 
     void LateUpdate() {
-      if (!HighLogic.LoadedSceneIsFlight || FlightCamera.fetch == null) return;
       CelestialBody body = FlightGlobals.currentMainBody;
+      // Between two flights there is neither.
+      if (!HighLogic.LoadedSceneIsFlight || FlightCamera.fetch == null || body == null) return;
       const double rad = Math.PI / 180.0;
       double dt = film == null ? Time.unscaledDeltaTime : shot > 0 ? step : 0.0;
       above = free ? above - fall * dt : Math.Max(Math.Min(above, 2.0), above - fall * dt);
