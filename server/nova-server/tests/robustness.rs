@@ -246,19 +246,14 @@ fn the_world_survives_the_control_client_vanishing_and_the_ui_sees_time_stop() {
     c.stage().unwrap();
     c.run_for(5.0).unwrap();
     ui.subscribe(TopicKind::VesselTanks, v).unwrap();
-    assert!(!ui.clock.unwrap().paused);
+    ui.sync().unwrap();
     let ut = c.ut;
+    assert_eq!(ui.clock.unwrap().ut, ut, "time went on with KSP");
     let (position, parts) = (c.vessels[&v].position, c.vessels[&v].parts.len());
     drop(c);
 
     // Wait until the server has noticed.
-    for _ in 0..200 {
-        ui.sync().unwrap();
-        if ui.clock.unwrap().paused {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    ui.wait_clock_restated().unwrap();
     let clock = ui.clock.unwrap();
     assert!(clock.paused && clock.ut == ut, "{clock:?}");
     let rp1 = ui.amount(v, "RP-1", ut);
@@ -274,6 +269,6 @@ fn the_world_survives_the_control_client_vanishing_and_the_ui_sees_time_stop() {
     assert_eq!(c.thrust(&c.vessels[&v]), 200_000.0, "still burning");
     c.run_for(1.0).unwrap();
     ui.sync().unwrap();
-    assert!(!ui.clock.unwrap().paused);
+    assert_eq!(ui.clock.unwrap().ut, c.ut, "time goes on");
     assert!(ui.amount(v, "RP-1", c.ut) < rp1);
 }

@@ -149,6 +149,21 @@ fn quickload_in_flight_replays() {
     assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
 }
 
+/// A journal of a server whose client steps the clock: the replay tells the
+/// UI the same clock.
+#[test]
+fn a_stepped_clock_replays() {
+    let journals = record_and_replay("journal-stepped", builtin, |s| {
+        s.core.set_lockstep(true);
+        ascent(s, 2.0);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        tick_for(s, 1.0);
+        assert_flying(s);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
+}
+
 #[test]
 fn load_replays() {
     let journals = record_and_replay("journal-load", builtin, |s| {

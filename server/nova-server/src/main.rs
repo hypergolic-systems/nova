@@ -369,6 +369,7 @@ fn main() -> ExitCode {
         core.set_announcement(announcement.clone());
         core.set_realtime_port(realtime_addr.port());
         core.set_sim_workers(args.sim_threads);
+        core.set_lockstep(args.lockstep);
         log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());
         let opts = Options {
             dev: args.dev,

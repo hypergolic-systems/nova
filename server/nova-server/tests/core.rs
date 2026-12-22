@@ -1008,6 +1008,45 @@ fn the_ui_clock_is_told_again_when_the_game_runs_slower_than_its_rate() {
     assert!((k.ut + (now - at) - c.ut()).abs() <= 0.02 + 5.0 * STEP, "{k:?} at {at}, now {now}, UT {}", c.ut());
 }
 
+/// Topic-protocol §6.1: a clock the client steps stands between its steps,
+/// so whenever a frame is read, however late, it gives the server's UT.
+#[test]
+fn a_stepped_clock_is_shown_standing_where_the_last_step_left_it() {
+    let (mut c, _, _) = session("clock-stepped", &["probe"]);
+    c.set_lockstep(true);
+    let mut now = 1.0;
+    let mut told = clocks(&c.handle(now, subscribe(1, TopicKind::Clock, 0)));
+    for warp in [1.0, 4.0, 1000.0] {
+        let out = c.handle(now, command(30, cp::command::Op::SetWarp(cp::SetWarp { rate: warp })));
+        ok(&out);
+        told.extend(clocks(&out));
+        for i in 0..10 {
+            let before = c.ut();
+            // The step asked for, then real time with nobody stepping.
+            let f = frame(&c);
+            c.handle(now, f);
+            let out = tick(&mut c, &mut now);
+            assert!(c.ut() > before, "the step moved the clock");
+            told.extend(clocks(&out));
+            now += [0.0, 0.3, 40.0][i % 3];
+            let k = *told.last().unwrap();
+            assert!(k.paused, "nothing to extrapolate: {k:?}");
+            assert_eq!((k.ut, k.rate), (c.ut(), c.warp_rate()), "{warp}x, step {i}");
+        }
+    }
+    // With KSP gone a debug peer's clock is paced by real time, as on any
+    // server.
+    c.handle(now, Input::ControlClosed(KSP));
+    debug_peer(&mut c, 9);
+    let nova_proto::debug::debug_response::Kind::Clock(_) = debug_run(&mut c, 9, 40, 2.0) else { panic!("the clock was not started") };
+    let mut told = Vec::new();
+    for _ in 0..10 {
+        now += 1.0;
+        told.extend(clocks(&c.handle(now, Input::Tick)));
+    }
+    assert!(!told.is_empty() && told.iter().all(|k| !k.paused && k.rate == 2.0), "{told:?}");
+}
+
 #[test]
 fn the_clock_holds_when_the_client_is_gone() {
     let (mut c, _, _) = session("clock-gone", &["probe"]);
