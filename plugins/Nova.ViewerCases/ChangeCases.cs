@@ -127,6 +127,7 @@ namespace Nova.ViewerCases {
           if (with > 0 && now != null) Check(now.Tick <= Tick, at + "drawn at tick " + Tick + ", and its tick is " + now.Tick);
         }
         if (Tree.Cave == null) return;
+        Check(!Tree.Opened || Tree.Cave.Built, at + "a hole and the cave is not made yet");
         int finest = 0, rest = 0;
         foreach (PatchKey k in open) {
           PatchNode n = Tree.DrawnAt(Cube.Direction(k));
@@ -235,8 +236,9 @@ namespace Nova.ViewerCases {
         }
         return open;
       }
-      foreach (int slowest in new[] { 2, 40 }) {
-        var ground = new Ground(slowest, mouth, Openings);
+      // Its patches before the cave, and the cave before them.
+      foreach ((int slowest, int cave) in new[] { (2, 300), (40, 60) }) {
+        var ground = new Ground(slowest, mouth, Openings) { CaveTakes = cave };
         bool ever = false;
         for (int i = 0; i < 1500; i++) {
           // Down to the opening, into the cave, out and away.
