@@ -1,0 +1,10 @@
+# Nova's ground: places of the same kinds as stock.txt's, by the same names
+# (the planets differ, so not the same coordinates).
+ksc     Kerbin  -0.0972  -74.52    270   0   2,300,3000,20000
+kmtn    Kerbin  -1.651   -130.329  300   8   2,300,3000,20000
+kcoast  Kerbin  6.877    46.753    270   0   2,300,3000,20000
+mmtn    Mun     28.602   142.412   240   8   2,300,3000,20000
+dmtn    Duna    -8.621   -35.292   300   10  2,300,3000,20000
+korbit  Kerbin  0        -100      270   -25 orbit:100000
+morbit  Mun     0        20        270   -25 orbit:50000
+dorbit  Duna    0        -60       270   -25 orbit:70000
