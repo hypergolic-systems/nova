@@ -5,10 +5,10 @@
 //! The scenario is a debug peer itself: it finds the server the mod started
 //! through `server.json` in the server's data directory, says Hello with
 //! the server's token, and asks. It needs development commands on, which
-//! the harness recipes set (NOVA_DEV_COMMANDS=1).
+//! the pruned install is started with (NOVA_DEV_COMMANDS=1).
 
 use crate::nova::{finish, server_log_lines, status, to_pad};
-use crate::scenario::{Ctx, Scenario};
+use crate::scenario::{Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_proto::debug as dp;
 use nova_proto::framing;
@@ -19,9 +19,9 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const ALL: &[Scenario] = &[Scenario {
-    name: "nova-debug",
+    name: "client/debug",
     about: "the debug channel's relay into KSP: C# evaluated in the flight scene names the vessel the server flies, compile errors and exceptions are errors, a variable lasts from one evaluation to the next, a deep object is written within its limits, and a headless KSP answers a screenshot with \"no graphics device\"",
-    run: debug,
+    ..Scenario::ksp(Needs::PRUNED, debug)
 }];
 
 /// A debug peer of the server, blocking.
@@ -42,7 +42,7 @@ impl Peer {
         let stream = TcpStream::connect(addr).with_context(|| format!("connecting to the debug channel at {addr}"))?;
         stream.set_read_timeout(Some(Duration::from_secs(60)))?;
         let mut peer = Peer { stream, next: 1 };
-        let hello = dp::Hello { protocol: dp::PROTOCOL, token: token.to_string(), client: "ksp-harness nova-debug".into() };
+        let hello = dp::Hello { protocol: dp::PROTOCOL, token: token.to_string(), client: "ksp-harness client/debug".into() };
         match peer.ask(debug_request::Kind::Hello(hello))? {
             debug_response::Kind::Welcome(_) => Ok(peer),
             other => bail!("the debug channel did not welcome the harness: {other:?}"),

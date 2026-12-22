@@ -1,7 +1,8 @@
 //! Scenarios for Nova.Client: KSP as a client of nova-server
 //! (specs/architecture.md, milestone 4).
 //!
-//! They need an install with Nova.Client in it (`just harness-nova`). Each
+//! They need an install with Nova.Client in it, which the runner makes
+//! (`just scenario client`; install.rs). Each
 //! asserts on both sides: KSP's, through the driver's `nova` command
 //! (plugins/Nova.Client/TestHooks.cs) and its stock commands; and the server's,
 //! through the topic channel as the UI sees it and through the save file it
@@ -12,7 +13,7 @@
 //! (data/Parts/Stock), so that a wrong value there, or a mistake in reading
 //! it, shows up as a failed check.
 
-use crate::scenario::{Ctx, Scenario};
+use crate::scenario::{Before, Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_proto::control as cp;
 use nova_proto::save as pb;
@@ -28,76 +29,103 @@ use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
     Scenario {
-        name: "nova-connect",
+        name: "client/connect",
         about: "the mod starts nova-server on Nova's definition files, handshakes, reports what KSP loaded (part names and attach nodes), and exchanges frames; KSP's save path writes nothing",
-        run: connect,
+        ..Scenario::ksp(Needs::PRUNED, connect)
     },
     Scenario {
-        name: "nova-scenes",
+        name: "client/scenes",
         about: "every scene change is granted by the server, and KSP moves between scenes on a Game that exists only in memory",
-        run: scenes,
+        ..Scenario::ksp(Needs::PRUNED, scenes)
     },
     Scenario {
-        name: "nova-launch",
+        name: "client/launch",
         about: "launch through the server: the craft is materialised from the server's definition with the server's ids, stock behaviour off",
-        run: launch,
+        ..Scenario::ksp(Needs::PRUNED, launch)
     },
     Scenario {
-        name: "nova-burn",
+        name: "flight/burn",
         about: "fly under server-computed thrust and mass; burn the booster tank to exact depletion",
-        run: burn,
+        ..Scenario::ksp(Needs::PRUNED, burn)
     },
     Scenario {
-        name: "nova-stage",
+        name: "flight/stage",
         about: "stage: the server splits its world and sends Separate with the result; KSP carries it out and takes the ids; a quicksave in the window; parts and mass conserved",
-        run: stage,
+        ..Scenario::ksp(Needs::PRUNED, stage)
     },
     Scenario {
-        name: "nova-break",
+        name: "flight/break",
         about: "which vessel is flown is the server's choice (a stock switch is a request it grants; stock's own pick does nothing); a joint overloaded in flight (DevOverloadJoint) is broken by the server's physics and KSP shows the two vessels it sends, under its ids, neither piece jumping as it is drawn",
-        run: breakage,
+        ..Scenario::ksp(Needs::PRUNED, breakage)
     },
     Scenario {
-        name: "nova-crash",
+        name: "flight/crash",
         about: "a hard landing: destroyed parts and broken joints reach the server as events, and both sides end with the same wreckage, flying the vessel the server chose",
-        run: crash,
+        ..Scenario::ksp(Needs::PRUNED, crash)
     },
     Scenario {
-        name: "nova-saves",
+        name: "flight/saves",
         about: "quicksave, quickload (part trees reused), quickload across a staging (rebuilt), revert to launch",
-        run: saves,
+        ..Scenario::ksp(Needs::PRUNED, saves)
     },
     Scenario {
-        name: "nova-attitude",
+        name: "flight/attitude",
         about: "attitude control (specs/design/control.md), the server's and drawn by KSP: a stock craft in orbit turned by its wheel, then by wheel and RCS, translated by RCS alone, held by SAS switched through stock's action group, and steered by its engine's gimbal; the server's axes are stock's",
-        run: attitude,
+        ..Scenario::ksp(Needs::PRUNED, attitude)
     },
     Scenario {
-        name: "nova-no-server",
-        about: "(start KSP with NOVA_SERVER_BIN pointing nowhere, or NOVA_SERVER_ATTACH at an address nothing listens on, and --allow-log-errors) a server that cannot start or be reached is reported to the player, and the game stays stock",
-        run: no_server,
+        name: "failures/no-server",
+        about: "(with NOVA_SERVER_BIN pointing nowhere) a server that cannot start is reported to the player, and the game stays stock",
+        ..Scenario::ksp(Needs { env: &[("NOVA_SERVER_BIN", "/nonexistent/nova-server")], own_ksp: true, log_errors: true, ..Needs::PRUNED }, no_server)
     },
     Scenario {
-        name: "nova-missing-part",
-        about: "(start KSP with NOVA_DEFINITIONS pointing at definitions with one more file, for a part KSP does not have) the definition is reported as a warning naming the part and the file, on both sides, and the game goes on: the craft launches",
-        run: missing_part,
+        name: "failures/missing-part",
+        about: "(with NOVA_DEFINITIONS pointing at definitions with one more file, for a part KSP does not have) the definition is reported as a warning naming the part and the file, on both sides, and the game goes on: the craft launches",
+        ..Scenario::ksp(Needs { env: &[], own_ksp: true, before: Before::MissingPartDefinitions, ..Needs::PRUNED }, missing_part)
     },
     Scenario {
-        name: "nova-full-install",
-        about: "(on an install with every stock part and all of Nova's definitions: `just harness-nova-full`) every stock part that has a definition is taken over and no other; the only warnings are for definitions of parts this install lacks (ReStock Plus's); the craft launches and flies among them",
-        run: full_install,
+        name: "full/install",
+        about: "(on an install with every stock part and all of Nova's definitions) every stock part that has a definition is taken over and no other; the only warnings are for definitions of parts this install lacks (ReStock Plus's); the craft launches and flies among them",
+        ..Scenario::ksp(Needs::FULL, full_install)
     },
     Scenario {
-        name: "nova-extract-nodes",
+        name: "full/scenes",
+        about: "client/scenes on that install",
+        ..Scenario::ksp(Needs::FULL, scenes)
+    },
+    Scenario {
+        name: "attach/connect",
+        about: "client/connect with the mod attached to a server the harness runs (NOVA_SERVER_ATTACH, as GameData/Nova/attach.txt does on the laptop)",
+        ..Scenario::ksp(ATTACHED, connect)
+    },
+    Scenario {
+        name: "attach/launch",
+        about: "client/launch against that server, and KSP's log streamed to its data directory",
+        ..Scenario::ksp(ATTACHED, attached_launch)
+    },
+    Scenario {
+        name: "attach/unreachable",
+        about: "(with NOVA_SERVER_ATTACH at an address nothing listens on) a server that cannot be reached is reported to the player, and the game stays stock",
+        ..Scenario::ksp(Needs { env: &[("NOVA_SERVER_ATTACH", "127.0.0.1:47619"), ("NOVA_SERVER_TOKEN", "attachtest")], own_ksp: true, log_errors: true, ..Needs::PRUNED }, no_server)
+    },
+    Scenario {
+        name: "attach/bad-setting",
+        about: "(with a NOVA_SERVER_ATTACH that has no port) the setting is reported to the player, and the game stays stock",
+        ..Scenario::ksp(Needs { env: &[("NOVA_SERVER_ATTACH", "localhost")], own_ksp: true, log_errors: true, ..Needs::PRUNED }, no_server)
+    },
+    Scenario {
+        name: "tool/extract-nodes",
         about: "(with NOVA_EXTRACT_OUT=<file> in the harness's environment) write the attach nodes KSP compiled, for the parts the server simulates (NOVA_EXTRACT_PARTS=all: every part), as a Nova definition file for servers that run with no KSP",
-        run: extract_nodes,
+        ..Scenario::ksp(Needs { env: &[], ..Needs::PRUNED }, extract_nodes)
     },
     Scenario {
-        name: "nova-server-lost",
-        about: "(run it last, with --allow-log-errors) the server dies in flight: the game is paused and the player is told",
-        run: server_lost,
+        name: "failures/server-lost",
+        about: "the server dies in flight: the game is paused and the player is told",
+        ..Scenario::ksp(Needs { env: &[], own_ksp: true, log_errors: true, ..Needs::PRUNED }, server_lost)
     },
 ];
+
+const ATTACHED: Needs = Needs { env: &[], before: Before::AttachedServer, ..Needs::PRUNED };
 
 // ---- What Nova's definitions say about the slice's craft -------------------
 // (data/Parts/Stock, data/Resources: the old design's data for these parts.)
@@ -363,6 +391,12 @@ pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
     wait_vessels(ctx, "the server's mass for every part", 30, |v| {
         v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["server_mass"].is_number() && in_physics(&a[0]))
     })?;
+    stands_on_scenery(ctx)?;
+    Ok(id)
+}
+
+/// Wait until KSP has sent the launch site's scenery.
+pub(crate) fn stands_on_scenery(ctx: &mut Ctx) -> Result<()> {
     // The pad's own scenery reaches the server a few seconds into the first
     // flight of a KSP (two looks a second apart must agree: Terrain.cs);
     // until then the vessel stands on the server's stand-in pad, and it
@@ -374,7 +408,7 @@ pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(id)
+    Ok(())
 }
 
 /// A vessel of `op=vessels` drawn as the server has it: placed from the
@@ -542,7 +576,7 @@ pub(crate) fn save_path(ctx: &mut Ctx, name: &str) -> Result<PathBuf> {
     let s = status(ctx)?;
     // Attached to a server it did not start, the mod does not know the
     // server's data directory; the server keeps its log there
-    // (`just harness-nova-attach` gives it no other log file).
+    // (runner.rs gives it no other log file).
     let dir = match (s["data_dir"].as_str(), s["attach"].is_string(), s["server_log"].as_str()) {
         (Some(dir), _, _) => PathBuf::from(dir),
         (None, true, Some(log)) => PathBuf::from(log).parent().map(PathBuf::from).ok_or_else(|| anyhow!("the server's log {log} is in no directory"))?,
@@ -598,7 +632,7 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     ctx.step("waiting for Nova to take charge");
     let s = ready(ctx)?;
     let log_from = 0;
-    // Attached (NOVA_SERVER_ATTACH, `just harness-nova-attach`), the server
+    // Attached (NOVA_SERVER_ATTACH, attach/connect), the server
     // is one the mod did not start: it has no process of its own, and the
     // server's own log says which definitions it was given.
     let attached = s["attach"].as_str().map(str::to_string);
@@ -618,8 +652,7 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
     let mut simulated: Vec<String> = s["simulated_parts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     simulated.sort();
     let own = own_parts(ctx)?;
-    // What the install was given definitions for (`nova_parts` in the
-    // justfile, and Nova's own): the slice's parts and attitude-stock's
+    // What the install was given definitions for (install.rs, and Nova's own): the slice's parts and attitude-stock's
     // among them.
     let expected: Vec<String> = defined_parts(&definitions.join("Parts"))?.into_values().collect::<BTreeSet<_>>().into_iter().collect();
     let crafts_defined = CRAFT.iter().map(|c| c.0).chain(ATTITUDE_CRAFT.iter().copied()).all(|p| expected.iter().any(|e| e == p));
@@ -841,7 +874,7 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
     let later = nova(ctx, "vessels", json!({}))?;
     let w = vessel(&later, id)?;
     let moved = surface_distance(w, &v);
-    ctx.check(moved < 0.05 && f(&w["tilt_deg"]) < 2.0, format!("it has not moved ({moved:.4} m in 3 s; nova-pad measures its rest)"))?;
+    ctx.check(moved < 0.05 && f(&w["tilt_deg"]) < 2.0, format!("it has not moved ({moved:.4} m in 3 s; viewer/pad measures its rest)"))?;
     let situation = server_situation(ctx, id)?;
     ctx.check(situation == tp::Situation::Prelaunch, format!("the server has it PRELAUNCH ({situation:?})"))?;
     ctx.check(f(&w["thrust"]) == 0.0 && f(&w["drawn_thrust"]) == 0.0, "no thrust before staging")?;
@@ -1614,7 +1647,7 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["install_problems"] == json!([]), "and it is not a problem")?;
     ctx.check(s["warnings"] == 1 && s["errors"] == 0, "the mod logged it as a warning, once, and no error")?;
     let simulated = s["simulated_parts"].as_array().map_or(0, Vec::len);
-    // The install's own definitions (the parts `nova_parts` keeps, and
+    // The install's own definitions (the parts `NOVA_PARTS` keeps, and
     // Nova's), without the extra one.
     let defined = defined_parts(&ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts"))?.into_values().collect::<BTreeSet<_>>().len();
     ctx.check(simulated == defined && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the parts the install has definitions for, which KSP does have, are simulated; the missing one is not")?;
@@ -1774,6 +1807,18 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
 // ---- The link failing ---------------------------------------------------------
 
 /// The errors the driver captured since `since`, first lines only.
+/// [`launch`] on an attached server, and KSP's log as that server wrote it.
+fn attached_launch(ctx: &mut Ctx) -> Result<()> {
+    launch(ctx)?;
+    let s = status(ctx)?;
+    let server_log = PathBuf::from(s["server_log"].as_str().ok_or_else(|| anyhow!("no server log path"))?);
+    let path = server_log.with_file_name("ksp.log");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("KSP's log did not reach the server: {}", path.display()))?;
+    ctx.check(text.contains(&format!("attaching to nova-server at {}", s["control"].as_str().unwrap_or("?"))), "KSP's log, streamed to the server, says the mod attached")?;
+    ctx.check(text.contains("connected to nova-server"), "and that it connected")?;
+    ctx.check(text.lines().any(|l| l.contains("[HighLogic]: =") && l.contains("Scene Change")), "and has stock's own lines")
+}
+
 fn logged_errors(ctx: &mut Ctx, since: &Value) -> Result<Vec<String>> {
     let log = ctx.call("log", json!({"since": since, "limit": 100}))?;
     Ok(log["entries"].as_array().map(|a| a.iter().map(|e| e["message"].as_str().unwrap_or("").lines().next().unwrap_or("").to_string()).collect()).unwrap_or_default())
@@ -1784,8 +1829,8 @@ fn no_server(ctx: &mut Ctx) -> Result<()> {
     ctx.check(s["state"] == "Failed" && s["active"] == false, "with no server to start, the link is failed and Nova is not in charge")?;
     let why = s["failure"].as_str().unwrap_or("").to_string();
     ctx.step(format!("  failure: {why}"));
-    // Attached (`just harness-nova-attach`), nothing listens at the address,
-    // or the setting is wrong (NOVA_SERVER_ATTACH with no port).
+    // Attached (attach/unreachable), nothing listens at the address,
+    // or the setting is wrong (attach/bad-setting).
     match (s["attach"].as_str(), s["attach_setting"] == true) {
         (Some(control), _) => ctx.check(why.contains(&format!("could not reach nova-server at {control}")), "the failure names the address the mod could not reach")?,
         (None, true) => ctx.check(why.contains("environment NOVA_SERVER_ATTACH") && why.contains("is not <host>:<port>"), "the failure names the attach setting and what is wrong with it, and no server was started")?,
@@ -2000,7 +2045,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
-// ---- nova-attitude: wheels, RCS and gimbal (specs/design/control.md) -------
+// ---- flight/attitude: wheels, RCS and gimbal (specs/design/control.md) -------
 
 /// The `attitude-stock` craft (server/nova-server/src/crafts.rs): OKTO,
 /// FL-T400, LV-T45, four RV-105 blocks and a Stratus-V, in that order.
