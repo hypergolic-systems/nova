@@ -908,13 +908,18 @@ impl Physics {
         self.made.get(&body).map(|m| m.terrain())
     }
 
+    /// The ground made on `body`, as it is held. For inspection.
+    pub fn made_ground(&self, body: u32) -> Option<&crate::made_ground::MadeGround> {
+        self.made.get(&body)
+    }
+
     /// See that the caves of the bodies whose ground is made are there in
     /// time (`crate::made_ground`): begun if a vessel is about their body or
     /// on its way to it, and, after what may have put one anywhere
     /// (`moved`: a load), waited for where one is near. Changes nothing that
     /// the simulation can see.
     pub fn ready_caves(&mut self, world: &World, bodies: &nova_sim::Ephemeris, pool: &crate::pool::Pool, moved: bool) {
-        for (&body, m) in self.made.iter_mut().filter(|(_, m)| m.awaits_caves()) {
+        for (&body, m) in self.made.iter_mut().filter(|(_, m)| if moved { m.awaits_caves() } else { !m.caves_begun() }) {
             let about = |v: &&Vessel| v.kinematics.body == body || v.trajectory.patches.iter().any(|p| p.orbit.body == body);
             let mut vessels = world.vessels.values().filter(about).peekable();
             if vessels.peek().is_none() {
@@ -1661,7 +1666,7 @@ impl Physics {
                 let grounded = on_ground.contains(&h.handle);
                 let through = far > 0.0
                     && w.cast_ground(from, moved / far, far).is_some()
-                    && (far > THROUGH_M || (!grounded && crate::made_ground::depth_under(terrain, com) > 0.0));
+                    && (far > THROUGH_M || (!grounded && crate::made_ground::depth_crossed(terrain, com) > 0.0));
                 let lost = || {
                     let reach = self.shapes.get(&id).and_then(|s| s.bound_m).unwrap_or(0.0);
                     !grounded && h.off_ground >= LEAVE_GROUND_STEPS && crate::made_ground::depth_under(terrain, com) > reach + UNDER_M

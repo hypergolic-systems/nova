@@ -159,6 +159,49 @@ fn a_vessel_in_the_cave_is_saved_and_loaded() {
     assert!((rig.fixed(v) - stood).length() < 0.05, "after rails it moved {} m", (rig.fixed(v) - stood).length());
 }
 
+/// The cave is there before anything can need it: a load or a placement
+/// near it has its mesh made before the first tick, and a vessel on its way
+/// to the Mun from Kerbin, and none that is not, has it begun.
+#[test]
+fn the_cave_is_made_before_it_is_needed() {
+    let dir = data_dir("cave-ready");
+    let mut rig = Rig::open(dir.clone(), 0);
+    let mun = rig.body("Mun").id.0;
+    let caves = |rig: &Rig| rig.core.physics().made_ground(mun).map(|m| (m.caves_begun(), !m.awaits_caves())).unwrap();
+    assert_eq!(caves(&rig), (false, false), "no vessel, no cave");
+    let (lat, lon) = level(&rig.terrain(mun), 0.0950, 0.5497);
+    rig.landed("probe", mun, lat, lon);
+    assert_eq!(caves(&rig), (true, true), "placed beside it");
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+    let mut other = Rig::open(dir, 0);
+    assert_eq!(caves(&other), (false, false));
+    other.command(cp::command::Op::Quickload(cp::Quickload::default()));
+    assert_eq!(caves(&other), (true, true), "loaded beside it");
+
+    let mut rig = Rig::new("cave-bound", 0);
+    let kerbin = rig.body("Kerbin");
+    let far = nova_sim::OrbitalElements {
+        semi_major_axis: 6_500_000.0,
+        eccentricity: 0.88,
+        inclination: 0.0,
+        lan: 0.0,
+        arg_periapsis: 0.0,
+        mean_anomaly_at_epoch: 0.02,
+        epoch: 0.0,
+    };
+    let mut bound = 0;
+    for i in 0..24 {
+        let v = rig.in_orbit(kerbin.id.0, nova_sim::OrbitalElements { lan: i as f64 * std::f64::consts::PI / 12.0, epoch: rig.core.ut(), ..far });
+        rig.tick();
+        bound += rig.core.world().vessels[&v].trajectory.patches.iter().any(|p| p.orbit.body == mun) as u32;
+        assert_eq!(caves(&rig).0, bound > 0, "{bound} vessels on their way to the Mun");
+        if i == 0 {
+            assert_eq!(bound, 0, "the first is not");
+        }
+    }
+    assert!(bound > 0);
+}
+
 /// The skylight is a hole: a vessel comes in through it, slowly or at more
 /// than a metre a step, on rails too, and goes out again.
 #[test]
@@ -175,7 +218,7 @@ fn a_vessel_flies_in_through_the_skylight() {
             assert_eq!(rig.parts(v), whole, "{speed} m/s, from {was} m under");
         }
         rig.set_in_cave(v, &at, 25.0, [0.0, 0.0, speed]);
-        while under(&rig, v, &at) > -10.0 && speed > 20.0 {
+        while under(&rig, v, &at) > -10.0 {
             let was = under(&rig, v, &at);
             rig.tick();
             assert_eq!(rig.parts(v), whole, "out at {speed} m/s, from {was} m under");
@@ -199,7 +242,7 @@ fn a_vessel_flies_in_through_the_skylight() {
 #[test]
 fn a_vessel_that_flies_into_the_caves_rock_strikes_it() {
     let mut rig = Rig::new("cave-strikes", 0);
-    // (what, along, height over the floor or over the plain, velocity, must it be destroyed)
+    // (what, craft, metres along the tube, height over the floor or over the plain, whether over the plain, velocity)
     for (what, craft, x, height, outside, velocity) in [
         ("a wall, fast", "dart", 100.0, 20.0, false, [0.0, 90.0, 0.0]),
         ("a wall, slower", "dart", 100.0, 20.0, false, [0.0, -30.0, 0.0]),

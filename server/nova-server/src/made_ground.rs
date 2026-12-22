@@ -113,12 +113,23 @@ const CAVE_MARGIN_M: f64 = 1.5;
 /// How far under the made ground a body-fixed point is, m; 0 where it is
 /// above it or in a cave's air. The one judge of what is under the ground.
 pub fn depth_under(terrain: &Terrain, at: V3) -> f64 {
+    depth_beyond(terrain, at, CAVE_MARGIN_M)
+}
+
+/// [`depth_under`] for what has just gone through a mesh: that it did is
+/// known, so no margin is given it, and a hand's breadth into a cave's rock
+/// is in the rock.
+pub fn depth_crossed(terrain: &Terrain, at: V3) -> f64 {
+    depth_beyond(terrain, at, 0.0)
+}
+
+fn depth_beyond(terrain: &Terrain, at: V3, margin_m: f64) -> f64 {
     let (r, p) = (at.length(), terrain.planet());
     if !(r > 0.0) || r > p.radius_m + p.max_relief_m {
         return 0.0;
     }
     let depth = p.radius_m + surface_height(terrain, at / r) - r;
-    if depth > 0.0 && in_cave(terrain, at) {
+    if depth > 0.0 && terrain.is_in_volume(at.to_array(), margin_m) {
         return 0.0;
     }
     depth.max(0.0)
@@ -454,6 +465,11 @@ impl MadeGround {
             let terrain = self.terrain.clone();
             cave.mesh = CaveMesh::Making(pool.start_long(move || cave_mesh(&terrain, i)));
         }
+    }
+
+    /// Whether every cave's mesh is begun, at least.
+    pub fn caves_begun(&self) -> bool {
+        self.caves.iter().all(|c| !matches!(c.mesh, CaveMesh::Unmade))
     }
 
     /// Whether a cave's mesh is not begun, or not known to be there.
@@ -867,6 +883,32 @@ mod tests {
             }
         }
         assert!(open > 100, "{open} places in a cave");
+    }
+
+    /// What went through a cave's wall is in the rock from the first
+    /// centimetres, though what is merely found there has a margin.
+    #[test]
+    fn what_crosses_a_caves_rock_is_in_it() {
+        let mut walls = 0;
+        for t in terrains() {
+            for v in t.volumes() {
+                let up = V3::from_array(v.opening);
+                let along = up.cross(V3::Z).normalize();
+                let across = up.cross(along);
+                // Out from inside the cave, away from its opening, every way.
+                let centre = (-60..=60).map(|i| V3::from_array(v.centre) + along * (i as f64 * 4.0)).filter(|p| t.is_in_volume(p.to_array(), 0.0));
+                for c in centre {
+                    for way in [across, -across, -up] {
+                        let Some(wall) = (0..4000).map(|i| c + way * (i as f64 * 0.02)).find(|p| !t.is_open(p.to_array(), 0.0)) else { continue };
+                        assert!(depth_crossed(&t, wall + way * 0.05) > 0.0);
+                        assert_eq!(depth_under(&t, wall + way * 0.05), 0.0);
+                        assert_eq!(depth_crossed(&t, wall - way * 0.05), 0.0);
+                        walls += 1;
+                    }
+                }
+            }
+        }
+        assert!(walls > 20, "{walls} walls");
     }
 
     /// Every patch a vessel can reach over the horizon is made or it is
