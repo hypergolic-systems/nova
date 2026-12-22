@@ -58,9 +58,9 @@ the first recipes. **These verdicts are from that stand-in, not from KSP.**
 
 | | Against stock's | Mean colour of the disc by day: stock, first recipes, now |
 |---|---|---|
-| Kerbin | Better: varied coasts, dry belts, woods, ice. Snow on ridges is too white and thread-like | 35 49 55; 56 to 122, 74 to 123, 68 to 95; 32 to 81, 49 to 83, 53 to 59 |
-| Mun | Better: joined dark maria, bright rays, highlands full of craters. Some small maria are still crisp dark discs | 81 80 78; 115 to 135 grey; 83 to 106 grey |
-| Duna | About equal: rust red, dark regions, ragged caps, the canyon. Stock's has more relief and bolder dark regions | 98 48 35; 140 to 147, 95 to 100, 67 to 69; 99 to 107, 51 to 56, 31 to 33 |
+| Kerbin | Better: varied coasts, dry belts, woods, ice. Snow lies in fields on the ranges, but in a net with holes, whiter and wider than stock's | 35 49 55; 56 to 122, 74 to 123, 68 to 95; 33 to 90, 50 to 92, 55 to 70 |
+| Mun | Better: joined dark maria whose shores fade and break up, bright rays, highlands full of craters | 81 80 78; 115 to 135 grey; 84 to 106 grey |
+| Duna | Somewhat better by day: joined, ragged canyon troughs with dark floors, dark regions, pale dune seas. Stock's still has more relief where the sun is low | 98 48 35; 140 to 147, 95 to 100, 67 to 69; 101 to 111, 52 to 58, 35 to 39 |
 
 What mattered, in order: darker and more saturated palettes; edges broken by
 noise with energy at every scale; more than one shade in each kind of country.
@@ -87,6 +87,16 @@ A second review found what was left: the middles of large craters, torn by up
 to 41 m. The slope of the central peak did not come to nothing there, so it
 pointed every way at once. The peak is now level at its middle.
 
+A third found that a new rule read the distance to Duna's canyon far outside
+the canyon, where the recipe swapped a rough course for a finer one: the scarp
+leapt by up to 38 m round a ring 62 km out. The swap had been harmless only
+because nothing read the value there. The canyon is now one continuous shape.
+While mending it we made the same kind of fault again, 72 m, where the fallen
+ground at the canyon's mouth stopped being asked for inside the reach of its
+smooth join; a walk aimed there found it. **Anything skipped "because it is too
+far to matter" must be past the reach of every use of it, smooth joins
+included.**
+
 All the tears we know of are mended. What the tests cover:
 
 - Walks of 400 m in 2 m steps, 1 500 spread over each planet, and longer or
@@ -96,11 +106,16 @@ All the tears we know of are mended. What the tests cover:
 - Walks in 2 cm steps straight over the middle of every large crater a survey
   finds on the Mun and Duna, 300 small ones on each, and volcanoes, basins and
   poles. The spread walks never cross a point, which is how these were missed.
-- Walks of 6 km across the shores of the Mun's maria and the edges of Duna's
-  lowlands and ice, and over the ends of its canyon. Tears planted at
-  the Mun's shores and Duna's lowlands were found, the second only once the
-  walks were spread from pole to pole. None was planted at the ice or the
-  canyon's ends.
+- Walks of 6 km across the shores of the Mun's maria and the edge of Duna's
+  lowlands; from bare ground onto both of Duna's ice sheets; over every bend,
+  join and end of its canyon; and 1 876 walks of 12 km all round it.
+- Eleven faults were planted, each a skip moved to where it matters: ice,
+  canyon (three), scarp, the Mun's shores (two) and basins, steppe steps, sea
+  cliffs, rivers. All were found. Three were found by a single walk (one of
+  the canyon's, its mouth, and the steppe), so those walks are only just dense
+  enough.
+- Once, by hand: 16 000 walks of 12 km in 8 m steps over each planet and 12 000
+  of 24 km round the canyon, 108 million samples. No tear.
 - The slope at the middle of each kind of crater and volcano, by itself.
 
 They sample; they do not prove there is no tear elsewhere. This class of fault
@@ -169,10 +184,21 @@ sending a mesh to KSP.
 Not done: about a fifth of a patch goes on sampling its parent again for the
 blend between levels, which keeping the parent's heights would save.
 
-Making the planets look right from space cost, a patch, about 4 % on Kerbin,
-7 % on Duna and 14 % on the Mun (each level's best of 5 to 9 alternate runs, load
-20 to 30). The Mun's is a second scattering of craters: without it the
-highlands look bare from orbit.
+Looking right from space costs little. The recipes from before that work and
+these, sampled in turn in one process, 6 000 places spread over each planet at
+2, 30, 300, 1 200 and 10 000 m, the best of 20, run twice (load 24 to 38):
+
+| | Mean change | Worst spacing |
+|---|---|---|
+| Kerbin | +2 to +4 % | +5 % |
+| Mun | -9 % | 0 % |
+| Duna | -6 to -8 % | +5 % |
+
+An earlier figure of 14 % for the Mun was too low; it was 19 %. What it cost was
+finding the craters, not drawing them, and that is now quicker for every planet
+without moving any ground: things too far off are dropped before their place is
+worked out, and most of the highlands are told from the plains without noise.
+The figures a patch above are from before this and were not measured again.
 
 ### How to make the pictures and figures
 
