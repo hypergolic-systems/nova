@@ -22,6 +22,9 @@ namespace Nova.Client.Planet {
       // Stock's sea: frames in which some of it within its horizon was not
       // drawn, or was drawn away from its place, and the most quads of it.
       public int Sea, SeaBehindLoading, MostSea;
+      // Frames of these in which there was none of it at all, on a body that
+      // has one.
+      public int NoSea;
       // Drawn whole, but coarser than wanted.
       public int Coarse;
       // Flight or the space centre with a camera and no body yet; and with no
@@ -48,11 +51,12 @@ namespace Nova.Client.Planet {
         Due++;
         if (loading) DueBehindLoading++;
         int lost = Lost(at.Body);
-        if (lost > 0) {
+        if (lost != 0) {
           Sea++;
+          if (lost < 0) NoSea++;
           if (loading) SeaBehindLoading++;
           MostSea = Math.Max(MostSea, lost);
-          if (Sea <= 3) Note(lost + " quads of the sea lost", loading);
+          if (Sea <= 3) Note(lost < 0 ? "no sea at all" : lost + " quads of the sea lost", loading);
         }
         // Nothing shown is a hole, whatever the tree says of itself.
         bool whole = v.ground == at && v.covered && v.shown.Count > 0;
@@ -83,20 +87,24 @@ namespace Nova.Client.Planet {
         hole = 0;
       }
 
+      // How many quads of its sea within the horizon are not where they
+      // should be; -1 if it has one and nothing of it is there.
       static int Lost(CelestialBody body) {
-        PQS sea = body.ocean ? Array.Find(body.pqsController.ChildSpheres, s => s.name == body.name + "Ocean") : null;
-        if (sea == null || !sea.isActive || sea.quads == null) return 0;
-        int lost = 0;
+        if (!body.ocean) return 0;
+        PQS sea = Array.Find(body.pqsController.ChildSpheres, s => s.name == body.name + "Ocean");
+        if (sea == null || !sea.isActive || !sea.gameObject.activeInHierarchy || sea.quads == null) return -1;
+        int lost = 0, within = 0;
         void Walk(PQ q) {
           if (q == null) { lost++; return; }
           if (q.isSubdivided) { foreach (PQ child in q.subNodes) Walk(child); return; }
           if (q.gcd1 >= sea.visibleRadius) return;
+          within++;
           // Places are in single precision here, metres off at the most.
           bool drawn = q.isVisible && q.meshRenderer.enabled && q.gameObject.activeInHierarchy;
           if (!drawn || ((Vector3d)sea.transform.InverseTransformPoint(q.quadTransform.position) - q.positionPlanet).magnitude > 100.0) lost++;
         }
         foreach (PQ q in sea.quads) Walk(q);
-        return lost;
+        return within + lost == 0 ? -1 : lost;
       }
 
       static bool Readable(Patch p) => p.Mesh != null && p.Mesh.isReadable;
@@ -108,7 +116,7 @@ namespace Nova.Client.Planet {
       public Dictionary<string, object> Answer() => new Dictionary<string, object> {
         ["due"] = Due, ["due_behind_loading"] = DueBehindLoading, ["holes"] = Holes, ["holes_behind_loading"] = HolesBehindLoading,
         ["longest_hole_frames"] = LongestHole, ["hole_s"] = HoleS, ["under"] = Under, ["under_behind_loading"] = UnderBehindLoading,
-        ["sea_lost"] = Sea, ["sea_lost_behind_loading"] = SeaBehindLoading, ["sea_quads_lost"] = MostSea,
+        ["sea_lost"] = Sea, ["sea_lost_behind_loading"] = SeaBehindLoading, ["sea_quads_lost"] = MostSea, ["sea_absent"] = NoSea,
         ["coarser_than_wanted"] = Coarse, ["no_body"] = NoBody, ["no_camera"] = NoCamera, ["exceptions"] = Exceptions,
         ["steps_done"] = string.Join(" ", StepsDone), ["steps_building"] = string.Join(" ", StepsBuilding), ["events"] = Events,
       };
