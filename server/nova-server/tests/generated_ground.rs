@@ -515,12 +515,17 @@ fn how_long_a_tick_takes() {
                 rig.tick();
                 for _ in 0..500 {
                     let before = rig.core.physics().patches_made();
+                    let whole = rig.core.world().vessels.values().map(|v| v.parts.len()).collect::<Vec<_>>();
                     let (t, c) = (std::time::Instant::now(), on_cpu_ms());
                     rig.tick();
                     let took = ms(t);
                     let n = rig.core.physics().patches_made() - before;
                     made += n;
                     most = most.max(n);
+                    if took > 20.0 {
+                        let left = rig.core.world().vessels.values().map(|v| v.parts.len()).collect::<Vec<_>>();
+                        println!("  over 20 ms: {took:.0} ms with {n} patches, {:.1} ms its own; vessels' parts {whole:?}, then {left:?}", on_cpu_ms() - c);
+                    }
                     if n > 0 {
                         cpu.push(on_cpu_ms() - c);
                     }

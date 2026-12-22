@@ -351,10 +351,10 @@ impl Trajectory {
         const MOST: usize = 512;
         for i in 0..self.patches.len() {
             let p = &mut self.patches[i];
+            let (Some(b), Some(ground)) = (body(bodies, p.orbit.body), terrain(p.orbit.body)) else { continue };
             if std::mem::replace(&mut p.ground_sought, true) {
                 continue;
             }
-            let (Some(b), Some(ground)) = (body(bodies, p.orbit.body), terrain(p.orbit.body)) else { continue };
             let from = p.start.max(now);
             let to = p.end.min(from + orbit::period(b.mu, &p.orbit.elements));
             if !to.is_finite() {
