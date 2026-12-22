@@ -400,16 +400,16 @@ pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
     Ok(id)
 }
 
-/// Wait until KSP has sent the launch site's scenery.
+/// Wait until KSP has offered the launch site's scenery.
 pub(crate) fn stands_on_scenery(ctx: &mut Ctx) -> Result<()> {
-    // The pad's own scenery reaches the server a few seconds into the first
-    // flight of a KSP (two looks a second apart must agree: Terrain.cs);
-    // until then the vessel stands on the server's stand-in pad, and it
-    // settles onto the real one when it comes.
+    // The pad's own scenery is offered from the space centre on (two looks a
+    // second apart must agree: Terrain.cs); until the server has it the
+    // vessel stands on the server's stand-in pad, and it settles onto the
+    // real one when it comes.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while f(&nova(ctx, "terrain", json!({}))?["scenery_sent"]) < 1.0 {
+    while f(&nova(ctx, "terrain", json!({}))?["scenery_offered"]) < 1.0 {
         if Instant::now() > deadline {
-            bail!("KSP sent no scenery for the launch site");
+            bail!("KSP offered no scenery for the launch site");
         }
         std::thread::sleep(Duration::from_millis(200));
     }

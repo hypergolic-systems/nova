@@ -22,6 +22,7 @@ pub mod nova_debug;
 pub mod nova_editor;
 pub mod nova_aero;
 pub mod nova_fleet;
+pub mod nova_scenery;
 pub mod nova_viewer;
 pub mod plan;
 pub mod process;

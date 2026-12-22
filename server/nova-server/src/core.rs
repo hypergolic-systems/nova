@@ -3969,6 +3969,7 @@ impl Core {
             Op::DevSetMotion(m) => self.op_dev_set_motion(&m),
             Op::TerrainQuads(t) => self.op_terrain_quads(&t),
             Op::Scenery(s) => self.op_scenery(&s),
+            Op::OfferScenery(o) => self.op_offer_scenery(&o),
             Op::BelowTerrain(b) => self.op_below_terrain(b.vessel),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
@@ -5491,15 +5492,34 @@ impl Core {
         }
     }
 
+    /// The client has a site's scenery (`OfferScenery`): asked for unless
+    /// it is what the server holds.
+    fn op_offer_scenery(&mut self, o: &cp::OfferScenery) -> Outcome {
+        if self.catalog.site(&o.site).is_none_or(|site| site.name != o.site) {
+            return Outcome::new(cp::Status::UnknownTarget, format!("there is no launch site {:?}", o.site));
+        }
+        if !crate::scenery_cache::is_name(&o.name) {
+            return Outcome::new(cp::Status::InvalidArgument, format!("scenery named by {} bytes", o.name.len()));
+        }
+        if self.scenery.get(&o.site).is_none_or(|r| r.name != o.name) {
+            log::info!(target: "ground", "the scenery of {} is asked for", o.site);
+            self.send_control(cp::server_to_client::Kind::SceneryWanted(cp::SceneryWanted { site: o.site.clone(), name: o.name.clone() }));
+        }
+        Outcome::ok()
+    }
+
     fn op_scenery(&mut self, s: &cp::Scenery) -> Outcome {
         let Some(site) = self.catalog.site(&s.site).filter(|site| site.name == s.site).cloned() else {
             return Outcome::new(cp::Status::UnknownTarget, format!("there is no launch site {:?}", s.site));
         };
+        if !crate::scenery_cache::is_name(&s.name) {
+            return Outcome::new(cp::Status::InvalidArgument, format!("scenery named by {} bytes", s.name.len()));
+        }
         let vertices: Vec<[f64; 3]> = s.vertices.iter().map(|v| [v.x, v.y, v.z]).collect();
         match self.physics.scenery(&site, &vertices, &s.triangles) {
             Ok(()) => {
                 self.stand_again_on(&site);
-                let record = crate::scenery_cache::SceneryRecord { site: site.name.clone(), body: site.body, facilities: s.facilities.clone(), vertices, triangles: s.triangles.clone() };
+                let record = crate::scenery_cache::SceneryRecord { site: site.name.clone(), body: site.body, facilities: s.facilities.clone(), vertices, triangles: s.triangles.clone(), name: s.name.clone() };
                 if self.scenery.get(&site.name) != Some(&record) {
                     self.scenery.insert(site.name.clone(), record.clone());
                     self.out.scenery.push(record);

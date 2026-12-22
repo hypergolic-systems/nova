@@ -72,6 +72,10 @@ pub enum Before {
     /// A server the harness runs, which the mod attaches to
     /// (NOVA_SERVER_ATTACH, NOVA_SERVER_TOKEN).
     AttachedServer,
+    /// No launch site's scenery in the server's data directory.
+    NoScenery,
+    /// Scenery there, which an earlier KSP on the install sent.
+    Scenery,
 }
 
 /// The KSP a scenario runs in. Scenarios with the same needs share one.
