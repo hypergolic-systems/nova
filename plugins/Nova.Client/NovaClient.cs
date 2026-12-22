@@ -329,6 +329,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.TerrainWanted:
           OnTerrainWanted(message.TerrainWanted);
           break;
+        case P.ServerToClient.KindOneofCase.SceneryWanted:
+          OnSceneryWanted(message.SceneryWanted);
+          break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
           break;

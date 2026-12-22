@@ -195,7 +195,7 @@ fn pad(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("the pad is KSP's own scenery, sent to the server (D33)");
     let terrain = nova(ctx, "terrain", json!({}))?;
-    ctx.check(f(&terrain["scenery_sent"]) >= 1.0 && f(&terrain["below_terrain_sent"]) == 0.0, format!("KSP sent the launch site's scenery ({} look(s), {} sent) and found no vessel below its ground", terrain["scenery_looks"], terrain["scenery_sent"]))?;
+    ctx.check(f(&terrain["scenery_offered"]) >= 1.0 && f(&terrain["below_terrain_sent"]) == 0.0, format!("KSP offered the launch site's scenery ({} look(s), {} sent) and found no vessel below its ground", terrain["scenery_looks"], terrain["scenery_sent"]))?;
     let on_pad = settled(ctx, id)?;
     let pqs = nova(ctx, "terrain", json!({"body": 1, "lat": f(&on_pad["latitude"]), "lon": f(&on_pad["longitude"])}))?;
     let above = f(&on_pad["altitude"]) - f(&pqs["pqs_m"]);

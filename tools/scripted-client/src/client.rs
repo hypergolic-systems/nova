@@ -190,6 +190,8 @@ pub struct ScriptedClient {
     /// server could not read from their files. The scripted client has
     /// none of its own to send.
     pub send_meshes: Vec<cp::SendMeshes>,
+    /// Every SceneryWanted received, in order.
+    pub scenery_wanted: Vec<cp::SceneryWanted>,
     /// Every TerrainWanted received, in order.
     pub terrain_wanted: Vec<cp::TerrainWanted>,
     /// Answer TerrainWanted with the synthetic ground (on by default; off,
@@ -301,6 +303,7 @@ impl ScriptedClient {
             editor_actions: Vec::new(),
             editor_shapes: Vec::new(),
             send_meshes: Vec::new(),
+            scenery_wanted: Vec::new(),
             terrain_wanted: Vec::new(),
             answer_terrain: true,
             ground_refused: Vec::new(),
@@ -391,7 +394,7 @@ impl ScriptedClient {
         for site in client.sites.clone() {
             let Some(body) = client.bodies.bodies().iter().find(|b| b.id.0 == site.body) else { continue };
             let scenery = crate::ground::site_scenery(body, &site);
-            client.send_unwaited(command::Op::Scenery(scenery), "scenery")?;
+            client.send_unwaited(command::Op::OfferScenery(cp::OfferScenery { site: scenery.site, name: scenery.name }), "scenery")?;
         }
         Ok(client)
     }
@@ -525,6 +528,13 @@ impl ScriptedClient {
                     }
                 }
                 self.terrain_wanted.push(w);
+            }
+            Some(Kind::SceneryWanted(w)) => {
+                let site = self.sites.iter().find(|s| s.name == w.site).cloned();
+                if let Some(s) = site.as_ref().and_then(|s| Some(crate::ground::site_scenery(self.bodies.bodies().iter().find(|b| b.id.0 == s.body)?, s))) {
+                    self.send_unwaited(command::Op::Scenery(s), "scenery")?;
+                }
+                self.scenery_wanted.push(w);
             }
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),

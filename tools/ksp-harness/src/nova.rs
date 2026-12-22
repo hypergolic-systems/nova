@@ -368,14 +368,14 @@ pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
     wait_vessels(ctx, "the server's mass for every part", 30, |v| {
         v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["server_mass"].is_number() && in_physics(&a[0]))
     })?;
-    // The pad's own scenery reaches the server a few seconds into the first
-    // flight of a KSP (two looks a second apart must agree: Terrain.cs);
-    // until then the vessel stands on the server's stand-in pad, and it
-    // settles onto the real one when it comes.
+    // The pad's own scenery is offered from the space centre on (two looks a
+    // second apart must agree: Terrain.cs); until the server has it the
+    // vessel stands on the server's stand-in pad, and it settles onto the
+    // real one when it comes.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while f(&nova(ctx, "terrain", json!({}))?["scenery_sent"]) < 1.0 {
+    while f(&nova(ctx, "terrain", json!({}))?["scenery_offered"]) < 1.0 {
         if Instant::now() > deadline {
-            bail!("KSP sent no scenery for the launch site");
+            bail!("KSP offered no scenery for the launch site");
         }
         std::thread::sleep(Duration::from_millis(200));
     }
