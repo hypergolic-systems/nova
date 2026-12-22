@@ -17,6 +17,7 @@ These specs say what the game does: what the player sees and can do, and what th
 | Aerodynamics: drag, lift, stability, parachutes, aerodynamic loads | [`aero.md`](aero.md) | `AERO-` |
 | The editor's craft | [`editor.md`](editor.md) | `EDIT-` |
 | Payloads: launchers, payload crafts, composition at launch | [`payloads.md`](payloads.md) | `PAY-` |
+| Landing legs: moving, suspension, breaking | [`landing-legs.md`](landing-legs.md) | `LEG-` |
 | Vessels: break-up, which vessel is flown | [`vessels.md`](vessels.md) | `VES-` |
 
 The vision is [`game-design.md`](../game-design.md). Systems with no spec yet are listed in [`roadmap.md`](../roadmap.md) under "Specs to write".
