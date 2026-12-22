@@ -56,7 +56,7 @@ namespace Nova.Client.Planet {
         }
         // Nothing shown is a hole, whatever the tree says of itself.
         bool whole = v.ground == at && v.covered && v.shown.Count > 0;
-        foreach (Patch p in v.shown) whole &= p.Object != null && p.Object.activeInHierarchy && p.Renderer.enabled == (p.Mesh != null);
+        foreach (Patch p in v.shown) whole &= p.Shown && p.Object != null && p.Object.activeInHierarchy && p.Renderer.enabled == (p.Mesh != null);
         if (!whole) {
           Holes++;
           if (loading) HolesBehindLoading++;
