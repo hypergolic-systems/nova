@@ -132,9 +132,11 @@ namespace Nova.Client.Planet {
         double t = Math.Max(0.0, Math.Min(1.0, ((x - a.X) * wx + (y - a.Y) * wy + (z - a.Z) * wz) / long2)), half = a.HalfM + t * (b.HalfM - a.HalfM);
         if (half <= 0.0) continue;
         double px = a.X + t * wx, py = a.Y + t * wy, pz = a.Z + t * wz;
-        double rx = a.RightX + t * (b.RightX - a.RightX), ry = a.RightY + t * (b.RightY - a.RightY), rz = a.RightZ + t * (b.RightZ - a.RightZ);
-        double aside = Math.Max(-half, Math.Min(half, (x - px) * rx + (y - py) * ry + (z - pz) * rz));
-        px += aside * rx; py += aside * ry; pz += aside * rz;
+        // Level toward the place, as far as the stream is wide.
+        double dx = x - px, dy = y - py, dz = z - pz, high = dx * Up.X + dy * Up.Y + dz * Up.Z;
+        dx -= high * Up.X; dy -= high * Up.Y; dz -= high * Up.Z;
+        double part = Math.Min(1.0, half / Math.Max(Math.Sqrt(dx * dx + dy * dy + dz * dz), 1e-6));
+        px += part * dx; py += part * dy; pz += part * dz;
         double d = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
         if (d >= least) continue;
         least = d;

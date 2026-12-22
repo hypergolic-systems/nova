@@ -95,7 +95,7 @@ namespace Nova.ViewerCases {
 
     // What lights a craft is the lava nearest to it: no node of a stream is
     // nearer, it is within the stream, and right under what is over a
-    // stream, to a foot: it bends between its nodes.
+    // stream.
     public static string Nearest() {
       LavaRibbon r = LavaRibbon.Of(Made(), R);
       int over = 0;
@@ -108,8 +108,8 @@ namespace Nova.ViewerCases {
           var at = new Vec3(p.X, p.Y, p.Z) + new Vec3(p.RightX, p.RightY, p.RightZ) * aside + up * high;
           if (!r.Nearest(at.X, at.Y, at.Z, 130, out LavaRibbon.Point n)) return "no lava " + aside + " m beside a stream";
           double off = (new Vec3(n.X, n.Y, n.Z) - at).Length;
-          if (off > Math.Sqrt(Math.Pow(Math.Max(Math.Abs(aside) - p.HalfM, 0), 2) + high * high) + 0.3) return Program.F("lava is found {0:F1} m off a place {1:F1} m aside and {2} m over a stream {3:F1} m to its edge", off, aside, high, p.HalfM);
-          if (Math.Abs(aside) < p.HalfM && ++over > 0 && off > high + 0.3) return "over a stream the nearest is not under it";
+          if (off > Math.Sqrt(Math.Pow(Math.Max(Math.Abs(aside) - p.HalfM, 0), 2) + high * high) + 0.05) return Program.F("lava is found {0:F1} m off a place {1:F1} m aside and {2} m over a stream {3:F1} m to its edge", off, aside, high, p.HalfM);
+          if (Math.Abs(aside) < p.HalfM && ++over > 0 && off > high + 0.05) return "over a stream the nearest is not under it";
         }
       }
       if (over == 0) return "nothing was checked";
