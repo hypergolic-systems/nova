@@ -3,15 +3,19 @@
 //!
 //!   terrain-view globe <planet> [--lat --lon] -o out.png
 //!   terrain-view view <planet> --lat --lon --alt [--heading --pitch --sun-lat --sun-lon --fov] -o out.png
+//!     --grain lays on a stand-in for ground textures; --no-shadows
 //!   terrain-view map <planet> [--zones] -o out.png
 //!   terrain-view find <planet>     (the most rugged places of each zone)
-//!   terrain-view bench <planet>
+//!   terrain-view at <planet> --lat --lon [--count]   (along --heading, every --step m)
+//!   terrain-view bench <planet> [--lat --lon]
+//! --split and --rough change how finely the ground is split for a picture
+//! or a bench.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use nova_terrain::math::{add, cross, direction, dot, length, normalize, scale, smoothstep, sub, V};
+use nova_terrain::math::{add, cross, direction, dot, length, noise, normalize, scale, smoothstep, sub, V};
 use nova_terrain::{recipe, PatchKey, PatchMesh, Terrain, CELLS, ROCK};
 
 struct Args(Vec<String>);
@@ -28,9 +32,12 @@ fn workers() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().min(16))
 }
 fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    parallel_on(workers(), items, f)
+}
+fn parallel_on<T: Sync, R: Send>(workers: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let mut out: Vec<(usize, R)> = std::thread::scope(|s| {
-        let hands: Vec<_> = (0..workers())
+        let hands: Vec<_> = (0..workers)
             .map(|_| {
                 s.spawn(|| {
                     let mut mine = Vec::new();
@@ -58,12 +65,26 @@ struct Camera {
     wide: f64,
 }
 
-/// Split until a patch's side is under a share of its distance: the rule
-/// the client draws by.
+/// How many sides away a patch must be to be drawn whole: 1.7 is the rule
+/// the client draws by, and `--split` tries another.
+fn near() -> f64 {
+    static NEAR: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| Args(std::env::args().collect()).number("--split", 1.7));
+    *NEAR
+}
+
+/// With `--rough`, how many sides away a patch must be to be drawn whole if
+/// what it leaves out would be seen.
+fn rough() -> f64 {
+    static ROUGH: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| Args(std::env::args().collect()).number("--rough", 0.0));
+    *ROUGH
+}
+
+/// Split until a patch's side is under a share of its distance.
 fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>, key: PatchKey) {
     let r = t.planet().radius_m;
     let side = PatchKey::side(key.level) * r;
-    let middle = scale(key.centre(), r + if key.level > 4 { t.sample(key.centre(), side).height_m } else { 0.0 });
+    let ground = t.sample(key.centre(), side / CELLS as f64);
+    let middle = scale(key.centre(), r + if key.level > 4 { ground.height_m } else { 0.0 });
     let d = length(sub(middle, eye));
     let bound = side * 0.75 + if key.level < 8 { 8_000.0 } else { side * 0.5 };
     // Beyond the horizon.
@@ -81,7 +102,7 @@ fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>,
             return;
         }
     }
-    if key.level < t.planet().max_level && (key.level < 3 || d < 1.7 * side + if key.level < 7 { side * 0.5 } else { 0.0 }) {
+    if key.level < t.planet().max_level && (key.level < 3 || d < near() * side + if key.level < 7 { side * 0.5 } else { 0.0 } || key.level > 6 && d < rough() * side && ground.omitted_m > 0.012 * d) {
         for c in key.children() {
             select(t, eye, camera, out, c);
         }
@@ -109,7 +130,55 @@ fn save(path: &str, w: usize, h: usize, pixels: &[V]) {
     println!("{path}");
 }
 
-fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize) -> Vec<V> {
+/// How much sun reaches each vertex past the ground between, 0 to 1.
+fn sunlit(t: &Terrain, key: PatchKey, m: &PatchMesh, sun: V) -> Vec<f64> {
+    let r = t.planet().radius_m;
+    let spacing = t.spacing(key.level);
+    m.positions
+        .iter()
+        .map(|p| {
+            let from = add(m.centre, p.map(|x| x as f64));
+            let (mut open, mut d) = (1.0f64, spacing * 2.0);
+            while d < 60_000.0 && open > 0.0 {
+                let at = add(from, scale(sun, d));
+                let up = length(at);
+                if up - r > t.planet().max_relief_m {
+                    break;
+                }
+                let over = up - r - t.sample(scale(at, 1.0 / up), spacing.max(d * 0.04)).height_m;
+                // The sun is not a point.
+                open = open.min(smoothstep(-0.03, 0.03, over / d));
+                d *= 1.45;
+            }
+            open
+        })
+        .collect()
+}
+/// Stands in for the ground textures KSP will lay on: mottling from half a
+/// metre up. No part of the generator.
+fn grain(p: V, far: f64) -> f64 {
+    let mut out = 1.0;
+    for (i, l) in [0.45, 1.7, 6.0, 23.0].into_iter().enumerate() {
+        out += 0.22 * noise(77 + i as u64, scale(p, 1.0 / l)) * smoothstep(l * 420.0, l * 140.0, far);
+    }
+    out
+}
+
+fn picture(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V> {
+    // Twice as fine, then averaged.
+    let big = draw(t, c, sun, w * 2, h * 2, a);
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w * 2, i / w * 2);
+            let v = scale([(0, 0), (1, 0), (0, 1), (1, 1)].iter().fold([0.0; 3], |s, (dx, dy)| add(s, big[(y + dy) * w * 2 + x + dx].map(|c| c.min(4.0)))), 0.25);
+            // Bright things roll off, as on film.
+            v.map(|c| if c < 0.6 { c } else { 0.6 + 0.4 * (1.0 - (-(c - 0.6) / 0.4).exp()) })
+        })
+        .collect()
+}
+
+fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V> {
+    let textured = a.0.iter().any(|x| x == "--grain");
     let started = Instant::now();
     let mut keys = Vec::new();
     for f in 0..6 {
@@ -117,6 +186,16 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize) -> Vec<V> {
     }
     let meshes: Vec<PatchMesh> = parallel(&keys, |k| t.patch(*k));
     eprintln!("{} patches, {} triangles, {:.2} s", keys.len(), keys.len() * CELLS * CELLS * 2, started.elapsed().as_secs_f64());
+    let shade: Vec<Vec<f64>> = {
+        let both: Vec<(PatchKey, &PatchMesh)> = keys.iter().copied().zip(&meshes).collect();
+        if a.0.iter().any(|x| x == "--no-shadows") { meshes.iter().map(|m| vec![1.0; m.positions.len()]).collect() } else { parallel(&both, |(k, m)| sunlit(t, *k, m, sun)) }
+    };
+    // A curtain hung from each patch's rim hides the cracks between levels,
+    // as the client's does.
+    let rim: Vec<[u32; 2]> = {
+        let n = CELLS as u32 + 1;
+        (0..n - 1).flat_map(|i| [[i, i + 1], [(n - 1) * n + i + 1, (n - 1) * n + i], [(i + 1) * n, i * n], [i * n + n - 1, (i + 1) * n + n - 1]]).collect()
+    };
     let planet = t.planet();
     let air = match planet.name {
         "Kerbin" => 0.9,
@@ -133,9 +212,9 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize) -> Vec<V> {
         let (y0, y1) = rows(b);
         let mut depth = vec![f64::MAX; w * (y1 - y0)];
         let mut out = vec![[0.0; 3]; w * (y1 - y0)];
-        for m in &meshes {
+        for ((m, lit), key) in meshes.iter().zip(&shade).zip(&keys) {
             let base = sub(m.centre, c.at);
-            let seen: Vec<V> = m
+            let mut seen: Vec<V> = m
                 .positions
                 .iter()
                 .map(|p| {
@@ -145,7 +224,14 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize) -> Vec<V> {
                 .collect();
             let near = 0.2;
             let screen = |v: V| [(v[0] / v[2] / c.wide + 1.0) * 0.5 * w as f64, (1.0 - v[1] / v[2] / c.tall) * 0.5 * h as f64];
-            for tri in &m.triangles {
+            let count = seen.len() as u32;
+            let down = scale(normalize(m.centre), -t.spacing(key.level) * 1.5);
+            let down = [dot(down, c.right), dot(down, c.up), dot(down, c.forward)];
+            for i in 0..seen.len() {
+                seen.push(add(seen[i], down));
+            }
+            let curtain = rim.iter().flat_map(|[a, b]| [[*a, *b, a + count], [*b, b + count, a + count], [*b, *a, a + count], [b + count, *b, a + count]]);
+            for tri in m.triangles.iter().copied().chain(curtain) {
                 let v = tri.map(|i| seen[i as usize]);
                 if v.iter().any(|v| v[2] < near) {
                     continue;
@@ -177,12 +263,19 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize) -> Vec<V> {
                             continue;
                         }
                         depth[i] = z;
-                        let mix = |f: &dyn Fn(usize) -> f64| z * (k0 * f(tri[0] as usize) + k1 * f(tri[1] as usize) + k2 * f(tri[2] as usize));
+                        let mix = |f: &dyn Fn(usize) -> f64| z * (k0 * f((tri[0] % count) as usize) + k1 * f((tri[1] % count) as usize) + k2 * f((tri[2] % count) as usize));
                         let n = normalize(std::array::from_fn(|a| mix(&|i| m.normals[i][a] as f64)));
                         let mat: [f32; 8] = std::array::from_fn(|a| mix(&|i| m.material[i][a] as f64) as f32);
                         let up = normalize(m.centre);
-                        let light = dot(n, sun).max(0.0) * smoothstep(-0.05, 0.05, dot(up, sun));
-                        out[i] = scale(ground_colour(t, &mat, n, up), 1.7 * light + 0.03 + 0.10 * air);
+                        let light = dot(n, sun).max(0.0) * smoothstep(-0.05, 0.05, dot(up, sun)) * mix(&|i| lit[i]);
+                        let rough = if textured {
+                            let f = add(c.forward, add(scale(c.right, (q[0] / w as f64 * 2.0 - 1.0) * c.wide), scale(c.up, (1.0 - q[1] / h as f64 * 2.0) * c.tall)));
+                            grain(add(c.at, scale(f, z)), z)
+                        } else {
+                            1.0
+                        };
+                        // The sky lights what faces it.
+                        out[i] = scale(ground_colour(t, &mat, n, up), rough * (1.7 * light + (0.03 + 0.16 * air * smoothstep(-0.1, 0.2, dot(up, sun))) * (0.5 + 0.5 * dot(n, up))));
                     }
                 }
             }
@@ -200,7 +293,7 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize) -> Vec<V> {
                 if planet.sea {
                     if let Some(d) = meet(planet.radius_m).filter(|d| *d < far) {
                         let n = normalize(add(c.at, scale(ray, d)));
-                        let clear = (-(far - d) / 25.0).exp();
+                        let clear = (-(far - d) / 14.0).exp();
                         let shine = dot(normalize(sub(sun, ray)), n).max(0.0).powf(90.0);
                         let water = scale([0.012, 0.045, 0.10], 2.2 * dot(n, sun).max(0.0) + 0.15);
                         out[i] = add(add(scale(water, 1.0 - clear), scale(out[i], clear * 0.6)), scale([1.0, 0.95, 0.85], 0.5 * shine));
@@ -212,6 +305,8 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize) -> Vec<V> {
                     let level = (-height.max(0.0) / 9_000.0).exp();
                     let through = if far > 1e9 { if b < 0.0 || height < 70_000.0 { 90_000.0 * level } else { 0.0 } } else { far.min(400_000.0) * level };
                     let k = 1.0 - (-through * air / 70_000.0).exp();
+                    // Deeper overhead.
+                    let haze: V = if far > 1e9 { let z = smoothstep(0.0, 0.7, dot(ray, normalize(c.at))); std::array::from_fn(|i| haze[i] * (1.15 - z * [0.75, 0.62, 0.35][if planet.sea { i } else { 2 }])) } else { haze };
                     out[i] = add(scale(out[i], 1.0 - k), scale(haze, k * (dot(normalize(c.at), sun).max(0.0) * 0.9 + 0.05)));
                 }
             }
@@ -241,7 +336,7 @@ fn view(t: &Terrain, a: &Args) {
     let c = Camera { at, right, up: cross(right, forward), forward, tall, wide: tall * w as f64 / h as f64 };
     let z = t.sample(up, 0.0);
     eprintln!("ground {:.0} m, {}", z.height_m, t.planet().zones[z.zone as usize]);
-    save(a.text("-o").expect("-o"), w, h, &draw(t, &c, sun_of(a, lat, lon), w, h));
+    save(a.text("-o").expect("-o"), w, h, &picture(t, &c, sun_of(a, lat, lon), w, h, a));
 }
 
 fn globe(t: &Terrain, a: &Args) {
@@ -250,7 +345,7 @@ fn globe(t: &Terrain, a: &Args) {
     let up = direction(lat, lon);
     let east = normalize([-up[1], up[0], 0.0]);
     let c = Camera { at: scale(up, t.planet().radius_m * 6.0), right: east, up: cross(up, east), forward: scale(up, -1.0), tall: 0.18, wide: 0.18 };
-    save(a.text("-o").expect("-o"), n, n, &draw(t, &c, sun_of(a, lat, lon + 20.0), n, n));
+    save(a.text("-o").expect("-o"), n, n, &picture(t, &c, sun_of(a, lat, lon + 20.0), n, n, a));
 }
 
 /// The whole planet flat: shaded colour, or its zones.
@@ -312,7 +407,7 @@ fn find(t: &Terrain) {
     }
 }
 
-fn bench(t: &Terrain) {
+fn bench(t: &Terrain, a: &Args) {
     let p = t.planet();
     let keys = |level: u8, n: usize| -> Vec<PatchKey> {
         (0..n)
@@ -324,15 +419,24 @@ fn bench(t: &Terrain) {
             })
             .collect()
     };
+    // A yardstick: how fast this machine is just now.
+    let s = Instant::now();
+    let n: f64 = (0..2_000_000).map(|i| noise(1, [i as f64 * 0.37, i as f64 * 0.11, 0.5])).sum();
+    std::hint::black_box(n);
+    println!("noise takes {:.1} ns", s.elapsed().as_secs_f64() * 1e9 / 2e6);
     println!("{}: one thread, milliseconds a patch (mean, worst)", p.name);
     let mut worst_mean = 0f64;
     for level in (0..=p.max_level).step_by(2).chain([p.max_level]) {
         let mut times: Vec<f64> = keys(level, 60)
             .into_iter()
             .map(|k| {
-                let s = Instant::now();
-                std::hint::black_box(t.patch(k));
-                s.elapsed().as_secs_f64() * 1e3
+                // The best of three: others use this machine too.
+                let once = || {
+                    let s = Instant::now();
+                    std::hint::black_box(t.patch(k));
+                    s.elapsed().as_secs_f64() * 1e3
+                };
+                once().min(once()).min(once())
             })
             .collect();
         times.sort_by(f64::total_cmp);
@@ -349,6 +453,11 @@ fn bench(t: &Terrain) {
     };
     // New patches a second, from positions a tenth of a second apart.
     let demand = |name: &str, path: &dyn Fn(f64) -> V, seconds: f64| {
+        // All round the eye, not only what is in view.
+        let first: Vec<PatchKey> = selected(path(0.0)).into_iter().collect();
+        let s = Instant::now();
+        std::hint::black_box(parallel_on(4, &first, |k| t.patch(*k)));
+        let first_s = s.elapsed().as_secs_f64();
         let mut had: HashMap<PatchKey, ()> = selected(path(0.0)).into_iter().map(|k| (k, ())).collect();
         let (start, mut new, mut peak, mut second, mut most) = (had.len(), 0, 0, 0, had.len());
         let steps = (seconds * 10.0) as usize;
@@ -364,15 +473,16 @@ fn bench(t: &Terrain) {
                 second = 0;
             }
         }
-        println!("  {name}: {start} at first, at most {most} drawn, {:.0} new a second, {peak} in the worst; needs {:.1} threads in the worst", new as f64 / seconds, peak as f64 * worst_mean / 1e3);
+        println!("  {name}: {start} at first ({first_s:.2} s on 4 threads), at most {most} drawn, {:.0} new a second, {peak} in the worst; needs {:.1} threads in the worst", new as f64 / seconds, peak as f64 * worst_mean / 1e3);
     };
     let r = p.radius_m;
     let mu = [("Kerbin", 3.5316e12), ("Mun", 6.5138e10), ("Duna", 3.0136e11)].iter().find(|x| x.0 == p.name).unwrap().1;
     let place = |lat: f64, lon: f64, alt: f64| scale(direction(lat, lon), r + t.height(direction(lat, lon)).max(0.0) + alt);
-    demand("falling at 200 m/s from 6 km", &|s| place(10.0, 40.0, 6_000.0 - 200.0 * s), 29.0);
-    demand("flying at 300 m/s, 500 m up", &|s| place(10.0, 40.0 + (300.0 * s / r).to_degrees(), 500.0), 20.0);
+    let (lat, lon) = (a.number("--lat", 10.0), a.number("--lon", 40.0));
+    demand("falling at 200 m/s from 6 km", &|s| place(lat, lon, 6_000.0 - 200.0 * s), 29.0);
+    demand("flying at 300 m/s, 500 m up", &|s| place(lat, lon + (300.0 * s / r).to_degrees(), 500.0), 20.0);
     for alt in [15_000.0, 75_000.0] {
-        let v = (mu / (r + alt) as f64).sqrt();
+        let v = (mu / (r + alt)).sqrt();
         demand(&format!("orbit at {:.0} km, {v:.0} m/s", alt / 1e3), &|s| scale(direction(5.0, 20.0 + (v * s / r).to_degrees()), r + alt), 20.0);
     }
 }
@@ -389,8 +499,19 @@ fn main() {
         "globe" => globe(&t, &a),
         "view" => view(&t, &a),
         "map" => map(&t, &a),
-        "bench" => bench(&t),
+        "bench" => bench(&t, &a),
         "find" => find(&t),
+        "at" => {
+            // What is along a line, every `--step` metres (100).
+            let (turn, r) = (a.number("--heading", 90.0).to_radians(), t.planet().radius_m);
+            for i in 0..a.number("--count", 40.0) as i32 {
+                let far = i as f64 * a.number("--step", 100.0) / r;
+                let lat = a.number("--lat", 0.0) + (far * turn.cos()).to_degrees();
+                let lon = a.number("--lon", 0.0) + (far * turn.sin() / lat.to_radians().cos()).to_degrees();
+                let s = t.sample(direction(lat, lon), 0.0);
+                println!("{lat:.4} {lon:.4} {:8.1} m  {:?} {}", s.height_m, s.material.map(|m| (m * 100.0) as u8), t.planet().zones[s.zone as usize]);
+            }
+        }
         _ => panic!("globe, view, map, find or bench"),
     }
 }
