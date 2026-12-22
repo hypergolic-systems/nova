@@ -2,12 +2,16 @@
 
 use crate::math::{add, cross, dot, length, scale, sub, V};
 use crate::sample::{Sample, Terrain, MATERIALS};
+use crate::volume::{corner_kept, Rim};
 use crate::sphere::{PatchKey, CELLS};
 
 const N: usize = CELLS + 1;
 
 /// A mesh in body-fixed axes about `centre`, metres. A surface patch has
-/// `CELLS + 1` vertices a side, vertex `(i, j)` at `j · (CELLS + 1) + i`.
+/// `CELLS + 1` vertices a side, vertex `(i, j)` at `j · (CELLS + 1) + i`, and
+/// two triangles a cell; a finest patch leaves out the cells a volume is
+/// open to the sky at, so its triangles are not every patch's, and the
+/// vertices round such a hole are off the lattice by up to half a cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchMesh {
     pub centre: V,
@@ -15,7 +19,8 @@ pub struct PatchMesh {
     pub normals: Vec<[f32; 3]>,
     pub material: Vec<[f32; MATERIALS]>,
     /// Where each vertex is on the parent's triangles, about the same
-    /// centre: a patch drawn there is its parent.
+    /// centre: a patch drawn there is its parent. Round a volume's opening
+    /// it is the vertex itself, so that the hole keeps its edge.
     pub morph: Vec<[f32; 3]>,
     /// Anticlockwise seen from the sky.
     pub triangles: Vec<[u32; 3]>,
@@ -25,7 +30,7 @@ pub struct PatchMesh {
     pub error_m: f32,
 }
 
-fn single(v: V) -> [f32; 3] {
+pub(crate) fn single(v: V) -> [f32; 3] {
     v.map(|c| c as f32)
 }
 
@@ -33,34 +38,73 @@ impl Terrain {
     pub fn patch(&self, key: PatchKey) -> PatchMesh {
         let r = self.planet().radius_m;
         let spacing = self.spacing(key.level);
+        // The finest patches have a hole where a coarser one has a pit.
+        let finest = key.level >= self.planet().max_level;
+        let holed = finest && self.volumes.iter().any(|v| v.is_under(key));
+        let ground = |dir: V| {
+            let (s, recipe) = self.surface_and_recipe(dir, spacing);
+            (if finest { s } else { self.pit(dir, spacing, s) }, recipe)
+        };
         let place = |dir: V, s: &Sample| scale(dir, r + s.height_m);
         let centre = {
             let c = key.centre();
-            place(c, &self.sample(c, spacing))
+            place(c, &ground(c).0)
         };
         // One ring more than the patch, for normals that agree across it.
         const M: usize = N + 2;
         let mut ring: Vec<V> = Vec::with_capacity(M * M);
         let mut material = Vec::with_capacity(N * N);
-        let mut error = 0f64;
+        // Whole, not about the centre: the volume decides by the same bits.
+        let mut places = Vec::with_capacity(if holed { N * N } else { 0 });
+        let mut rock = Vec::with_capacity(if holed { M * M } else { 0 });
+        let (mut error, mut recipe) = (0f64, 0f64);
         for j in 0..M {
             for i in 0..M {
                 let dir = key.direction(i as i64 - 1, j as i64 - 1);
-                let s = self.sample(dir, spacing);
+                let (s, left) = ground(dir);
+                recipe = recipe.max(left);
                 ring.push(sub(place(dir, &s), centre));
+                if holed && (1..=N).contains(&i) && (1..=N).contains(&j) {
+                    places.push(place(dir, &s));
+                }
+                if holed {
+                    rock.push(self.surface_rock(dir, s.height_m));
+                }
                 if (1..=N).contains(&i) && (1..=N).contains(&j) {
                     material.push(s.material);
                     error = error.max(s.omitted_m);
                 }
             }
         }
+        // An edit too small to show may lie between the vertices.
+        if !self.edits().is_empty() {
+            let heights = ring.iter().map(|p| length(add(*p, centre)) - r);
+            let (low, high) = heights.fold((f64::MAX, f64::MIN), |(a, b), h| (a.min(h), b.max(h)));
+            let left_out = self.edits.left_out(key, spacing, r, [low - recipe, high + recipe]);
+            if left_out > 0.0 {
+                error = error.max(recipe + left_out);
+            }
+        }
+        for v in self.volumes.iter().filter(|v| !finest && v.is_under(key)) {
+            error = error.max(self.sample(v.opening, spacing).omitted_m);
+        }
         let at = |i: usize, j: usize| ring[(j + 1) * M + i + 1];
         let mut positions = Vec::with_capacity(N * N);
         let mut normals = Vec::with_capacity(N * N);
+        let mut open = vec![false; if holed { N * N } else { 0 }];
         let mut bounds = 0f64;
         for j in 0..N {
             for i in 0..N {
-                let p = at(i, j);
+                let mut p = at(i, j);
+                if holed {
+                    let beside = |a: i64, b: i64| (key.direction(i as i64 + a, j as i64 + b), rock[(j as i64 + 1 + b) as usize * M + (i as i64 + 1 + a) as usize]);
+                    let rim = self.rim(beside);
+                    open[j * N + i] = matches!(rim, Rim::Open);
+                    if let Rim::Edge(q) = rim {
+                        p = sub(q, centre);
+                        places[j * N + i] = q;
+                    }
+                }
                 bounds = bounds.max(length(p));
                 positions.push(single(p));
                 let k = (j + 1) * M + i + 1;
@@ -77,11 +121,29 @@ impl Terrain {
             for i in 0..CELLS as u32 {
                 let v = j * N as u32 + i;
                 let up = v + N as u32;
+                let four = [v, v + 1, up, up + 1];
+                if holed && four.iter().any(|c| open[*c as usize]) {
+                    if let Some(kept) = corner_kept(four.map(|c| places[c as usize]), four.map(|c| open[c as usize])) {
+                        triangles.push(kept.map(|c| four[c]));
+                    }
+                    continue;
+                }
                 triangles.push([v, up, v + 1]);
                 triangles.push([v + 1, up, up + 1]);
             }
         }
-        PatchMesh { centre, morph: self.morph(key, centre, &positions), positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
+        let mut morph = self.morph(key, centre, &positions);
+        if holed {
+            for j in 0..N {
+                for i in 0..N {
+                    // Any vertex of the hole's edge has air within a cell.
+                    if (0..9).any(|k| rock[(j + k / 3) * M + i + k % 3] < 0.0) {
+                        morph[j * N + i] = positions[j * N + i];
+                    }
+                }
+            }
+        }
+        PatchMesh { centre, morph, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
     }
 
     fn morph(&self, key: PatchKey, centre: V, positions: &[[f32; 3]]) -> Vec<[f32; 3]> {

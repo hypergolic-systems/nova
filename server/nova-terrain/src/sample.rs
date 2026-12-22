@@ -1,7 +1,11 @@
 //! What the ground is at a place.
 
-use crate::math::{Detail, V};
+use std::sync::Arc;
+
+use crate::edit::{self, Edit, EditError, Edits};
+use crate::math::{scale, Detail, V};
 use crate::sphere::{PatchKey, CELLS};
+use crate::volume::{self, Volume};
 
 /// How many ground materials there are. What each is, is the recipe's.
 pub const MATERIALS: usize = 8;
@@ -49,11 +53,70 @@ pub struct Sample {
 #[derive(Clone, Debug)]
 pub struct Terrain {
     planet: Planet,
+    pub(crate) edits: Arc<Edits>,
+    pub(crate) volumes: Arc<[Volume]>,
+    pub(crate) openings: Arc<[PatchKey]>,
 }
 
 impl Terrain {
-    pub fn new(planet: Planet, _edits: Vec<()>) -> Terrain {
-        Terrain { planet }
+    /// The planet's ground with `edits` applied in id order. One that is not
+    /// valid is left out; of two with one id the later stands.
+    pub fn new(planet: Planet, edits: Vec<Edit>) -> Terrain {
+        let mut t = Terrain { edits: Arc::default(), planet, volumes: Arc::new([]), openings: Arc::new([]) };
+        t.volumes = volume::of(t.planet.name, t.planet.radius_m, t.planet.max_level, |dir| t.surface(dir, 0.0).height_m).into();
+        t.edits = Arc::new(Edits::new(edits, t.planet.radius_m));
+        t.openings = t.find_openings().into();
+        t
+    }
+    /// In id order.
+    pub fn edits(&self) -> &[Edit] {
+        self.edits.list()
+    }
+    /// This ground with one more edit, or with the edit of its id replaced,
+    /// and the finest patches that changed. An edit that is not valid changes
+    /// nothing.
+    ///
+    /// The list can be very long, hundreds of thousands for the widest
+    /// craters: a caller that holds the patches it has loaded should ask
+    /// [`Terrain::edit_touches`] of those instead.
+    pub fn with_edit(&self, edit: Edit) -> (Terrain, Vec<PatchKey>) {
+        if !edit.is_valid() {
+            return (self.clone(), Vec::new());
+        }
+        let level = self.planet.max_level;
+        let was = self.edits().iter().find(|e| e.id == edit.id);
+        let mut changed: Vec<PatchKey> = Vec::new();
+        for e in was.into_iter().chain([&edit]).filter(|e| e.shown(self.spacing(level)) > 0.0) {
+            changed.extend(edit::touching(e, level, self.planet.radius_m));
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        let edits = self.edits().iter().copied().chain([edit]).collect();
+        (Terrain::new(self.planet.clone(), edits), changed)
+    }
+    /// The least radius an edit is wholly drawn at, m: twice the distance
+    /// between the finest vertices. A smaller one is there in part, and of
+    /// half this or less nothing is.
+    pub fn least_edit_radius_m(&self) -> f64 {
+        2.0 * self.spacing(self.planet.max_level)
+    }
+    /// Whether an edit is one to accept, or why not. A terrain takes a valid
+    /// one that is too small, though it may show nothing of it.
+    pub fn check_edit(&self, edit: &Edit) -> Result<(), EditError> {
+        let least_m = self.least_edit_radius_m();
+        if !edit.is_valid() {
+            Err(EditError::Malformed)
+        } else if edit.radius_m() < least_m {
+            Err(EditError::TooSmall { least_m })
+        } else {
+            Ok(())
+        }
+    }
+    /// Whether an edit changes what is drawn of a patch, of any level: not
+    /// if it is too small to show there. (Its patch's `error_m` then grows
+    /// all the same.) To replace an edit, ask of the old and the new.
+    pub fn edit_touches(&self, edit: &Edit, key: PatchKey) -> bool {
+        edit.is_valid() && edit.shown(self.spacing(key.level.min(self.planet.max_level))) > 0.0 && edit::reaches(edit, key, self.planet.radius_m)
     }
     pub fn planet(&self) -> &Planet {
         &self.planet
@@ -63,13 +126,43 @@ impl Terrain {
         PatchKey::side(level) * self.planet.radius_m / CELLS as f64
     }
     /// The ground in direction `dir` (unit), leaving out what is too small
-    /// to show at `spacing_m`; never finer than the finest patches.
+    /// to show at `spacing_m`; never finer than the finest patches. Where a
+    /// volume is open to the sky it is the floor the sky sees.
     pub fn sample(&self, dir: V, spacing_m: f64) -> Sample {
+        self.pit(dir, spacing_m, self.surface(dir, spacing_m))
+    }
+    /// The surface's sample `s` with the volumes that are open there.
+    pub(crate) fn pit(&self, dir: V, spacing_m: f64, mut s: Sample) -> Sample {
+        for v in self.volumes.iter() {
+            let p = scale(dir, self.planet.radius_m + s.height_m);
+            if !v.near(p) {
+                continue;
+            }
+            let rock = v.rock(p);
+            let depth = v.depth(s.height_m + s.omitted_m);
+            let floor = if rock < 0.0 { v.floor(dir, s.height_m) } else { s.height_m };
+            let deep = s.height_m - floor;
+            let w = Detail::new(spacing_m.max(self.spacing(self.planet.max_level))).shown(v.opening_m);
+            // The finest ground may be across the opening's edge from this.
+            let edge = if rock.abs() < 2.0 * s.omitted_m { depth } else { 0.0 };
+            s.height_m -= w * deep;
+            s.omitted_m += (1.0 - w) * deep + edge;
+        }
+        s
+    }
+    /// The ground as if every volume were closed.
+    pub(crate) fn surface(&self, dir: V, spacing_m: f64) -> Sample {
+        self.surface_and_recipe(dir, spacing_m).0
+    }
+    /// The same, and what the recipe alone left out.
+    pub(crate) fn surface_and_recipe(&self, dir: V, spacing_m: f64) -> (Sample, f64) {
         let mut detail = Detail::new(spacing_m.max(self.spacing(self.planet.max_level)));
         let s = (self.planet.surface)(&self.planet, dir, &mut detail);
         let sum: f32 = s.material.iter().sum();
-        let material = if sum > 0.0 { s.material.map(|w| w / sum) } else { std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }) };
-        Sample { height_m: s.height_m, material, zone: s.zone, omitted_m: detail.omitted_m }
+        let mut material = if sum > 0.0 { s.material.map(|w| w / sum) } else { std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }) };
+        let recipe_m = detail.omitted_m;
+        let height_m = self.edits.apply(dir, self.planet.radius_m, self.planet.max_relief_m, s.height_m, &mut material, &mut detail);
+        (Sample { height_m, material, zone: s.zone, omitted_m: detail.omitted_m }, recipe_m)
     }
     /// The finest ground's height above the radius, m.
     pub fn height(&self, dir: V) -> f64 {
