@@ -8,7 +8,7 @@
 sampler2D _Swell, _Chop, _Ripple, _Lace;
 float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
-float4 _Rough, _TexOffset, _Up, _HazeColour;
+float4 _Sun, _Rough, _TexOffset, _Up, _HazeColour;
 float3 _Deep, _Shallow, _Clear, _Sky, _Below;
 float _NearEnds, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
 
@@ -156,22 +156,19 @@ float2 lace (float2 lay, Place p) {
 }
 
 // From 0 to 1, in cells of `cell` m about the planet's centre.
-uint hash (uint3 v) {
-  v = v * 1664525u + 1013904223u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  v ^= v >> 16u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  return v.x ^ v.z;
+float4 hash (uint4 v) {
+  v ^= v >> 15u; v *= 0x2C1B3C6Du;
+  v ^= v >> 12u; v *= 0x297A2D39u;
+  return ((v ^ (v >> 15u)) & 65535u) / 65535.0;
 }
 float wide (float3 at, float cell) {
   float3 x = (_Up.xyz * _Up.w + at) / cell + 4096, c = floor(x), f = x - c;
   f = f * f * (3 - 2 * f);
-  float v = 0;
-  for (int k = 0; k < 8; k++) {
-    float3 o = float3(k & 1, (k >> 1) & 1, k >> 2), w = lerp(1 - f, f, o);
-    v += w.x * w.y * w.z * ((hash(uint3(c + o)) & 65535u) / 65535.0);
-  }
-  return v;
+  uint3 lo = uint3(c) * uint3(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du), hi = lo + uint3(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
+  uint4 square = uint4(lo.x, hi.x, lo.x, hi.x) + uint4(lo.y, lo.y, hi.y, hi.y);
+  float4 v = lerp(hash(square + lo.z), hash(square + hi.z), f.z);
+  v.xy = lerp(v.xy, v.zw, f.y);
+  return lerp(v.x, v.y, f.x);
 }
 
 // ---- Light
@@ -252,7 +249,7 @@ float4 frag (v2f i) : SV_Target {
 
   float3 lean = w.slope - up * dot(w.slope, up);
   float3 n = normalize(up - lean);
-  float3 sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
+  float3 sun = normalize(mul((float3x3)unity_WorldToObject, _Sun.w > 0 ? _Sun.xyz : _WorldSpaceLightPos0.xyz));
   // How much day there is, for what the sky gives.
   float set = dot(sun, up);
   float3 beam = _LightColor0.rgb * smoothstep(-0.06, 0.04, set);

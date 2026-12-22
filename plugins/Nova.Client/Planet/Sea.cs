@@ -77,7 +77,7 @@ namespace Nova.Client.Planet {
     static int frames;
 
     static readonly int MorphId = Shader.PropertyToID("_Morph"), UpId = Shader.PropertyToID("_Up"), TexOffsetId = Shader.PropertyToID("_TexOffset"),
-      SkirtsId = Shader.PropertyToID("_Skirts"), AboveId = Shader.PropertyToID("_Above"), SurfId = Shader.PropertyToID("_Surf"), OpacityId = Shader.PropertyToID("_Opacity"), NearEndsId = Shader.PropertyToID("_NearEnds"), InsideId = Shader.PropertyToID("_Inside"),
+      SkirtsId = Shader.PropertyToID("_Skirts"), AboveId = Shader.PropertyToID("_Above"), SurfId = Shader.PropertyToID("_Surf"), OpacityId = Shader.PropertyToID("_Opacity"), NearEndsId = Shader.PropertyToID("_NearEnds"), InsideId = Shader.PropertyToID("_Inside"), SunId = Shader.PropertyToID("_Sun"),
       WaveId = Shader.PropertyToID("_Wave"), HazeId = Shader.PropertyToID("_HazeDensity"), HazeHeightId = Shader.PropertyToID("_HazeScaleHeight"), HazeColourId = Shader.PropertyToID("_HazeColour");
 
     // Loads its shaders; why it cannot be drawn, or null.
@@ -207,6 +207,8 @@ namespace Nova.Client.Planet {
         b.Ocean.renderQueue = opacity < 1f ? (int)RenderQueue.Geometry - 50 : -1;
       }
       if (b.NearEnds != camera.farClipPlane) b.Ocean.SetFloat(NearEndsId, b.NearEnds = camera.farClipPlane);
+      Vector3 sun = (Planetarium.fetch.Sun.position - camera.transform.position).normalized;
+      b.Ocean.SetVector(SunId, new Vector4(sun.x, sun.y, sun.z, 1f));
       double surf = seconds / 7.0;
       b.Ocean.SetFloat(SurfId, (float)(surf - Math.Floor(surf)));
       DrawTiles(seconds, altitude);
