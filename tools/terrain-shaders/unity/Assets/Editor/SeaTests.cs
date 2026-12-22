@@ -29,6 +29,7 @@ public static class SeaTests {
     No_repeat_shows();
     From_above_it_is_the_globes_sea();
     Dark_at_night();
+    The_sky_is_mirrored_after_sunset();
     The_Sun_glints();
     Shallows_are_clear_and_the_deep_is_not();
     From_inside_it_is_whole();
@@ -441,6 +442,23 @@ public static class SeaTests {
         var c = Mean(s.Shoot(W, W));
         Check("dark at night from " + high + " m", c.maxColorComponent < 0.03f, c.ToString());
       }
+    }
+  }
+
+  // KSP's sunlight is out then, and says nothing of where the Sun is.
+  static void The_sky_is_mirrored_after_sunset() {
+    foreach (float high in new[] { 3f, 1500f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
+      s.sun.enabled = false;
+      s.Ambient(0);
+      Open(s, sea, high);
+      Look(s, high, 12);
+      var seen = new List<float>();
+      foreach (float set in new[] { 5f, 30f }) {
+        Vector3 to = Quaternion.AngleAxis(set, Vector3.right) * Vector3.ProjectOnPlane(Vector3.forward, UpHere).normalized;
+        sea.ocean.SetVector("_Sun", new Vector4(to.x, to.y, to.z, 1));
+        seen.Add(Mean(s.Shoot(W, W)).g);
+      }
+      Check("the sky is mirrored after sunset and not at night, from " + high + " m", seen[0] > seen[1] + 0.004f && seen[1] < 0.004f, seen[0] + ", " + seen[1]);
     }
   }
 

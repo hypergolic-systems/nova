@@ -8,7 +8,7 @@
 sampler2D _Swell, _Chop, _Ripple, _Lace;
 float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
-float4 _Rough, _TexOffset, _Up, _HazeColour;
+float4 _Sun, _Rough, _TexOffset, _Up, _HazeColour;
 float3 _Deep, _Shallow, _Clear, _Sky, _Below;
 float _NearEnds, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
 
@@ -252,7 +252,7 @@ float4 frag (v2f i) : SV_Target {
 
   float3 lean = w.slope - up * dot(w.slope, up);
   float3 n = normalize(up - lean);
-  float3 sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
+  float3 sun = normalize(mul((float3x3)unity_WorldToObject, _Sun.w > 0 ? _Sun.xyz : _WorldSpaceLightPos0.xyz));
   // How much day there is, for what the sky gives.
   float set = dot(sun, up);
   float3 beam = _LightColor0.rgb * smoothstep(-0.06, 0.04, set);

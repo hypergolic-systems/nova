@@ -31,6 +31,9 @@
 //               shader knows by the Sun's height.
 //   _NearEnds   float  the far plane of the nearer of KSP's two cameras,
 //               which draws over the other's picture.
+//   _Sun        float4 toward the Sun, in the world's axes, and 1. KSP puts
+//               its light out when the Sun has set, and the sky still
+//               shines. With 0 for its fourth it is where the light is.
 //   _Inside     float  1: the eye is under the water, whose colour is _Below.
 //
 // Drawn after the ground, over it; while it fades (_Opacity under 1) the
@@ -61,6 +64,7 @@ Shader "Nova/Sea" {
     _Clear ("Clear shallows, close to", Color) = (0.16,0.50,0.52,1)
     _Sky ("Sky, against Kerbin's", Color) = (1,1,1,1)
     _NearEnds ("Where the near camera's picture ends", Float) = 0
+    _Sun ("Toward the Sun", Vector) = (0,0,0,0)
     _Inside ("The eye is under water", Range(0,1)) = 0
     _Below ("Inside the water", Color) = (0.0,0.20,0.29,1)
   }
