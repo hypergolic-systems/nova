@@ -180,11 +180,14 @@ fn rest_on_quads(offset: (f64, f64), seconds: f64, spin: bool, seam_m: f64) -> R
 /// weight within half a percent, as on the pad. Where the four meet its
 /// centre of mass is a few centimetres to one side, its base over all four:
 /// exactly over the corner it is not at rest but balanced
-/// (`balances_on_a_ridge`).
+/// (`balances_on_a_ridge`). So too across a seam: it stands 4 cm to the
+/// east or west of the line, and its foot, 0.6 m in radius, is on both
+/// quads and on the step between them
+/// (`a_balance_on_a_seam_ends_flush_on_one_side` is on the line itself).
 #[test]
 fn rests_on_quads() {
     let mut failed = Vec::new();
-    let places = [((0.04, 0.03), "where four quads meet, to the north-east"), ((-0.05, 0.02), "where four quads meet, to the west"), ((0.0, 37.0), "across a seam"), ((-150.3, 150.2), "near a vertex"), ((-40.0, 61.0), "within a triangle")];
+    let places = [((0.04, 0.03), "where four quads meet, to the north-east"), ((-0.05, 0.02), "where four quads meet, to the west"), ((0.04, 37.0), "across a seam, to the east"), ((-0.04, 37.0), "across a seam, to the west"), ((-150.3, 150.2), "near a vertex"), ((-40.0, 61.0), "within a triangle")];
     for (offset, place) in places {
         for spin in [false, true] {
             for seam in [0.0, 0.01] {
@@ -221,6 +224,66 @@ fn balances_on_a_ridge() {
         }
     }
     assert!(failed.is_empty(), "not at rest: {failed:?}");
+}
+
+/// The same over a seam whose far side is higher by a centimetre, or not at
+/// all: the stack's centre of mass exactly over the line is over the edge of
+/// what holds it up. It may stand there a while; then it goes over to one
+/// side, no faster than falling so far makes it, gaining no energy and
+/// breaking nothing, and lies on three points or more with its weight
+/// between them.
+#[test]
+fn a_balance_on_a_seam_ends_flush_on_one_side() {
+    for seam in [0.0, 0.01] {
+        for east in [-1e-4, 0.0, 1e-4] {
+            let mut world = World::new(params());
+            add_quads(&mut world, 2, &|_, _| 0.0, seam);
+            let (parts, mut state) = stack_on_pad(0.002);
+            let at = (V3::X * R + V3::Y * east + V3::Z * 37.0).normalize();
+            let lift = Q::from_rotation_arc(V3::X, at);
+            // Let go 2 mm over the higher side.
+            let over = (V3::X * R + V3::Y * 1e-3 + V3::Z * 37.0).normalize();
+            let ground = world.cast_ground(over * (R + 10.0), -over, 20.0).expect("ground under the stack");
+            state.position = lift * (state.position - V3::X * R) + at * (R + 10.0 - ground);
+            state.rotation = lift * state.rotation;
+            state.velocity = V3::ZERO;
+            state.angular_velocity = V3::ZERO;
+            let mass = total_mass(&parts);
+            let v = world.add_vessel(parts, state, false);
+            let start = world.centre_of_mass(v);
+            let g = gravity(start);
+            let mut energy = 0.0f64;
+            let (mut gain, mut excess, mut fastest, mut settled) = (0.0f64, f64::NEG_INFINITY, 0.0f64, V3::ZERO);
+            for k in 0..6000 {
+                let r = world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: g }]);
+                assert!(r.vessels[0].broken.is_empty() && r.vessels[0].crashed.is_empty(), "it broke");
+                let (vel, w) = (world.centre_of_mass_velocity(v), world.state(v).angular_velocity);
+                let fell = g.dot(world.centre_of_mass(v) - start);
+                let now = 0.5 * vel.length_squared() + 0.5 * world.angular_momentum(v).dot(w) / mass - fell;
+                gain = gain.max(now - energy);
+                energy = energy.min(now);
+                let sideways = (vel - at * vel.dot(at)).length();
+                fastest = fastest.max(sideways);
+                excess = excess.max(sideways - (2.0 * fell.max(0.0)).sqrt());
+                if k == 5000 {
+                    settled = world.state(v).rotation * V3::Y;
+                }
+            }
+            let end = world.state(v).rotation * V3::Y;
+            let com = world.centre_of_mass(v);
+            // Its weight between the points it lies on: from its centre of
+            // mass they are to be seen all round.
+            let mut headings: Vec<f64> = world.contacts(v).iter().filter(|c| c.impulse_n_s > 0.0).map(|c| (c.point - com).dot(V3::Z).atan2((c.point - com).dot(V3::Y))).collect();
+            headings.sort_by(f64::total_cmp);
+            let widest = (0..headings.len()).map(|i| if i + 1 < headings.len() { headings[i + 1] - headings[i] } else { headings[0] + std::f64::consts::TAU - headings[i] }).fold(0.0, f64::max);
+            let lean = end.dot(at).clamp(-1.0, 1.0).acos().to_degrees();
+            println!("seam {seam} m, {east} m east of it: lies at {lean:.4}° on {} points, {:.0}° at most between them, sideways {fastest:.2e} m/s ({excess:.1e} beyond its fall), gain {gain:.1e} J/kg", headings.len(), widest.to_degrees());
+            assert!(headings.len() >= 3 && widest <= std::f64::consts::PI + 1e-3, "not lying on its foot: {headings:?}");
+            assert!(settled.cross(end).length() < 1e-7, "still moving after 100 s");
+            assert!(gain < 1e-6, "gained {gain} J/kg");
+            assert!(excess < 1e-4, "{excess} m/s faster than its fall");
+        }
+    }
 }
 
 /// What a balance on a corner is: with its centre of mass a tenth of a

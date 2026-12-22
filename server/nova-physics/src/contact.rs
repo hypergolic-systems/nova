@@ -52,11 +52,16 @@ const PUSH_OUT_M_S: f64 = 0.03;
 const MARGIN_M: f64 = 0.02;
 /// How long the ground takes to stop what strikes it, s. A structure is
 /// stopped, not when its foot is, but when the rest of it has come down on
-/// that: a quarter of a period of its lengthwise vibration. Spacecraft and
-/// their stages are built to have the slowest of those at some 30 Hz (what
-/// launchers ask of what they carry): 1/(4·30 Hz). It is no give of the
-/// ground or the vessel: it only says which points strike together, those a
-/// few millimetres apart in a landing at a few m/s, and nothing at rest.
+/// that: a quarter of a period of its lengthwise vibration. Launchers ask
+/// that of a spacecraft standing on its base to be at 31 Hz or more (27 Hz
+/// from 4.5 t; Ariane 5 User's Manual, issue 5 revision 2, October 2016,
+/// §4.2.3.4): 1/(4·31 Hz). It is no give of the ground or the vessel: it
+/// only says which points strike together, those a few millimetres apart in
+/// a landing at a few m/s, and nothing at rest. Half of it and twice give
+/// nearly the same landings (a craft 4 m tall on a base 0.9 m wide, at 3
+/// m/s: the same up to 0.6° off level; at 2.2°, where it matters least and
+/// the craft goes on rocking, 0.51, 0.45 and 0.43 m/s sideways, against
+/// 0.58 with edges that strike one by one).
 const IMPACT_S: f64 = 0.008;
 /// The parts an impact is worked out in.
 const STAGES: usize = 8;

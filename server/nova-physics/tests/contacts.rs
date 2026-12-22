@@ -424,6 +424,69 @@ fn a_foot_that_does_not_reach_the_ground_has_not_struck() {
     }
 }
 
+/// What a short foot bears of a landing (the test above) is no more than it
+/// would if it were as long as the others and really struck, at the same
+/// speed: stopping it with them cannot break it. Whether it stands inside
+/// the others or is a corner that comes down after them, however short it
+/// is, and wherever in a step the landing falls. And while it is off the
+/// ground it is not reported touching, nor any point of it.
+#[test]
+fn a_short_foot_bears_no_more_than_one_that_strikes() {
+    // The most the fourth foot's joint bears in a landing: pull or push,
+    // shear, N, and bending, N·m.
+    let land = |place: (f64, f64), short: f64, down: f64, gap: f64| {
+        let mut world = World::new(params());
+        ground(&mut world, Mesh::One, (0.0, 0.0));
+        let slab: Vec<V3> = (0..8).map(|i| V3::new(if i & 1 == 0 { -1.7 } else { 1.7 }, if i & 2 == 0 { 1.0 } else { 2.0 }, if i & 4 == 0 { -1.7 } else { 1.7 })).collect();
+        let hub = PartSpec { id: 1, parent: None, pose: (V3::ZERO, Q::IDENTITY), hulls: vec![slab], mass_kg: 3000.0, joint: None, crash_tolerance_m_s: 1e9 };
+        let foot = |id: u32, (e, n): (f64, f64), up: f64| PartSpec {
+            id, parent: Some(0), pose: (V3::ZERO, Q::IDENTITY), mass_kg: 100.0, crash_tolerance_m_s: 1e9,
+            hulls: vec![prism(8, up, 1.0, 0.1).into_iter().map(|p| p + V3::new(e, 0.0, n)).collect()],
+            joint: Some(JointSpec { at: V3::new(e, 1.0, n), axis: V3::Y, node_size: 1, breaking_force_kn: 1e9, breaking_torque_knm: 1e9, surface: false }),
+        };
+        let parts = vec![hub, foot(2, (1.5, -1.5), 0.0), foot(3, (-1.5, -1.5), 0.0), foot(4, (-1.5, 1.5), 0.0), foot(5, place, short)];
+        let feet: Vec<V3> = parts[4].hulls[0].iter().copied().filter(|p| p.y == short).collect();
+        let v = world.add_vessel(parts, standing(V3::X * (R + gap), -V3::X * down), false);
+        let mut most = [0.0f64; 3];
+        for _ in 0..100 {
+            let r = world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: -V3::X * G0 }]);
+            let l = world.joint_loads(v)[3];
+            assert_eq!(l.part, 4);
+            for (m, l) in most.iter_mut().zip([l.axial_n.abs(), l.shear_n, l.bending_n_m]) {
+                *m = m.max(l);
+            }
+            // How far it is off the ground after the step.
+            let s = world.state(v);
+            let off = feet.iter().map(|&p| (s.position + s.rotation * p).x - R).fold(f64::INFINITY, f64::min);
+            let points = world.contacts(v).iter().filter(|c| c.part == 4).count();
+            if off > 2e-4 {
+                assert!(!r.vessels[0].touching.contains(&4) && points == 0, "{short} m short at {down} m/s: {off} m off the ground, but reported on it at {points} points");
+            }
+        }
+        most
+    };
+    let mut worst = [0.0f64; 3];
+    for place in [(0.2, -0.3), (1.5, 1.5)] {
+        for down in [1.0, 3.0, 10.0] {
+            for gap in [0.05, 0.063, 0.071, 0.088] {
+                let struck = land(place, 0.0, down, gap);
+                for short in [0.0005, 0.002, 0.005, 0.01, 0.02, 0.04, 0.08] {
+                    let bore = land(place, short, down, gap);
+                    // A level strike has nothing sideways in it. One that slid
+                    // has friction's 0.8 of its push, 1 m from the joint.
+                    let of = [bore[0] / struck[0], bore[1] / (0.8 * struck[0]), bore[2] / (0.8 * struck[0] * 1.0)];
+                    println!("foot at {place:?}, {:.1} mm short, {down} m/s from {gap}: bore {bore:.0?} of {struck:.0?} ({of:.2?})", short * 1e3);
+                    for (w, o) in worst.iter_mut().zip(of) {
+                        *w = w.max(o);
+                    }
+                }
+            }
+        }
+    }
+    println!("at most {worst:.3?} of a real strike's push, and of the shear and bending friction could have given it");
+    assert!(worst.iter().all(|&w| w <= 1.001), "a foot that fell short bore more than one that struck: {worst:?}");
+}
+
 /// A tall craft set down on a slope stands while its weight falls inside its
 /// base and goes over when it does not: nothing in the contacts holds it up
 /// or helps it over.

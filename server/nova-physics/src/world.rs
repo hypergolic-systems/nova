@@ -13,8 +13,10 @@ use std::sync::Mutex;
 
 /// Restitution of every collider, as of the ground: none.
 const RESTITUTION: f64 = 0.0;
-/// A contact point counts as touching within this distance, m.
+/// A contact point counts as touching within this distance, m: of another
+/// vessel (Rapier holds two bodies up to so far apart), and of the ground.
 const TOUCH_M: f64 = 0.01;
+const TOUCH_GROUND_M: f64 = 1e-4;
 /// `user_data` of a vessel's collider: this bit, the vessel's handle and
 /// the part's index.
 const VESSEL_BIT: u128 = 1 << 64;
@@ -590,7 +592,7 @@ impl World {
         drop(hooks);
         let turned = Q::from_scaled_axis(self.spin * dt) * self.rotation;
         for v in self.vessels.values_mut() {
-            v.ground.finish(&v.hulls, &ground, turned, self.rapier.bodies[v.body].position(), TOUCH_M);
+            v.ground.finish(&v.hulls, &ground, turned, self.rapier.bodies[v.body].position(), TOUCH_GROUND_M);
         }
         let spin = self.spin;
         // Until it is told otherwise the planet stays where it is now.
@@ -791,7 +793,7 @@ impl World {
 
     /// Every contact point solved in the step, with the ground and between
     /// vessels, each with the normal into the vessel's part, and whether it
-    /// touches (within `TOUCH_M`) after the step.
+    /// touches (within `TOUCH_M`, `TOUCH_GROUND_M`) after the step.
     fn touches(&self) -> Vec<Touch> {
         let mut out = Vec::new();
         for (&vessel, v) in &self.vessels {
@@ -801,7 +803,7 @@ impl World {
                 part: t.part,
                 contact: Contact { point: pose * t.body, normal: t.normal },
                 other: Other::Ground,
-                touching: t.near && t.gap <= TOUCH_M,
+                touching: t.near,
                 pressed: t.pressed,
                 depth: -t.gap,
                 impulse: t.impulse,
@@ -865,7 +867,7 @@ impl World {
         }
         self.touches()
             .into_iter()
-            .filter(|t| t.vessel == h.0)
+            .filter(|t| t.vessel == h.0 && (t.touching || t.pressed))
             .map(|t| ContactPoint {
                 part: t.part,
                 point: t.contact.point,
@@ -1030,7 +1032,8 @@ struct Touch {
     contact: Contact,
     other: Other,
     touching: bool,
-    /// It was pushed there in the step (rather than only near).
+    /// It was pushed there in the step (rather than only near, or about to
+    /// strike and stopped with what did).
     pressed: bool,
     /// How deep the shapes overlap, m (negative: apart), and the normal
     /// impulse applied at the point over the step, N·s.
