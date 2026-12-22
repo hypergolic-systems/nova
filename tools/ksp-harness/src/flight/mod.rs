@@ -110,6 +110,9 @@ pub struct Flight<'a> {
     sas_below: Option<f64>,
     /// How long the throttle stays as it was after a landing, s.
     cut_after: f64,
+    /// How long each exchange with the server took, s, and at what UT: with
+    /// no KSP that is a tick, and what goes with it.
+    took: Vec<(f64, f64)>,
 }
 
 /// A leg of a flight: its programs, and the ground it is flown over.
@@ -122,7 +125,7 @@ pub enum Below {
 
 impl<'a> Flight<'a> {
     fn new(report: &'a mut Report, link: Box<dyn Link + 'a>) -> Flight<'a> {
-        Flight { report, link, vessel: 0, site: None, surface: None, drawn_at_rest: None, drawn: Vec::new(), sas_below: None, cut_after: 0.0 }
+        Flight { report, link, vessel: 0, site: None, surface: None, drawn_at_rest: None, drawn: Vec::new(), sas_below: None, cut_after: 0.0, took: Vec::new() }
     }
 
     fn site(&self) -> Result<Site> {
@@ -320,13 +323,13 @@ impl<'a> Flight<'a> {
             if status.finished {
                 if status.touchdown.is_some() {
                     for _ in 0..(self.cut_after / DT).round() as usize {
-                        self.link.give(&Command { throttle, ..Command::HANDS_OFF })?;
+                        self.give(&Command { throttle, ..Command::HANDS_OFF })?;
                     }
-                    self.link.give(&command)?;
+                    self.give(&command)?;
                 }
                 return Ok((status, command));
             }
-            self.link.give(&command)?;
+            self.give(&command)?;
             throttle = command.throttle;
             n += 1;
             if n % 10 == 0 {
@@ -341,7 +344,7 @@ impl<'a> Flight<'a> {
         let until = self.ut()? + seconds;
         let mut n = 0usize;
         loop {
-            self.link.give(&Command::HANDS_OFF)?;
+            self.give(&Command::HANDS_OFF)?;
             let ut = self.ut()?;
             n += 1;
             if n % 10 == 0 && seconds > 1.0 {
@@ -368,6 +371,24 @@ impl<'a> Flight<'a> {
 
     pub fn helpers(&mut self) -> Result<(bool, bool)> {
         self.link.helpers()
+    }
+
+    fn give(&mut self, command: &Command) -> Result<()> {
+        let started = Instant::now();
+        self.link.give(command)?;
+        let took = started.elapsed().as_secs_f64();
+        let ut = self.ut()?;
+        self.took.push((ut, took));
+        Ok(())
+    }
+
+    /// The longest exchange between two UTs, ms, and the median of all.
+    pub fn slowest_ms(&self, from: f64, to: f64) -> Option<(f64, f64)> {
+        let mut all: Vec<f64> = self.took.iter().map(|(_, t)| t * 1e3).collect();
+        all.sort_by(f64::total_cmp);
+        let median = *all.get(all.len() / 2)?;
+        let there = self.took.iter().filter(|(ut, _)| (from..=to).contains(ut)).map(|(_, t)| t * 1e3);
+        Some((there.fold(0.0, f64::max), median))
     }
 
     fn toggle(&mut self, what: Helper) -> Result<()> {

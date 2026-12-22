@@ -110,13 +110,13 @@ pub fn run(settings: &Settings, touch: &Touch, dir: PathBuf) -> Result<()> {
         if burning > 10_000 {
             bail!("it does not burn {} kg", touch.burn);
         }
-        flight.link.give(&Command { throttle: 1.0, ..Command::HANDS_OFF })?;
+        flight.give(&Command { throttle: 1.0, ..Command::HANDS_OFF })?;
     }
     let now = flight.ut()?;
     let upright = turn(Vec3d::new(0.0, 0.0, 1.0), body.spin * (now - s.ut), upright);
     let at = place.direction(&body, now) * at.norm();
     flight.link.put(cp::DevSetMotion { vessel, position: vec(at), velocity: vec(spin.cross(at)), rotation: quat(upright), angular_velocity: vec(spin), translation_only: false })?;
-    flight.link.give(&Command::HANDS_OFF)?;
+    flight.give(&Command::HANDS_OFF)?;
     let from = flight.ut()?;
 
     let down = vec![Program::Descend { speed: touch.speed, onto: Some(place) }];
@@ -144,7 +144,7 @@ pub fn run(settings: &Settings, touch: &Touch, dir: PathBuf) -> Result<()> {
     let held = Command { throttle: last.throttle, ..Command::HANDS_OFF };
     let mut contact = None;
     for _ in 0..200 + (touch.cut_after / 0.02) as usize {
-        flight.link.give(&held)?;
+        flight.give(&held)?;
         let s = flight.link.snapshot()?.0;
         if contact.is_none() && s.response.as_ref().is_some_and(|r| r.contact) {
             contact = Some(s.ut);
@@ -156,7 +156,7 @@ pub fn run(settings: &Settings, touch: &Touch, dir: PathBuf) -> Result<()> {
     if let &[from, long, throttle] = touch.pulse.as_slice() {
         flight.wait((from - touch.cut_after).max(0.0))?;
         for _ in 0..(long / 0.02).round() as usize {
-            flight.link.give(&Command { throttle, ..Command::HANDS_OFF })?;
+            flight.give(&Command { throttle, ..Command::HANDS_OFF })?;
         }
     }
     let there = flight.wait(touch.watch)?;

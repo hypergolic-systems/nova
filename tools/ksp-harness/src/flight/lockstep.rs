@@ -27,7 +27,7 @@ impl Lockstep {
             over => {
                 let kept = KeptGround::load(&kept_dir())?.filter(|k| k.usable() && gamedata.join("Squad").is_dir());
                 if kept.is_none() && over == Over::Kept {
-                    bail!("no real ground is kept in {} (or KSP's models are not at {}): fly with --ksp first", kept_dir().display(), gamedata.display());
+                    bail!("no real ground is kept in {} (or KSP's models are not at {}): fly with --ksp, then `ksp-harness keep-ground` its journal", kept_dir().display(), gamedata.display());
                 }
                 kept
             }
