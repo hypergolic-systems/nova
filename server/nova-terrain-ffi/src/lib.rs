@@ -16,6 +16,7 @@
 //! after it is closed.
 
 mod globe;
+mod lava;
 mod mesh;
 mod queue;
 
@@ -26,6 +27,7 @@ use nova_terrain::bake::{ROCK_SHADE, ROCK_SLOPE};
 use nova_terrain::{recipe, PatchKey, Terrain, MATERIALS};
 
 pub use globe::*;
+pub use lava::{nt_lava_nodes, nt_mesh_lava, LavaView, NtLavaNode, NtLavaVertex};
 pub use mesh::{Vertex, LEAN, WHOLE};
 use queue::Queue;
 

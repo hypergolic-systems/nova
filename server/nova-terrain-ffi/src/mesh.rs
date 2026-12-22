@@ -4,6 +4,8 @@
 
 use nova_terrain::{PatchKey, Terrain, CELLS, MATERIALS};
 
+use crate::lava::{flow, Flow};
+
 /// A material weight of one.
 pub const WHOLE: u8 = 255;
 
@@ -30,6 +32,8 @@ pub struct Built {
     pub centre: [f64; 3],
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u16>,
+    /// What flows over it, if anything does.
+    pub lava: Option<Flow>,
     pub bounds: [[f32; 3]; 2],
     pub error_m: f32,
     pub build_ms: f32,
@@ -37,10 +41,11 @@ pub struct Built {
 
 impl Built {
     pub fn failed(key: PatchKey) -> Built {
-        Built { key, centre: [0.0; 3], vertices: Vec::new(), indices: Vec::new(), bounds: [[0.0; 3]; 2], error_m: 0.0, build_ms: 0.0 }
+        Built { key, centre: [0.0; 3], vertices: Vec::new(), indices: Vec::new(), lava: None, bounds: [[0.0; 3]; 2], error_m: 0.0, build_ms: 0.0 }
     }
     pub fn bytes(&self) -> u64 {
-        (std::mem::size_of_val(&self.vertices[..]) + std::mem::size_of_val(&self.indices[..])) as u64
+        let lava = self.lava.as_ref().map_or(0, |l| std::mem::size_of_val(&l.vertices[..]) + std::mem::size_of_val(&l.indices[..]));
+        (std::mem::size_of_val(&self.vertices[..]) + std::mem::size_of_val(&self.indices[..]) + lava) as u64
     }
 }
 
@@ -81,30 +86,31 @@ pub fn build(terrain: &Terrain, key: PatchKey) -> Built {
             bounds[1][c] = bounds[1][c].max(own.max(parents));
         }
     }
-    Built { key, centre: mesh.centre, vertices, indices, bounds, error_m: mesh.error_m, build_ms: 0.0 }
+    let lava = if surface { flow(terrain, key, &indices) } else { None };
+    Built { key, centre: mesh.centre, vertices, indices, lava, bounds, error_m: mesh.error_m, build_ms: 0.0 }
+}
+
+/// The vertices along each side, in the order that has the patch on its left,
+/// seen from the sky (x crossed with y points down: `nova_terrain::PatchKey`).
+/// A skirt hangs from each, its vertices after the patch's own in this order.
+pub fn hems() -> [[usize; CELLS + 1]; 4] {
+    const N: usize = CELLS + 1;
+    let back = |k: usize| N - 1 - k;
+    [std::array::from_fn(|k| k * N), std::array::from_fn(|k| N * (N - 1) + k), std::array::from_fn(|k| back(k) * N + N - 1), std::array::from_fn(back)]
 }
 
 fn skirt(drops: [[f32; CELLS + 1]; 4], up: [f32; 3], vertices: &mut Vec<Vertex>, indices: &mut Vec<u16>) {
-    const N: usize = CELLS + 1;
     let up = swap(up);
-    // Each side in the order that has the patch on its left, seen from the
-    // sky (x crossed with y points down: `nova_terrain::PatchKey`).
-    let [x_low, x_high, y_low, y_high] = drops;
-    let back = |k: usize| N - 1 - k;
-    let sides: [[(usize, f32); N]; 4] = [
-        std::array::from_fn(|k| (k * N, x_low[k])),
-        std::array::from_fn(|k| (N * (N - 1) + k, y_high[k])),
-        std::array::from_fn(|k| (back(k) * N + N - 1, x_high[back(k)])),
-        std::array::from_fn(|k| (back(k), y_low[back(k)])),
-    ];
-    for side in sides {
+    let [x_low, mut x_high, mut y_low, y_high] = drops;
+    x_high.reverse();
+    y_low.reverse();
+    for (side, drops) in hems().into_iter().zip([x_low, y_high, x_high, y_low]) {
         let first = vertices.len() as u16;
-        for (top, drop) in side {
+        for (top, drop) in side.into_iter().zip(drops) {
             let v = vertices[top];
             let position = std::array::from_fn(|c| v.position[c] - up[c] * drop);
             vertices.push(Vertex { position, ..v });
         }
-        let side = side.map(|(top, _)| top);
         for k in 0..CELLS {
             let (a, b) = (side[k] as u16, side[k + 1] as u16);
             let (c, d) = (first + k as u16, first + k as u16 + 1);

@@ -1,0 +1,91 @@
+//! Lava through the C functions, as the renderer has it.
+
+use std::ffi::CString;
+use std::mem::{size_of, MaybeUninit};
+use std::ptr::null_mut;
+
+use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
+use nova_terrain_ffi::*;
+
+fn open(name: &str) -> *mut Handle {
+    let name = CString::new(name).unwrap();
+    unsafe { nt_open(name.as_ptr(), 2) }
+}
+fn mesh(h: *mut Handle, k: PatchKey) -> MeshView {
+    assert!(unsafe { nt_request(h, k.into(), 1.0) });
+    let mut out = MaybeUninit::uninit();
+    while !unsafe { nt_poll(h, out.as_mut_ptr()) } {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    unsafe { out.assume_init() }
+}
+fn lava(h: *mut Handle, id: u64) -> Option<LavaView> {
+    let mut out = MaybeUninit::uninit();
+    unsafe { nt_mesh_lava(h, id, out.as_mut_ptr()).then(|| out.assume_init()) }
+}
+fn nodes(h: *mut Handle) -> Vec<NtLavaNode> {
+    let n = unsafe { nt_lava_nodes(h, null_mut(), 0) };
+    let mut out = vec![NtLavaNode::default(); n as usize];
+    assert_eq!(unsafe { nt_lava_nodes(h, out.as_mut_ptr(), n) }, n);
+    out
+}
+
+#[test]
+fn a_mesh_of_the_flow_brings_its_lava() {
+    assert_eq!((size_of::<NtLavaVertex>(), size_of::<NtLavaNode>()), (48, 64));
+    let h = open("Kerbin");
+    let t = Terrain::new(recipe::kerbin(), Vec::new());
+    let line = nodes(h);
+    for level in [6, 10, 14] {
+        for n in line.iter().step_by(40) {
+            let k = PatchKey::containing(n.direction, level);
+            let m = mesh(h, k);
+            let l = lava(h, m.mesh_id).expect("lava on it");
+            assert_eq!(l.vertex_count, m.vertex_count);
+            let (of, all, hot) = unsafe { (std::slice::from_raw_parts(l.vertices, l.vertex_count as usize), std::slice::from_raw_parts(m.indices, m.index_count as usize), std::slice::from_raw_parts(l.indices, l.index_count as usize)) };
+            let own = unsafe { std::slice::from_raw_parts(m.vertices, m.vertex_count as usize) };
+            let made = t.patch_lava(k).unwrap();
+            for (a, b) in of.iter().zip(&made) {
+                assert_eq!((a.flow, a.edge_m, a.along_m), ([b.flow[0], b.flow[2], b.flow[1]], b.edge_m, b.along_m));
+            }
+            // A skirt's vertices have what the ground's above them has: the
+            // same material marks the same place.
+            for (i, v) in own.iter().enumerate().skip((CELLS + 1) * (CELLS + 1)) {
+                assert!(own[..(CELLS + 1) * (CELLS + 1)].iter().zip(of).any(|(o, l)| o.normal == v.normal && o.morph == v.morph && *l == of[i]), "a skirt with other lava than its patch");
+            }
+            // Its triangles are the mesh's, in their order, and none with lava
+            // is missing.
+            let there = |t: &[u16]| t.iter().any(|i| of[*i as usize].edge_m > 0.0 || of[*i as usize].parents_edge_m > 0.0);
+            let want: Vec<u16> = all.chunks(3).filter(|t| there(t)).flatten().copied().collect();
+            assert!(!want.is_empty() && want == hot);
+            assert!(unsafe { nt_release(h, m.mesh_id) });
+            assert!(lava(h, m.mesh_id).is_none(), "lava of a mesh let go");
+        }
+    }
+    unsafe { nt_close(h) };
+}
+
+#[test]
+fn ground_with_no_lava_says_so() {
+    for name in ["Kerbin", "Mun"] {
+        let h = open(name);
+        let m = mesh(h, PatchKey { face: 2, level: 9, x: 200, y: 311 });
+        assert!(lava(h, m.mesh_id).is_none() && lava(h, 999).is_none());
+        assert_eq!(nodes(h).is_empty(), name == "Mun");
+        assert!(!unsafe { nt_mesh_lava(h, m.mesh_id, null_mut()) } && !unsafe { nt_mesh_lava(null_mut(), 1, null_mut()) });
+        assert_eq!(unsafe { nt_lava_nodes(null_mut(), null_mut(), 0) }, 0);
+        unsafe { nt_close(h) };
+    }
+}
+
+#[test]
+fn a_short_array_of_nodes_is_not_overrun() {
+    let h = open("Kerbin");
+    let all = nodes(h);
+    let mut few = vec![NtLavaNode { stream: 77, ..Default::default() }; 12];
+    assert_eq!(unsafe { nt_lava_nodes(h, few.as_mut_ptr(), 10) } as usize, all.len());
+    assert_eq!(few[..10], all[..10]);
+    assert!(few[10..].iter().all(|n| n.stream == 77));
+    assert!(all.iter().any(|n| n.enters_sea == 1 && n.level_m < 0.0));
+    unsafe { nt_close(h) };
+}

@@ -9,7 +9,7 @@ use std::time::Instant;
 use nova_terrain::{PatchKey, Terrain};
 
 use crate::mesh::{build, Built};
-use crate::{MeshView, NtStats};
+use crate::{LavaView, MeshView, NtStats};
 
 #[derive(Default)]
 struct State {
@@ -87,6 +87,12 @@ impl Queue {
         // Moving the vectors into the map leaves their buffers in place.
         s.held.insert(view.mesh_id, b);
         Some(view)
+    }
+    /// The lava on a mesh that is held.
+    pub fn lava(&self, id: u64) -> Option<LavaView> {
+        let s = self.shared.state();
+        let l = s.held.get(&id)?.lava.as_ref()?;
+        Some(LavaView { vertices: l.vertices.as_ptr(), indices: l.indices.as_ptr(), vertex_count: l.vertices.len() as u32, index_count: l.indices.len() as u32 })
     }
     pub fn release(&self, id: u64) -> bool {
         let mut s = self.shared.state();
