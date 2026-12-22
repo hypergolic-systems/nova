@@ -678,10 +678,12 @@ impl World {
                 *t = !p.contacts.is_empty();
             }
             let b = &mut self.rapier.bodies[v.body];
-            if !v.touching.iter().any(|&t| t) && v.gravity != V3::ZERO {
+            if !v.touching.iter().any(|&t| t) && !v.parts.iter().any(|p| p.pressed) && v.gravity != V3::ZERO {
                 // The rest of velocity Verlet (above): Rapier moved the body
                 // (n+1)/(2n)·g·dt² for gravity, Verlet ½·g·dt². Only in free
-                // flight; in contact the ground holds the position.
+                // flight all the step; in contact the ground holds the
+                // position (a craft it let go of within the step would be
+                // lifted, and given energy, for the part it stood).
                 let shift = -v.gravity * (dt * dt / (2.0 * n));
                 b.set_translation(b.translation() + shift, true);
             }
