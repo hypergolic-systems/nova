@@ -252,12 +252,18 @@ public static class SeaTests {
   // KSP draws what is far with one camera and what is near over it with
   // another; they overlap by three metres.
   static void Two_cameras_see_what_one_does() {
+    Two_cameras(300, 50, 1);
+    // Low, a pixel at the join is metres deep, and its samples lie on both
+    // sides of it.
+    Two_cameras(12, 5, 4);
+  }
+  static void Two_cameras(float high, float down, int samples) {
     using (var s = Lit()) using (var sea = new SeaScene(s)) {
       Patch(s, sea, 0, 0, 1500, (x, z) => -9, true);
-      Look(s, 300, 50);
+      Look(s, high, down);
       var seen = new Texture2D[2];
       for (int two = 0; two < 2; two++) {
-        var rt = new RenderTexture(W, W, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        var rt = new RenderTexture(W, W, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) { antiAliasing = samples };
         s.camera.targetTexture = rt;
         for (int k = 0; k <= two; k++) {
           s.camera.nearClipPlane = two == 0 ? 1 : k == 0 ? 397 : 1;
@@ -275,7 +281,7 @@ public static class SeaTests {
         s.camera.clearFlags = CameraClearFlags.SolidColor;
       }
       var d = Apart(seen[0], seen[1]);
-      Check("two cameras see what one does", d[0] < 0.2f && d[1] < 12, "mean " + d[0] + ", worst " + d[1] + " of 255");
+      Check("two cameras see what one does, from " + high + " m", d[0] < 0.2f && d[1] < 12, "mean " + d[0] + ", worst " + d[1] + " of 255");
     }
   }
 
@@ -295,6 +301,18 @@ public static class SeaTests {
       }
       var d = Apart(seen[0], seen[1]);
       Check("fading it shows the globe and not its bed", d[1] < 2, "with ground and without: mean " + d[0] + ", worst " + d[1] + " of 255");
+      // Nor where one patch meets the next.
+      foreach (int across in new[] { 1, 2 }) for (int k = 0; k < across * across; k++)
+        Patch(s, sea, across == 1 ? 0 : (k % 2 - 0.5) * 40000, across == 1 ? 0 : (k / 2 - 0.5) * 40000, 40000 / across, (x, z) => -300 - 100 * across);
+      // Two layers of it would be darker everywhere: one, then the other.
+      var both = new List<GameObject>();
+      foreach (Transform c in s.root.transform) if (c.name == "sea") both.Add(c.gameObject);
+      foreach (var g in both.Skip(1)) g.SetActive(false);
+      var whole = s.Shoot(W, W);
+      both[0].SetActive(false);
+      foreach (var g in both.Skip(1)) g.SetActive(true);
+      d = Apart(whole, s.Shoot(W, W));
+      Check("fading its patches meet without a line", d[1] < 4, "one patch against four: mean " + d[0] + ", worst " + d[1] + " of 255");
       Check("fading it is half the globe", Mean(seen[0]).b > 0.12f, Mean(seen[0]).ToString());
     }
   }
