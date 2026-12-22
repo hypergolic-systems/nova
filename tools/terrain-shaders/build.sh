@@ -31,7 +31,8 @@ unity() { # method, and the editor's own arguments
   LD_LIBRARY_PATH="$unity_libs" DISPLAY="${DISPLAY:-:1}" /usr/bin/unity --no-banner --non-interactive run "$project" \
     --editor-version 2019.4.18f1 --timeout 1500 --log-file "$log" --no-tail -- "$@" -executeMethod "$method" || rc=$?
   grep -E '^NOVA|error CS|[Ss]hader error' "$log" | awk '!seen[$0]++' || true
-  if [ "$rc" != 0 ] || ! grep -q '^NOVA finished' "$log"; then
+  # Unity builds a bundle around a shader that does not compile.
+  if [ "$rc" != 0 ] || ! grep -q '^NOVA finished' "$log" || grep -q '[Ss]hader error' "$log"; then
     echo "failed ($rc): see $log" >&2
     exit 1
   fi
