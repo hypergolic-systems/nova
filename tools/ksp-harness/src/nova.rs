@@ -13,7 +13,7 @@
 //! (data/Parts/Stock), so that a wrong value there, or a mistake in reading
 //! it, shows up as a failed check.
 
-use crate::nova_viewer::{drawn_motion, DRAWN_STEP_M};
+use crate::nova_viewer::drawn_motion;
 use crate::scenario::{Before, Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_proto::control as cp;
@@ -475,13 +475,20 @@ pub(crate) fn tracked(ctx: &mut Ctx, what: &str) -> Result<Value> {
 }
 
 /// Neither piece of a split may jump as KSP draws it, from `from_ut` on
-/// (`op=track`'s frames): the one flown is drawn ahead of the stream, and
-/// what that had wrong is eased away; the other only follows.
+/// (`op=track`'s frames). Both are drawn at the flown one's instant, ahead
+/// of the stream, and what that had wrong is eased away.
 fn pieces_drawn_smoothly(ctx: &mut Ctx, what: &str, tracked: &Value, flown: u32, other: u32, from_ut: f64) -> Result<()> {
-    for (name, vessel, limit) in [("flown", flown, DRAWN_STEP_M), ("other", other, 0.05)] {
-        let m = drawn_motion(tracked, vessel, from_ut);
+    let pieces = [("flown", flown), ("other", other)].map(|(name, vessel)| (name, drawn_motion(tracked, vessel, from_ut)));
+    for (name, m) in &pieces {
         ctx.metric(&format!("{what}_{name}_piece_worst_jump_m"), format!("{:.4}", m.path_m));
-        ctx.check(m.frames > 30 && m.path_m < limit, format!("the {name} piece is drawn on a smooth path from the {what} on: no frame more than {:.4} m off the path of the one before ({} frames)", m.path_m, m.frames))?;
+        ctx.metric(&format!("{what}_{name}_piece_ahead_s"), format!("{:.3}", m.ahead_s));
+    }
+    for (name, m) in &pieces {
+        ctx.check(m.frames > 30 && m.back_s < 1e-6, format!("the {name} piece is drawn every frame, its time never going back ({} frames, {:.1e} s)", m.frames, m.back_s))?;
+        ctx.check(
+            m.path_m < m.may_be_off(),
+            format!("the {name} piece is on a smooth path from the {what} on: no frame more than {:.4} m off the path of the one before (limit {:.3} m, the picture up to {:.3} s past the stream)", m.path_m, m.may_be_off(), m.ahead_s),
+        )?;
     }
     Ok(())
 }

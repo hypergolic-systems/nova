@@ -380,6 +380,7 @@ namespace Nova.Client {
         if (tracking && p.Frame == Time.frameCount && tracked.Count < 20000)
           tracked.Add(new Dictionary<string, object> {
             ["frame"] = Time.frameCount, ["real"] = viewerNow, ["velocity"] = Triple(p.Velocity.x, p.Velocity.y, p.Velocity.z), ["scene_ut"] = Planetarium.GetUniversalTime(),
+            ["newest_ut"] = playout.Newest != null ? playout.Newest.Ut : p.Ut,
             ["vessel"] = lv.Id, ["ut"] = p.Ut, ["body"] = p.Body, ["mode"] = p.Mode.ToString(),
             ["position"] = Triple(p.Inertial.x, p.Inertial.y, p.Inertial.z),
           });
