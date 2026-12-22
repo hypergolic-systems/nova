@@ -26,8 +26,9 @@ namespace Nova.Client.Viewer {
   //   rotation vectors through their attitudes and spins; never across a
   //   `cut` or a change of structure revision (the motion before it is
   //   carried on instead); past the newest snapshot, extrapolated with its
-  //   acceleration and spin for at most 0.5 s; before the oldest, the
-  //   oldest.
+  //   acceleration and spin for at most 0.5 s (one cut snapshot after
+  //   snapshot, with what those cuts make of its velocity: Pushed); before
+  //   the oldest, the oldest.
   // - Corrections: when new data moves a pose that was drawn from an
   //   extrapolation, the difference is carried as an offset decaying with a
   //   60 ms half-life; an interpolated pose meets the next segment smoothly
@@ -478,9 +479,10 @@ namespace Nova.Client.Viewer {
     }
 
     // `m`'s motion carried on for `dt` of UT.
-    static Pose Carry(VesselMotion m, double dt) {
+    static Pose Carry(VesselMotion m, double dt) => Carry(m, dt, Acceleration(m));
+
+    static Pose Carry(VesselMotion m, double dt, Vec3 a) {
       Pose p = PoseOf(m);
-      Vec3 a = Acceleration(m);
       return new Pose {
         Position = p.Position + p.Velocity * dt + a * (0.5 * dt * dt),
         Velocity = p.Velocity + a * dt,
@@ -488,6 +490,26 @@ namespace Nova.Client.Viewer {
         AngularVelocity = p.AngularVelocity,
       };
     }
+
+    // `vessel`'s acceleration at the snapshot `at`. One that is cut says
+    // none: an impulse is no acceleration. But impulse after impulse, tick
+    // after tick, is one: the stage left behind pressing on the piece the
+    // air brakes, tens of m/s². It is what they made of the velocity over
+    // the last few.
+    Vec3 Pushed(int at, uint vessel) {
+      VesselMotion m = Find(buffer[at], vessel);
+      if (!m.Cut || Rate(buffer[at]) != 1) return Acceleration(m);
+      int first = at;
+      for (int k = at - 1; k >= 0 && at - k <= PushedOver; k--) {
+        VesselMotion before = Find(buffer[k], vessel);
+        if (before == null || !before.Cut || before.Body != m.Body || before.StructureRevision != m.StructureRevision || Displaced(buffer[k + 1], vessel)) break;
+        first = k;
+      }
+      if (at - first < 2) return Acceleration(m);
+      return (V(m.Velocity) - V(Find(buffer[first], vessel).Velocity)) * (1 / (buffer[at].ServerTime - buffer[first].ServerTime));
+    }
+    // Snapshots back.
+    const int PushedOver = 5;
 
     // UT seconds per server second while `s` is the newest: the warp rate
     // on rails, 1 at physics warp and below (each tick one step of UT).
@@ -507,7 +529,7 @@ namespace Nova.Client.Viewer {
         PoseMode mode = PoseMode.Extrapolated;
         if (dt > Settings.MaxExtrapolate) { dt = Settings.MaxExtrapolate; mode = PoseMode.Capped; }
         VesselMotion lm = Find(ls, vessel);
-        drawn = new Drawn { Pose = Carry(lm, dt), Mode = mode, Tau = tau, Ut = ls.Ut + dt, Revision = lm.StructureRevision, Body = lm.Body };
+        drawn = new Drawn { Pose = Carry(lm, dt, Pushed(last, vessel)), Mode = mode, Tau = tau, Ut = ls.Ut + dt, Revision = lm.StructureRevision, Body = lm.Body };
         return true;
       }
       // The latest snapshot at or before τ that has the vessel, and the
@@ -544,7 +566,7 @@ namespace Nova.Client.Viewer {
         double dt = (tau - sa.ServerTime) * Rate(sa);
         PoseMode mode = PoseMode.Extrapolated;
         if (dt > Settings.MaxExtrapolate) { dt = Settings.MaxExtrapolate; mode = PoseMode.Capped; }
-        drawn = new Drawn { Pose = Carry(ma, dt), Mode = mode, Tau = tau, Ut = sa.Ut + dt, Revision = ma.StructureRevision, Body = ma.Body };
+        drawn = new Drawn { Pose = Carry(ma, dt, Pushed(a, vessel)), Mode = mode, Tau = tau, Ut = sa.Ut + dt, Revision = ma.StructureRevision, Body = ma.Body };
         return true;
       }
       double s = (tau - sa.ServerTime) / (sc.ServerTime - sa.ServerTime);

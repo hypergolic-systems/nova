@@ -50,6 +50,8 @@ namespace Nova.ViewerCases {
       Run("staging, the channels in any order and snapshots lost", ClockCases.StageOrders);
       Run("staging, the pieces knocking on each other", ClockCases.StageKnocks);
       Run("staging, the server standing while it works out the pieces", ClockCases.StageStall);
+      Run("staging on a loaded machine", ClockCases.StageLoaded);
+      Run("staging on a loaded machine, a piece pushed tick after tick", ClockCases.StagePushed);
       Run("staging with no answer: it goes on after the limit", ClockCases.StageLimit);
       Run("staging pressed again and again", ClockCases.StageAgain);
       Run("staging while paused, and a pause in a stage's hold", ClockCases.StagePaused);

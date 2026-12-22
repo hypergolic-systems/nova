@@ -49,6 +49,9 @@ namespace Nova.ViewerCases {
     readonly List<KeyValuePair<double, Action>> toServer = new List<KeyValuePair<double, Action>>();
     readonly List<KeyValuePair<double, Action>> toClient = new List<KeyValuePair<double, Action>>();
 
+    // How much later than OneWay the next snapshot is; none overtakes another.
+    public Func<double> Late = () => 0;
+
     // ---- The client ----
     readonly SortedDictionary<uint, ulong> live = new SortedDictionary<uint, ulong> { { Flown, 1 }, { Beside, 1 } };
     public uint Active = Flown;
@@ -59,7 +62,8 @@ namespace Nova.ViewerCases {
 
     // The worst seen since Watch: a step back in a vessel's or the scene's
     // drawn time; a drawn time's rate against the paced wall; a pose off the
-    // path its last one set, at the drawn times; the flown vessel's time
+    // path its last one set, at the drawn times, per 60th of a second in a
+    // longer frame (what is eased away goes by the wall); the flown vessel's time
     // behind another's; the longest nothing moved; samples not sent.
     public double WorstBack, WorstRate, WorstJump, WorstBehind, Stood;
     public int Drawn, Untagged;
@@ -106,7 +110,7 @@ namespace Nova.ViewerCases {
         bodies[Flown].Cut = piece.Cut = true;
       }
       Snapshot s = Snap();
-      if (losing > 0) losing--; else if (!Dead) wire.Add(new Arrival(s, Wall + OneWay));
+      if (losing > 0) losing--; else if (!Dead) wire.Add(new Arrival(s, Math.Max(Wall + OneWay + Late(), wire.Count > 0 ? wire[wire.Count - 1].At : 0)));
     }
 
     void Tell(Action act) { if (!Mute && !Dead) toClient.Add(new KeyValuePair<double, Action>(Math.Max(Wall, busyUntil) + OneWay + TcpLate, act)); }
@@ -174,12 +178,21 @@ namespace Nova.ViewerCases {
       Parted = false;
     }
 
+    // How far `b` is from where it can have come from `a` in `dt`: between
+    // where a's velocity carries it and where its own does.
+    static double OffPath(Pose a, Pose b, double dt) {
+      Vec3 from = a.Position + a.Velocity * dt, reach = (b.Velocity - a.Velocity) * dt, off = b.Position - from;
+      double square = reach.Dot(reach), part = square > 1e-18 ? Math.Max(0, Math.Min(1, off.Dot(reach) / square)) : 0;
+      return (off - reach * part).Length;
+    }
+
     static void Deliver(List<KeyValuePair<double, Action>> due, double wall) {
       while (due.Count > 0 && due[0].Key <= wall) { Action act = due[0].Value; due.RemoveAt(0); act(); }
     }
 
-    public void Step() {
-      double end = Wall + Frame;
+    // A frame of `frame` seconds.
+    public void Step(double frame = Frame) {
+      double end = Wall + frame;
       while (Wall < end - 1e-12) {
         Wall = Math.Min(end, Wall + 0.0005);
         if (Wall >= busyUntil) Deliver(toServer, Wall);
@@ -199,8 +212,8 @@ namespace Nova.ViewerCases {
       double pace = Math.Max(1, Math.Min(Warp, PlayoutSettings.MaxPhysicsWarp));
       if (!double.IsNaN(utBefore)) {
         WorstBack = Math.Max(WorstBack, utBefore - Playout.Ut);
-        WorstRate = Math.Max(WorstRate, (Playout.Ut - utBefore) / Frame / pace);
-        standing = Playout.Ut == utBefore ? standing + Frame : 0;
+        WorstRate = Math.Max(WorstRate, (Playout.Ut - utBefore) / frame / pace);
+        standing = Playout.Ut == utBefore ? standing + frame : 0;
         Stood = Math.Max(Stood, standing);
       }
       utBefore = Playout.Ut;
@@ -209,8 +222,8 @@ namespace Nova.ViewerCases {
         if (before.TryGetValue(kv.Key, out Drawn b)) {
           double step = kv.Value.Ut - b.Ut;
           WorstBack = Math.Max(WorstBack, -step);
-          WorstRate = Math.Max(WorstRate, step / Frame / pace);
-          WorstJump = Math.Max(WorstJump, (kv.Value.Pose.Position - (b.Pose.Position + b.Pose.Velocity * step)).Length);
+          WorstRate = Math.Max(WorstRate, step / frame / pace);
+          WorstJump = Math.Max(WorstJump, OffPath(b.Pose, kv.Value.Pose, step) / Math.Max(1, frame / Frame));
         }
         before[kv.Key] = kv.Value;
         Drawn++;
@@ -407,6 +420,67 @@ namespace Nova.ViewerCases {
         if (failure != null) return Say(oneWay, w, F("{0} s of silence: ", silence) + failure);
       }
       return null;
+    });
+
+    // A loaded machine: frames of any length up to 0.3 s, a server that
+    // stands for up to a second, snapshots late and in bunches, staged in
+    // flight or paused, the pieces knocking on each other in the air.
+    public static string StageLoaded() => Each(oneWay => {
+      World worst = null;
+      for (int seed = 0; seed < 400; seed++) {
+        var random = new Random(seed);
+        var w = new World(oneWay);
+        double frame() => random.NextDouble() < 0.06 ? 0.05 + 0.25 * random.NextDouble() : 0.006 + 0.006 * random.NextDouble();
+        void run(double seconds) { for (double end = w.Wall + seconds; w.Wall < end;) w.Step(frame()); }
+        w.Late = () => random.NextDouble() < 0.05 ? 0.15 * random.NextDouble() : 0.002 * random.NextDouble();
+        w.Run(4);
+        w.Watch();
+        w.Stall = random.NextDouble() < 0.7 ? 0.05 + random.NextDouble() : 0;
+        bool paused = seed % 2 == 0;
+        if (paused) { w.Pause(); run(0.3 + random.NextDouble()); }
+        w.Knocks = 2.8 * random.NextDouble();
+        w.Contact = true;
+        w.Stage();
+        if (paused) { run(2 * random.NextDouble()); w.Resume(); }
+        run(1);
+        if (random.NextDouble() < 0.5) w.Stand(random.NextDouble());
+        run(2);
+        string failure = w.Smooth(Unforeseen);
+        if (failure != null) return Say(oneWay, w, F("seed {0}: ", seed) + failure);
+        if (worst == null || w.WorstJump > worst.WorstJump) worst = w;
+      }
+      return Say(oneWay, worst, null);
+    });
+
+    // What a frame may ease away of a push that began while the stream was
+    // silent, m per 60th of a second: 2.8 m/s a tick is 140 m/s², 0.3 s of
+    // it unseen puts the piece 6 m off, and a 60th of a second eases a
+    // sixth of that.
+    const double Unforeseen = 1.0;
+
+    // The same machine once the push is known: a cut in every snapshot, the
+    // same each time. However far past the newest one it is drawn, there is
+    // next to nothing to correct: a knock at a tick's end is not quite the
+    // steady push it is drawn as (half a tick's worth: 0.56 m in 0.4 s at
+    // 140 m/s², a sixth of it eased in a 60th of a second).
+    public static string StagePushed() => Each(oneWay => {
+      World worst = null;
+      for (int seed = 0; seed < 100; seed++) {
+        var random = new Random(seed);
+        var w = new World(oneWay);
+        w.Run(4);
+        w.Knocks = 2.8 * random.NextDouble();
+        w.Contact = true;
+        w.Stage();
+        w.Run(1.5);
+        w.Watch();
+        w.Late = () => random.NextDouble() < 0.05 ? 0.3 * random.NextDouble() : 0.002 * random.NextDouble();
+        for (double end = w.Wall + 2; w.Wall < end;) w.Step(random.NextDouble() < 0.06 ? 0.05 + 0.25 * random.NextDouble() : World.Frame);
+        string failure = w.Smooth(0.1);
+        if (failure != null) return Say(oneWay, w, F("seed {0}: ", seed) + failure);
+        if (worst == null || w.WorstJump > worst.WorstJump) worst = w;
+      }
+      return Say(oneWay, worst, null);
     });
 
     // Nothing comes back: the drawing goes on after the limit, on its path,
