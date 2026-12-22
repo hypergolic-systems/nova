@@ -441,7 +441,12 @@ fn mun_kept(seed: u64, dir: V, r: f64) -> f64 {
     if crust < -1_480.0 - 2_600.0 * smoothstep(0.15, -0.55, dir[0]) { MUN_KEPT.0 } else { MUN_KEPT.1 }
 }
 const MUN_KEPT: (f64, f64) = (0.14, 0.8);
-fn mun_since(planet: &Planet) -> Craters {
+/// The craters made before the lava, which buried those that lay low.
+pub fn mun_before(planet: &Planet) -> Craters {
+    Craters { seed: planet.seed + 3, law: MUN_LAW, largest_m: 52_000.0, smallest_m: 11_000.0, kept: (0.85, 0.85) }
+}
+/// The craters made since the lava.
+pub fn mun_since(planet: &Planet) -> Craters {
     Craters { seed: planet.seed + 10, law: MUN_LAW, largest_m: 22_000.0, smallest_m: 1_300.0, kept: MUN_KEPT }
 }
 /// Every crater made since the lava whose rim is round `dir`, down to about
@@ -467,7 +472,7 @@ fn mun_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         shape = shape + ranges(s + 2, p, 13_000.0, 3) * (900.0 * rim);
     }
     // The oldest craters came before the lava, which buried what lay low.
-    let (old, _) = Craters { seed: s + 3, law: MUN_LAW, largest_m: 52_000.0, smallest_m: 11_000.0, kept: (0.85, 0.85) }.at(dir, r, detail, |_, _| 0.85);
+    let (old, _) = mun_before(planet).at(dir, r, detail, |_, _| 0.85);
     shape = shape + old;
     let hills = detail.fbm(s + 15, p, 10_500.0, 95.0, 5, 0.5);
     // Lava fills to a level, wrinkled where it settled.
@@ -487,6 +492,8 @@ fn mun_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
             let channel = mask_field(s + 7, warp(s + 8, p, 11_000.0, 4_200.0, 3), 70_000.0, 2, 0.5).distance(5e-6);
             let rille = smoothstep(620.0, 170.0, channel.v.abs()) * deep * smoothstep(0.02, 0.2, mask(s + 9, p, 80_000.0, 2));
             mare -= 240.0 * rille * k;
+            // How far the lava filled it is off by what is left out so far.
+            detail.omitted_m += (240.0 / 160.0 * detail.omitted_m).min(240.0) * rille;
             if rille * k > 0.3 {
                 flooded = 2.0;
             }
@@ -591,6 +598,10 @@ static DUNA_VOLCANOES: LazyLock<Vec<Volcano>> = LazyLock::new(|| {
 /// The high ground the great volcanoes stand on.
 static DUNA_BULGE: LazyLock<V> = LazyLock::new(|| direction(3.0, -112.0));
 const DUNA_LAW: CraterLaw = CraterLaw { complex_m: 7_000.0, wear: 0.9 };
+/// Its craters, but for the smallest.
+pub fn duna_craters(planet: &Planet) -> Craters {
+    Craters { seed: planet.seed + 4, law: DUNA_LAW, largest_m: 46_000.0, smallest_m: 1_400.0, kept: (0.035, 0.62) }
+}
 
 /// Metres from the great canyon's course, and how far along it, 0 to 1.
 /// Within a bend it is as near one leg as the next: there the two are run
@@ -701,7 +712,7 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
     // The young plains have had less time to be hit.
     let old = |c: V, d: f64| (if duna_north(s, scale(c, r), r, 2).v > 0.03 { 0.10 } else { 0.62 }) * if d < 1_500.0 { 0.35 } else { 1.0 };
-    let (large, _) = Craters { seed: s + 4, law: DUNA_LAW, largest_m: 46_000.0, smallest_m: 1_400.0, kept: (0.035, 0.62) }.at(dir, r, detail, old);
+    let (large, _) = duna_craters(planet).at(dir, r, detail, old);
     let kept = (1.0 - 0.85 * bulge.v) * (1.0 - lava);
     // Sand fills all but the greatest.
     shape = shape + large * (kept * (1.0 - 0.9 * drift));

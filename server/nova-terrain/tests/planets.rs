@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use nova_terrain::landform::CraterLaw;
-use nova_terrain::math::{Detail, add, cross, direction, normalize, scale, V};
+use nova_terrain::landform::{CraterLaw, Craters, Volcano};
+use nova_terrain::math::{Detail, add, cross, direction, length, normalize, scale, V};
 use nova_terrain::{recipe, Terrain};
 
 fn terrain(name: &str) -> Terrain {
@@ -289,11 +289,79 @@ fn canyon_bends_are_not_torn() {
     no_tears("Duna", &walks);
 }
 
+/// Two centimetres a step, straight over a place: random walks never cross a
+/// point, and there every slope that does not come to nothing leaps.
+fn over_the_middle(d: V) -> impl Iterator<Item = (V, f64, f64, usize)> {
+    (0..4).map(move |k| (d, 10.0 + k as f64 * 45.0, 0.02, 20))
+}
+/// Middles of craters that a planet's ground slopes for: `complex` ones, with
+/// peaks, and of the plain bowls no more than `simple`.
+fn crater_middles(craters: &Craters, radius_m: f64, simple: usize) -> Vec<V> {
+    let mut found = HashMap::new();
+    for d in spread(20_000) {
+        craters.reaching(d, radius_m, |_| true, |_, _| 1.0, |c| {
+            found.insert(c.hash, (c.centre, 2.0 * c.radius_m > craters.law.complex_m));
+        });
+    }
+    let mut found: Vec<_> = found.into_iter().collect();
+    found.sort_by_key(|f| f.0);
+    let (complex, bowls): (Vec<_>, Vec<_>) = found.into_iter().map(|f| f.1).partition(|f| f.1);
+    assert!(complex.len() > 50 && bowls.len() >= simple);
+    complex.into_iter().chain(bowls.into_iter().take(simple)).map(|f| f.0).collect()
+}
+#[test]
+fn middles_of_the_muns_craters_are_not_torn() {
+    let mun = recipe::mun();
+    let mut middles = crater_middles(&recipe::mun_since(&mun), mun.radius_m, 300);
+    middles.extend(crater_middles(&recipe::mun_before(&mun), mun.radius_m, 0));
+    // Two of the rayed ones.
+    middles.extend([direction(-43.0, -11.0), direction(9.0, -20.0)]);
+    no_tears("Mun", &middles.into_iter().flat_map(over_the_middle).collect::<Vec<_>>());
+}
+#[test]
+fn middles_of_dunas_craters_are_not_torn() {
+    let duna = recipe::duna();
+    no_tears("Duna", &crater_middles(&recipe::duna_craters(&duna), duna.radius_m, 300).into_iter().flat_map(over_the_middle).collect::<Vec<_>>());
+}
+/// Volcanoes, basins, the bulge and the sag: whatever is laid out round a point.
+#[test]
+fn middles_of_other_round_things_are_not_torn() {
+    let over = |at: &[(f64, f64)]| at.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>();
+    no_tears("Kerbin", &over(&[(11.0, -92.0), (24.0, 31.0), (-33.0, 118.0), (47.0, -20.0), (recipe::KSC_LATITUDE, recipe::KSC_LONGITUDE)]));
+    no_tears("Mun", &over(&[(12.0, -14.0), (14.0, -57.0), (34.0, -17.0), (17.0, 60.0), (-54.0, 172.0), (5.0, -140.0)]));
+    no_tears("Duna", &over(&[(3.0, -112.0), (19.0, -134.0), (11.0, -104.0), (1.0, -113.0), (-9.0, -121.0), (25.0, 147.0), (90.0, 0.0), (-90.0, 0.0)]));
+}
+/// Every kind of round thing, by itself: its slope comes to nothing at its
+/// middle, where "away from it" has no direction.
+#[test]
+fn slopes_vanish_in_the_middle_of_round_things() {
+    const R: f64 = 200_000.0;
+    let law = CraterLaw { complex_m: 9_000.0, wear: 0.8 };
+    for (i, centre) in spread(300).enumerate() {
+        let k = 77 + i as u64;
+        let volcano = |radius_m: f64, tall: f64, caldera: f64, deep: f64, hollow: f64| Volcano { centre, radius_m, height_m: tall * radius_m, caldera_m: caldera * radius_m, caldera_depth_m: deep * radius_m, hollow, seed: k };
+        // As the recipes make them: a cone, a shield, an island, a mud cone.
+        let cones = [volcano(25_000.0, 0.22, 0.06, 0.024, 1.75), volcano(78_000.0, 0.14, 0.12, 0.02, 0.85), volcano(6_000.0, 0.21, 0.09, 0.016, 1.75), volcano(500.0, 0.26, 0.18, 0.05, 1.3)];
+        let east = normalize([-centre[1], centre[0], 0.0]);
+        for side in [east, scale(east, -1.0), cross(centre, east)] {
+            let dir = normalize(add(centre, scale(side, 0.001 / R)));
+            for radius_m in [400.0, 2_000.0, 4_600.0, 6_000.0, 11_000.0, 26_000.0] {
+                let slope = length(law.at(scale(dir, R), centre, R, radius_m, 0.0, k).0.g);
+                assert!(slope < 1e-4, "a crater of radius {radius_m}, {k}: slope {slope} a millimetre from its middle");
+            }
+            for v in &cones {
+                let slope = length(v.field(dir, R).0.g);
+                assert!(slope < 1e-4, "{v:?}: slope {slope} a millimetre from its middle");
+            }
+        }
+    }
+}
+
 /// Rock that only shows once the gullies that lay it bare do is left out of a
 /// coarse sample too.
 #[test]
 fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
-    for (name, zones) in [("Kerbin", ["Mountains", "Highlands", "Coast"]), ("Mun", ["Basin Rim", "Rayed Crater", "Highlands"]), ("Duna", ["Great Canyon", "Shield Volcano", "Southern Highlands"])] {
+    for (name, zones) in [("Kerbin", &["Mountains", "Highlands", "Coast"][..]), ("Mun", &["Basin Rim", "Rayed Crater", "Highlands", "Rille"]), ("Duna", &["Great Canyon", "Shield Volcano", "Southern Highlands"])] {
         let t = terrain(name);
         for d in zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
             let fine = t.height(d);

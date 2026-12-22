@@ -50,7 +50,7 @@ make a waffle grid on its canyon walls. Beds are now buried in the gullies and
 stand out only on the ribs, which breaks up most of it; it still shows on the
 tallest buttresses. Its shield volcanoes look like flat discs from orbit.
 
-### Tears, found in review and mended
+### Tears, found in review
 
 The first version had vertical tears: places where the ground leapt with no
 slope between. The worst were 104 m in Kerbin's mountains and about 1 900 m
@@ -64,10 +64,24 @@ are now rounded (`Field::over`, `Highest`). The others were dunes whose two
 sides did not meet at the brink, a canyon width read from the nearest leg of
 its course, and texture that switched off at the shoreline.
 
-The tests now walk the ground in 2 m steps and halve every steep step down to a
-hundredth of a millimetre. A single sweep of 30 000 walks of 400 m a planet
-found nothing over 1 cm. This class of fault is easy to bring back: anyone
-writing a recipe has to know the rule.
+A second review found what was left: the middles of large craters, torn by up
+to 41 m. The slope of the central peak did not come to nothing there, so it
+pointed every way at once. The peak is now level at its middle.
+
+All the tears we know of are mended. What the tests cover:
+
+- Walks of 400 m in 2 m steps, 1 500 spread over each planet, and longer or
+  denser ones over mountains, islands, dunes, coasts, river mouths, canyon bends
+  and summit craters. Every steep step is halved down to a hundredth of a
+  millimetre, and 5 cm left there fails.
+- Walks in 2 cm steps straight over the middle of every large crater a survey
+  finds on the Mun and Duna, 300 small ones on each, and volcanoes, basins and
+  poles. The spread walks never cross a point, which is how these were missed.
+- The slope at the middle of each kind of crater and volcano, by itself.
+
+They sample; they do not prove there is no tear elsewhere. This class of fault
+is easy to bring back: anyone writing a recipe has to know that a slope must be
+continuous, and must come to nothing at the middle of anything round.
 
 ### Drawing distance decides how rock looks
 

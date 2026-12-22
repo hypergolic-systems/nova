@@ -77,8 +77,11 @@ struct Slump {
 }
 
 /// A crater's height at `x` radii from its middle, before its age: a bowl
-/// with a raised rim and a blanket thrown out to 2.5 radii.
+/// with a raised rim and a blanket thrown out to 2.5 radii. It is level in
+/// the middle, and the same to either side of it (`x` below 0): a slope that
+/// is not nothing there would point every way at once.
 fn crater_profile(x: f64, depth_m: f64, rim_m: f64, complex: f64, slump: Slump) -> f64 {
+    let x = x.abs();
     if x >= 2.5 {
         return 0.0;
     }
@@ -95,7 +98,7 @@ fn crater_profile(x: f64, depth_m: f64, rim_m: f64, complex: f64, slump: Slump) 
     let wall = wall * wall * (1.6 - 0.6 * wall);
     let bench = (0.030 + 0.030 * slump.floor) * libm::sin(wall * 15.0 + 5.0 * slump.steps);
     let steps = wall + bench * (1.0 - wall) * smoothstep(0.0, 0.2, wall) * 2.5;
-    let peak = 0.42 * depth_m * smoothstep(0.24, 0.0, x + 0.09 * slump.floor) * (1.0 + 0.5 * slump.steps);
+    let peak = 0.42 * depth_m * smoothstep(0.24 - 0.09 * slump.floor, 0.0, x) * (1.0 + 0.5 * slump.steps);
     let flat = -depth_m + (depth_m + rim_m) * steps + peak;
     bowl + (flat - bowl) * complex
 }
