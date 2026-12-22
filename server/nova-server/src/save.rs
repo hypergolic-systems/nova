@@ -269,6 +269,18 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     relay_mode: p.antenna_relay,
                     tripped: p.antenna_tripped,
                 }),
+                landing_leg: p.leg.as_ref().map(|l| pb::LandingLegState {
+                    position: segment(&l.deploy.position),
+                    extend: l.extend,
+                    settled_out: l.settled_out,
+                    out: l.out,
+                    up_m: l.up_m,
+                    pace: l.pace,
+                    power: l.power,
+                    load_n: l.load_n,
+                    down: l.down,
+                    short_m: l.short_m,
+                }),
                 engine: p
                     .def()
                     .is_some_and(|d| d.engine.is_some())
@@ -661,6 +673,35 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             }),
             None => None,
         };
+        let leg = match def.as_deref().and_then(|d| d.leg.as_ref()) {
+            Some(d) => Some(match st.and_then(|s| s.landing_leg.as_ref()) {
+                None => crate::world::LegState::at_rest(ut, false),
+                Some(l) => {
+                    let seg = l.position.as_ref();
+                    let end = if l.extend { 1.0 } else { 0.0 };
+                    let far = 2.0 * d.travel_m + d.stop_m;
+                    crate::world::LegState {
+                        deploy: crate::world::Deploy {
+                            position: Level {
+                                ut: finite(seg.map_or(ut, |s| s.ut), "landing leg")?,
+                                value: finite(seg.map_or(end, |s| s.value), "landing leg")?.clamp(0.0, 1.0),
+                                rate: finite(seg.map_or(0.0, |s| s.rate), "landing leg")?,
+                            },
+                        },
+                        extend: l.extend,
+                        settled_out: l.settled_out,
+                        out: l.out,
+                        short_m: finite(l.short_m, "landing leg")?.clamp(0.0, far),
+                        up_m: finite(l.up_m, "landing leg")?.clamp(0.0, far),
+                        pace: finite(l.pace, "landing leg")?.clamp(0.0, 1.0),
+                        power: finite(l.power, "landing leg")?.clamp(0.0, 1.0),
+                        load_n: finite(l.load_n, "landing leg")?,
+                        down: l.down,
+                    }
+                }
+            }),
+            None => None,
+        };
         let has_antenna = def.as_deref().is_some_and(|d| d.antenna.is_some());
         let saved_ant = st.and_then(|s| s.antenna.as_ref());
         parts.push(Part {
@@ -692,6 +733,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             deploy,
             antenna_deploy,
             chute,
+            leg,
             antenna_relay: has_antenna && saved_ant.is_some_and(|a| a.relay_mode),
             antenna_tripped: has_antenna && saved_ant.is_some_and(|a| a.tripped),
             antenna_originating: false,

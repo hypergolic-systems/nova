@@ -83,6 +83,8 @@ pub struct PartConfig {
     pub feeds: Vec<i32>,
     /// Antenna relay mode at launch (COMM-4, COMM-18).
     pub antenna_relay: bool,
+    /// A landing leg is out at launch (EDIT-38).
+    pub legs_extended: bool,
     /// A procedural part's dimensions, by key: those the player set; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: ShapeValues,
@@ -1185,6 +1187,31 @@ impl CraftDoc {
         Ok(())
     }
 
+    /// Whether each of `parts`, landing legs, is out at launch (EDIT-38).
+    /// All of the parts or none.
+    pub fn set_legs_at_launch(&mut self, parts: &[PartId], extended: bool) -> Result<(), DocError> {
+        if parts.is_empty() {
+            return Err(DocError::Invalid("no landing leg named".to_string()));
+        }
+        for part in parts {
+            let p = self.part(*part).ok_or(DocError::UnknownPart(*part))?;
+            if p.def.as_deref().is_none_or(|d| d.leg.is_none()) {
+                return Err(DocError::Refused(format!("{} is not a landing leg", p.title)));
+            }
+        }
+        let mut changed = false;
+        for part in parts {
+            if let Some(p) = self.part_mut(*part) {
+                changed |= p.config.legs_extended != extended;
+                p.config.legs_extended = extended;
+            }
+        }
+        if changed {
+            self.revision += 1;
+        }
+        Ok(())
+    }
+
     /// Set dimensions of a procedural part: `values` is merged into what
     /// it has. All of them or none: every key one of its dimensions, every
     /// value within its range.
@@ -1343,6 +1370,7 @@ impl CraftDoc {
                 // An uninitialised tank goes up as it is: empty.
                 tanks: if p.uninitialised() { Some(Vec::new()) } else { p.config.tanks.clone() },
                 antenna_relay: p.config.antenna_relay,
+                legs_extended: p.config.legs_extended,
                 shape: p.config.shape.clone(),
                 seat_titles: p.config.seat_titles.clone(),
                 source: (0, p.id),
@@ -1445,6 +1473,7 @@ impl CraftDoc {
                         feeds_stages: p.config.feeds.clone(),
                         loaded_for: p.config.loaded_for,
                         antenna_relay: p.config.antenna_relay,
+                        legs_extended: p.config.legs_extended,
                         shape: p.config.shape.clone(),
                         seat_titles: p.config.seat_titles.clone(),
                     }),
@@ -1493,6 +1522,7 @@ impl CraftDoc {
                             feeds: c.feeds_stages.clone(),
                             loaded_for: c.loaded_for,
                             antenna_relay: c.antenna_relay,
+                            legs_extended: c.legs_extended,
                             shape: c.shape.clone(),
                             // Normalised against the definition; a part the
                             // catalogue does not know keeps what it has.

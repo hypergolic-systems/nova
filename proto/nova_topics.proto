@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 33;
+  PROTOCOL_VERSION_CURRENT = 35;
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +126,7 @@ enum TopicKind {
   TOPIC_KIND_VESSEL_SCIENCE = 29;    // payload: VesselScience
   TOPIC_KIND_VESSEL_CONTROL = 30;    // payload: VesselControl
   TOPIC_KIND_VESSEL_STRESS = 31;     // payload: VesselStress
+  TOPIC_KIND_VESSEL_LEGS = 32;       // payload: VesselLegs
   // Part scope (id is a part id): none defined yet.
 }
 
@@ -172,6 +173,7 @@ message TopicData {
     VesselScience science = 29;
     VesselControl control = 30;
     VesselStress stress = 31;
+    VesselLegs legs = 32;
   }
 }
 
@@ -901,6 +903,10 @@ message CraftPart {
   // seat order; empty is untitled, shown as "Passenger". Empty for a part
   // with no seats.
   repeated string seat_titles = 30;
+  // A landing leg: whether this part is one, and whether it is out at launch
+  // (EDIT-38, SetLegsAtLaunch).
+  bool has_leg = 31;
+  bool legs_extended = 32;
 }
 
 message EnginePropellant {
@@ -1248,6 +1254,15 @@ message PartInfo {
   ShapeInfo shape = 12;
   // Its seats, in seat order; empty for a part with no seats.
   repeated SeatInfo seats = 13;
+  LegInfo leg = 14;  // absent for no landing leg
+}
+
+// A landing leg (specs/design/landing-legs.md).
+message LegInfo {
+  double rated_load = 1;     // N: the craft's weight one leg is for (LEG-12)
+  double strength = 2;       // N: the most it bears
+  double travel = 3;         // m
+  double deploy_seconds = 4; // the whole way at full power, unloaded
 }
 
 // One seat of a crewed part.
@@ -1373,6 +1388,9 @@ message Command {
     SetExperimentEnabled set_experiment_enabled = 17;
     SetSas set_sas = 18;
     SetRcs set_rcs = 19;
+    SetLegs set_legs = 20;
+    // The editor's open craft document (EDIT-38).
+    SetLegsAtLaunch set_legs_at_launch = 21;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1767,6 +1785,25 @@ message SetRcs {
   bool on = 2;
 }
 
+// Extend or retract landing legs (specs/design/landing-legs.md LEG-1): all
+// of a vessel's, or the named parts alone, each of which must be a landing
+// leg of it (UNKNOWN_TARGET, nothing changed). One already where asked is
+// left as it is; one on its way the other way turns back. UNKNOWN_TARGET:
+// no such vessel, or one with no legs.
+message SetLegs {
+  uint32 vessel = 1;
+  bool extended = 2;
+  repeated uint32 parts = 3;  // empty: all of them
+}
+
+// Whether landing legs of the editor's open craft document are out at
+// launch (EDIT-38; CraftPart.legs_extended): one step of history. Each part
+// must be a landing leg (UNKNOWN_TARGET).
+message SetLegsAtLaunch {
+  repeated uint32 parts = 1;
+  bool extended = 2;
+}
+
 // Extend or retract folding radiators (specs/design/thermal.md THERM-3), on
 // vessels in flight. Each named part must be a folding radiator
 // (UNKNOWN_TARGET). One already where asked, or moving, is left as it is.
@@ -1927,6 +1964,37 @@ message CoolerHeat {
   uint32 tank = 2;
   double heat = 3;       // heat it puts on the bus now
   double wanted = 4;     // what it would at the stage it is set to
+}
+
+// VESSEL_LEGS: a vessel's landing legs (specs/design/landing-legs.md
+// LEG-17), in part order. Never a delta: resent whole when a leg's state
+// changes, or what it bears or how far it is pressed in moves by more than
+// 0.02 of its range, at most 20 times a second of real time.
+message VesselLegs {
+  uint32 vessel = 1;
+  repeated Leg legs = 2;
+}
+
+enum LegState {
+  LEG_STATE_UNSPECIFIED = 0;
+  LEG_STATE_FOLDED = 1;
+  LEG_STATE_EXTENDING = 2;
+  LEG_STATE_RETRACTING = 3;
+  LEG_STATE_OUT = 4;
+  LEG_STATE_STALLED = 5;   // asked to move, and held: by its load, the
+                           // ground, or for want of power
+}
+
+message Leg {
+  uint32 part = 1;
+  LegState state = 2;
+  bool extended = 3;       // what was asked for last
+  double position = 4;     // 0 folded to 1 out
+  bool down = 5;           // its foot is on the ground
+  double load = 6;         // N, along the leg
+  double strength = 7;     // N: the most it bears
+  double pressed = 8;      // m of its travel used
+  double travel = 9;       // m
 }
 
 // VESSEL_STRESS: the joints of a vessel that carry a tenth of their strength

@@ -620,7 +620,7 @@ fn panels_unfold_and_fold_on_the_uis_command_and_a_test_load_switches_pow12_pow2
         feeds: vec![],
         placement: Default::default(),
         tanks: None,
-        antenna_relay: false,
+        antenna_relay: false, legs_extended: false,
         shape: Default::default(),
         seat_titles: Vec::new(), source: (0, 0),
     };
@@ -753,7 +753,7 @@ fn control_catalog() -> nova_server::catalog::Catalog {
                 feeds: vec![],
                 placement: Default::default(),
                 tanks: None,
-                antenna_relay: false,
+                antenna_relay: false, legs_extended: false,
                 shape: Default::default(),
                 seat_titles: Vec::new(),
                 source: (0, 0),

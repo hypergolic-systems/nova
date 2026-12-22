@@ -17,7 +17,7 @@
 //!   `announcement`;
 //! - `last_separation`, `last_directive`, `directive_sent`;
 //! - `background_advanced`, `osculating_checked`, `last_snapshot_ut`,
-//!   `figures_at`, `stress_sent`;
+//!   `figures_at`, `stress_sent`, `legs_sent`;
 //! - `in_game`, `launch_snapshot`, `prelaunch_snapshot`, `launch_terrain`,
 //!   `prelaunch_history`, `saved`, `craft_files`, `launch_draft`,
 //!   `launch_setup`, `launch_roster`, `last_payloads`, `aero_condition`;
@@ -151,6 +151,7 @@ impl Core {
                     joints: joints.iter().map(|(part, (force, torque))| pj::JointGauge { part: *part, force: *force, torque: *torque }).collect(),
                 })
                 .collect(),
+            legs_sent: self.legs_sent.iter().map(|(v, (at, legs))| pj::LegsSent { vessel: *v, at: *at, legs: Some(legs.clone()) }).collect(),
             in_game: self.in_game,
             launch_snapshot: self.launch_snapshot.clone(),
             prelaunch_snapshot: self.prelaunch_snapshot.clone(),
@@ -257,6 +258,7 @@ impl Core {
         self.last_snapshot_ut = c.last_snapshot_ut;
         self.figures_at = c.figures_at.iter().map(|f| (f.vessel, (f.at, f.burning))).collect();
         self.stress_sent = c.stress_sent.iter().map(|s| (s.vessel, (s.at, s.joints.iter().map(|j| (j.part, (j.force, j.torque))).collect()))).collect();
+        self.legs_sent = c.legs_sent.iter().map(|s| (s.vessel, (s.at, s.legs.clone().unwrap_or_default()))).collect();
         self.in_game = c.in_game;
         self.launch_snapshot = c.launch_snapshot.clone();
         self.prelaunch_snapshot = c.prelaunch_snapshot.clone();

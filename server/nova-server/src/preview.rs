@@ -199,7 +199,7 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
         let cooling = inert("radiator", "vacuum_cooling_w").unwrap_or(0.0).max(inert("radiator", "atm_cooling_w").unwrap_or(0.0));
         devices.push((RatedKind::RadiatorPump, -per * cooling));
     }
-    if let Some(w) = inert("landing_leg", "motor_power_w").filter(|w| *w > 0.0) {
+    if let Some(w) = def.leg.as_ref().map(|l| l.motor_power_w).filter(|w| *w > 0.0) {
         devices.push((RatedKind::LandingLeg, -w));
     }
     // Cryocoolers at the highest stage each tank's tier has.

@@ -137,6 +137,16 @@ message VesselMotion {
   // is not kept for a puppet and is never read for anything.
   float air_density = 10;
   float mach = 11;
+  // Its landing legs that are moving, or whose strut is pressed in, in part
+  // order; any other is where its PartOutput.deploy has it.
+  repeated LegMotion legs = 12;
+}
+
+// A landing leg at the end of the tick.
+message LegMotion {
+  uint32 part = 1;
+  float position = 2;  // 0 folded to 1 out: its deploy animation's share
+  float pressed = 3;   // how far the ground has its strut in from there, m
 }
 
 // How the flown vessel answers its controls in the next tick (architecture

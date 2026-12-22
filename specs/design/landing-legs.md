@@ -12,7 +12,7 @@ A leg has a *housing*, fixed to the craft, and a *strut* that slides in it along
 
 **LEG-3.** A leg first swings out, and then its strut slides out along its axis. While it swings, it bears nothing on its foot; from the moment the foot is on the axis it stands on whatever it meets. Retracting is the same the other way.
 
-**LEG-4.** Extending against a load, the motor slows in proportion to the load along the leg, and at the *lift* its definition states it stalls and holds. So legs put out under a craft that stands on something else lift it, gently, if together they can; if they cannot, they push up to their lift and stay there until the load is less. A motor never lets go and is never driven back: with no power a leg holds as it is. Retracting, it lets the craft down at the pace it moves.
+**LEG-4.** With its foot on the ground a leg's strut slides at no more than 0.2 m/s, out or in, so that a craft is lifted and let down and never thrown. Extending against a load, the motor slows further in proportion to the load along the leg, and at the *lift* its definition states it stalls and holds. So legs put out under a craft that stands on something else lift it, gently, if together they can; if they cannot, they push up to their lift and stay there until the load is less. A motor never lets go and is never driven back: with no power a leg holds as it is. Retracting, it lets the craft down at the pace it moves.
 
 **LEG-5.** A vessel on rails on the ground keeps its legs where they are: they go on when it is off them. In space they move on rails as anywhere.
 
