@@ -253,7 +253,7 @@ fn measure(label: &str, craft: &str, extra: Option<CraftDef>) -> ((f64, f64), (f
         let (roster, kg, ut) = (w.roster.clone(), w.kerbal_mass_kg, w.ut);
         let inp = attitude::clamp_input([0.5, -0.3, 0.2, 0.4, -0.2, 0.1]);
         let t = Instant::now();
-        let a = attitude::control_vessel(&mut copy, &roster, kg, Some(&inp), ut, DT, &|_, _| [0.0; 3]);
+        let a = attitude::control_vessel(&mut copy, &roster, kg, Some(&inp), ut, DT, &attitude::frame::Axes::INERTIAL, &|_, _| [0.0; 3]);
         control.push(t.elapsed().as_secs_f64());
         assert!(a.is_some());
         kept = copy.attitude.authority_kept.take();

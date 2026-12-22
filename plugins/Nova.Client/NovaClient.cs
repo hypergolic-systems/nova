@@ -383,7 +383,13 @@ namespace Nova.Client {
     public void Launch(string craft, string site) =>
       Send("launch", new P.Command { Launch = new P.Launch { Craft = craft, Site = site ?? "LaunchPad" } });
 
-    public void Stage() => Send("stage", new P.Command { Stage = new P.Stage() });
+    // The picture stands from here until what the stage did has arrived
+    // (Viewer/StageHold.cs). Whatever the server answers, the hold is told.
+    public void Stage() {
+      uint id = 0;
+      id = Send("stage", new P.Command { Stage = new P.Stage() }, r => playout.Hold.Answered(id));
+      if (id != 0 && HighLogic.LoadedSceneIsFlight) playout.Stage(id);
+    }
 
     // The player's SAS, RCS and landing leg switches (specs/design/control.md
     // CTL-7, CTL-11, landing-legs.md LEG-1): the server's. KSP's lamps change when the server's answer
@@ -400,15 +406,17 @@ namespace Nova.Client {
     }
 
     static bool Served(P.VesselControlState s, Switches.Which which) =>
-      which == Switches.Which.Sas ? s.Sas : which == Switches.Which.Rcs ? s.Rcs : s.Legs;
+      which == Switches.Which.Sas ? s.Sas : which == Switches.Which.Rcs ? s.Rcs : which == Switches.Which.Legs ? s.Legs : s.Frame == P.ReferenceFrame.ReferenceFrameOrbit;
 
     internal void SetSwitch(uint vessel, Switches.Which which, bool on) {
+      P.ReferenceFrame frame = on ? P.ReferenceFrame.ReferenceFrameOrbit : P.ReferenceFrame.ReferenceFrameSurface;
       string name;
       P.Command command;
       switch (which) {
         case Switches.Which.Sas: name = "set_sas"; command = new P.Command { SetSas = new P.SetSas { Vessel = vessel, On = on } }; break;
         case Switches.Which.Rcs: name = "set_rcs"; command = new P.Command { SetRcs = new P.SetRcs { Vessel = vessel, On = on } }; break;
-        default: name = "set_legs"; command = new P.Command { SetLegs = new P.SetLegs { Vessel = vessel, Extended = on } }; break;
+        case Switches.Which.Legs: name = "set_legs"; command = new P.Command { SetLegs = new P.SetLegs { Vessel = vessel, Extended = on } }; break;
+        default: name = "set_reference_frame"; command = new P.Command { SetReferenceFrame = new P.SetReferenceFrame { Vessel = vessel, Frame = frame } }; break;
       }
       uint id = 0;
       id = Send(name, command, r => {
@@ -416,7 +424,12 @@ namespace Nova.Client {
         // Done: the server's state is this, though its PartUpdates that says
         // so may be a moment behind the answer.
         if (r.Status != P.Status.StatusOk || !controlStates.TryGetValue(vessel, out P.VesselControlState served)) return;
-        if (which == Switches.Which.Sas) served.Sas = on; else if (which == Switches.Which.Rcs) served.Rcs = on; else served.Legs = on;
+        switch (which) {
+          case Switches.Which.Sas: served.Sas = on; break;
+          case Switches.Which.Rcs: served.Rcs = on; break;
+          case Switches.Which.Legs: served.Legs = on; break;
+          default: served.Frame = frame; break;
+        }
       });
       if (id != 0) switches.Ask(vessel, which, on, id);
     }

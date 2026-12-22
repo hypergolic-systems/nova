@@ -643,6 +643,10 @@ pub fn control_payload(v: &Vessel, roster: &[crate::world::Kerbal]) -> Payload {
         torque_neg: vec(a.torque_neg),
         force_pos: vec(a.force_pos),
         force_neg: vec(a.force_neg),
+        frame: match v.attitude.frame {
+            crate::world::ReferenceFrame::Surface => pb::ReferenceFrame::Surface,
+            crate::world::ReferenceFrame::Orbit => pb::ReferenceFrame::Orbit,
+        } as i32,
     })
 }
 

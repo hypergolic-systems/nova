@@ -445,13 +445,14 @@ LaunchSlot {
 
 ### 5.13 A vessel's attitude control: `VESSEL_CONTROL`
 
-`TopicRef { kind: VESSEL_CONTROL, id: vessel }`. The vessel's SAS and RCS switches, the part it is controlled from, whether it is in control, and its attitude authority (`design/control.md` CTL-24). Never a delta: resent whole when a switch, the mode, the control point or whether it is in control changes, and when its authority changes; authority changes frame to frame (an engine throttling, a centre of mass moving as tanks drain) and is sent as a player-driven quantity (§6.4).
+`TopicRef { kind: VESSEL_CONTROL, id: vessel }`. The vessel's SAS and RCS switches, its reference frame, the part it is controlled from, whether it is in control, and its attitude authority (`design/control.md` CTL-24). Never a delta: resent whole when a switch, the mode, the frame, the control point or whether it is in control changes, and when its authority changes; authority changes frame to frame (an engine throttling, a centre of mass moving as tanks drain) and is sent as a player-driven quantity (§6.4).
 
 ```
 VesselControl {
   vessel
   sas, sas_mode            // SAS on or off (CTL-7); its mode, HOLD (CTL-8)
   rcs                      // RCS on or off (CTL-11)
+  frame                    // SURFACE or ORBIT (CTL-25): what SAS and the navball measure against
   control_point            // part id (CTL-12)
   in_control               // CTL-1 (POW-20)
   torque_pos, torque_neg   // N·m about pitch, yaw, roll, each way; all >= 0 (CTL-5)
@@ -461,6 +462,7 @@ VesselControl {
 
 - The axes are the control point's (CTL-12).
 - **`SetSas { vessel, on }`** switches SAS on or off (CTL-7); switched on, it holds the attitude the vessel has then (CTL-9). **`SetRcs { vessel, on }`** switches RCS (CTL-11). Both are saved with the vessel and act on any vessel in flight, the flown one or another; a switch already as asked is left as it is. `UNKNOWN_TARGET`: no such vessel. The frame showing the change precedes the result.
+- **`SetReferenceFrame { vessel, frame }`** puts the vessel in `frame` (CTL-25), on any vessel in flight. The choice stands until the vessel next passes the height at which its frame switches by itself, which also resends this topic. `UNKNOWN_TARGET`: no such vessel. `INVALID_ARGUMENT`: no such frame.
 
 ### 5.14 The editor's aerodynamics: `EDITOR_AERO`
 

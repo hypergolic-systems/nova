@@ -190,6 +190,15 @@ namespace Nova.Client {
   //    32.  VesselAutopilot.Update: stock's SAS switches itself on from the
   //         SAS group and then flies the vessel through fly-by-wire. It
   //         never acts: SAS is the server's, and so is every actuator.
+  //    45.  FlightGlobals.CycleSpeedModes, the one funnel under a click on
+  //         the speed display (the navball's and the cockpit's): it becomes
+  //         the SetReferenceFrame command (CTL-25). The display changes
+  //         when the server's answer comes back (FrameExchange.
+  //         MirrorControl, through SetSpeedMode).
+  //    46.  FlightGlobals.UpdateSpeedMode (private): stock's own switch
+  //         between surface and orbit with altitude, and to target near
+  //         one. It never acts: the server switches the frame. So stock's
+  //         Target display is not reached: the server has no targets yet.
   //
   // I. Heat is the server's (AERO-18, D27). Stock's thermal model still
   //    runs on a puppet (FlightIntegrator works on a packed vessel too),
@@ -676,6 +685,23 @@ namespace Nova.Client {
 
     [HarmonyPatch(typeof(VesselAutopilot), nameof(VesselAutopilot.Update))]
     static class StockSas {
+      static bool Prefix() => !InCharge;
+    }
+
+    [HarmonyPatch(typeof(FlightGlobals), nameof(FlightGlobals.CycleSpeedModes))]
+    static class CycleSpeedModes {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient nova = NovaClient.Instance;
+        uint id = nova.ServerIdOf(FlightGlobals.ActiveVessel);
+        const Switches.Which frame = Switches.Which.OrbitFrame;
+        if (id != 0) nova.SetSwitch(id, frame, !nova.SwitchExpected(id, frame, FlightGlobals.speedDisplayMode == FlightGlobals.SpeedDisplayModes.Orbit));
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightGlobals), "UpdateSpeedMode")]
+    static class StockSpeedMode {
       static bool Prefix() => !InCharge;
     }
 

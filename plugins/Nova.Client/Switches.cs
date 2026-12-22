@@ -2,8 +2,8 @@ using System.Collections.Generic;
 
 namespace Nova.Client {
 
-  // What a press of the SAS, RCS or gear key asks for (proto/nova_control.proto,
-  // SetSas, SetLegs): the state the player wants. That is the opposite of what the
+  // What a press of the SAS, RCS or gear key, or a click on the speed display,
+  // asks for (proto/nova_control.proto, SetSas, SetLegs): the state the player wants. That is the opposite of what the
   // player last asked for while the server has not answered, and of what the
   // server last said otherwise, which is what the lamp shows: two quick
   // presses are on and off again however long the link is, and a press that
@@ -11,7 +11,8 @@ namespace Nova.Client {
   // Plain C#, no Unity: checked by plugins/Nova.ViewerCases. Main thread
   // only.
   sealed class Switches {
-    public enum Which { Sas, Rcs, Legs }
+    // OrbitFrame: the speed display, on for orbit and off for surface (CTL-25).
+    public enum Which { Sas, Rcs, Legs, OrbitFrame }
 
     struct Asked {
       public uint Command;

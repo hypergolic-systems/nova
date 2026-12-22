@@ -219,7 +219,9 @@ namespace Nova.Client.Viewer {
     }
 
     // The flown vessel predicted to server time `tau`: the whole ticks,
-    // then the rest of the last one carried on its motion.
+    // then the rest of the last one carried on its motion. Behind the newest
+    // snapshot (Clock is trimmed slowly, and can stand there for seconds
+    // after a change of lead), where the snapshots have it.
     public bool PredictAt(uint vessel, double tau, out Drawn drawn) {
       drawn = default(Drawn);
       Snapshot s = playout.Newest;
@@ -233,8 +235,13 @@ namespace Nova.Client.Viewer {
         if (!PredictTick(vessel, (ulong)whole, out b)) return false;
         at = whole * Dt;
       } else {
-        // Within the tick after the snapshot: from it.
         if (!PredictTick(vessel, s.Tick + 1, out _)) return false;
+        if (tau < s.ServerTime) {
+          if (!playout.Sample(vessel, tau, out drawn)) return false;
+          drawn.Mode = PoseMode.Predicted;
+          return true;
+        }
+        // Within the tick after the snapshot: from it.
         b = Playout.PoseOf(Find(s, vessel));
         at = s.ServerTime;
       }
@@ -246,6 +253,9 @@ namespace Nova.Client.Viewer {
       return true;
     }
 
+    // How often the clock below was put right at once.
+    public long Snaps;
+
     // The prediction clock at `wall` (the playout's paced wall, Playout.Paced;
     // `dw` of it since the last frame): server
     // time at wall + offset, the offset pulled toward `baseline + lead` as
@@ -256,6 +266,7 @@ namespace Nova.Client.Viewer {
       PlayoutSettings set = playout.Settings;
       double target = playout.Baseline + playout.Lead;
       if (!hasOffset || Math.Abs(target - offset) > set.Snap) {
+        if (hasOffset) Snaps++;
         offset = target;
         hasOffset = true;
       } else {

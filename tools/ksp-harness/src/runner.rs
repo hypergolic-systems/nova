@@ -2,6 +2,7 @@
 //! Flights run with no KSP; what needs one gets its install made and is
 //! grouped so that one KSP does for all with the same needs.
 
+use crate::distant::DistantServer;
 use crate::flight::{kept_dir, Over};
 use crate::install::{copy_dir, prepare, repository};
 use crate::plan::{plan, Group};
@@ -22,6 +23,8 @@ pub struct Options {
     /// Use the installs as they are.
     pub no_install: bool,
     pub allow_log_errors: bool,
+    /// The round trip between KSP and its server, seconds.
+    pub rtt_s: Option<f64>,
     pub flight: crate::flight::Settings,
 }
 
@@ -68,6 +71,9 @@ pub fn run(selected: &[&'static Scenario], options: &Options) -> Result<bool> {
 
 fn run_group(group: &Group, jobs: &[Job], run_dir: &Path, installs: &mut BTreeMap<Install, PathBuf>, options: &Options) -> Result<Vec<Finished>> {
     let Some(needs) = group.ksp else {
+        if options.rtt_s.is_some() {
+            bail!("a flight with no KSP has no network to delay: --rtt-ms goes with --ksp");
+        }
         return Ok(jobs.iter().map(|job| crate::flight::without_ksp(job, &options.flight)).collect());
     };
     let ksp_dir = match installs.get(&needs.install) {
@@ -84,6 +90,15 @@ fn run_group(group: &Group, jobs: &[Job], run_dir: &Path, installs: &mut BTreeMa
     if !needs.install.fast_boot().is_empty() {
         env.push((FASTBOOT_ENV.to_string(), needs.install.fast_boot().to_string()));
     }
+    // Lives until the scenarios are done, and KSP with them.
+    let distant = match options.rtt_s {
+        Some(_) if needs.before == Before::AttachedServer || env.iter().any(|(name, _)| name == "NOVA_SERVER_ATTACH" || name == "NOVA_SERVER_BIN") => {
+            bail!("{} is about how the server is reached: it does not go with --rtt-ms", group.runs[0].0.name)
+        }
+        Some(rtt) => Some(DistantServer::start(&ksp_dir, rtt, &env)?),
+        None => None,
+    };
+    env.extend(distant.iter().flat_map(DistantServer::ksp_env));
     let launch = LaunchOptions { ksp_dir, run_dir: run_dir.to_path_buf(), port: crate::AUTO_PORT, env, args: Vec::new(), detach: false };
     run_in_ksp(jobs, &RunOptions { launch, attach: false, allow_log_errors: options.allow_log_errors, boot_profile: false })
 }

@@ -13,6 +13,7 @@
 //! (data/Parts/Stock), so that a wrong value there, or a mistake in reading
 //! it, shows up as a failed check.
 
+use crate::nova_viewer::drawn_motion;
 use crate::scenario::{Before, Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_proto::control as cp;
@@ -77,6 +78,11 @@ pub const ALL: &[Scenario] = &[
         name: "flight/attitude",
         about: "attitude control (specs/design/control.md), the server's and drawn by KSP: a stock craft in orbit turned by its wheel, then by wheel and RCS, translated by RCS alone, held by SAS switched through stock's action group, and steered by its engine's gimbal; the server's axes are stock's",
         ..Scenario::ksp(Needs::PRUNED, attitude)
+    },
+    Scenario {
+        name: "flight/frame",
+        about: "the reference frame SAS and the navball share (control.md CTL-25) is the server's: stock's speed display, which the navballs read, follows it at launch and through the switch with altitude each way; a click on it is a command, shown when the server has carried it out; nothing in KSP changes it by itself",
+        ..Scenario::ksp(Needs::PRUNED, frame)
     },
     Scenario {
         name: "failures/no-server",
@@ -465,32 +471,37 @@ pub(crate) fn surface_distance(a: &Value, b: &Value) -> f64 {
     (dn * dn + de * de + du * du).sqrt()
 }
 
-/// How far, at worst, the frames `op=tracked` recorded for `vessel` (from
-/// `from_ut` on) draw it off the path its two frames before set: its
-/// position carried on at the velocity between those two. Smooth motion
-/// keeps it to millimetres (a velocity's change in one frame moves it by
-/// that change times the frame); a jump shows whole. Returns the worst
-/// and how many frames were judged.
-pub(crate) fn worst_jump(tracked: &Value, vessel: u32, from_ut: f64) -> (f64, usize) {
-    let path: Vec<(f64, [f64; 3], u64)> = tracked
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| f(&t["vessel"]) as u32 == vessel && f(&t["ut"]) >= from_ut)
-        .map(|t| (f(&t["ut"]), vec3(&t["position"]), t["body"].as_u64().unwrap_or(0)))
-        .collect();
-    let (mut worst, mut n) = (0.0f64, 0);
-    for w in path.windows(3) {
-        let ((t0, p0, b0), (t1, p1, b1), (t2, p2, b2)) = (w[0], w[1], w[2]);
-        if !(t1 > t0 && t2 > t1) || b0 != b1 || b1 != b2 {
-            continue;
-        }
-        let k = (t2 - t1) / (t1 - t0);
-        let predicted = [0, 1, 2].map(|i| p1[i] + (p1[i] - p0[i]) * k);
-        worst = worst.max(dist(p2, predicted));
-        n += 1;
+/// What `op=track` recorded, kept with the run as `drawn-<what>.json`.
+pub(crate) fn tracked(ctx: &mut Ctx, what: &str) -> Result<Value> {
+    let frames = nova(ctx, "tracked", json!({}))?;
+    std::fs::create_dir_all(&ctx.report.dir)?;
+    std::fs::write(ctx.report.dir.join(format!("drawn-{what}.json")), frames.to_string())?;
+    Ok(frames)
+}
+
+/// The largest change of acceleration the splits of `flight/stage` and
+/// `flight/break` make, m/s²: the upper stage that breaks loses 52 of thrust,
+/// and its pieces are braked by 20 to 30 where the whole was by 10; the one
+/// staged, coasting, goes from 10 to 60.
+const UNFORESEEN_M_S2: f64 = 70.0;
+
+/// Neither piece of a split may jump as KSP draws it, from `from_ut` on
+/// (`op=track`'s frames). Both are drawn at the flown one's instant, ahead
+/// of the stream, and what that had wrong is eased away.
+fn pieces_drawn_smoothly(ctx: &mut Ctx, what: &str, tracked: &Value, flown: u32, other: u32, from_ut: f64) -> Result<()> {
+    let pieces = [("flown", flown), ("other", other)].map(|(name, vessel)| (name, drawn_motion(tracked, vessel, from_ut)));
+    for (name, m) in &pieces {
+        ctx.metric(&format!("{what}_{name}_piece_worst_jump_m"), format!("{:.4}", m.path_m));
+        ctx.metric(&format!("{what}_{name}_piece_ahead_s"), format!("{:.3}", m.ahead_s));
     }
-    (worst, n)
+    for (name, m) in &pieces {
+        ctx.check(m.frames > 30 && m.back_s < 1e-6, format!("the {name} piece is drawn every frame, its time never going back ({} frames, {:.1e} s)", m.frames, m.back_s))?;
+        ctx.check(
+            m.path_m < m.may_be_off(UNFORESEEN_M_S2),
+            format!("the {name} piece is on a smooth path from the {what} on: no frame more than {:.4} m off the path of the one before (limit {:.3} m, the picture up to {:.3} s past the stream)", m.path_m, m.may_be_off(UNFORESEEN_M_S2), m.ahead_s),
+        )?;
+    }
+    Ok(())
 }
 
 /// The server's situation for a vessel (VESSELS): KSP draws a puppet and
@@ -508,7 +519,7 @@ pub(crate) fn vessel<'a>(vessels: &'a Value, id: u32) -> Result<&'a Value> {
         .ok_or_else(|| anyhow!("no vessel {id} in {vessels}"))
 }
 
-fn part_ids(vessel: &Value) -> Vec<u32> {
+pub(crate) fn part_ids(vessel: &Value) -> Vec<u32> {
     vessel["parts"].as_array().map(|a| a.iter().map(|p| f(&p["id"]) as u32).collect()).unwrap_or_default()
 }
 
@@ -893,7 +904,7 @@ fn launch(ctx: &mut Ctx) -> Result<()> {
 
 /// Throttle up and fire the first stage; returns the UT the booster's tank
 /// began to drain, from the server.
-fn ignite(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, booster_tank: u32) -> Result<f64> {
+pub(crate) fn ignite(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, booster_tank: u32) -> Result<f64> {
     // The slice has no fins: in the server's air it is unstable and
     // tumbles within seconds unless SAS holds it, the gimbal steering.
     switch(ctx, id, "SAS", true)?;
@@ -1268,15 +1279,19 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     // Paused, the server's clock stops (SetPaused, sent before the stage on
     // the same channel): the split and the save below are at one instant.
     ctx.call("pause", json!({"on": true}))?;
-    let split_ut = f(&status(ctx)?["ut"]);
+    // (The mod's counts are of the whole KSP process: other scenarios may
+    // have staged before this one.)
+    let earlier = status(ctx)?;
+    let split_ut = f(&earlier["ut"]);
     command_ok(ctx, "stage", "stage", json!({}))?;
     wait_vessels(ctx, "two vessels, both with server ids and masses, while paused", 20, |v| {
         v["vessels"].as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["exists"] == true && x["server_mass"].is_number()))
     })?;
     let s = status(ctx)?;
-    ctx.check(s["separations_received"] == 1 && s["separations_executed"] == 1, "one Separate directive, carried out by KSP on its packed puppet")?;
+    let one_more = |key: &str| f(&s[key]) == f(&earlier[key]) + 1.0;
+    ctx.check(one_more("separations_received") && one_more("separations_executed"), "one Separate directive, carried out by KSP on its packed puppet")?;
     let directives = nova(ctx, "separations", json!({}))?;
-    let d = directives.as_array().and_then(|a| a.first()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
+    let d = directives.as_array().and_then(|a| a.last()).cloned().ok_or_else(|| anyhow!("no separation recorded"))?;
     ctx.check(d["executed"] == true && d["vessel"] == id && d["kind"] == "separate", "it named the vessel, and the joint was there to break")?;
     let result = d["result"].as_array().cloned().unwrap_or_default();
     let lower_id = result.get(1).map(|r| f(&r["vessel"]) as u32).unwrap_or(0);
@@ -1315,16 +1330,8 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     ctx.step("neither piece jumps as KSP draws the split (Review Focus 4: the cut flag)");
     std::thread::sleep(Duration::from_secs(2));
     nova(ctx, "track", json!({"on": false}))?;
-    let tracked = nova(ctx, "tracked", json!({}))?;
-    // The flown piece is drawn ahead of the stream, predicted; the cut
-    // stops the prediction and it is drawn from the stream again, a jump
-    // back along its path by how far the prediction ran ahead (design
-    // §5.4): measured, not judged. The other piece must not jump.
-    let (flown_jump, _) = worst_jump(&tracked, id, split_ut);
-    ctx.metric("split_flown_piece_worst_jump_m", format!("{flown_jump:.4}"));
-    let (worst, frames) = worst_jump(&tracked, lower_id, split_ut);
-    ctx.metric("split_other_piece_worst_jump_m", format!("{worst:.4}"));
-    ctx.check(frames > 30 && worst < 0.05, format!("the spent stage is drawn on a smooth path from the split on: no frame more than {worst:.4} m off the path its two before set ({frames} frames)"))?;
+    let frames_drawn = tracked(ctx, "split")?;
+    pieces_drawn_smoothly(ctx, "split", &frames_drawn, id, lower_id, split_ut)?;
     let upper = vessel(&after, id)?.clone();
     let lower = vessel(&after, lower_id)?.clone();
     ctx.check(upper["ksp_object"] == whole["ksp_object"] && upper["ksp_id"] == id && upper["active"] == true, format!("the root side keeps its identity: vessel {id}, the same KSP vessel, still active"))?;
@@ -1589,7 +1596,8 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
 
     ctx.step("a joint overloaded in flight (DevOverloadJoint): the server breaks it, and KSP shows two vessels (VES-1, D34)");
     nova(ctx, "track", json!({"on": true}))?;
-    let broke_at = f(&status(ctx)?["ut"]);
+    let whole = status(ctx)?;
+    let broke_at = f(&whole["ut"]);
     let pieces = overload(ctx, id, ids[2], "after the tank's joint to the battery")?;
     nova(ctx, "input", json!({"clear": true}))?;
     ctx.check(pieces.len() == 3 && pieces[&id] == set(&ids[..2]) && pieces[&lower_id] == set(&ids[4..]), "the vessel flown is its probe core and battery, under the same id; the booster on the pad is untouched")?;
@@ -1600,17 +1608,11 @@ fn breakage(ctx: &mut Ctx) -> Result<()> {
         ctx.check(x["ksp_id"] == x["id"], format!("vessel {}: KSP's id is the server's", x["id"]))?;
     }
     let s = status(ctx)?;
-    ctx.check(f(&s["separations_received"]) >= 2.0 && f(&s["parts_destroyed"]) == 0.0, "the break came as a Separate the client carried out; nothing was destroyed")?;
+    ctx.check(f(&s["separations_received"]) == f(&whole["separations_received"]) + 1.0 && s["parts_destroyed"] == whole["parts_destroyed"], "the break came as a Separate the client carried out; nothing was destroyed")?;
     std::thread::sleep(Duration::from_secs(2));
     nova(ctx, "track", json!({"on": false}))?;
-    let tracked = nova(ctx, "tracked", json!({}))?;
-    // As at a staging: the flown piece's jump (its prediction stopped by
-    // the cut) is measured; the other piece must not jump.
-    let (flown_jump, _) = worst_jump(&tracked, id, broke_at);
-    ctx.metric("break_flown_piece_worst_jump_m", format!("{flown_jump:.4}"));
-    let (worst, frames) = worst_jump(&tracked, new_piece.0, broke_at);
-    ctx.metric("break_other_piece_worst_jump_m", format!("{worst:.4}"));
-    ctx.check(frames > 30 && worst < 0.05, format!("the tank's piece is drawn on a smooth path from the break on: no frame more than {worst:.4} m off the path its two before set ({frames} frames; Review Focus 4)"))?;
+    let frames_drawn = tracked(ctx, "break")?;
+    pieces_drawn_smoothly(ctx, "break", &frames_drawn, id, new_piece.0, broke_at)?;
     let flown = check_active(ctx)?;
     ctx.check(flown == id, "the probe core is still the vessel flown: its root never went")?;
 
@@ -2273,6 +2275,130 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
     finish(ctx, log_from, warnings)
 }
 
+// ---- flight/frame: the reference frame (specs/design/control.md CTL-25) -----
+
+/// C# evaluated in KSP, its value a string.
+fn eval_text(ctx: &mut Ctx, code: &str) -> Result<String> {
+    let out = nova(ctx, "eval", json!({"code": code, "depth": 2}))?;
+    if out["error"].as_str().is_some_and(|e| !e.is_empty()) {
+        bail!("the evaluation failed: {}", out["error"]);
+    }
+    let v: Value = serde_json::from_str(out["json"].as_str().unwrap_or("null"))?;
+    v.as_str().map(str::to_string).ok_or_else(|| anyhow!("not a string: {v}"))
+}
+
+/// What a navball reads (Dragonglass's flight topic and stock's NavBall),
+/// and what stock's speed display has on it.
+const SHOWN: &str = "FlightGlobals.speedDisplayMode + \"/\" + KSP.UI.Screens.Flight.SpeedDisplay.Instance.textTitle.text";
+
+/// Wait until the server has vessel `id` in `frame` (VESSEL_CONTROL) and
+/// KSP shows it.
+fn shows_frame(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, frame: tp::ReferenceFrame, what: &str) -> Result<()> {
+    let name = if frame == tp::ReferenceFrame::Orbit { "Orbit" } else { "Surface" };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        ui.sync()?;
+        let server = ui.control.get(&id).map(|c| c.frame);
+        let shown = eval_text(ctx, SHOWN)?;
+        if server == Some(frame as i32) && shown == format!("{name}/{name}") {
+            return ctx.check(true, format!("{what}: {name} on the server, FlightGlobals.speedDisplayMode and the display's title say so ({shown})"));
+        }
+        if Instant::now() > deadline {
+            return ctx.check(false, format!("{what}: {name} is not what the server has ({server:?}) and KSP shows ({shown})"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Click stock's speed display, as the player's mouse does, and say what
+/// KSP shows in the same frame.
+fn click_speed_display(ctx: &mut Ctx) -> Result<String> {
+    eval_text(ctx, &format!("KSP.UI.Screens.Flight.SpeedDisplay.Instance.button.onClick.Invoke(); {SHOWN}"))
+}
+
+/// Put `id` over where it is, `altitude` m up and moving up at `rise` m/s
+/// over the turning ground, its attitude its own.
+fn throw(ctx: &mut Ctx, id: u32, altitude: f64, rise: f64) -> Result<()> {
+    let s = nova(ctx, "snapshot", json!({}))?;
+    let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
+    let p = vec3(&m["position"]);
+    let up = p.map(|x| x / norm3(p));
+    let p = up.map(|x| x * (600_000.0 + altitude));
+    let w = 2.0 * std::f64::consts::PI / 21_549.425;
+    let v = [rise * up[0] - w * p[1], rise * up[1] + w * p[0], rise * up[2]];
+    command_ok(ctx, "dev_set_motion", "dev_set_motion", json!({"vessel": id, "px": p[0], "py": p[1], "pz": p[2], "vx": v[0], "vy": v[1], "vz": v[2], "translation_only": "true"}))?;
+    Ok(())
+}
+
+/// Follow the flown vessel until the server puts it in `to`: where the
+/// server had it when that was seen, m up.
+fn crosses(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32, to: tp::ReferenceFrame) -> Result<f64> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        ui.sync()?;
+        let there = ui.control.get(&id).is_some_and(|c| c.frame == to as i32);
+        let s = nova(ctx, "snapshot", json!({}))?;
+        let at = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).map(|m| norm3(vec3(&m["position"])) - 600_000.0);
+        if let (true, Some(at)) = (there, at) {
+            return Ok(at);
+        }
+        if Instant::now() > deadline {
+            bail!("the server never put it in {to:?}; it is at {at:?} m");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn frame(ctx: &mut Ctx) -> Result<()> {
+    use tp::ReferenceFrame::{Orbit, Surface};
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let id = to_pad(ctx)?;
+    let mut ui = topics(ctx, &[(tp::TopicKind::VesselControl, id)])?;
+    shows_frame(ctx, &mut ui, id, Surface, "on the pad")?;
+
+    ctx.step("a click on the speed display is a command, and what it shows is the server's answer");
+    let at_once = click_speed_display(ctx)?;
+    ctx.check(at_once == "Surface/Surface", format!("in the frame of the click nothing has changed yet ({at_once})"))?;
+    shows_frame(ctx, &mut ui, id, Orbit, "after a click")?;
+    click_speed_display(ctx)?;
+    shows_frame(ctx, &mut ui, id, Surface, "after another")?;
+
+    // Before the server can have answered the first: Orbit, then Surface.
+    eval_text(ctx, &format!("KSP.UI.Screens.Flight.SpeedDisplay.Instance.button.onClick.Invoke(); KSP.UI.Screens.Flight.SpeedDisplay.Instance.button.onClick.Invoke(); {SHOWN}"))?;
+    std::thread::sleep(Duration::from_millis(500));
+    shows_frame(ctx, &mut ui, id, Surface, "after two in one frame")?;
+
+    ctx.step("nothing in KSP changes it by itself: a mode set behind the server's back is put right");
+    eval_text(ctx, &format!("FlightGlobals.SetSpeedMode(FlightGlobals.SpeedDisplayModes.Target); {SHOWN}"))?;
+    shows_frame(ctx, &mut ui, id, Surface, "a mode the server did not choose")?;
+
+    ctx.step("through the switch with altitude, up and down");
+    throw(ctx, id, 35_800.0, 100.0)?;
+    shows_frame(ctx, &mut ui, id, Surface, "at 35.8 km, rising")?;
+    let up = crosses(ctx, &mut ui, id, Orbit)?;
+    ctx.metric("orbit_seen_at_m", format!("{up:.0}"));
+    ctx.check((36_000.0..36_200.0).contains(&up), format!("the server went to orbit past 36 km (seen at {up:.0} m)"))?;
+    shows_frame(ctx, &mut ui, id, Orbit, "past 36 km")?;
+
+    ctx.step("the player's choice stands on its side of the switch");
+    click_speed_display(ctx)?;
+    shows_frame(ctx, &mut ui, id, Surface, "surface chosen high up")?;
+    throw(ctx, id, 60_000.0, 0.0)?;
+    std::thread::sleep(Duration::from_secs(2));
+    shows_frame(ctx, &mut ui, id, Surface, "two seconds later, at 60 km")?;
+    click_speed_display(ctx)?;
+    shows_frame(ctx, &mut ui, id, Orbit, "and back")?;
+
+    throw(ctx, id, 33_200.0, -100.0)?;
+    shows_frame(ctx, &mut ui, id, Orbit, "at 33.2 km, falling")?;
+    let down = crosses(ctx, &mut ui, id, Surface)?;
+    ctx.metric("surface_seen_at_m", format!("{down:.0}"));
+    ctx.check((32_700.0..33_000.0).contains(&down), format!("the server went to surface past 33 km (seen at {down:.0} m)"))?;
+    shows_frame(ctx, &mut ui, id, Surface, "past 33 km")?;
+    finish(ctx, log_from, warnings)
+}
+
 // ---- flight/attitude: wheels, RCS and gimbal (specs/design/control.md) -------
 
 /// The `attitude-stock` craft (server/nova-server/src/crafts.rs): OKTO,
@@ -2296,69 +2422,176 @@ const STRATUS_HYDRAZINE: f64 = 80.0;
 /// The LV-T45's gimbal range, degrees (data/Parts/Stock/liquidEngine2.v2.toml).
 const LVT45_GIMBAL_DEG: f64 = 3.0;
 
-/// The active vessel as KSP draws it, read through the C# evaluator: its
-/// control reference (stock's `ReferenceTransform`, which the client sets
-/// to the server's control point) and how it turns in that reference's
-/// axes, from two readings of the drawn reference a moment apart; and the
-/// push the server's physics gives it, from the server's newest snapshot
-/// (KSP integrates nothing: D31).
-pub(crate) struct Motion {
-    pub(crate) ut: f64,
-    /// The reference's rotation in the world, Unity's (x, y, z, w).
-    pub(crate) rotation: [f64; 4],
-    /// Rad/s in stock's sense of the input that would make it: positive
-    /// pitch, yaw and roll. Stock's own wheel and RCS push the angular
-    /// velocity `ReferenceTransform.rotation * -(pitch, roll, yaw)` in
-    /// Unity's axes (ModuleReactionWheel, ModuleRCS), so this is Unity's
-    /// angular velocity in the reference's axes as (-x, -z, -y).
-    pub(crate) turn: [f64; 3],
-    /// Acceleration other than gravity, m/s², along the reference's
-    /// protocol axes: +x right, +y ventral (KSP's "down"), +z forward,
-    /// which are Unity's +x, +z, +y.
-    pub(crate) push: [f64; 3],
+/// The flown vessel's motion as the server has it, from one snapshot. Never
+/// KSP's drawing of it, which runs ahead of the newest snapshot by a changing
+/// amount and at another UT than KSP's clock: `Record::check_drawn` compares
+/// that with the snapshots.
+#[derive(Debug, Clone)]
+struct Motion {
+    ut: f64,
+    /// The root part's axes in the server's inertial frame (x, y, z, w). The
+    /// control point here is the root, whose axes are the input's: +x is
+    /// positive pitch, +y yaw, +z roll.
+    rotation: [f64; 4],
+    /// Its angular velocity in those axes, rad/s: pitch, yaw, roll.
+    turn: [f64; 3],
+    /// Acceleration other than gravity, m/s², in the same axes: +x right, +y
+    /// ventral (KSP's "down"), +z forward.
+    push: [f64; 3],
+    /// The input the server applied last: pitch, yaw, roll, x, y, z.
+    controls: [f64; 6],
+    /// Principal moments of inertia, kg m², and the rotation taking their
+    /// axes into the root's.
+    inertia: [f64; 3],
+    inertia_axes: [f64; 4],
 }
 
-pub(crate) fn motion(ctx: &mut Ctx) -> Result<Motion> {
-    let code = "var r = FlightGlobals.ActiveVessel.ReferenceTransform.rotation; new double[] { Planetarium.GetUniversalTime(), r.x, r.y, r.z, r.w }";
-    let a = eval_numbers(ctx, code)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let b = loop {
-        std::thread::sleep(Duration::from_millis(100));
-        let b = eval_numbers(ctx, code)?;
-        if b.len() == 5 && a.len() == 5 && b[0] > a[0] + 0.05 {
-            break b;
+impl Motion {
+    fn of(snap: &Value, id: u32) -> Result<Motion> {
+        let m = snap["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).ok_or_else(|| anyhow!("no snapshot of the vessel flown"))?;
+        let r = &snap["response"];
+        if f(&r["vessel"]) as u32 != id {
+            bail!("no response model for the vessel flown: {snap}");
         }
-        if Instant::now() > deadline {
-            bail!("KSP's clock did not move between two readings of the vessel ({a:?}, {b:?})");
-        }
-    };
-    let (qa, qb) = ([a[1], a[2], a[3], a[4]], [b[1], b[2], b[3], b[4]]);
-    // The turn between the readings in the reference's own axes: qa⁻¹ qb,
-    // as an angle about an axis, over the time between.
-    let rel = quat_mul(quat_conj(qa), qb);
-    let rel = if rel[3] < 0.0 { rel.map(|x| -x) } else { rel };
-    let sin = norm3([rel[0], rel[1], rel[2]]);
-    let angle = 2.0 * sin.atan2(rel[3]);
-    let scale = if sin > 1e-12 { angle / sin / (b[0] - a[0]) } else { 2.0 / (b[0] - a[0]) };
-    let w = [rel[0] * scale, rel[1] * scale, rel[2] * scale];
-    // Stock's wheel and RCS turn a vessel by -(pitch, roll, yaw) in the
-    // reference's Unity axes (ModuleReactionWheel, ModuleRCS).
-    let turn = [-w[0], -w[2], -w[1]];
-    // The server's push: the force on the vessel's centre of mass beyond
-    // gravity (its response model's, with the controls it applied last),
-    // over its mass, in the root's axes (the control point here is the
-    // root).
-    let snap = nova(ctx, "snapshot", json!({}))?;
-    let id = f(&status(ctx)?["server_active"]) as u32;
-    let m = snap["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of the vessel flown"))?;
-    let r = &snap["response"];
-    if f(&r["vessel"]) as u32 != id {
-        bail!("no response model for the vessel flown: {snap}");
+        let four = |v: &Value| [f(&v[0]), f(&v[1]), f(&v[2]), f(&v[3])];
+        let q = four(&m["rotation"]);
+        let mass = f(&r["mass"]);
+        Ok(Motion {
+            ut: f(&snap["ut"]),
+            rotation: q,
+            turn: quat_rotate(quat_conj(q), vec3(&m["angular_velocity"])),
+            push: quat_rotate(quat_conj(q), vec3(&r["force"]).map(|x| x / mass)),
+            controls: std::array::from_fn(|i| f(&r["controls"][i])),
+            inertia: vec3(&r["inertia"]),
+            inertia_axes: four(&r["inertia_axes"]),
+        })
     }
-    let (force, mass) = (vec3(&r["force"]), f(&r["mass"]));
-    let q = [f(&m["rotation"][0]), f(&m["rotation"][1]), f(&m["rotation"][2]), f(&m["rotation"][3])];
-    let push = quat_rotate(quat_conj(q), force.map(|x| x / mass));
-    Ok(Motion { ut: b[0], rotation: qb, turn, push })
+
+    /// The angular acceleration `torque` (N m, the root's axes) gives a body
+    /// of this inertia turning at `w`: Euler's equations.
+    fn acceleration(&self, w: [f64; 3], torque: [f64; 3]) -> [f64; 3] {
+        let (into, back) = (self.inertia_axes, quat_conj(self.inertia_axes));
+        let (w, t) = (quat_rotate(back, w), quat_rotate(back, torque));
+        let j = self.inertia;
+        let a = [(t[0] - (j[2] - j[1]) * w[1] * w[2]) / j[0], (t[1] - (j[0] - j[2]) * w[2] * w[0]) / j[1], (t[2] - (j[1] - j[0]) * w[0] * w[1]) / j[2]];
+        quat_rotate(into, a)
+    }
+
+    /// The turn it has `secs` later under `torque` alone.
+    fn turned_by(&self, torque: [f64; 3], secs: f64) -> [f64; 3] {
+        let steps = (secs / 0.002).ceil().max(1.0);
+        let h = secs / steps;
+        let mut w = self.turn;
+        for _ in 0..steps as usize {
+            let a = self.acceleration(w, torque);
+            let b = self.acceleration([0, 1, 2].map(|i| w[i] + a[i] * h / 2.0), torque);
+            w = [0, 1, 2].map(|i| w[i] + b[i] * h);
+        }
+        w
+    }
+}
+
+fn motion(ctx: &mut Ctx) -> Result<Motion> {
+    let id = f(&status(ctx)?["server_active"]) as u32;
+    Motion::of(&nova(ctx, "snapshot", json!({}))?, id)
+}
+
+/// The server's snapshots and what KSP drew while `op=track` was on.
+struct Record {
+    served: Vec<Motion>,
+    drawn: Vec<Frame>,
+}
+
+/// A frame of the flown vessel as KSP drew it.
+struct Frame {
+    ut: f64,
+    /// Its attitude, server's inertial frame, as the root part's transform
+    /// has it.
+    rotation: [f64; 4],
+    /// The same without the client's correction (Playout.cs): where new data
+    /// moves a pose already drawn, or the vessel goes from being predicted to
+    /// being drawn from the snapshots or back, it is not jumped there but
+    /// moved, by a correction that halves every 0.06 s.
+    settled: [f64; 4],
+    /// The attitude of stock's `ReferenceTransform` as Unity has it.
+    reference: [f64; 4],
+}
+
+/// How far KSP drew the flown vessel's attitude from the snapshots' at the
+/// same UT, degrees.
+struct DrawnOff {
+    /// At most, corrections aside.
+    worst: f64,
+    /// On half the frames or more, corrections included.
+    usual: f64,
+    frames: usize,
+}
+
+impl DrawnOff {
+    /// KSP draws what the snapshots say: on every frame but for a
+    /// correction, and the corrections are passing.
+    fn check(&self, ctx: &mut Ctx, name: &str) -> Result<()> {
+        ctx.metric(&format!("{name}_drawn_off_deg"), format!("{:.5}", self.worst));
+        ctx.metric(&format!("{name}_drawn_off_usual_deg"), format!("{:.5}", self.usual));
+        ctx.check(
+            self.frames >= 3 && self.worst < DRAWN_OFF_DEG && self.usual < DRAWN_OFF_DEG,
+            format!("KSP draws the attitude the server's snapshots say: {:.5}° off at most in {} frames, corrections aside, and {:.5}° on half of them with those in", self.worst, self.frames, self.usual),
+        )
+    }
+}
+
+impl Record {
+    fn start(ctx: &mut Ctx) -> Result<()> {
+        nova(ctx, "track", json!({"on": true})).map(drop)
+    }
+
+    fn stop(ctx: &mut Ctx, id: u32) -> Result<Record> {
+        nova(ctx, "track", json!({"on": false}))?;
+        let (drawn, heard) = (nova(ctx, "tracked", json!({}))?, nova(ctx, "heard", json!({}))?);
+        let served = heard.as_array().into_iter().flatten().map(|s| Motion::of(s, id)).collect::<Result<Vec<_>>>()?;
+        let drawn = drawn.as_array().into_iter().flatten().filter(|t| f(&t["vessel"]) as u32 == id && t["rotation"].is_array());
+        let drawn = drawn
+            .map(|t| {
+                let four = |v: &Value| [0, 1, 2, 3].map(|i| f(&v[i]));
+                let rotation = four(&t["rotation"]);
+                let c = vec3(&t["correction"]);
+                let angle = norm3(c);
+                let k = if angle > 1e-12 { (angle / 2.0).sin() / angle } else { 0.5 };
+                let back = [-c[0] * k, -c[1] * k, -c[2] * k, (angle / 2.0).cos()];
+                Frame { ut: f(&t["ut"]), rotation, settled: quat_mul(back, rotation), reference: four(&t["reference"]) }
+            })
+            .collect();
+        Ok(Record { served, drawn })
+    }
+
+    /// KSP's drawing against the snapshots between two UTs. Not to be asked
+    /// for the first moments of an input: frames are drawn ahead of the
+    /// newest snapshot, some before the input was given.
+    fn drawn_off(&self, from: f64, to: f64) -> DrawnOff {
+        let (mut worst, mut all) = (0.0f64, Vec::new());
+        for d in self.drawn.iter().filter(|d| d.ut >= from && d.ut <= to) {
+            let i = self.served.partition_point(|m| m.ut <= d.ut);
+            // The snapshots either side, one tick apart: none lost.
+            let Some((a, b)) = i.checked_sub(1).and_then(|k| Some((&self.served[k], self.served.get(i)?))).filter(|(a, b)| b.ut - a.ut < 1.5 * DT) else { continue };
+            let t = (d.ut - a.ut) / (b.ut - a.ut);
+            let near = if (0..4).map(|k| a.rotation[k] * b.rotation[k]).sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
+            let at: [f64; 4] = std::array::from_fn(|k| a.rotation[k] * (1.0 - t) + near * b.rotation[k] * t);
+            worst = worst.max(degrees_between(d.settled, at));
+            all.push(degrees_between(d.rotation, at));
+        }
+        all.sort_by(f64::total_cmp);
+        DrawnOff { worst, usual: all.get(all.len() / 2).copied().unwrap_or(f64::INFINITY), frames: all.len() }
+    }
+}
+
+/// The turn from one attitude to another, in the first's axes: a rotation
+/// vector, radians.
+fn turn_between(a: [f64; 4], b: [f64; 4]) -> [f64; 3] {
+    let d = quat_mul(quat_conj(a), b);
+    let v = if d[3] < 0.0 { [-d[0], -d[1], -d[2]] } else { [d[0], d[1], d[2]] };
+    let sin = norm3(v);
+    let k = if sin > 1e-12 { 2.0 * sin.atan2(d[3].abs()) / sin } else { 2.0 };
+    v.map(|x| x * k)
 }
 
 pub(crate) fn quat_conj(q: [f64; 4]) -> [f64; 4] {
@@ -2460,8 +2693,8 @@ pub(crate) fn eval_numbers(ctx: &mut Ctx, code: &str) -> Result<Vec<f64>> {
 
 /// Degrees between two rotations.
 pub(crate) fn degrees_between(a: [f64; 4], b: [f64; 4]) -> f64 {
-    let d = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0);
-    (2.0 * d.acos()).to_degrees()
+    let d = quat_mul(quat_conj(a), b);
+    (2.0 * norm3([d[0], d[1], d[2]]).atan2(d[3].abs())).to_degrees()
 }
 
 pub(crate) fn norm3(v: [f64; 3]) -> f64 {
@@ -2485,34 +2718,127 @@ pub(crate) fn until_ut(ctx: &mut Ctx, ut: f64) -> Result<()> {
     Ok(())
 }
 
-/// The player's input (Controls, as the wire carries it) held while the
-/// vessel is read twice, `secs` of game time apart, after a moment for the
-/// server's answer to reach KSP and stock's smoothed acceleration to
-/// follow. Returns a reading from before, the two readings and KSP's
-/// vessels between them.
-pub(crate) fn hold(ctx: &mut Ctx, input: Value, secs: f64) -> Result<(Motion, Motion, Value, Motion)> {
-    // Stock's acceleration is smoothed over many frames: let what came
-    // before pass out of it.
-    let t = f(&ctx.driver.status()?["ut"]);
-    until_ut(ctx, t + 1.0)?;
-    let before = motion(ctx)?;
-    nova(ctx, "input", input)?;
-    let t0 = f(&ctx.driver.status()?["ut"]);
-    until_ut(ctx, t0 + 0.3)?;
-    let a = motion(ctx)?;
-    let vessels = nova(ctx, "vessels", json!({}))?;
-    until_ut(ctx, a.ut + secs)?;
-    let b = motion(ctx)?;
-    nova(ctx, "input", json!({"clear": true}))?;
-    Ok((before, a, vessels, b))
+/// The player's input held for a while.
+struct Held {
+    /// The server's: the last before the input, the first with it applied,
+    /// and the one `secs` later, still with it.
+    before: Motion,
+    from: Motion,
+    to: Motion,
+    /// KSP's vessels meanwhile.
+    vessels: Value,
+    record: Record,
 }
 
-/// Angular acceleration between two readings, rad/s², in stock's sense.
-fn angular_acceleration(a: &Motion, b: &Motion) -> [f64; 3] {
-    let dt = b.ut - a.ut;
-    let d = minus(b.turn, a.turn);
-    [d[0] / dt, d[1] / dt, d[2] / dt]
+/// Hold `input` (Controls, as the wire carries it) for `secs` of the
+/// server's time, from half a second after the last was let go. The readings
+/// are taken from the record of the snapshots, at the ticks meant however
+/// late this program reads them.
+fn hold(ctx: &mut Ctx, id: u32, input: Value, secs: f64) -> Result<Held> {
+    // A KSP that stalls (a loaded machine) sends nothing, and the server
+    // lets the stick go: not what is tested here.
+    for _ in 0..3 {
+        if let Some(held) = try_hold(ctx, id, &input, secs)? {
+            return Ok(held);
+        }
+    }
+    bail!("the input {input} was not held for {secs} s in three tries");
 }
+
+fn try_hold(ctx: &mut Ctx, id: u32, input: &Value, secs: f64) -> Result<Option<Held>> {
+    let wanted = ["pitch", "yaw", "roll", "x", "y", "z"].map(|k| input[k].as_f64().unwrap_or(0.0));
+    let wait = |ctx: &mut Ctx, what: &str, done: &dyn Fn(&Motion) -> bool| -> Result<Motion> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let m = motion(ctx)?;
+            if done(&m) {
+                return Ok(m);
+            }
+            if Instant::now() > deadline {
+                bail!("{what}: not within a minute; the server's last word: {m:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let idle = wait(ctx, "the controls let go", &|m| m.controls == [0.0; 6])?;
+    wait(ctx, "the controls let go", &|m| m.ut >= idle.ut + 0.5)?;
+    Record::start(ctx)?;
+    // One snapshot at least from before the input.
+    let start = motion(ctx)?.ut;
+    wait(ctx, "the record begun", &|m| m.ut > start + DT)?;
+    nova(ctx, "input", input.clone())?;
+    let applied = wait(ctx, "the input applied by the server", &|m| m.controls == wanted)?;
+    // A moment for what the parts do to be drawn.
+    wait(ctx, "the input held", &|m| m.ut >= applied.ut + secs / 2.0)?;
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    wait(ctx, "the input held", &|m| m.ut >= applied.ut + secs)?;
+    nova(ctx, "input", json!({"clear": true}))?;
+    let record = Record::stop(ctx, id)?;
+    let i = record.served.iter().position(|m| m.controls == wanted).filter(|i| *i > 0).ok_or_else(|| anyhow!("no snapshot from before the input"))?;
+    let (before, from) = (record.served[i - 1].clone(), record.served[i].clone());
+    let k = record.served.iter().position(|m| m.ut >= from.ut + secs - DT / 2.0).ok_or_else(|| anyhow!("no snapshot {secs} s into the input"))?;
+    if let Some(m) = record.served[i..=k].iter().find(|m| m.controls != wanted) {
+        ctx.step(format!("  KSP's input did not reach the server for a while: the stick was let go at UT {:.2}", m.ut));
+        return Ok(None);
+    }
+    let to = record.served[k].clone();
+    Ok(Some(Held { before, from, to, vessels, record }))
+}
+
+impl Held {
+    /// Angular acceleration, rad/s²: pitch, yaw, roll.
+    fn acceleration(&self) -> [f64; 3] {
+        minus(self.to.turn, self.from.turn).map(|d| d / (self.to.ut - self.from.ut))
+    }
+
+    /// The vessel turned as `torque` N m about control axis `axis` and
+    /// nothing else turns it (CTL-16).
+    ///
+    /// That is not a turn about the axis alone. A torque about one axis
+    /// turns a lopsided body about the others too, by its products of
+    /// inertia, and the more the faster it already turns: on this craft,
+    /// whose hydrazine hangs on one side, full pitch is some 5 % roll. So
+    /// what is right is worked out from its inertia (Euler's equations), and
+    /// the limit is on what is left over, for a torque nobody asked for: 1 %
+    /// of the turn asked for. What there is of that by right is the inertia's
+    /// change as hydrazine is spent and the server's 0.02 s steps, each a
+    /// tenth of it or less.
+    fn check_turn(&self, ctx: &mut Ctx, axis: usize, torque: f64, name: &str) -> Result<()> {
+        let mut asked = [0.0; 3];
+        asked[axis] = torque;
+        let secs = self.to.ut - self.from.ut;
+        let right = minus(self.from.turned_by(asked, secs), self.from.turn);
+        let turned = minus(self.to.turn, self.from.turn);
+        let stray = minus(turned, right);
+        let share = |d: [f64; 3]| [0, 1, 2].map(|i| (1000.0 * d[i] / d[axis]).round() / 10.0);
+        ctx.metric(&format!("{name}_stray_turn_percent"), format!("{:.3}", 100.0 * norm3(stray) / right[axis].abs()));
+        ctx.check(
+            norm3(stray) < 0.01 * right[axis].abs(),
+            format!("in {secs:.2} s it turns as {torque:.1} N m of {name} alone turns it: by {turned:.5?} rad/s, {right:.5?} by its inertia ({:?} % of the {name}; {:?} % expected; CTL-16)", share(turned), share(right)),
+        )
+    }
+
+    /// KSP draws the attitude the snapshots say, and draws it turning the way
+    /// stock turns a vessel for that input: stock's own wheel and RCS push
+    /// the angular velocity `ReferenceTransform.rotation * -(pitch, roll,
+    /// yaw)` in Unity's axes (ModuleReactionWheel, ModuleRCS).
+    fn check_drawn(&self, ctx: &mut Ctx, name: &str) -> Result<()> {
+        let mut frames = self.record.drawn.iter().filter(|d| d.ut >= self.from.ut && d.ut <= self.to.ut);
+        let (Some(a), Some(b)) = (frames.next(), frames.next_back()) else { bail!("KSP drew no two frames of it") };
+        let [pitch, yaw, roll] = turn_between(a.rotation, b.rotation);
+        let unity = turn_between(a.reference, b.reference);
+        let stock = [-pitch, -roll, -yaw];
+        ctx.check(
+            norm3(stock).to_degrees() > 1.0 && norm3(minus(unity, stock)).to_degrees() < 0.1,
+            format!("KSP draws it turning the way stock does: {:.3?}° about Unity's axes, {:.3?}° for that much pitch, roll and yaw", unity.map(f64::to_degrees), stock.map(f64::to_degrees)),
+        )?;
+        self.record.drawn_off(self.from.ut + 0.2, self.to.ut).check(ctx, name)
+    }
+}
+
+/// How far KSP may draw the flown vessel's attitude from the snapshot of the
+/// same UT, degrees: some 3 cm at the end of a 30 m craft.
+const DRAWN_OFF_DEG: f64 = 0.05;
 
 /// Switch SAS or RCS as the player does, through stock's action group
 /// (the client turns it into SetSas / SetRcs), and wait for the
@@ -2633,25 +2959,21 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     ctx.check(sent == [1.0, 0.5, -0.25, 1.0, -1.0, 1.0], format!("pitch, yaw and roll as stock has them; right, up and forward as protocol +x, -y and +z ({sent:?})"))?;
 
     ctx.step("RCS off: full pitch turns the vessel on its wheel alone (CTL-6, CTL-11, CTL-18)");
-    let (before, a, during, b) = hold(ctx, json!({"pitch": 1.0}), 1.0)?;
-    let dv = vessel(&during, id)?;
+    let on_wheel = hold(ctx, id, json!({"pitch": 1.0}), 1.0)?;
+    let dv = vessel(&on_wheel.vessels, id)?;
     let wheel = numbers(&part(dv, core)?["wheel_torque"]);
     ctx.check((wheel[0] - OKTO_WHEEL).abs() < 1e-3 && wheel[1].abs() < 1e-3 && wheel[2].abs() < 1e-3, format!("the wheel gives all its pitch torque and nothing else: {wheel:?} N m"))?;
     let silent = blocks.iter().all(|b| part(dv, *b).is_ok_and(|p| numbers(&p["rcs_throttles"]).iter().all(|t| *t == 0.0)));
     ctx.check(silent, "every RCS nozzle is at zero")?;
-    let wheel_alpha = angular_acceleration(&a, &b);
-    ctx.metric("wheel_pitch_acceleration_rad_s2", format!("{:.4}", wheel_alpha[0]));
-    ctx.check(
-        wheel_alpha[0] > 0.01 && wheel_alpha[1].abs() < 0.05 * wheel_alpha[0] && wheel_alpha[2].abs() < 0.05 * wheel_alpha[0],
-        format!("it turns about pitch, the way stock turns a vessel for positive pitch ({wheel_alpha:?} rad/s²)"),
-    )?;
-    ctx.check(b.turn[0] - before.turn[0] > 0.05, format!("and is left turning ({:.4} rad/s)", b.turn[0]))?;
+    on_wheel.check_turn(ctx, 0, OKTO_WHEEL, "pitch")?;
+    on_wheel.check_drawn(ctx, "pitch")?;
+    ctx.metric("wheel_pitch_acceleration_rad_s2", format!("{:.4}", on_wheel.acceleration()[0]));
+    ctx.check(on_wheel.to.turn[0] - on_wheel.before.turn[0] > 0.05, format!("and is left turning ({:.4} rad/s)", on_wheel.to.turn[0]))?;
     // Yaw and roll: each about its own axis, stock's way.
     for (axis, name) in [(1, "yaw"), (2, "roll")] {
-        let (_, a, _, b) = hold(ctx, json!({name: 1.0}), 0.5)?;
-        let alpha = angular_acceleration(&a, &b);
-        let others = (0..3).filter(|i| *i != axis).map(|i| alpha[i].abs()).fold(0.0, f64::max);
-        ctx.check(alpha[axis] > 0.01 && others < 0.1 * alpha[axis], format!("positive {name} turns it about {name}, the way stock does ({alpha:?} rad/s²)"))?;
+        let held = hold(ctx, id, json!({name: 1.0}), 0.5)?;
+        held.check_turn(ctx, axis, OKTO_WHEEL, name)?;
+        held.check_drawn(ctx, name)?;
     }
     let ut = f(&ctx.driver.status()?["ut"]);
     ui.sync()?;
@@ -2683,24 +3005,21 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     ctx.check(with_rcs[0] > OKTO_WHEEL && force.iter().chain(&force_back).all(|f| *f > 0.0), format!("RCS adds to its authority: torque {with_rcs:?} N m, force {force:?} N, {force_back:?} N the other way (CTL-5)"))?;
     switch(ctx, id, "SAS", false)?;
     let ut0 = f(&ctx.driver.status()?["ut"]);
-    let (_, a, during, b) = hold(ctx, json!({"pitch": 1.0}), 1.0)?;
-    let dv = vessel(&during, id)?;
+    let on_both = hold(ctx, id, json!({"pitch": 1.0}), 1.0)?;
+    let dv = vessel(&on_both.vessels, id)?;
     let thrusts: Vec<f64> = blocks.iter().filter_map(|b| part(dv, *b).ok()).flat_map(|p| numbers(&p["rcs_thrust"])).collect();
     ctx.check(thrusts.iter().any(|t| *t > 0.0) && thrusts.iter().all(|t| (0.0..=RCS_NOZZLE + 1e-6).contains(t)), format!("nozzles fire, none past its {RCS_NOZZLE} N: {thrusts:?}"))?;
     let firing: Vec<(u32, bool)> = blocks.iter().filter_map(|b| part(dv, *b).ok().map(|p| (*b, numbers(&p["rcs_throttles"]).iter().any(|t| *t > 0.5)))).collect();
-    let loud: Vec<bool> = firing.iter().map(|(b, _)| heard_in(&during, *b, "rcs").map(|h| h.playing && h.volume > 0.0)).collect::<Result<_>>()?;
+    let loud: Vec<bool> = firing.iter().map(|(b, _)| heard_in(&on_both.vessels, *b, "rcs").map(|h| h.playing && h.volume > 0.0)).collect::<Result<_>>()?;
     ctx.check(firing.iter().any(|b| b.1) && firing.iter().zip(&loud).all(|(b, l)| !b.1 || *l), format!("a block whose nozzle fires hard is heard ({loud:?})"))?;
     let wheel = numbers(&part(dv, core)?["wheel_torque"]);
     ctx.check((wheel[0] - OKTO_WHEEL).abs() < 1e-3, format!("the wheel still gives all its pitch ({wheel:?} N m)"))?;
-    let rcs_alpha = angular_acceleration(&a, &b);
-    let ratio = rcs_alpha[0] / wheel_alpha[0];
-    let expected = with_rcs[0] / OKTO_WHEEL;
-    ctx.metric("rcs_to_wheel_pitch_acceleration", format!("{ratio:.3}"));
-    ctx.check((ratio / expected - 1.0).abs() < 0.1, format!("it turns about pitch {ratio:.3} times as fast as on the wheel alone: as its authority grew ({expected:.3}), full input asks for all of it"))?;
-    let others = rcs_alpha[1].abs().max(rcs_alpha[2].abs());
-    ctx.check(others < 0.05 * rcs_alpha[0], format!("and about pitch only ({rcs_alpha:?} rad/s², CTL-16)"))?;
+    ctx.metric("rcs_to_wheel_pitch_acceleration", format!("{:.3}", on_both.acceleration()[0] / on_wheel.acceleration()[0]));
+    ctx.step("  full input asks for all its authority, thrusters included, and for pitch alone");
+    on_both.check_turn(ctx, 0, with_rcs[0], "pitch_with_rcs")?;
+    on_both.check_drawn(ctx, "pitch_with_rcs")?;
     // A moment for the answer that lets go to be applied and booked.
-    until_ut(ctx, b.ut + 0.5)?;
+    until_ut(ctx, on_both.to.ut + 0.5)?;
     let ui = topics(ctx, &[(tp::TopicKind::VesselTanks, id)])?;
     let ut = f(&ctx.driver.status()?["ut"]);
     let spent = full_tank - ui.amount(id, "Hydrazine", ut);
@@ -2718,15 +3037,14 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     let mass = f(&vessel(&nova(ctx, "vessels", json!({}))?, id)?["server_mass"]);
     // Right (+x), KSP's up (-y: the dorsal side), forward (+z).
     for (axis, sign, input, name) in [(0, 1.0, json!({"x": 1.0}), "right"), (1, -1.0, json!({"y": -1.0}), "up (stock's translate-up key)"), (2, 1.0, json!({"z": 1.0}), "forward")] {
-        let (before, a, _, b) = hold(ctx, input, 1.0)?;
+        let Held { before, from: a, to: b, .. } = hold(ctx, id, input, 1.0)?;
         let wanted = if sign > 0.0 { force[axis] } else { -force_back[axis] } / mass;
-        // Less what stock reads at rest in orbit (a few mm/s²).
         let push = minus(b.push, before.push);
         let along = push[axis];
         let across = (0..3).filter(|i| *i != axis).map(|i| push[i].abs()).fold(0.0, f64::max);
         ctx.check(
             (along / wanted - 1.0).abs() < 0.1 && across < 0.1 * wanted.abs(),
-            format!("{name}: KSP accelerates it {along:+.4} m/s² that way ({wanted:+.4}: the authority over the mass), {across:.4} across ({push:?}; {:?} at the start)", before.push),
+            format!("{name}: the server accelerates it {along:+.4} m/s² that way ({wanted:+.4}: the authority over the mass), {across:.4} across ({push:?}; {:?} at the start)", before.push),
         )?;
         let spin = norm3(b.turn);
         ctx.check(spin < 0.02, format!("{name}: it does not turn ({spin:.4} rad/s; {:.4} at the start)", norm3(a.turn)))?;
@@ -2735,34 +3053,27 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     ctx.step("a kick under SAS: let go, and it settles on the attitude it has then (CTL-9, CTL-10)");
     switch(ctx, id, "SAS", true)?;
     settle(ctx, "SAS stopping the drift")?;
+    Record::start(ctx)?;
     nova(ctx, "input", json!({"pitch": 1.0}))?;
     let t0 = f(&ctx.driver.status()?["ut"]);
     until_ut(ctx, t0 + 0.5)?;
     nova(ctx, "input", json!({"clear": true}))?;
-    // The attitude drawn as the stick is let go (the flown vessel is drawn
-    // predicted, at the tick its input is tagged for): what SAS holds.
-    let at_release = eval_numbers(ctx, "var r = FlightGlobals.ActiveVessel.ReferenceTransform.rotation; new double[] { r.x, r.y, r.z, r.w }")?;
-    let at_release = [at_release[0], at_release[1], at_release[2], at_release[3]];
-    let released = motion(ctx)?;
-    let mut worst: f64 = 0.0;
-    let mut peak: f64 = 0.0;
-    loop {
-        let m = motion(ctx)?;
-        let off = degrees_between(m.rotation, at_release);
-        peak = peak.max(off);
-        if m.ut >= released.ut + 2.0 {
-            worst = worst.max(off);
-        }
-        if m.ut >= released.ut + 4.0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let t1 = f(&ctx.driver.status()?["ut"]);
+    until_ut(ctx, t1 + 4.5)?;
+    let record = Record::stop(ctx, id)?;
+    // The attitude at the last tick the stick was held in: what SAS holds.
+    let last = record.served.iter().rposition(|m| m.controls[0] != 0.0).ok_or_else(|| anyhow!("no snapshot with the stick held"))?;
+    let (released, after) = (&record.served[last], &record.served[last + 1..]);
+    ctx.check(after.last().is_some_and(|m| m.ut >= released.ut + 4.0), format!("four seconds of snapshots follow the release ({})", after.len()))?;
+    let off = |m: &Motion| degrees_between(m.rotation, released.rotation);
+    let peak = after.iter().map(off).fold(0.0, f64::max);
+    let worst = after.iter().filter(|m| m.ut >= released.ut + 2.0).map(off).fold(0.0, f64::max);
     ctx.metric("kick_rate_rad_s", format!("{:.4}", norm3(released.turn)));
     ctx.metric("kick_peak_deg", format!("{peak:.3}"));
     ctx.metric("kick_after_2s_worst_deg", format!("{worst:.3}"));
     ctx.check(peak > 0.5, format!("the kick turned it ({:.4} rad/s at release, {peak:.3}° at most)", norm3(released.turn)))?;
     ctx.check(worst < 0.5, format!("from 2 s after release it stays within 0.5° of the attitude it was let go at ({worst:.3}° at worst)"))?;
+    record.drawn_off(released.ut + 2.0, released.ut + 4.0).check(ctx, "kick")?;
     let end = settle(ctx, "SAS holding")?;
     ctx.check(norm3(end.turn) < 0.002, "and is still")?;
 
@@ -2784,6 +3095,7 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     // turned the wrong way would double the lean.
     ctx.step("with SAS off the gimbal alone cancels the engine's lean: the gimbal's sign is the server's");
     set_throttle(ctx, 0.0)?;
+    wait_vessels(ctx, "the LV-T45 to stop with the throttle", 20, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) == 0.0))?;
     switch(ctx, id, "SAS", false)?;
     let start = motion(ctx)?;
     set_throttle(ctx, 1.0)?;
