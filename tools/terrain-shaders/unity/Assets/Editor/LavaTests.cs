@@ -4,6 +4,7 @@ using System.Linq;
 using Nova.Client.Planet;
 using Nova.Client.Viewer;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 // What the lava's shaders promise, on a made-up flow: straight along z, 80 m
 // wide, on level ground, 5 km down from its lake.
@@ -27,6 +28,9 @@ public static class LavaTests {
     Its_skin_is_whole_where_streams_meet();
     A_skirt_is_the_surface_over_it();
     The_line_takes_over_unseen();
+    The_lake_is_taken_over_unseen();
+    The_ground_under_it_is_not_drawn();
+    The_ground_is_drawn_wherever_it_shows();
     Its_light_is_the_same_near_and_far();
     The_line_is_whole_from_any_height();
     Night_is_night_with_the_Sun_put_out();
@@ -64,14 +68,14 @@ public static class LavaTests {
       p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = new Vector4(0, 0, 1, 0), Flow = arms && x > 0 ? new Vector4(5030 + z, x - 60, 3, 0.45f) : new Vector4(5330 + z, x, 3, 0.45f), Edge = new Vector4(e, 1, pe, 1) };
       if (i < n - 1 && j < n - 1) { int k = j * n + i; t.AddRange(new[] { k, k + n, k + 1, k + 1, k + n, k + n + 1 }); }
     }
-    l.onGround.SetFloat("_LakeM", 330);
+    l.LakeM(330);
     return l.Over(p, t.ToArray(), Vector3.zero, new Vector3(0, 0, 5000), new Vector4(0, 1, 0, (float)R), above, morph);
   }
   static float Straight(float x) { return Half - Mathf.Abs(x); }
 
   static NtLavaNode Node(double z, float half, uint stream, float along) {
     double w = Math.Sqrt(R * R + z * z);
-    return new NtLavaNode { DirectionX = 0, DirectionY = z / w, DirectionZ = R / w, LevelM = w - Sea, HalfWidthM = half, SpeedMS = 3, Crust = 0.45f, AlongM = along, Stream = stream };
+    return new NtLavaNode { DirectionX = 0, DirectionY = z / w, DirectionZ = R / w, LevelM = w - Sea, HalfWidthM = half, SpeedMS = 3, Crust = 0.45f, AlongM = along, Stream = stream, Marks = stream == 0 ? LavaRibbon.IsLake : 0 };
   }
   static Renderer Line(LavaScene l, bool alone) {
     var nodes = new List<NtLavaNode> { Node(-5030, 330, 0, 330), Node(-4970, 330, 0, 331) };
@@ -189,6 +193,79 @@ public static class LavaTests {
     }
   }
 
+  // The lake's plates lie the same way and at the same places in both: seen
+  // about its middle, half way to its rim, and at the rim.
+  static void The_lake_is_taken_over_unseen() {
+    const int n = 129;
+    foreach (float off in new[] { 0f, 170f, 300f }) using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      l.At(700);
+      var p = new LavaMeshes.OnGround[n * n];
+      var t = new List<int>();
+      for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+        float x = (i / 64f - 1) * 500, z = (j / 64f - 1) * 500;
+        // As the ribbon has it: round about the way between two nodes.
+        float e = 330 - new Vector2(x, Mathf.Max(Mathf.Abs(z) - 30, 0)).magnitude;
+        p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = new Vector4(0, 0, 1, 0), Flow = new Vector4(330, x, 0.4f, 0.45f), Edge = new Vector4(e, 1, e, 1) };
+        if (i < n - 1 && j < n - 1) { int k = j * n + i; t.AddRange(new[] { k, k + n, k + 1, k + 1, k + n, k + n + 1 }); }
+      }
+      l.LakeM(330);
+      var at = new Vector3(0, 0, -5000);
+      var g = l.Over(p, t.ToArray(), at, Vector3.zero, new Vector4(0, 1, 0, (float)R), 200, 0);
+      Look(s, 1699, 90, 6);
+      s.camera.transform.position += at + new Vector3(off, 0, 0.6f * off);
+      s.camera.nearClipPlane = 5;
+      var near = Keep("lake-near-" + off, s.Shoot(W, W));
+      UnityEngine.Object.DestroyImmediate(g.gameObject);
+      Line(l, false);
+      var d = Apart(near, Keep("lake-far-" + off, s.Shoot(W, W)));
+      Check("the line's lake is the patches' where it takes over, " + off + " m east of its middle", d[0] < 14, Said(d));
+    }
+  }
+
+  // Ground that is hidden costs as much as ground that is seen: under lava
+  // that hides it none is drawn, and what is seen is the same.
+  static void The_ground_under_it_is_not_drawn() {
+    using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      Look(s, 60);
+      Ground(l, x => 100);
+      var without = s.Shoot(W, W);
+      // Adds to what is there wherever it is drawn, in the ground's place.
+      var under = GameObject.CreatePrimitive(PrimitiveType.Plane);
+      under.transform.SetParent(s.root.transform, false);
+      under.transform.localScale = Vector3.one * 100;
+      var m = new Material(Shader.Find("Hidden/Internal-Colored")) { renderQueue = 2000, color = new Color(0, 0, 1, 1) };
+      m.SetInt("_SrcBlend", (int)BlendMode.One); m.SetInt("_DstBlend", (int)BlendMode.Zero);
+      m.SetInt("_ZTest", (int)CompareFunction.LessEqual); m.SetInt("_ZWrite", 1);
+      under.GetComponent<Renderer>().sharedMaterial = m;
+      Look(s, 60);
+      // Lava's second drawing would hide it again: it is left out.
+      l.rest.SetFloat("_Part", 3);
+      var with = Keep("under", s.Shoot(W, W));
+      var d = Apart(without, with);
+      Check("the ground under it is not drawn", d[1] == 0, Said(d));
+    }
+  }
+
+  // Where lava lets the ground through, at its edge and where it gives way to
+  // the line, there is ground behind it and not a hole.
+  static void The_ground_is_drawn_wherever_it_shows() {
+    foreach (float high in new[] { 200f, 1690f, 1750f, 2000f, 2290f }) using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      s.camera.backgroundColor = Color.blue;
+      Look(s, high, 90, 2 * Mathf.Rad2Deg * Mathf.Atan(100 / high));
+      s.camera.nearClipPlane = 5;
+      Ground(l, Straight);
+      var under = GameObject.CreatePrimitive(PrimitiveType.Plane);
+      under.transform.SetParent(s.root.transform, false);
+      under.transform.localScale = Vector3.one * 100;
+      var m = new Material(Shader.Find("Hidden/Internal-Colored")) { renderQueue = 2000, color = Color.black };
+      m.SetInt("_SrcBlend", (int)BlendMode.One); m.SetInt("_DstBlend", (int)BlendMode.Zero);
+      m.SetInt("_ZTest", (int)CompareFunction.LessEqual); m.SetInt("_ZWrite", 1);
+      under.GetComponent<Renderer>().sharedMaterial = m;
+      int holes = Keep("shows-" + high, s.Shoot(W, W)).GetPixels32().Count(c => c.b > c.r + 25);
+      Check("the ground is drawn wherever it shows, from " + high + " m", holes == 0, holes + " pixels are holes");
+    }
+  }
+
   static void Its_light_is_the_same_near_and_far() {
     foreach (bool day in new[] { true, false }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
       Line(l, true);
@@ -271,7 +348,7 @@ public static class LavaTests {
       s.camera.nearClipPlane = 1;
       var one = s.Shoot(W, W);
       // KSP's far camera from 285 m, the near one to 300 m over its picture.
-      foreach (var m in new[] { l.onGround, l.ribbon }) m.SetFloat("_NearEnds", 300);
+      foreach (var m in new[] { l.solid, l.rest, l.ribbon }) m.SetFloat("_NearEnds", 300);
       s.camera.nearClipPlane = 285;
       var far = s.Shoot(W, W);
       s.camera.nearClipPlane = 1; s.camera.farClipPlane = 300;
@@ -328,7 +405,10 @@ public static class LavaTests {
       Look(s, 60, 40);
       Ground(l, Straight);
       var n = l.Samples(W, W);
-      Check("texture samples are at most as many as said", n[1] > 0 && n[1] <= 13, "mean " + n[0].ToString("0.0") + ", most " + n[1].ToString("0"));
+      Check("texture samples are at most as many as said", n[1] > 0 && Mathf.Round(n[1]) <= 13, "mean " + n[0].ToString("0.0") + ", most " + n[1].ToString("0"));
+      Line(l, true);
+      n = l.Samples(W, W, true);
+      Check("and the line's", n[1] > 0 && Mathf.Round(n[1]) <= 7, "mean " + n[0].ToString("0.0") + ", most " + n[1].ToString("0"));
     }
   }
 }

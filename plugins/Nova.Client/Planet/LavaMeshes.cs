@@ -45,8 +45,9 @@ namespace Nova.Client.Planet {
       return side == 0 ? k * Side : side == 1 ? Side * (Side - 1) + k : side == 2 ? back * Side + Side - 1 : back;
     }
 
-    // Lava farther than this from its edge gives no light the ground shows, m.
-    const float LitM = 58f;
+    // Lava farther than this from its edge gives no light the ground shows, m
+    // (LavaOnGround.cginc).
+    const float LitM = 44f;
     // Whether a corner of a triangle is on the lava or near enough to be lit
     // by it, in the patch's own shape or its parent's.
     public static bool Drawn(Vector4 edge) => edge.x > -LitM || edge.z > -LitM;
@@ -114,22 +115,27 @@ namespace Nova.Client.Planet {
       return mesh;
     }
 
-    // The skin's two textures (LavaCrust.shader), to be drawn before use and
-    // again when the graphics device has lost them.
-    public static RenderTexture[] Skin() {
-      var both = new RenderTexture[2];
-      for (int i = 0; i < 2; i++)
-        both[i] = new RenderTexture(1024, 1024, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) {
-          name = "Nova lava, skin " + i, useMipMap = true, autoGenerateMips = true, wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 8,
-        };
-      return both;
+    // A patch's lava is drawn twice: before the ground what hides it, with
+    // depth, so that the ground there costs nothing; after it the rest.
+    public static void Parts(Material solid, Material rest) {
+      solid.SetFloat("_Part", 1f);
+      solid.SetFloat("_Depth", 1f);
+      solid.renderQueue = (int)RenderQueue.Geometry - 10;
+      rest.SetFloat("_Part", 2f);
     }
-    public static void DrawSkin(RenderTexture[] skin, Material crust) {
-      RenderTexture before = RenderTexture.active;
-      for (int i = 0; i < skin.Length; i++) if (!skin[i].IsCreated()) Graphics.Blit(null, skin[i], crust, i);
+    // Draws a little with each, unseen: a graphics device makes a shader ready
+    // when it is first drawn with, which takes longer than a frame has.
+    public static void Warm(params Material[] all) {
+      var points = new OnGround[3];
+      var mesh = Ground(points, 3, new ushort[] { 0, 1, 2 }, 3, new Bounds());
+      RenderTexture before = RenderTexture.active, small = RenderTexture.GetTemporary(8, 8, 24);
+      RenderTexture.active = small;
+      foreach (Material m in all) if (m.SetPass(0)) Graphics.DrawMeshNow(mesh, Matrix4x4.identity);
       RenderTexture.active = before;
+      RenderTexture.ReleaseTemporary(small);
+      Object.DestroyImmediate(mesh);
     }
-    public static void Wear(Material m, RenderTexture[] skin) {
+    public static void Wear(Material m, Texture[] skin) {
       m.SetTexture("_Crust", skin[0]);
       m.SetTexture("_Relief", skin[1]);
     }

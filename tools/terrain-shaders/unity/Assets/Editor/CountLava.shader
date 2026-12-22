@@ -1,7 +1,14 @@
-// The lava, drawing how many texture samples it took (red, of 32): on the
-// ground, and as a ribbon.
+// The lava on the ground, drawing how many texture samples it took (red, of
+// 32).
 Shader "Hidden/Nova/CountLava" {
-  Properties { _Up ("Up", Vector) = (0,1,0,600000) }
+  Properties {
+    _Up ("Up", Vector) = (0,1,0,600000)
+    _Slant ("", Float) = 2
+    _Part ("", Float) = 0
+    _Alone ("", Float) = 0
+    _LakeM ("", Float) = 0
+    _PlanetRadius ("", Float) = 600000
+  }
   SubShader {
     Tags { "Queue"="Geometry+20" "RenderType"="Transparent" }
     Pass {

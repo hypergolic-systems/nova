@@ -42,12 +42,17 @@ namespace Nova.Client.Planet {
     const double ScaledFrom = 500000.0;
     // Farther than this its steam is not drawn, nor its lamps lit, m.
     const double SteamTo = 45000.0;
+    // KSP's layers of what stands about: parts, kerbals on EVA, loose things
+    // and wheels. Not the globes in scaled space, nor cockpits.
+    const int Craft = 1 << 0 | 1 << 1 | 1 << 17 | 1 << 19 | 1 << 26 | 1 << 27;
     // Of the lamps, m.
     const float LakeLights = 1700f, FlowLights = 130f;
 
     public sealed class Body {
       public NovaTerrain.Ground Ground;
-      public Material Bed, OnGround, Ribbon, Steam;
+      public Material Bed, Ribbon, Steam;
+      // Of a patch (LavaMeshes.Parts); and with the ribbon's.
+      public Material[] OnGround, Skinned;
       public LavaRibbon Shape;
       public Vector3 East, North;
       public GameObject Far, Plumes;
@@ -61,9 +66,8 @@ namespace Nova.Client.Planet {
       public LavaRibbon.Point LitBy;
     }
 
-    static Shader onGround, ribbon, steam, crust;
-    static Material crusting;
-    static RenderTexture[] skin;
+    static Shader onGround, ribbon, steam;
+    static Texture[] skin;
     static readonly List<Body> bodies = new List<Body>();
     static readonly Stack<Molten> spare = new Stack<Molten>();
     static readonly List<Patch> shown = new List<Patch>();
@@ -76,7 +80,7 @@ namespace Nova.Client.Planet {
     static int frames, fills;
 
     static readonly int MorphId = Shader.PropertyToID("_Morph"), UpId = Shader.PropertyToID("_Up"), AboveId = Shader.PropertyToID("_Above"), FromLakeId = Shader.PropertyToID("_FromLake"),
-      ClockId = Shader.PropertyToID("_Clock"), SteamId = Shader.PropertyToID("_Steam"), NearEndsId = Shader.PropertyToID("_NearEnds"), AloneId = Shader.PropertyToID("_Alone");
+      ClockId = Shader.PropertyToID("_Clock"), SteamId = Shader.PropertyToID("_Steam"), NearEndsId = Shader.PropertyToID("_NearEnds"), AloneId = Shader.PropertyToID("_Alone"), SlantId = Shader.PropertyToID("_Slant");
 
     [DllImport("NovaTerrain")] [return: MarshalAs(UnmanagedType.I1)] static extern bool nt_mesh_lava(IntPtr h, ulong mesh, out LavaView lava);
     [DllImport("NovaTerrain")] static extern uint nt_lava_nodes(IntPtr h, NtLavaNode* nodes, uint capacity);
@@ -91,10 +95,12 @@ namespace Nova.Client.Planet {
       onGround = bundle.LoadAsset<Shader>("Lava");
       ribbon = bundle.LoadAsset<Shader>("LavaRibbon");
       steam = bundle.LoadAsset<Shader>("LavaSteam");
-      crust = bundle.LoadAsset<Shader>("LavaCrust");
+      skin = new Texture[] { bundle.LoadAsset<Texture2D>("Crust"), bundle.LoadAsset<Texture2D>("Relief") };
       bundle.Unload(false);
-      foreach (Shader s in new[] { onGround, ribbon, steam, crust }) {
-        if (s == null) return "Nova's lava (" + File + ") is not whole.";
+      if (onGround == null || ribbon == null || steam == null) return "Nova's lava (" + File + ") is not whole.";
+      // The newest of what is in it, and of what is set here.
+      if (skin[0] == null || skin[1] == null || !new Material(onGround).HasProperty(SlantId) || !new Material(ribbon).HasProperty(SlantId)) return "Nova's lava (" + File + ") is older than Nova.Client.dll beside it.";
+      foreach (Shader s in new[] { onGround, ribbon, steam }) {
         if (!s.isSupported) return "Nova's lava (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
       }
       return null;
@@ -103,11 +109,13 @@ namespace Nova.Client.Planet {
     // A body whose ground is drawn with `bed`.
     public static void Add(NovaTerrain.Ground ground, Material bed) {
       if (onGround == null || nt_lava_nodes(ground.Handle, null, 0) == 0) return;
-      if (skin == null) { skin = LavaMeshes.Skin(); crusting = new Material(crust); }
-      var b = new Body { Ground = ground, Bed = bed, OnGround = new Material(onGround), Ribbon = new Material(ribbon), Steam = new Material(steam) };
+      var b = new Body { Ground = ground, Bed = bed, OnGround = new[] { new Material(onGround), new Material(onGround) }, Ribbon = new Material(ribbon), Steam = new Material(steam) };
+      LavaMeshes.Parts(b.OnGround[0], b.OnGround[1]);
+      b.Skinned = new[] { b.OnGround[0], b.OnGround[1], b.Ribbon };
       Renew(b);
+      if (b.Shape == null) { Log.Error("lava: the library says of no node on " + ground.Body.bodyName + " that it is the lake's: there is no lava"); return; }
       LavaMeshes.Level(Up(b), out b.East, out b.North);
-      foreach (Material m in new[] { b.OnGround, b.Ribbon, b.Steam }) {
+      foreach (Material m in new[] { b.OnGround[0], b.OnGround[1], b.Ribbon, b.Steam }) {
         m.name = "Nova lava of " + ground.Body.bodyName;
         LavaMeshes.Wear(m, skin);
         m.SetVector("_East", b.East);
@@ -118,9 +126,10 @@ namespace Nova.Client.Planet {
       }
       // The trade wind, from the east.
       b.Steam.SetVector("_Wind", (b.East * -0.9f + b.North * 0.4f).normalized);
-      b.Lake = Lamp("Nova lava, the lake's light", LakeLights, -1);
+      b.Lake = Lamp("Nova lava, the lake's light", LakeLights, Craft | 1 << 15);
       // The ground has the flow's light already (Lava.shader).
-      b.Flow = Lamp("Nova lava, the flow's light", FlowLights, ~(1 << 15));
+      b.Flow = Lamp("Nova lava, the flow's light", FlowLights, Craft);
+      LavaMeshes.Warm(b.OnGround[0], b.OnGround[1], b.Ribbon, b.Steam);
       bodies.Add(b);
       Log.Info("lava: " + ground.Body.bodyName + " has " + b.Shape.Mouths.Count + " places where it meets the sea");
     }
@@ -149,11 +158,11 @@ namespace Nova.Client.Planet {
       var nodes = new NtLavaNode[nt_lava_nodes(b.Ground.Handle, null, 0)];
       fixed (NtLavaNode* n = nodes) nt_lava_nodes(b.Ground.Handle, n, (uint)nodes.Length);
       b.Shape = LavaRibbon.Of(nodes, b.Ground.Info.Radius);
+      if (b.Shape == null) return;
       b.LitFrom = Vector3.positiveInfinity;
       Vector3 up = Up(b);
       var up4 = new Vector4(up.x, up.y, up.z, (float)b.Shape.Middle.Length);
-      b.Ribbon.SetFloat("_LakeM", b.Shape.LakeM);
-      b.OnGround.SetFloat("_LakeM", b.Shape.LakeM);
+      foreach (Material m in b.Skinned) m.SetFloat("_LakeM", b.Shape.LakeM);
       b.Ribbon.SetVector(UpId, up4);
       b.Steam.SetVector(UpId, up4);
       Far(ref b.Far, ref b.FarRenderer, LavaMeshes.Ribbon(b.Shape), b.Ribbon);
@@ -206,11 +215,9 @@ namespace Nova.Client.Planet {
       // Behind the planet, crater wall and all.
       if (away - b.Shape.ReachM > Math.Sqrt(high * (2 * r + high)) + Math.Sqrt(2000.0 * 2 * r)) { Off(b); return; }
 
-      LavaMeshes.DrawSkin(skin, crusting);
       double seconds = double.IsNaN(held) ? clock.Seconds : held;
       Vector4 now = LavaMeshes.Clock(seconds);
-      b.OnGround.SetVector(ClockId, now);
-      b.Ribbon.SetVector(ClockId, now);
+      foreach (Material m in b.Skinned) m.SetVector(ClockId, now);
 
       bool scaled = map || away > ScaledFrom;
       if (scaled != b.Scaled || b.NearEnds < 0f) {
@@ -222,7 +229,7 @@ namespace Nova.Client.Planet {
       }
       if (b.NearEnds != camera.farClipPlane) {
         b.NearEnds = camera.farClipPlane;
-        b.OnGround.SetFloat(NearEndsId, b.NearEnds);
+        foreach (Material m in b.OnGround) m.SetFloat(NearEndsId, b.NearEnds);
         b.Steam.SetFloat(NearEndsId, b.NearEnds);
         b.Ribbon.SetFloat(NearEndsId, scaled ? 0f : b.NearEnds);
       }
@@ -323,7 +330,7 @@ namespace Nova.Client.Planet {
       w.East = (float)Vector3d.Dot(from, b.East);
       w.North = (float)Vector3d.Dot(from, b.North);
       w.Filter.sharedMesh = LavaMeshes.Ground(points, n, triangles, m, bounds);
-      w.Renderer.sharedMaterial = b.OnGround;
+      w.Renderer.sharedMaterials = b.OnGround;
       w.Object.transform.SetParent(p.Transform, false);
       w.Object.layer = p.Object.layer;
       p.Molten = w;
@@ -360,7 +367,7 @@ namespace Nova.Client.Planet {
     // those too far off.
     public static void Show(Patch p) {
       if (p.Molten == null) return;
-      p.Molten.Renderer.enabled = p.Shown;
+      p.Molten.Renderer.enabled = p.Shown && p.Molten.Of.FarRenderer.enabled;
       if (p.Shown) shown.Add(p);
       else shown.Remove(p);
     }
@@ -377,9 +384,21 @@ namespace Nova.Client.Planet {
     }
 
     // ---- TEST HOOK ONLY (op=lava): what is drawn, what it costs; `seconds`
-    // holds the lava's time there, NaN lets it go.
-    internal static object Hook(double? seconds) {
+    // holds the lava's time there, NaN lets it go; `slant`: Lava.shader's
+    // _Slant; `parts`: which of its drawings there are, of "solid", "rest",
+    // "ribbon", "steam", or "all".
+    internal static object Hook(double? seconds, double? slant, string parts) {
       if (seconds != null) held = seconds.Value;
+      foreach (Body b in bodies) {
+        if (slant != null) foreach (Material m in b.Skinned) m.SetFloat(SlantId, (float)slant.Value);
+        if (parts == null) continue;
+        Func<string, bool> has = name => parts == "all" || Array.IndexOf(parts.Split(','), name) >= 0;
+        b.OnGround[0].SetFloat("_Part", has("solid") ? 1f : 3f);
+        // Alone it draws what the other does as well, after the ground.
+        b.OnGround[1].SetFloat("_Part", !has("rest") ? 3f : has("solid") ? 2f : 0f);
+        b.FarRenderer.forceRenderingOff = !has("ribbon");
+        b.PlumesRenderer.forceRenderingOff = !has("steam");
+      }
       int on = 0;
       foreach (Patch p in shown) if (p.Molten != null && p.Molten.Renderer.enabled) on++;
       var answer = new Dictionary<string, object> {

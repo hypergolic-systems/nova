@@ -4,7 +4,6 @@
 #include "LavaLook.cginc"
 
 float4 _Up;
-float3 _East, _North;
 float _Alone, _LakeM;
 // Half the least width; the least the halo reaches, pixels.
 #define LEAST 1.0
@@ -68,6 +67,9 @@ v2f vert (appdata v) {
   float in_front = o.pos.w;
   float4 near = UnityObjectToClipPos(float4(lerp(p, eye, 0.006), 1));
   if (near.w > 0) o.pos.z = near.z / near.w * o.pos.w;
+  // Nearer than any of it is seen there is none: a triangle lies wholly
+  // nearer, or is clipped by the pixel.
+  if (_Alone < 0.5 && away + 1.5 * reach * metre + 80 < NEAR_FROM) o.pos = float4(0, 0, -2, 1);
   // Behind the planet.
   float3 centre = _Up.xyz * _Up.w;
   float r = _PlanetRadius, he = max(length(centre + eye) - r, 0), hp = max(v.flow.z, 0) + 60;
@@ -93,13 +95,9 @@ float4 frag (v2f i) : SV_Target {
   float share = saturate(i.across.w / i.across.z);
   // A dim line is still a line to an eye used to the dark.
   float gain = share * lerp(1, 1 + 8 * (1 - share), night);
-  float2 q = i.across.xy, qx = ddx(q), qy = ddy(q);
-  if (lake < 0.5) {
-    // The patches' (LavaOnGround.cginc).
-    float3 ax = ddx(at), ay = ddy(at);
-    q = float2(dot(at, _East), dot(at, _North)); qx = float2(dot(ax, _East), dot(ax, _North)); qy = float2(dot(ay, _East), dot(ay, _North));
-  }
-  float pixel = max(length(qx), length(qy)), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
+  // The patches' (LavaOnGround.cginc).
+  float2 q = float2(dot(at, _East), dot(at, _North)), qx, qy;
+  float pixel = pixel_on(to, up, away, qx, qy), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
   float far = lake > 0.5 ? 36 : 22;
   float crust = lake > 0.5 ? 0.30 : i.more.x;
   float3 c = 0, mean = far_glow(crust, night), ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);

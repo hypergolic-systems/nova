@@ -11,12 +11,13 @@ sampler2D _Crust, _Relief;
 // _Clock x: LavaTime.Flow; yz: cosine and sine of LavaTime.Lake.
 float4 _Clock;
 float4 _HazeColour;
-float _NearEnds, _PlanetRadius, _HazeDensity, _HazeScaleHeight;
+float3 _East, _North;
+float _Slant, _NearEnds, _PlanetRadius, _HazeDensity, _HazeScaleHeight;
 
 // A texture's width, m; LavaTime.PeriodS, LavaTime.Periods.
 #define LAVA_TILE 44.0
-#define PERIOD_S 9.0
-#define PERIODS 64.0
+#define PERIOD_S 5.0
+#define PERIODS 128.0
 // The patches' lava gives way to the ribbon between these distances, m: the
 // ribbon is whole before the patches begin to fade.
 #define NEAR_FROM 1200.0
@@ -66,35 +67,54 @@ Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
   return s;
 }
 
+// What a pixel covers of level ground, east and north, m: so wide across the
+// way to the eye, longer along it. KSP forces every texture to nine samples
+// along a slant or more; it is told of a pixel no longer than _Slant of its
+// widths, but broader. `n`: up from the surface. Its length.
+float pixel_on (float3 to, float3 n, float away, out float2 dx, out float2 dy) {
+  float wide = away * 2 / (abs(UNITY_MATRIX_P._m11) * _ScreenParams.y), long_m = wide / max(abs(dot(to, n)), 0.004);
+  float3 aside = cross(n, abs(dot(to, n)) < 0.9999 ? to : n.yzx);
+  aside /= length(aside);
+  float3 along = cross(n, aside) * long_m;
+  aside *= max(wide, long_m / _Slant);
+  dx = float2(dot(aside, _East), dot(aside, _North));
+  dy = float2(dot(along, _East), dot(along, _North));
+  return long_m;
+}
+
+// One laying of a flow's skin, `t` since the first.
+Skin laid (float2 q, float2 dx, float2 dy, float2 pace, float crust, float blur, float t, float k) {
+  float n = floor(t);
+  float2 moved = q - pace * (PERIOD_S * (t - n - 0.5)), other = shift(n - PERIODS * floor(n / PERIODS), k);
+  SAMPLED;
+  // Wide stretches, thick and thin, are carried too.
+  float streak = tex2Dgrad(_Crust, moved / 270 + other.yx, dx / 270, dy / 270).a;
+  return skin_at(moved / LAVA_TILE + other, dx / LAVA_TILE, dy / LAVA_TILE, saturate(crust + 0.55 * (streak - 0.5)), blur);
+}
+
 // The skin of a flow at a place `q` east and north of the lake's middle, m,
 // that is carried with it at `pace`, m/s. By place and not by how far down
 // the flow it is: that means nothing between two streams that meet, and the
-// skin would be smeared. The pattern is moved with the flow for a period,
-// then laid anew: two layings half a period apart, each unseen as it starts
-// and ends. Not everywhere at once: when is a matter of place.
+// skin would be smeared. The pattern is moved with the flow for a while,
+// then laid anew: two layings half a period apart, each seen only about the
+// middle of its own, where it is not yet drawn out by the flow's going
+// faster in one place than in another. Not everywhere at once: when is a
+// matter of place, but hardly within a plate, or that would stretch it too.
 Skin flowing (float2 q, float2 dx, float2 dy, float2 pace, float crust, float blur) {
   SAMPLED;
-  float4 slow = tex2Dgrad(_Crust, q / 260 + 0.37, dx / 260, dy / 260);
-  Skin s[2];
-  float w = 0;
-  for (int k = 0; k < 2; k++) {
-    float t = _Clock.x + slow.a + 0.5 * k, n = floor(t), f = t - n;
-    n -= PERIODS * floor(n / PERIODS);
-    float2 moved = q - pace * (PERIOD_S * (f - 0.5)), other = shift(n, k);
-    // Wide stretches, thick and thin, are carried too.
-    SAMPLED;
-    float streak = tex2Dgrad(_Crust, moved / 270 + other.yx, dx / 270, dy / 270).a;
-    s[k] = skin_at(moved / LAVA_TILE + other, dx / LAVA_TILE, dy / LAVA_TILE, saturate(crust + 0.55 * (streak - 0.5)), blur);
-    if (k == 0) w = 1 - abs(2 * f - 1);
-  }
+  float t = _Clock.x + tex2Dgrad(_Crust, q / 900 + 0.37, dx / 900, dy / 900).a;
+  float w = saturate((0.7 - abs(2 * frac(t) - 1)) / 0.4);
+  Skin a = (Skin)0, b = (Skin)0;
+  [branch] if (w > 0) a = laid(q, dx, dy, pace, crust, blur, t, 0);
+  [branch] if (w < 1) b = laid(q, dx, dy, pace, crust, blur, t + 0.5, 1);
   // Plate by plate, not all through each other; but one that is laid anew is
   // not there at all.
-  w = smoothstep(0.1, 0.9, w + 1.6 * w * (1 - w) * (s[0].grain - s[1].grain));
-  s[1].heat = lerp(s[1].heat, s[0].heat, w);
-  s[1].slope = lerp(s[1].slope, s[0].slope, w);
-  s[1].height = lerp(s[1].height, s[0].height, w);
-  s[1].grain = lerp(s[1].grain, s[0].grain, w);
-  return s[1];
+  w = smoothstep(0.1, 0.9, w + 1.6 * w * (1 - w) * (a.grain - b.grain));
+  a.heat = lerp(b.heat, a.heat, w);
+  a.slope = lerp(b.slope, a.slope, w);
+  a.height = lerp(b.height, a.height, w);
+  a.grain = lerp(b.grain, a.grain, w);
+  return a;
 }
 
 // The lake's, at a place about its middle: wide plates that turn as one, with

@@ -13,7 +13,7 @@
 # each holding "Terrain" (Shader), "Albedo" and "Normal" (Texture2DArray).
 # Unity runs only through its own CLI; sources are copied to target/ first, so
 # that it writes nothing beside them. test and draw need an OpenGL display
-# (default :1) and open no window.
+# (default :1) and open no window; so does the lava's skin, the first time.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -69,7 +69,12 @@ sea_view() { # name sun-height sun-bearing haze/km instants, then terrain-export
   echo "$name Kerbin $set" >> "$NOVA_VIEWS/sea-views.txt"
 }
 
+lava_skin() { # its two pictures, drawn on the display if missing or old
+  local from="$here/unity/Assets/Editor/LavaCrust.shader"
+  if [ ! "$NOVA_TEXTURES/lava-relief.png" -nt "$from" ]; then unity LavaBuild.Skin -force-glcore; fi
+}
 lava_bundles() {
+  lava_skin
   unity LavaBuild.Bundles -nographics
   for p in linux macos windows; do
     install -D "$project/Bundles/lava-$p/nova-lava" "$out/bundles/$p/nova-lava"
@@ -85,7 +90,7 @@ lava_view() { # as sea_view
 
 case "${1:-bundles}" in
   lava) lava_bundles ;;
-  lava-test) unity LavaBuild.Test -force-glcore ;;
+  lava-test) lava_skin; unity LavaBuild.Test -force-glcore ;;
   lava-draw) # and the names of those to draw, else all
     shift
     ONLY="$*"
@@ -93,6 +98,7 @@ case "${1:-bundles}" in
     mkdir -p "$NOVA_VIEWS"
     : > "$NOVA_VIEWS/lava-views.txt"
     source "$here/lava-views.sh"
+    lava_skin
     unity LavaBuild.Draw -force-glcore
     ;;
   sea) sea_bundles ;;

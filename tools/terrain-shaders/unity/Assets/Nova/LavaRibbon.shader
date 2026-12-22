@@ -15,11 +15,14 @@
 // _Alone 1: no patches are drawn, near the eye or not.
 //
 // Its depth is a little nearer the eye than it is: far ground is coarse and
-// stands before it in places. Texture samples a pixel: at most 6.
+// stands before it in places. Texture samples a pixel: at most 7.
 Shader "Nova/LavaRibbon" {
   Properties {
     _Crust ("Plates", 2D) = "gray" {}
     _Relief ("Relief", 2D) = "gray" {}
+    _LakeM ("The lake's radius, m", Float) = 0
+    _PlanetRadius ("Planet radius, m", Float) = 600000
+    _Slant ("Samples along a slant", Float) = 2
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)
     _Alone ("No patches are drawn", Range(0,1)) = 0
   }

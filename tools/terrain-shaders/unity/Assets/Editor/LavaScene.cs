@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nova.Client.Planet;
 using Nova.Client.Viewer;
 using UnityEngine;
@@ -9,8 +10,9 @@ using UnityEngine.Rendering;
 // bundle. Dispose of it after the scene.
 public class LavaScene : IDisposable {
   static AssetBundle bundle;
-  public readonly Material onGround, ribbon, steam, crust;
-  public readonly RenderTexture[] skin = LavaMeshes.Skin();
+  // Of a patch: what hides the ground, and what does not.
+  public readonly Material solid, rest, ribbon, steam;
+  readonly Texture[] skin;
   readonly Scene scene;
   public Vector3 east, north;
 
@@ -22,10 +24,11 @@ public class LavaScene : IDisposable {
       if (!m.shader.isSupported) throw new Exception(name + " is not supported on " + SystemInfo.graphicsDeviceVersion);
       return m;
     };
-    onGround = make("Lava"); ribbon = make("LavaRibbon"); steam = make("LavaSteam"); crust = make("LavaCrust");
-    LavaMeshes.DrawSkin(skin, crust);
+    solid = make("Lava"); rest = make("Lava"); ribbon = make("LavaRibbon"); steam = make("LavaSteam");
+    LavaMeshes.Parts(solid, rest);
+    skin = new Texture[] { bundle.LoadAsset<Texture2D>("Crust"), bundle.LoadAsset<Texture2D>("Relief") };
     LavaMeshes.Level(up, out east, out north);
-    foreach (var m in new[] { onGround, ribbon, steam }) {
+    foreach (var m in new[] { solid, rest, ribbon, steam }) {
       Wear(m);
       foreach (var name in new[] { "_HazeDensity", "_HazeScaleHeight", "_PlanetRadius" }) m.SetFloat(name, scene.ground.GetFloat(name));
       m.SetColor("_HazeColour", scene.ground.GetColor("_HazeColour"));
@@ -39,8 +42,10 @@ public class LavaScene : IDisposable {
     m.SetVector("_North", north);
   }
 
+  public void LakeM(float m) { foreach (var o in new[] { solid, rest, ribbon }) o.SetFloat("_LakeM", m); }
+
   public void At(double seconds) {
-    foreach (var m in new[] { onGround, ribbon }) m.SetVector("_Clock", LavaMeshes.Clock(seconds));
+    foreach (var m in new[] { solid, rest, ribbon }) m.SetVector("_Clock", LavaMeshes.Clock(seconds));
     steam.SetFloat("_Steam", (float)LavaTime.Steam(seconds));
   }
 
@@ -62,7 +67,8 @@ public class LavaScene : IDisposable {
       if (LavaMeshes.Drawn(points[triangles[i]].Edge) || LavaMeshes.Drawn(points[triangles[i + 1]].Edge) || LavaMeshes.Drawn(points[triangles[i + 2]].Edge))
         for (int k = 0; k < 3; k++) few.Add((ushort)triangles[i + k]);
     if (few.Count == 0) return null;
-    var r = Draw("lava", LavaMeshes.Ground(points, points.Length, few.ToArray(), few.Count, new Bounds(Vector3.zero, Vector3.one * 200000)), onGround, at);
+    var r = Draw("lava", LavaMeshes.Ground(points, points.Length, few.ToArray(), few.Count, new Bounds(Vector3.zero, Vector3.one * 200000)), solid, at);
+    r.sharedMaterials = new[] { solid, rest };
     var p = new MaterialPropertyBlock();
     p.SetVector("_Up", up);
     p.SetFloat("_Above", above);
@@ -75,8 +81,7 @@ public class LavaScene : IDisposable {
   // The streams from afar and their steam, `at` the lake's middle.
   public Renderer Far(LavaRibbon r, Vector3 at, bool steams = true) {
     var up = new Vector4((float)r.Up.X, (float)r.Up.Y, (float)r.Up.Z, (float)r.Middle.Length);
-    ribbon.SetFloat("_LakeM", r.LakeM);
-    onGround.SetFloat("_LakeM", r.LakeM);
+    LakeM(r.LakeM);
     ribbon.SetVector("_Up", up);
     steam.SetVector("_Up", up);
     var puffs = LavaMeshes.Steam(r);
@@ -84,17 +89,22 @@ public class LavaScene : IDisposable {
     return Draw("ribbon", LavaMeshes.Ribbon(r), ribbon, at);
   }
 
-  // Texture samples a pixel of lava on the ground: the mean, and the most.
-  public float[] Samples(int w, int h) {
-    var real = onGround.shader;
+  // Texture samples a pixel of lava on the ground, or of the line: the mean,
+  // and the most.
+  public float[] Samples(int w, int h, bool line = false) {
     var behind = scene.camera.backgroundColor;
-    onGround.shader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Editor/CountLava.shader");
-    Wear(onGround);
+    var count = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Editor/CountLava" + (line ? "Line" : "") + ".shader");
+    var counted = line ? new[] { ribbon } : new[] { solid, rest };
+    var hidden = scene.root.GetComponentsInChildren<Renderer>().Where(r => r.enabled && !counted.Contains(r.sharedMaterial)).ToArray();
+    foreach (var r in hidden) r.enabled = false;
+    var real = counted[0].shader;
+    Action<Shader> wear = shader => { foreach (var m in counted) { int queue = m.renderQueue; m.shader = shader; m.renderQueue = queue; Wear(m); } };
+    wear(count);
     scene.camera.backgroundColor = Color.blue;
     var n = new List<float>();
     foreach (var c in scene.Shoot(w, h).GetPixels()) if (c.b < 0.02f && c.g < 0.02f && c.r > 0) n.Add(c.r * 32);
-    onGround.shader = real;
-    Wear(onGround);
+    wear(real);
+    foreach (var r in hidden) r.enabled = true;
     scene.camera.backgroundColor = behind;
     if (n.Count == 0) return new float[2];
     float sum = 0, most = 0;
@@ -103,7 +113,6 @@ public class LavaScene : IDisposable {
   }
 
   public void Dispose() {
-    foreach (var t in skin) UnityEngine.Object.DestroyImmediate(t);
-    foreach (var m in new[] { onGround, ribbon, steam, crust }) UnityEngine.Object.DestroyImmediate(m);
+    foreach (var m in new[] { solid, rest, ribbon, steam }) UnityEngine.Object.DestroyImmediate(m);
   }
 }

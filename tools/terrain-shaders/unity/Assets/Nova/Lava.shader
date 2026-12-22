@@ -20,13 +20,22 @@
 //   _LakeM         the lake's radius, which is metres down the flow at its rim
 //   _Crust, _Relief, _Clock, _NearEnds, haze as LavaLook.cginc has them.
 //
-// It writes no depth. Lava is solid; the light on the ground is added to it.
+// It is drawn twice, by two materials (LavaMeshes.Parts). First, before the
+// ground and writing depth, what is wholly lava: ground under it is then not
+// drawn at all. After the ground the rest: its edge, where the ground shows
+// in part, the light on the ground, which is added to it, and where it gives
+// way to the ribbon.
 // Texture samples a pixel: at most 13.
 Shader "Nova/Lava" {
   Properties {
     _Crust ("Plates", 2D) = "gray" {}
     _Relief ("Relief", 2D) = "gray" {}
     _Morph ("Morph to parent", Range(0,1)) = 0
+    _LakeM ("The lake's radius, m", Float) = 0
+    _PlanetRadius ("Planet radius, m", Float) = 600000
+    _Slant ("Samples along a slant", Float) = 2
+    _Part ("0 all, 1 what hides the ground, 2 the rest", Float) = 0
+    [Enum(Off,0,On,1)] _Depth ("Writes depth", Float) = 0
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)
   }
   SubShader {
@@ -34,7 +43,7 @@ Shader "Nova/Lava" {
     Pass {
       Tags { "LightMode"="ForwardBase" }
       Blend One OneMinusSrcAlpha
-      ZWrite Off
+      ZWrite [_Depth]
       Offset -1, -2
       CGPROGRAM
       #pragma target 3.5

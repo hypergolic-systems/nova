@@ -558,7 +558,7 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     built "$library" "just terrain-mac-build" server/nova-terrain/src server/nova-terrain-ffi/src
     built "$bundle" "tools/terrain-shaders/build.sh" tools/terrain-shaders/unity tools/terrain-shaders/make_textures.py
     built "$sea" "tools/terrain-shaders/build.sh sea" tools/terrain-shaders/unity/Assets/Nova/{Sea.shader,Sea.cginc,SeaWaves.shader}
-    built "$lava" "tools/terrain-shaders/build.sh lava" tools/terrain-shaders/unity/Assets/Nova/Lava*
+    built "$lava" "tools/terrain-shaders/build.sh lava" tools/terrain-shaders/unity/Assets/Nova/Lava* tools/terrain-shaders/unity/Assets/Editor/LavaCrust.shader
     if [ -z "$terrain_missing" ]; then
         put "$library" "$nova/libNovaTerrain.dylib"
         put "$bundle" "$nova/nova-terrain"
