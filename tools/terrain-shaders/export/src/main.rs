@@ -103,6 +103,7 @@ fn main() {
             [d[0], d[1], d[2], n.level_m].iter().for_each(|c| out.extend(c.to_le_bytes()));
             [n.wide_m, n.speed_m_s, n.crust, n.along_m, n.travel_s].iter().for_each(|c| out.extend((*c as f32).to_le_bytes()));
             out.extend((i as i32).to_le_bytes());
+            out.extend((n.wide_m > 300.0).then_some(1i32).unwrap_or(0).to_le_bytes());
         }
     }
     std::fs::write(text("-o").expect("-o"), out).unwrap();

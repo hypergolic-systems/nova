@@ -54,14 +54,39 @@ namespace Nova.ViewerCases {
       NtLavaNode N(double e, double n, double level, float half, uint stream, float along) {
         Vec3 d = up * R + east * e + north * n;
         d *= 1 / d.Length;
-        return new NtLavaNode { DirectionX = d.X, DirectionY = d.Z, DirectionZ = d.Y, LevelM = level, HalfWidthM = half, Stream = stream, AlongM = along, Crust = 0.4f, SpeedMS = 3 };
+        return new NtLavaNode { DirectionX = d.X, DirectionY = d.Z, DirectionZ = d.Y, LevelM = level, HalfWidthM = half, Stream = stream, AlongM = along, Marks = stream == 1 ? LavaRibbon.IsLake : 0, Crust = 0.4f, SpeedMS = 3 };
       }
       var all = new List<NtLavaNode>();
       for (int i = 0; i <= 50; i++) all.Add(N(300 + 60 * i, 200 * Math.Sin(i * 0.2), 700 - 14.3 * i, 20 + 5 * (float)Math.Sin(i), 0, 330 + 63 * i));
       all.Add(N(0, 0, 700, 330, 1, 330));
       all.Add(N(60, 0, 700, 330, 1, 331));
-      for (int i = 0; i <= 8; i++) all.Add(N(900 + 60 * i, 150 + 80 * Math.Sin(i * 0.39), 555 - 14 * i, i == 4 ? 0 : 9, 2, 990 + 63 * i));
+      for (int i = 0; i <= 8; i++) all.Add(N(900 + 60 * i, 150 + 80 * Math.Sin(i * 0.39), 555 - 14 * i, 9, 2, 990 + 63 * i));
+      all[57] = Gone(all[57]);
       return all.ToArray();
+    }
+
+    static NtLavaNode Gone(NtLavaNode n) { n.Marks |= LavaRibbon.IsGone; return n; }
+
+    // An edit takes lava away where it is, and moves nothing: least of all
+    // what the skin is laid about.
+    public static string Edited() {
+      NtLavaNode[] nodes = Made();
+      LavaRibbon was = LavaRibbon.Of(nodes, R);
+      foreach (int[] gone in new[] { new[] { 51, 52 }, new[] { 51 }, new[] { 20 } }) {
+        NtLavaNode[] cut = Made();
+        foreach (int i in gone) cut[i] = Gone(cut[i]);
+        LavaRibbon now = LavaRibbon.Of(cut, R);
+        if (now.Middle.X != was.Middle.X || now.Middle.Y != was.Middle.Y || now.Middle.Z != was.Middle.Z || now.Up.X != was.Up.X || now.LakeM != was.LakeM || now.ReachM != was.ReachM) return "the lake is elsewhere after an edit";
+        if (now.Points.Count != was.Points.Count) return "points come or go with an edit";
+        for (int i = 0; i < now.Points.Count; i++) {
+          LavaRibbon.Point a = was.Points[i], b = now.Points[i];
+          if (a.InLake != b.InLake || a.X != b.X || a.AlongM != b.AlongM) return "a place is another's after an edit";
+          var at = now.Middle + new Vec3(b.X, b.Y, b.Z);
+          bool there = !gone.Any(g => (nodes[g].Place(R) - at).Length < 0.01);
+          if (b.HalfM != (there ? a.HalfM : 0f)) return Program.F("half the width is {0} m where it was {1} and an edit {2}", b.HalfM, a.HalfM, there ? "is not" : "is");
+        }
+      }
+      return null;
     }
 
     // The ribbon is each stream's own width, level across, to the right of
@@ -81,7 +106,7 @@ namespace Nova.ViewerCases {
         if (right.Dot(at.Cross(way)) < 0) return "right is left";
         if (a.LevelM < 0 || at.Length < R - 0.01) return "lava is drawn under the sea";
         // It is one of the nodes, or the mouth.
-        if (a.LevelM > 0 && !nodes.Any(n => (n.Place(R) - at).Length < 0.01 && n.HalfWidthM == a.HalfM)) return "a place that is no node's";
+        if (a.LevelM > 0 && !nodes.Any(n => (n.Place(R) - at).Length < 0.01 && ((n.Marks & LavaRibbon.IsGone) != 0 ? 0 : n.HalfWidthM) == a.HalfM)) return "a place that is no node's";
       }
       for (int i = 0; i < r.Triangles.Count; i += 3) {
         LavaRibbon.Point a = r.Points[r.Triangles[i]], b = r.Points[r.Triangles[i + 1]];

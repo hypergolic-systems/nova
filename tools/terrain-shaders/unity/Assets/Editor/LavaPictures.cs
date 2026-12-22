@@ -76,7 +76,7 @@ public static class LavaPictures {
           }
           var nodes = new NtLavaNode[r.ReadInt32()];
           for (int i = 0; i < nodes.Length; i++)
-            nodes[i] = new NtLavaNode { DirectionX = r.ReadDouble(), DirectionY = r.ReadDouble(), DirectionZ = r.ReadDouble(), LevelM = r.ReadDouble(), HalfWidthM = r.ReadSingle(), SpeedMS = r.ReadSingle(), Crust = r.ReadSingle(), AlongM = r.ReadSingle(), TravelS = r.ReadSingle(), Stream = (uint)r.ReadInt32() };
+            nodes[i] = new NtLavaNode { DirectionX = r.ReadDouble(), DirectionY = r.ReadDouble(), DirectionZ = r.ReadDouble(), LevelM = r.ReadDouble(), HalfWidthM = r.ReadSingle(), SpeedMS = r.ReadSingle(), Crust = r.ReadSingle(), AlongM = r.ReadSingle(), TravelS = r.ReadSingle(), Stream = (uint)r.ReadInt32(), Marks = (uint)r.ReadInt32() };
           var ribbon = LavaRibbon.Of(nodes, radius);
           var toLake = ribbon.Middle - eye;
           var lake = new Vector3((float)toLake.X, (float)toLake.Y, (float)toLake.Z);

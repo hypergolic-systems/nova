@@ -26,7 +26,7 @@ namespace Nova.Client.Planet {
   public struct NtLavaNode {
     public double DirectionX, DirectionY, DirectionZ, LevelM;
     public float HalfWidthM, SpeedMS, Crust, AlongM, TravelS;
-    public uint Stream, EntersSea, Pad;
+    public uint Stream, EntersSea, Marks;
 
     // About the planet's centre in the PQS's axes, m.
     public Vec3 Place(double radius) => new Vec3(DirectionX, DirectionZ, DirectionY) * (radius + LevelM);
@@ -36,6 +36,10 @@ namespace Nova.Client.Planet {
   // side of it, which LavaRibbon.shader moves apart. About the lava lake's
   // middle, m.
   public sealed class LavaRibbon {
+    // NtLavaNode.Marks: of the lake; where an edit has taken the lava away,
+    // though its width is still what it was.
+    public const uint IsLake = 1, IsGone = 2;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct Point {
       public float X, Y, Z;
@@ -60,23 +64,18 @@ namespace Nova.Client.Planet {
     // The lake's radius, m.
     public float LakeM;
 
-    // Null if nothing flows.
+    // Null if there is no lake for it to flow from.
     public static LavaRibbon Of(NtLavaNode[] nodes, double radius) {
-      if (nodes.Length == 0) return null;
       var r = new LavaRibbon();
-      // The lake is the stream of two points, wider than any other.
-      int lake = 0;
-      for (int i = 1; i < nodes.Length; i++) if (nodes[i].HalfWidthM > nodes[lake].HalfWidthM) lake = i;
-      uint lakes = nodes[lake].Stream;
-      r.LakeM = nodes[lake].HalfWidthM;
       Vec3 sum = new Vec3(0, 0, 0);
       int n = 0;
-      foreach (NtLavaNode o in nodes) if (o.Stream == lakes) { sum += o.Place(radius); n++; }
+      foreach (NtLavaNode o in nodes) if ((o.Marks & IsLake) != 0) { sum += o.Place(radius); n++; r.LakeM = Math.Max(r.LakeM, o.HalfWidthM); }
+      if (n == 0) return null;
       r.Middle = sum * (1.0 / n);
       r.Up = r.Middle * (1.0 / r.Middle.Length);
       for (int from = 0, to; from < nodes.Length; from = to) {
         for (to = from; to < nodes.Length && nodes[to].Stream == nodes[from].Stream; ) to++;
-        r.Add(nodes, from, to, radius, nodes[from].Stream == lakes);
+        r.Add(nodes, from, to, radius, (nodes[from].Marks & IsLake) != 0);
       }
       return r;
     }
@@ -87,6 +86,8 @@ namespace Nova.Client.Planet {
       for (int i = from; i < to; i++) {
         NtLavaNode o = nodes[i];
         Vec3 p = o.Place(radius) - Middle;
+        ReachM = Math.Max(ReachM, p.Length + 3.0 * o.HalfWidthM);
+        if ((o.Marks & IsGone) != 0) o.HalfWidthM = 0f;
         // It ends at the sea's level.
         if (o.LevelM < 0.0 && line.Count > 0) {
           NtLavaNode b = line[line.Count - 1];
@@ -95,7 +96,7 @@ namespace Nova.Client.Planet {
           b.HalfWidthM += (float)t * (o.HalfWidthM - b.HalfWidthM);
           b.AlongM += (float)t * (o.AlongM - b.AlongM);
           b.LevelM = 0.0;
-          if (b.HalfWidthM > 0f) Mouths.Add(new KeyValuePair<Vec3, float>(mouth, b.HalfWidthM));
+          if (b.HalfWidthM > 0f && o.HalfWidthM > 0f) Mouths.Add(new KeyValuePair<Vec3, float>(mouth, b.HalfWidthM));
           line.Add(b);
           at.Add(mouth);
           break;
@@ -149,7 +150,6 @@ namespace Nova.Client.Planet {
     }
 
     void Two(Vec3 at, Vec3 way, Vec3 right, float beyond, NtLavaNode o, bool lake) {
-      ReachM = Math.Max(ReachM, at.Length + 3.0 * o.HalfWidthM);
       for (int side = -1; side <= 1; side += 2)
         Points.Add(new Point {
           X = (float)at.X, Y = (float)at.Y, Z = (float)at.Z, RightX = (float)right.X, RightY = (float)right.Y, RightZ = (float)right.Z,
@@ -166,7 +166,7 @@ namespace Nova.Client.Planet {
     // The pattern is carried so long before it is taken up anew (another
     // half a period on covers for it), s; and after so many it is the first
     // again.
-    public const double PeriodS = 9.0, Periods = 64.0;
+    public const double PeriodS = 5.0, Periods = 128.0;
     // The lake turns as a whole, a turn in this, s: 0.4 m/s at its rim.
     public const double LakeTurnS = 5200.0;
     // A plume's puffs rise for so long, s.
