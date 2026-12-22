@@ -49,6 +49,56 @@ fn ksc_is_on_an_east_coast() {
     assert!(over > 60, "sea under {over} of the first 100 km");
 }
 
+/// From the pads a range stands in the west, clear of the horizon, and the sea
+/// comes in behind the cape as well as lying before it.
+#[test]
+fn the_space_centre_is_between_mountains_and_the_sea() {
+    let t = terrain("Kerbin");
+    let r = t.planet().radius_m;
+    let round = |bearing: f64, far: f64| {
+        let b = bearing.to_radians();
+        t.height(from_ksc(&t, far * b.sin(), far * b.cos()))
+    };
+    // How far above level its highest ground stands, seen over the planet's
+    // curve.
+    let stands = |bearing: f64| {
+        (30..110)
+            .map(|k| k as f64 * 1_000.0)
+            .map(|far| ((round(bearing, far) - recipe::KSC_HEIGHT_M - far * far / (2.0 * r)) / far).atan().to_degrees())
+            .fold(f64::MIN, f64::max)
+    };
+    let west: Vec<f64> = (0..=30).map(|k| stands(240.0 + 2.0 * k as f64)).collect();
+    assert!(west.iter().any(|a| *a > 2.0), "nothing tall in the west: {west:.1?}");
+    assert!(west.iter().filter(|a| **a > 0.6).count() * 2 > west.len(), "no range, only a peak or two: {west:.1?}");
+    let sound = (0..=30).any(|k| (60..200).any(|f| round(280.0 + 2.0 * k as f64, f as f64 * 100.0) < 0.0));
+    assert!(sound, "no water within 20 km in the north-west");
+}
+
+/// Mountains stand well above their valleys, and here and there the valleys
+/// are deep enough to hold the sea.
+#[test]
+fn kerbins_mountains_have_peaks_and_water() {
+    let t = terrain("Kerbin");
+    let r = t.planet().radius_m;
+    let (mut places, mut tall, mut wet) = (0, 0, 0);
+    for d in spread(12_000) {
+        if t.planet().zones[t.sample(d, 100.0).zone as usize] != "Mountains" {
+            continue;
+        }
+        places += 1;
+        let (a, b) = (normalize([-d[1], d[0], 0.0]), cross(d, normalize([-d[1], d[0], 0.0])));
+        let round = (-10..=10).flat_map(|i| (-10..=10).map(move |j| (i as f64 * 2_000.0, j as f64 * 2_000.0)));
+        let (low, high) = round
+            .map(|(x, y)| t.sample(normalize(add(d, scale(add(scale(a, x), scale(b, y)), 1.0 / r))), 100.0).height_m)
+            .fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
+        tall += (high - low > 2_000.0) as usize;
+        wet += (low < 0.0) as usize;
+    }
+    println!("{places} places in mountains: {tall} with 2 km of relief within 20 km, {wet} with water");
+    assert!(tall * 4 > places * 3, "relief of 2 km by only {tall} of {places}");
+    assert!(wet * 8 > places, "water by only {wet} of {places}");
+}
+
 /// Craters a square metre from each half-diameter to the next, from their
 /// rims round many places: each stands for the area it could be found from.
 fn crater_density(mare: bool) -> Vec<f64> {

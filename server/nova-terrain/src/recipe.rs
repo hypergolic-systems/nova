@@ -2,8 +2,8 @@
 
 use std::sync::LazyLock;
 
-use crate::landform::{away_from, cliff, craters, scattered, Crater, CraterLaw, Craters, Volcano};
-use crate::math::{add, direction, dot, length, lerp, mask, mask_field, noise, noise_field, ranges, scale, smoothstep, sub, unit, warp, warp_field, Detail, Field, Highest, V};
+use crate::landform::{away_from, cliff, craters, horn, scattered, Peaks, Crater, CraterLaw, Craters, Volcano};
+use crate::math::{add, cross, direction, dot, length, lerp, mask, mask_field, noise, noise_field, ranges, scale, smoothstep, sub, unit, warp, warp_field, Detail, Field, Highest, V};
 use crate::sample::{Planet, Surface};
 
 pub fn all() -> Vec<Planet> {
@@ -63,13 +63,14 @@ pub fn kerbin() -> Planet {
         sea: true,
         seed: 0x4b45_5242,
         max_relief_m: 11_000.0,
+        dark_rock: true,
         zones: &["Ocean", "Archipelago", "Coast", "Plains", "Steppe", "Desert", "Highlands", "Mountains", "River Valley", "Volcanic Field", "Ice"],
         palette: [
             [0.145, 0.17, 0.035],
             [0.026, 0.055, 0.016],
             [0.17, 0.135, 0.050],
             [0.32, 0.175, 0.070],
-            [0.105, 0.092, 0.080],
+            [0.108, 0.100, 0.093],
             [0.66, 0.70, 0.76],
             [0.30, 0.25, 0.15],
             [0.040, 0.035, 0.034],
@@ -116,14 +117,26 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     // of a continent.
     let inland_of_site = away_from(p, *KSC_CONTINENT, r).step(1_000_000.0, 150_000.0);
     let mut c = w.back(mask_field(s + 2, w.at, 820_000.0, 7, 0.5)) * 1.7 + mask_field(s + 20, p, 26_000.0, 4, 0.5) * 0.035 + inland_of_site * 0.34 + -0.02;
+    // A range in the west of the space centre, in its view.
+    let mut western = Field::flat(0.0);
     if site.v < 420_000.0 {
         let east = [-KSC[1], KSC[0], 0.0];
         let l = length(east);
-        let east = Field { v: dot(sub(p, scale(*KSC, r)), east) / l, g: scale(east, 1.0 / l) };
+        let north = scale(cross(*KSC, east), 1.0 / l);
+        let along = |way: V| Field { v: dot(sub(p, scale(*KSC, r)), way), g: way };
+        let (east, north) = (along(scale(east, 1.0 / l)), along(north));
         // Straight past the pads, ragged farther off.
         let reach = site.step(9_000.0, 90_000.0) * 190_000.0 + 3_000.0;
         let coast = (east * -1.0 + 6_000.0 + mask_field(s + 21, p, 130_000.0, 7, 0.55) * reach) * (1.0 / 330_000.0);
+        // A sound behind the cape the space centre is on, north of it.
+        let bent = north + east * 0.18 + mask_field(s + 81, p, 14_000.0, 4, 0.5) * 4_500.0 + -12_000.0;
+        let sound = (bent.rounded(300.0) + east * -0.09 + -3_000.0).over(east * -1.0 + -16_000.0, 3_000.0) * (2.5 / 330_000.0);
+        let coast = coast.under(sound, 2_500.0 / 330_000.0);
         c = c.towards(coast, site.step(330_000.0, 60_000.0));
+        let line = east + north * -0.22 + 66_000.0 + mask_field(s + 80, p, 60_000.0, 2, 0.5) * 22_000.0;
+        western = line.abs().step(21_000.0, 6_000.0) * (north + 12_000.0).abs().step(115_000.0, 60_000.0);
+        // It is on land.
+        c = c + western * 0.10;
     }
     let shore = c.distance(1.2e-6);
     let inland = smoothstep(0.015, 0.11, c.v);
@@ -139,6 +152,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
     // Mountain belts, where plates met.
     let belt = mask_field(s + 3, w.at, 1_000_000.0, 4, 0.5).abs().step(0.075, 0.012) * inland;
+    let belt = belt + western * (belt * -1.0 + 1.0) * inland;
     // Escarpments: high plateaus that end in a wall.
     let high = smoothstep(0.0, 0.13, mask(s + 6, p, 620_000.0, 2)) * inland * (1.0 - belt.v) * smoothstep(120_000.0, 260_000.0, site.v);
     let mut walls = 0.0f64;
@@ -167,24 +181,43 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         h = h + up * steps;
         walls = walls.max(0.8 * steps * smoothstep(0.04, 0.25, length(up.g)));
     }
+    let mut drowned = Field::flat(0.0);
     if belt.v > 0.0 {
-        h = h + belt * (ranges(s + 4, p, 38_000.0, 4) * 4_300.0 + 350.0);
+        // Ranges with their spurs, and the peaks that stand on them.
+        let mut peaks = Peaks::default();
+        for (class, cell) in [(0, 23_000.0), (1, 11_000.0)] {
+            scattered(s + 82 + class, dir, r, cell, |centre, k| {
+                let radius_m = cell * (0.38 + 0.12 * unit(k, 4));
+                peaks.add(horn(p, centre, r, radius_m, radius_m * (0.32 + 0.26 * unit(k, 5)), k));
+            });
+        }
+        let ridge = ranges(s + 4, p, 58_000.0, 4, 0.11);
+        h = h + belt * (ridge * 3_600.0 + peaks.get() * (ridge.step(0.04, 0.50) * 0.88 + 0.12) + 250.0);
+        // The deepest hollows between them hold water, at the sea's level.
+        let hollow = mask_field(s + 87, p, 42_000.0, 3, 0.5) * 0.6 + ridge * -0.9;
+        drowned = hollow.step(-0.20, -0.02) * belt.step(0.55, 0.9) * site.step(30_000.0, 50_000.0);
     }
     // Hills over all of it, gentle on the steppe.
     let hilly = (0.2 + 0.8 * smoothstep(-0.2, 0.3, mask(s + 12, p, 160_000.0, 3))) * (1.0 - 0.55 * steppe) * (1.0 - 0.7 * desert) * smoothstep(0.0, 0.03, c.v);
     h = h + mask_field(s + 13, p, 9_000.0, 3, 0.45) * (320.0 * hilly);
 
+    if drowned.v > 0.0 {
+        h = h.towards(Field::flat(-150.0), drowned);
+    }
+
     // Rivers: valleys cut down to the level of the sea, gorges through high
     // ground. In the mountains the valley floor climbs, and is dry.
     let (mut river, mut quiet, mut bank, mut watered) = (0.0, 0.0, f64::MIN, 0.0);
     if c.v > 0.0 {
-        let run = kerbin_river(s, p);
+        // Here and there a river widens to a lake, or an arm of the sea.
+        let lake = mask_field(s + 86, p, 46_000.0, 2, 0.5).step(-0.12, 0.22) * site.step(15_000.0, 30_000.0);
+        let run = kerbin_river(s, p) + lake * -1_100.0;
         // Green along its banks, however dry the country.
         watered = smoothstep(9_000.0, 1_800.0, run.v) * (1.0 - belt.v);
         let gorge = high.max(sands);
-        let wide = lerp(5_500.0, 2_600.0, gorge) + 2_500.0 * smoothstep(0.04, 0.0, c.v);
+        let wide = lerp(lerp(5_500.0, 2_600.0, gorge), 5_000.0 + 2_200.0 * mask(s + 88, p, 17_000.0, 2), belt.v) + 2_500.0 * smoothstep(0.04, 0.0, c.v);
         if run.v < wide {
-            let bed = run.step(420.0, wide) * 26.0 + belt * 750.0 + 8.0;
+            let bed = run.step(420.0, wide) * 26.0 + belt * (lake.step(0.7, 0.0) * 600.0) + 8.0;
             let down = run.step(wide, 520.0) * c.step(0.0, 0.004);
             quiet = smoothstep(900.0, 350.0, run.v) * (1.0 - belt.v) * smoothstep(0.0, 0.004, c.v);
             // Only down, and without a crease where the two meet.
@@ -206,7 +239,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     // Archipelagos: drowned ranges and the volcanoes that stand on them.
     let isles = smoothstep(0.0, 0.14, mask(s + 10, p, 760_000.0, 2) - 0.07) * smoothstep(-0.01, -0.05, c.v);
     if isles > 0.0 {
-        let mut top = ranges(s + 30, p, 31_000.0, 4) * 2_500.0 + mask_field(s + 31, p, 210_000.0, 5, 0.6) * 5_600.0 + -2_300.0;
+        let mut top = ranges(s + 30, p, 31_000.0, 4, 0.03) * 2_500.0 + mask_field(s + 31, p, 210_000.0, 5, 0.6) * 5_600.0 + -2_300.0;
         let mut cones = Highest::default();
         for (class, cell) in [(0, 118_000.0), (1, 47_000.0)] {
             scattered(s + 32 + class, dir, r, cell, |centre, k| {
@@ -264,10 +297,9 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
             // is broken; the steeper it is the farther a block stands out
             // of it, measured upward.
             // Between the two there are none, so that they need not agree.
-            let tilted = belt.v > 0.3;
-            let hard = bare * if tilted { 0.75 * smoothstep(0.3, 0.7, belt.v) } else { smoothstep(0.0, 0.35, walls) * smoothstep(0.3, 0.1, belt.v) };
+            let hard = bare * smoothstep(0.0, 0.35, walls) * smoothstep(0.3, 0.1, belt.v);
             if hard > 0.0 {
-                let lie = 110.0 * mask(s + 24, p, 5_200.0, 3) + if tilted { dot(p, [0.21, -0.17, 0.26]) } else { 0.0 };
+                let lie = 110.0 * mask(s + 24, p, 5_200.0, 3);
                 (h, ledge) = detail.beds(h, lie, 230.0, 0.9 * hard);
             }
             h += bare * detail.broken(s + 19, p, 230.0, 15.0 + 13.0 * smoothstep(0.7, 1.8, steep), 7, 0.55);
@@ -327,23 +359,30 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         // It does not lie on a face, and wind strips it from the ribs
         // between gullies.
         let rib = smoothstep(0.0, 60.0, h - shape.v);
-        let lies = smoothstep(1.10, 0.45, lerp(face, face.max(length(shape.g)), rib) + 0.35 * rib);
+        let lies = smoothstep(0.95, 0.55, lerp(face, face.max(length(shape.g)), rib) + 0.35 * rib);
         let much = smoothstep(snows - 200.0, snows + 2_300.0, deep - 350.0 * rib);
         // It thins out in drifts with rock between them, not in one sheet
         // growing paler.
         if much > 0.0 {
-            snow = 0.95 * smoothstep(0.26, 0.68, much + 0.40 * mask(s + 101, p, 1_700.0, 5)) * lies;
+            snow = 0.95 * smoothstep(0.38, 0.56, much + 0.40 * mask(s + 101, p, 1_700.0, 5)) * lies;
         }
     }
     let rock = smoothstep(line - 700.0, line + 300.0, up).max(smoothstep(0.42, 0.75, face));
     let thin = smoothstep(line - 1_500.0, line - 700.0, up);
     let woods = smoothstep(-0.30, 0.25, 0.8 * mask(s + 15, p, 40_000.0, 6) + 0.8 * wet) * smoothstep(line - 700.0, line - 1_600.0, up);
+    // Two rocks, one over the other in thick folded sheets that come and go.
+    let faced = smoothstep(0.35, 0.65, face).max(0.6 * rock) * calm * smoothstep(0.3, 0.0, isles);
+    let mut dark = 0.0;
+    if faced > 0.0 {
+        let sheet = (h + dot(p, [0.31, -0.27, 0.36])) / 620.0;
+        dark = faced * smoothstep(0.02, 0.24, mask(s + 90, add(scale(p, 1.0 / 2_900.0), [0.3 * sheet, 0.5 * sheet, 0.8 * sheet]), 1.0, 5));
+    }
     // Grass about the space centre, whose own lawns are.
     let woods = woods * smoothstep(9_000.0, 26_000.0, site.v);
     // Deserts are gravel and pale dust as much as sand, steppes greener in
     // some places than in others.
     let bare = if steppe.max(desert) > 0.0 { mask(s + 29, p, 60_000.0, 6) } else { 0.0 };
-    let m = Cover::of(0).lay(1, woods).lay(2, steppe * (0.86 + 0.5 * bare)).lay(3, desert).lay(4, 0.7 * desert * smoothstep(0.0, 0.35, bare)).lay(6, 0.5 * desert * smoothstep(0.0, -0.3, bare)).lay(0, 0.7 * watered * steppe.max(desert)).lay(1, 0.55 * watered * steppe.max(desert)).lay(2, thin).lay(4, rock).lay(7, lava).lay(6, smoothstep(9.0, 3.0, h)).lay(5, icy.max(snow)).weights();
+    let m = Cover::of(0).lay(1, woods).lay(2, steppe * (0.86 + 0.5 * bare)).lay(3, desert).lay(4, 0.7 * desert * smoothstep(0.0, 0.35, bare)).lay(6, 0.5 * desert * smoothstep(0.0, -0.3, bare)).lay(0, 0.7 * watered * steppe.max(desert)).lay(1, 0.55 * watered * steppe.max(desert)).lay(2, thin).lay(4, rock).lay(7, lava.max(dark)).lay(6, smoothstep(9.0, 3.0, h)).lay(5, icy.max(snow)).weights();
 
     let zone = if h < 0.0 {
         if river > 0.5 {
@@ -387,6 +426,7 @@ pub fn mun() -> Planet {
         sea: false,
         seed: 0x4d55_4e00,
         max_relief_m: 12_000.0,
+        dark_rock: false,
         zones: &["Highlands", "Mare", "Basin Rim", "Rayed Crater", "Rille"],
         palette: [
             // Highlands, lava, new ejecta, old lava, rock, dark highlands,
@@ -540,7 +580,7 @@ fn mun_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let (crust, rim, level) = mun_crust(s, dir, r);
     let mut shape = crust;
     if rim > 0.0 {
-        shape = shape + ranges(s + 2, p, 13_000.0, 3) * (900.0 * rim);
+        shape = shape + ranges(s + 2, p, 13_000.0, 3, 0.03) * (900.0 * rim);
     }
     // The oldest craters came before the lava, which buried what lay low.
     let (old, _, _) = mun_before(planet).at(dir, r, detail, |_, _| 0.85);
@@ -664,6 +704,7 @@ pub fn duna() -> Planet {
         sea: false,
         seed: 0x4455_4e41,
         max_relief_m: 18_000.0,
+        dark_rock: false,
         zones: &["Southern Highlands", "Northern Lowlands", "Shield Volcano", "Great Canyon", "Dune Sea", "Polar Cap"],
         palette: [
             [0.315, 0.066, 0.027],
@@ -844,7 +885,7 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         shape = shape + drop * -5_400.0;
         canyon = drop.v;
         floor = smoothstep(3_500.0, 7_500.0, inside.v);
-        shape = shape + ranges(s + 9, p, 11_000.0, 3) * (700.0 * smoothstep(4_500.0, 11_000.0, inside.v));
+        shape = shape + ranges(s + 9, p, 11_000.0, 3, 0.03) * (700.0 * smoothstep(4_500.0, 11_000.0, inside.v));
     }
 
     let mut lava = 0.0f64;

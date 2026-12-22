@@ -1,7 +1,7 @@
 //! Landforms that stand at a place: cliffs, craters and volcanoes, scattered
 //! over the sphere or set down by hand.
 
-use crate::math::{dot, floor, hash, length, noise, noise_field, scale, smoothstep, sub, unit, Detail, Field, V};
+use crate::math::{add, cross, dot, floor, hash, length, noise, noise_field, scale, smoothstep, sub, turn, unit, Detail, Field, V};
 
 /// How far `p` is from the place in direction `centre`, m.
 pub fn away_from(p: V, centre: V, radius_m: f64) -> Field {
@@ -20,6 +20,49 @@ pub fn away_from(p: V, centre: V, radius_m: f64) -> Field {
 /// within the wall would leave a row of spires on the brink.
 pub fn cliff(d: Field, wall_m: f64, talus_m: f64) -> Field {
     Field { v: 0.68 * smoothstep(-wall_m, 0.0, d.v) + 0.32 * smoothstep(-talus_m, -0.4 * wall_m, d.v), g: d.step(-1.2 * talus_m, talus_m).g }
+}
+
+/// A peak ice has bitten into from three or four sides: steep hollow faces
+/// that meet in sharp ridges, and a summit where those meet. `p` is on the
+/// ground and `centre` its summit's direction; it ends within `radius_m`.
+/// `h` is its hash, which turns it and makes its sides unlike.
+///
+/// Its ridges are sharp but its slope turns from one face to the next over
+/// much of both: gullies follow the slope ([`Detail::erode`]), and where it
+/// turns within a few metres they tear the ground.
+pub fn horn(p: V, centre: V, planet_m: f64, radius_m: f64, height_m: f64, h: u64) -> Field {
+    let away = away_from(p, centre, planet_m);
+    let out = away * (1.0 / radius_m);
+    if out.v >= 1.0 {
+        return Field::flat(0.0);
+    }
+    // Two ways across the ground, square to each other.
+    let l = (centre[0] * centre[0] + centre[1] * centre[1]).sqrt().max(1e-6);
+    let east = [-centre[1] / l, centre[0] / l, 0.0];
+    let north = cross(centre, east);
+    let d = scale(away.g, away.v / radius_m);
+    let (x, y) = (dot(d, east), dot(d, north));
+    let faces = if unit(h, 11) < 0.55 { 3 } else { 4 };
+    let from = unit(h, 12);
+    // How far out it is, by the face it is on: about the greatest of them.
+    let (mut most, mut turned, mut all) = (0.0, [0.0; 3], 1e-12);
+    for i in 0..faces {
+        let (c, s) = turn(from + (i as f64 + 0.45 * (unit(h, 13 + i) - 0.5)) / faces as f64);
+        let reach = 0.86 + 0.42 * unit(h, 17 + i);
+        let v = (x * c + y * s) * reach;
+        if v > 0.0 {
+            let v2 = v * v;
+            most += v2 * v2 * v2 * v2;
+            all += v2;
+            turned = add(turned, scale(add(scale(east, c), scale(north, s)), v2 * reach / radius_m));
+        }
+    }
+    let far: f64 = most.sqrt().sqrt().sqrt();
+    // A summit some tens of metres round, not a point.
+    let far = Field { v: (far * far + 4e-4).sqrt(), g: scale(turned, far / (far * far + 0.01).sqrt() / all) };
+    let up = far.step(1.25, -0.55) * (2.0 / 1.6);
+    let up = up * up;
+    up * out.step(1.0, 0.55) * height_m
 }
 
 /// Things scattered over the sphere, at most one to a cell of `cell_m`,
@@ -156,10 +199,11 @@ impl CraterLaw {
         // for in.
         let ends = smoothstep(2.0, 2.5, out);
         let x = out * lobes + (2.5 - out * lobes) * ends;
-        // Over a little way, so that the slope does not leap at the rim.
-        const ROUND: f64 = 0.03;
+        // Over some way, so that the slope turns over at the rim no faster
+        // than gullies can follow: else they tear it into teeth.
+        const TURN: f64 = 0.12;
         // Only what is inside the rim has slumped.
-        let slumped = 2.0 * radius_m > self.complex_m && x - ROUND < 1.0;
+        let slumped = 2.0 * radius_m > self.complex_m && x - TURN < 1.0;
         let slump = if slumped { Slump { steps: noise(h + 3, scale(q, 2.3)), floor: noise(h + 4, scale(q, 4.7)) } } else { Slump::default() };
         let profile = self.profile(radius_m, age);
         let v = profile(x, slump);
@@ -167,7 +211,7 @@ impl CraterLaw {
         if radius_m < 350.0 {
             return (Field::flat(v), x);
         }
-        let rise = (profile(x + ROUND, slump) - profile(x - ROUND, slump)) / (2.0 * ROUND) * lobes * (1.0 - ends) / radius_m;
+        let rise = (profile(x + TURN, slump) - profile(x - TURN, slump)) / (2.0 * TURN) * lobes * (1.0 - ends) / radius_m;
         (Field { v, g: scale(away.g, rise) }, x)
     }
 }
@@ -311,3 +355,23 @@ impl Volcano {
     }
 }
 
+
+/// Peaks side by side: about the highest of them, whose slope goes over from
+/// one's to the next's as [`horn`]'s does from face to face.
+#[derive(Clone, Copy, Default)]
+pub struct Peaks {
+    most: f64,
+    turned: V,
+    all: f64,
+}
+impl Peaks {
+    pub fn add(&mut self, h: Field) {
+        let v2 = h.v * h.v;
+        self.most += v2 * v2 * v2 * v2;
+        self.turned = add(self.turned, scale(h.g, v2));
+        self.all += v2;
+    }
+    pub fn get(self) -> Field {
+        Field { v: self.most.sqrt().sqrt().sqrt(), g: scale(self.turned, 1.0 / (self.all + 1.0)) }
+    }
+}

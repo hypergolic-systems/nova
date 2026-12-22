@@ -491,14 +491,18 @@ pub fn mask_field(seed: u64, p: V, wavelength_m: f64, octaves: u32, gain: f64) -
     sum * (1.0 / total)
 }
 /// Ranges of mountains, from 0 to about 1, with their slope: crests with
-/// spurs off them, smooth in the valleys.
-pub fn ranges(seed: u64, p: V, wavelength_m: f64, octaves: u32) -> Field {
+/// spurs off them, smooth in the valleys. The slope turns over from one side
+/// of a crest to the other within about `turn` (0.03 or more) of the
+/// wavelength, wider than the crest itself is round: gullies, which follow
+/// it, tear a crest it turns over too soon ([`Detail::erode`]).
+pub fn ranges(seed: u64, p: V, wavelength_m: f64, octaves: u32, turn: f64) -> Field {
     let (mut sum, mut weight, mut k, mut a) = (Field::flat(0.0), Field::flat(1.0), 1.0 / wavelength_m, 0.6);
     for i in 0..octaves {
         let n = noise_field(seed.wrapping_add(i as u64 * 104_729), scale(p, k));
         // Crests a few tens of metres round, not knife edges.
-        let round = (n.v * n.v + 9e-4).sqrt();
-        let n = n.map(1.03 - round, -k * n.v / round);
+        let round = (n.v * n.v + 0.03 * 0.03).sqrt();
+        let turned = (n.v * n.v + turn * turn).sqrt();
+        let n = n.map(1.03 - round, -k * n.v / turned);
         let n = n * n * weight;
         sum = sum + n * a;
         weight = (n * 1.6).under(Field::flat(1.0), 0.4);

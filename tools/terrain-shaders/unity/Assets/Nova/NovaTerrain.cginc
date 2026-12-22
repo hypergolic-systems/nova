@@ -11,7 +11,7 @@ UNITY_DECLARE_TEX2DARRAY(_Normal);
 float4 _Palette[8];
 float _LayerOf[8];
 float4 _TexOffset, _Up, _RockSlope, _RockShade, _HazeColour;
-float _Beds, _Morph, _PlanetRadius, _Detail, _NormalStrength, _Opacity, _HazeDensity, _HazeScaleHeight;
+float _Beds, _DarkRock, _Morph, _PlanetRadius, _Detail, _NormalStrength, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 struct appdata {
   float4 vertex : POSITION;
@@ -175,7 +175,7 @@ Ground ground (v2f i) {
   int j;
   for (j = 0; j < 8; j++) sum += w[j];
   float upright = dot(n, g.up);
-  float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright);
+  float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright) * (1 - _DarkRock * i.w1.w);
   float3 colours[8];
   for (j = 0; j < 8; j++) colours[j] = _Palette[j].rgb;
   // The steeper rock is, the darker (nova_terrain::bake, for the globe too).
@@ -270,10 +270,13 @@ Ground ground (v2f i) {
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;
   float rocky = saturate(shown.x * (_LayerOf[a] == 4) + shown.y * (_LayerOf[b] == 4));
   // Rock's grain is even, and from afar only mottles what the shape shows.
-  detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
+  // What grows is one tone from a height: its blades are not to be seen, nor
+  // patches wider than a wood.
+  float grown = 1 - saturate(shown.x * (_LayerOf[a] <= 2) + shown.y * (_LayerOf[b] <= 2)) * smoothstep(2, 4.5, x) * 0.8;
+  detail = 1 + (detail * 2 - 1) * (grown * _Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
   // Lighter and darker by the patch, half a tile wide: one even grey has no
   // scale. In a face, by its beds.
-  detail *= exp2(patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
+  detail *= exp2(grown * patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
   float faced = _Beds * rocky * smoothstep(0.86, 0.6, upright);
   [branch] if (faced > 0) {
     float rise = dot(i.at, _Up.xyz);

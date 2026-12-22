@@ -22,6 +22,6 @@ mod volume;
 pub use bake::GlobeMaps;
 pub use edit::{Edit, EditError, EditShape};
 pub use mesh::PatchMesh;
-pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS, ROCK};
+pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS, DARK_ROCK, ROCK};
 pub use sphere::{PatchKey, Side, CELLS};
 pub use volume::{Volume, MUN_CAVE_LATITUDE, MUN_CAVE_LONGITUDE};
