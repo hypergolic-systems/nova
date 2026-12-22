@@ -273,11 +273,12 @@ fn a_thin_part_does_not_fall_through() {
 }
 
 /// Ground raised over a vessel leaves nothing under it: it does not fall
-/// to the middle of the planet, whether it stood there or flew.
+/// to the middle of the planet, whether it stood there or flew; nor does one
+/// that is under the ground however it came there.
 #[test]
 fn a_vessel_left_under_raised_ground_does_not_fall_for_ever() {
-    for flying in [false, true] {
-        let mut rig = Rig::new(&format!("raised-{flying}"), 0);
+    for (flying, under) in [(false, false), (true, false), (true, true)] {
+        let mut rig = Rig::new(&format!("raised-{flying}-{under}"), 0);
         let mun = rig.body("Mun").id.0;
         let planet = rig.terrain(mun).planet().clone();
         rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 50.0)(&planet), Vec::new())), None);
@@ -286,9 +287,11 @@ fn a_vessel_left_under_raised_ground_does_not_fall_for_ever() {
             rig.tick();
         }
         if flying {
-            rig.set_flying(v, 0.0, 0.3, 30.0, [0.0, 0.0, 0.0]);
+            rig.set_flying(v, 0.0, 0.3, if under { -70.0 } else { 30.0 }, [0.0, 0.0, 0.0]);
         }
-        rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 150.0)(&planet), Vec::new())), None);
+        if !under {
+            rig.core.set_terrain(mun, Arc::new(Terrain::new(flat(|_| 150.0)(&planet), Vec::new())), None);
+        }
         for _ in 0..600 {
             rig.tick();
         }

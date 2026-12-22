@@ -82,6 +82,42 @@ fn a_flight_out_of_the_cave_replays() {
     assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload, pj::LoadKind::Quickload]);
 }
 
+/// So does a flight on ground that is changed under it: with a change in the
+/// save it goes back to, one after it, and one on its way as it goes back.
+#[test]
+fn a_flight_on_changed_ground_replays() {
+    let journals = record_and_replay_on("journal-edits", Rules::default(), true, builtin, |s| {
+        new_game(s);
+        report_geometry(s);
+        let (latitude, longitude) = (0.3, 0.7);
+        let place = cp::SurfacePlace { site: String::new(), body: 2, latitude, longitude, altitude: 0.0 };
+        s.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        tick_for(s, 1.0);
+        let raise = |s: &mut Session, height_m: f64| {
+            let shape = Some(cp::dev_terrain_edit::Shape::Mound(cp::TerrainMound { radius_m: 60.0, height_m }));
+            let r = s.command(cp::command::Op::DevTerrainEdit(cp::DevTerrainEdit { body: 2, latitude, longitude, shape }));
+            assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+        };
+        let edits = |s: &Session| s.core.world().terrain_edits.get(&2).map_or(0, Vec::len);
+        raise(s, 12.0);
+        tick_for(s, 2.0);
+        assert_eq!(edits(s), 1);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        raise(s, 5.0);
+        tick_for(s, 2.0);
+        assert_eq!(edits(s), 2);
+        raise(s, 6.0);
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        assert_eq!(edits(s), 1);
+        tick_for(s, 1.0);
+        raise(s, 7.0);
+        tick_for(s, 2.0);
+        assert_eq!(edits(s), 2);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
+}
+
 /// The kinds of load that began each journal.
 fn kinds(journals: &[Vec<pj::Record>]) -> Vec<pj::LoadKind> {
     journals

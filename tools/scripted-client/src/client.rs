@@ -526,6 +526,8 @@ impl ScriptedClient {
                 }
                 self.terrain_wanted.push(w);
             }
+            // It draws no ground.
+            Some(Kind::TerrainEdits(_)) => {}
             Some(Kind::Welcome(_)) | Some(Kind::Reject(_)) => bail!("unexpected handshake message"),
             None => bail!("empty message from nova-server"),
         }

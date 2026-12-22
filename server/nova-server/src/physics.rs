@@ -833,6 +833,71 @@ impl Physics {
         }
     }
 
+    /// The making of `body`'s ground with `edits`, of which `edit` is new
+    /// (`crate::made_ground::MadeGround::prepare`). `None`: it is KSP's.
+    pub fn prepare_ground(&self, body: u32, edits: Vec<nova_terrain::Edit>, edit: &nova_terrain::Edit) -> Option<crate::made_ground::Preparation> {
+        self.made.get(&body).map(|m| m.prepare(edits, edit))
+    }
+
+    /// The meshes made ready of the ground `body` has now been given.
+    pub fn ground_ready(&mut self, body: u32, made: crate::made_ground::Prepared) {
+        if let Some(m) = self.made.get_mut(&body) {
+            m.ready(made);
+        }
+    }
+
+    /// `body`'s ground was `was` until now. A vessel the new ground has risen
+    /// into, on it or low over it, is moved up by as much as the ground did
+    /// under its root, with its motion, and one that stood stands again; one
+    /// whose ground has sunk is left to fall, and one in a cave, or on what
+    /// stands high above the ground, where it is. Those moved on rails.
+    pub fn rise_with_ground(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, body: u32, was: &nova_terrain::Terrain) -> Vec<VesselId> {
+        use crate::made_ground::{in_cave, surface_height};
+        let mut out = Vec::new();
+        let (Some(b), Some(now)) = (crate::trajectory::body(bodies, body), self.terrain(body).cloned()) else { return out };
+        let ut = world.ut;
+        let (turn, _) = planet(b, ut);
+        let ids: Vec<VesselId> = world.vessels.values().filter(|v| v.orbit.is_none() && v.kinematics.body == body).map(|v| v.id).collect();
+        for id in ids {
+            let Some(v) = world.vessels.get(&id) else { continue };
+            let k = v.rails_kinematics(bodies, ut).unwrap_or(v.kinematics);
+            let at = turn.inverse() * v3(k.position);
+            let Some(up) = at.try_normalize() else { continue };
+            let (old, new) = (surface_height(was, up), surface_height(&now, up));
+            let rise = new - old;
+            // Some of it may be risen into where its root is not.
+            let bound = self.shape(v, ut, world.kerbal_mass_kg).bound_m.unwrap_or(0.0);
+            let east = V3::Z.cross(up).try_normalize().unwrap_or(V3::X);
+            let north = up.cross(east);
+            let risen = rise > 0.0
+                || (0..8).any(|i| {
+                    let (s, c) = (i as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                    let dir = (up + (east * c + north * s) * (bound / b.radius)).normalize();
+                    surface_height(&now, dir) > surface_height(was, dir)
+                });
+            if !risen || at.length() - b.radius - new > 1.5 * bound || in_cave(was, at) {
+                continue;
+            }
+            let rise = rise.max(0.0);
+            log::info!(target: "physics", "vessel {id} ({}): the ground rose {rise:.2} m under it, and it with the ground", v.name);
+            let Some(v) = world.vessels.get_mut(&id) else { continue };
+            if let Some(s) = &mut v.surface {
+                s.position = arr(v3(s.position) + up * rise);
+                v.placed = true;
+                v.dirty = true;
+                out.push(id);
+                continue;
+            }
+            v.kinematics.position = arr(v3(v.kinematics.position) + turn * up * rise);
+            v.carried = None;
+            if v.landed() {
+                self.lift_on_entry.insert(id);
+            }
+            self.forget(id);
+        }
+        out
+    }
+
     /// The bodies whose ground is made, and what of.
     pub fn terrains(&self) -> BTreeMap<u32, std::sync::Arc<nova_terrain::Terrain>> {
         self.made.iter().map(|(b, m)| (*b, m.terrain().clone())).collect()
@@ -1354,8 +1419,9 @@ impl Physics {
     /// one deepest in it (or nearest above it) is [`PAD_CLEARANCE_M`] above
     /// it: each hull point's ground is the first ground a ray meets going
     /// down from the craft's own top over that point, so that a roof over
-    /// it is never taken for its ground. `None` with no ground under any
-    /// point, or no collider.
+    /// it is never taken for its ground; or from above the made ground
+    /// there, where that has risen over the craft. `None` with no ground
+    /// under any point, or no collider.
     fn ground_lift(&self, b: &nova_sim::Body, state: &RigidState, parts: &[PartSpec], ut: f64) -> Option<(V3, f64)> {
         let (turn, _) = planet(b, ut);
         let w = self.worlds.get(&b.id.0)?;
@@ -1369,7 +1435,11 @@ impl Physics {
             .flat_map(|p| p.hulls.iter().flatten().map(move |x| back * (state.position + state.rotation * (p.pose.0 + p.pose.1 * *x))))
             .filter(|x| x.is_finite())
             .collect();
-        let top = points.iter().map(|x| x.dot(up)).max_by(f64::total_cmp)?;
+        let mut top = points.iter().map(|x| x.dot(up)).max_by(f64::total_cmp)?;
+        if let Some(terrain) = self.terrain(b.id.0).filter(|t| !crate::made_ground::in_cave(t, back * state.position)) {
+            let ground = |x: &V3| x.try_normalize().map(|d| (d * (b.radius + crate::made_ground::surface_height(terrain, d))).dot(up));
+            top = points.iter().filter_map(ground).fold(top, f64::max);
+        }
         let mut need: Option<f64> = None;
         for x in &points {
             let height = x.dot(up);

@@ -19,6 +19,8 @@ pub struct Rig {
     pub now: f64,
     pub next: u32,
     pub transcript: Vec<String>,
+    /// Every list of the ground's changes the client was sent.
+    pub lists: Vec<cp::TerrainEdits>,
 }
 
 pub fn data_dir(name: &str) -> PathBuf {
@@ -33,39 +35,50 @@ impl Rig {
     }
 
     pub fn open(data_dir: PathBuf, workers: usize) -> Rig {
+        let mut rig = Rig::bare(data_dir, workers, true, true);
+        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        rig
+    }
+
+    /// A server and its client in the main menu, with no game.
+    pub fn bare(data_dir: PathBuf, workers: usize, dev: bool, nova_terrain: bool) -> Rig {
         let config = Config {
             data_dir,
-            dev: true,
-            dev_commands: true,
+            dev,
+            dev_commands: dev,
             token: String::new(),
             build: "b".into(),
             instance: "i".into(),
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
-            nova_terrain: true,
+            nova_terrain,
             rules: Default::default(),
         };
         let mut core = Core::with_catalog(config, Catalog::builtin().clone());
         core.set_sim_workers(workers);
-        let mut rig = Rig { core, now: 0.0, next: 1, transcript: Vec::new() };
+        let mut rig = Rig { core, now: 0.0, next: 1, transcript: Vec::new(), lists: Vec::new() };
         rig.feed(Input::ControlOpened(KSP));
         let out = rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         let told = out.control.iter().find_map(|(_, m)| match &m.kind {
             Some(cp::server_to_client::Kind::Welcome(w)) => Some(w.made_ground.clone()),
             _ => None,
         });
-        assert_eq!(told, Some(nova_terrain::recipe::all().iter().map(|p| p.name.to_string()).collect()), "the client is told whose ground is Nova's");
-        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        let made = nova_terrain::recipe::all().into_iter().filter(|_| nova_terrain);
+        assert_eq!(told, Some(made.map(|p| p.name.to_string()).collect()), "the client is told whose ground is Nova's");
         rig
     }
 
-    /// Every output is looked at: the server asks KSP for no ground.
+    /// Every output is looked at: the server asks KSP for no ground it makes.
     pub fn feed(&mut self, input: Input) -> Output {
         self.now += 0.001;
         let out = self.core.handle(self.now, input);
         for (_, m) in &out.control {
-            assert!(!matches!(&m.kind, Some(cp::server_to_client::Kind::TerrainWanted(_))), "KSP is asked for ground");
+            match &m.kind {
+                Some(cp::server_to_client::Kind::TerrainWanted(_)) => panic!("KSP is asked for ground"),
+                Some(cp::server_to_client::Kind::TerrainEdits(e)) => self.lists.push(e.clone()),
+                _ => {}
+            }
         }
         out
     }
@@ -75,19 +88,23 @@ impl Rig {
     }
 
     pub fn command(&mut self, op: cp::command::Op) -> u32 {
+        let r = self.ask(op);
+        assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+        r.vessel
+    }
+
+    /// The answer to a command, whatever it is.
+    pub fn ask(&mut self, op: cp::command::Op) -> cp::CommandResult {
         let id = self.next;
         self.next += 1;
         let out = self.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) }));
-        let r = out
-            .control
+        out.control
             .iter()
             .find_map(|(_, m)| match &m.kind {
                 Some(cp::server_to_client::Kind::Result(r)) => Some(r.clone()),
                 _ => None,
             })
-            .expect("a result");
-        assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
-        r.vessel
+            .expect("a result")
     }
 
     pub fn tick(&mut self) -> Output {

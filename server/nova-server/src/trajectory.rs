@@ -345,16 +345,25 @@ impl Trajectory {
     /// End the first patch that meets made ground where it does, looking
     /// from `now` over each patch's first time round (a later one meets
     /// ground that has turned: the core looks as it flies). `terrain`: the
-    /// ground of a body, if it is made.
-    pub fn seek_ground<'a>(&mut self, bodies: &Ephemeris, now: f64, terrain: impl Fn(u32) -> Option<&'a nova_terrain::Terrain>) {
+    /// ground of a body, if it is made. `left`: how many patches may still
+    /// be searched that come down to where ground can be; one not searched is
+    /// left for the next call.
+    pub fn seek_ground<'a>(&mut self, bodies: &Ephemeris, now: f64, left: &mut usize, terrain: impl Fn(u32) -> Option<&'a nova_terrain::Terrain>) {
         /// Looks along one patch, at most (some 10 ms).
         const MOST: usize = 512;
         for i in 0..self.patches.len() {
             let p = &mut self.patches[i];
             let (Some(b), Some(ground)) = (body(bodies, p.orbit.body), terrain(p.orbit.body)) else { continue };
-            if std::mem::replace(&mut p.ground_sought, true) {
+            if p.ground_sought {
                 continue;
             }
+            if orbit::periapsis(&p.orbit.elements) <= b.radius + b.surface.highest_m {
+                if *left == 0 {
+                    return;
+                }
+                *left -= 1;
+            }
+            p.ground_sought = true;
             let from = p.start.max(now);
             let to = p.end.min(from + orbit::period(b.mu, &p.orbit.elements));
             if !to.is_finite() {
@@ -791,7 +800,7 @@ mod tests {
         let mut t = Trajectory::new(&b, Orbit { body: KERBIN, elements }, 0.0);
         assert_eq!(t.patches[0].end_kind, PatchEnd::Horizon);
         let ground = nova_terrain::Terrain::new(nova_terrain::recipe::by_name("Kerbin").unwrap(), Vec::new());
-        t.seek_ground(&b, 0.0, |id| (id == KERBIN).then_some(&ground));
+        t.seek_ground(&b, 0.0, &mut usize::MAX.clone(), |id| (id == KERBIN).then_some(&ground));
         let (end, sought) = (t.patches[0].end, t.patches[0].ground_sought);
         assert!(sought);
         t.extend(&b, end);

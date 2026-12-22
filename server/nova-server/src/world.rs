@@ -1481,6 +1481,11 @@ pub struct World {
     /// after its last step or split; saved, so that a load within the 2 s
     /// they last keeps them apart as the unsaved game would.
     pub kept_apart: Vec<KeptApart>,
+    /// The changes made to the ground the server makes, by body, each
+    /// body's in id order, which is the order they were made in
+    /// (`crate::ground_edits`). Kept, and without effect, by a server that
+    /// makes no ground.
+    pub terrain_edits: BTreeMap<u32, Vec<nova_terrain::Edit>>,
 }
 
 /// A collider pair of two vessels kept apart after a split (design §5.5;
@@ -1513,6 +1518,7 @@ impl World {
             clock_anchor: (0.0, 0),
             terrain: BTreeMap::new(),
             kept_apart: Vec::new(),
+            terrain_edits: BTreeMap::new(),
         }
     }
 

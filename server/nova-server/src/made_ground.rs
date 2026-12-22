@@ -41,13 +41,22 @@
 //! was. When it is on the ground is the simulation's: while a sweep reaches
 //! it. What is in its air is not under the ground: [`depth_under`] is the
 //! one judge of that.
+//!
+//! ## Changes to the ground
+//!
+//! [`MadeGround::replace`] puts one ground in place of another, between two
+//! steps: what is held of it where it changed is made again, whole, before
+//! anything steps on it. To make a tick of that no longer than another, the
+//! new ground is made ready behind the ticks before it is wanted
+//! ([`MadeGround::prepare`], [`MadeGround::ready`]; `crate::ground_edits`
+//! says when).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use nova_physics::{GroundMesh, V3};
 use nova_sim::{Body, OrbitalElements, QuadLattice};
-use nova_terrain::{PatchKey, Terrain, CELLS};
+use nova_terrain::{Edit, PatchKey, Terrain, CELLS};
 
 use crate::ground::{quad_of, quad_side, QuadKey};
 use crate::orbit;
@@ -277,6 +286,8 @@ struct Cave {
     mesh: CaveMesh,
     /// Its ground id while it is on the ground.
     held: Option<u64>,
+    /// What is on the ground is not of the ground there is now.
+    stale: bool,
 }
 
 enum CaveMesh {
@@ -286,6 +297,11 @@ enum CaveMesh {
 }
 
 impl Cave {
+    /// Whether it may differ after a change `within` that of a direction.
+    fn touched(&self, within: Option<(V3, f64)>) -> bool {
+        within.is_none_or(|(at, within_m)| (at.normalize_or_zero() * self.centre.length() - self.centre).length() < within_m + self.half_m)
+    }
+
     /// Its mesh, waited for if it is not there yet.
     fn mesh(&mut self, terrain: &Terrain, i: usize) -> Option<GroundMesh> {
         let made = match std::mem::replace(&mut self.mesh, CaveMesh::Made(None)) {
@@ -302,7 +318,7 @@ impl Cave {
 }
 
 fn caves(terrain: &Terrain) -> Vec<Cave> {
-    terrain.volumes().iter().map(|v| Cave { centre: V3::from_array(v.centre), half_m: v.half_m, mesh: CaveMesh::Unmade, held: None }).collect()
+    terrain.volumes().iter().map(|v| Cave { centre: V3::from_array(v.centre), half_m: v.half_m, mesh: CaveMesh::Unmade, held: None, stale: false }).collect()
 }
 
 /// The walls, roof and floor of a planet's volume `i`, as scenery.
@@ -315,6 +331,27 @@ fn cave_mesh(terrain: &Terrain, i: usize) -> Option<GroundMesh> {
 fn vertices(m: &nova_terrain::PatchMesh) -> Vec<V3> {
     let centre = V3::from_array(m.centre);
     m.positions.iter().map(|p| centre + V3::new(p[0].into(), p[1].into(), p[2].into())).collect()
+}
+
+/// A body's ground with one more change, and the meshes that differ of what
+/// was held when it was asked for.
+pub struct Prepared {
+    pub terrain: Arc<Terrain>,
+    patches: BTreeMap<QuadKey, Option<GroundMesh>>,
+    caves: Vec<(usize, Option<GroundMesh>)>,
+}
+
+/// The making of a [`Prepared`], to be done on any thread.
+pub struct Preparation {
+    pub work: Box<dyn FnOnce() -> Prepared + Send>,
+    /// How much of it there is.
+    pub patches: usize,
+    pub cave: bool,
+}
+
+/// Where an edit changes the ground, as [`MadeGround::replace`] takes it.
+pub fn within(e: &Edit) -> Option<(V3, f64)> {
+    Some((V3::from_array(e.dir), e.reach_m()))
 }
 
 /// One body's made ground.
@@ -330,9 +367,12 @@ pub struct MadeGround {
     /// Held patches whose ground has changed since they were made: made
     /// again, all of them, in the next tick, each in place of the old one.
     changed: BTreeSet<QuadKey>,
-    /// The height at the centre of each patch lately under a sweep: worked
-    /// out once (a function of the recipe; kept for speed alone).
-    centres: BTreeMap<QuadKey, f64>,
+    /// The new meshes of `changed` that were made ready.
+    ready: BTreeMap<QuadKey, Option<GroundMesh>>,
+    /// The height at the centre of each patch lately under a sweep, and how
+    /// far from that its ground may be: worked out once (a function of the
+    /// ground; kept for speed alone).
+    centres: BTreeMap<QuadKey, (f64, f64)>,
     /// Patches made since it was new (measurements).
     pub made: u64,
 }
@@ -341,7 +381,7 @@ impl MadeGround {
     pub fn new(terrain: Arc<Terrain>) -> MadeGround {
         let lattice = QuadLattice::cube(terrain.planet().max_level.into());
         let caves = caves(&terrain);
-        MadeGround { terrain, lattice, caves, held: BTreeMap::new(), ordered: BTreeMap::new(), changed: BTreeSet::new(), centres: BTreeMap::new(), made: 0 }
+        MadeGround { terrain, lattice, caves, held: BTreeMap::new(), ordered: BTreeMap::new(), changed: BTreeSet::new(), ready: BTreeMap::new(), centres: BTreeMap::new(), made: 0 }
     }
 
     pub fn terrain(&self) -> &Arc<Terrain> {
@@ -353,25 +393,59 @@ impl MadeGround {
     /// (`None`). What is held there is made again in the next tick, before
     /// anything steps on it.
     pub fn replace(&mut self, terrain: Arc<Terrain>, within: Option<(V3, f64)>) {
-        let radius = terrain.planet().radius_m;
+        let touched = self.touched(within);
+        self.changed.extend(self.held.keys().copied().filter(&touched));
+        self.centres.retain(|k, _| !touched(k));
+        // What is being made there is of the old ground.
+        self.ordered.retain(|k, _| !touched(k));
+        self.ready.retain(|k, _| !touched(k));
+        // The cave there was stays on the ground until it is replaced.
+        for (cave, new) in self.caves.iter_mut().zip(caves(&terrain)) {
+            if cave.touched(within) {
+                *cave = Cave { held: cave.held, stale: cave.held.is_some(), ..new };
+            }
+        }
+        self.terrain = terrain;
+    }
+
+    /// Whether a patch may differ after a change `within` that of a
+    /// direction.
+    fn touched(&self, within: Option<(V3, f64)>) -> impl Fn(&QuadKey) -> bool {
+        let radius = self.terrain.planet().radius_m;
         let half = quad_side(self.lattice.max_level) * radius;
-        let touched = |k: &QuadKey| {
+        move |k| {
             within.is_none_or(|(at, within_m)| {
                 let c = V3::from_array(patch_key(*k).centre());
                 (c - at.normalize_or_zero()).length() * radius <= within_m + half
             })
-        };
-        self.changed.extend(self.held.keys().copied().filter(touched));
-        self.centres.retain(|k, _| !touched(k));
-        // What is being made there is of the old ground.
-        self.ordered.retain(|k, _| !touched(k));
-        // The cave there was stays on the ground until it is replaced.
-        for (cave, new) in self.caves.iter_mut().zip(caves(&terrain)) {
-            if within.is_none_or(|(at, within_m)| (at.normalize_or_zero() * cave.centre.length() - cave.centre).length() < within_m + cave.half_m) {
-                *cave = Cave { held: cave.held, ..new };
-            }
         }
-        self.terrain = terrain;
+    }
+
+    /// The making of this ground with `edits` in place of its own, of which
+    /// `edit` is new: with it, what of the ground held now it changes.
+    pub fn prepare(&self, edits: Vec<Edit>, edit: &Edit) -> Preparation {
+        let planet = self.terrain.planet().clone();
+        let quads: Vec<QuadKey> = self.held.keys().copied().filter(self.touched(within(edit))).collect();
+        let caves: Vec<usize> = (0..self.caves.len()).filter(|i| self.caves[*i].touched(within(edit))).collect();
+        let (patches, cave) = (quads.len(), !caves.is_empty());
+        let work = Box::new(move || {
+            let terrain = Arc::new(Terrain::new(planet, edits));
+            let meshes = ground_meshes(&terrain, &quads, &Pool::new(1));
+            let caves = caves.into_iter().map(|i| (i, cave_mesh(&terrain, i))).collect();
+            Prepared { patches: quads.into_iter().zip(meshes).collect(), caves, terrain }
+        });
+        Preparation { work, patches, cave }
+    }
+
+    /// The meshes `made` ready of the ground there is now
+    /// ([`MadeGround::replace`]d by `made.terrain`): what is wanted of them.
+    pub fn ready(&mut self, made: Prepared) {
+        self.ready.extend(made.patches.into_iter().filter(|(k, _)| self.changed.contains(k)));
+        for (i, mesh) in made.caves {
+            self.caves[i].mesh = CaveMesh::Made(mesh);
+            // The old one is still on the ground, and is to be replaced.
+            self.caves[i].stale = self.caves[i].held.is_some();
+        }
     }
 
     /// Begin the caves' meshes, if they are not begun.
@@ -416,7 +490,8 @@ impl MadeGround {
         self.held.clear();
         self.ordered.clear();
         self.changed.clear();
-        self.caves.iter_mut().for_each(|c| c.held = None);
+        self.ready.clear();
+        self.caves.iter_mut().for_each(|c| (c.held, c.stale) = (None, false));
     }
 
     /// One physics step (`step` counts them): the ground made for `vessels`
@@ -431,6 +506,8 @@ impl MadeGround {
                 new.push((k, mesh));
             }
         }
+        let mut ready = std::mem::take(&mut self.ready);
+        new.extend(plan.make.iter().filter_map(|k| ready.remove(k).map(|mesh| (*k, mesh))));
         let make: Vec<QuadKey> = plan.make.iter().copied().filter(|k| !new.iter().any(|(n, _)| n == k)).collect();
         new.extend(make.iter().copied().zip(ground_meshes(&self.terrain, &make, pool)));
         for k in plan.order {
@@ -441,13 +518,13 @@ impl MadeGround {
         let (mut caves, mut caves_gone) = (Vec::new(), Vec::new());
         for (i, cave) in self.caves.iter_mut().enumerate() {
             let within = |more: f64| vessels.iter().any(|v| v.sweep.is_finite() && v.sweep.beyond(cave.centre) <= v.sweep.reach(AHEAD_S) + cave.half_m + more);
-            // One that is held and not `Made` was changed.
-            let current = matches!(cave.mesh, CaveMesh::Made(_));
-            if within(0.0) && (cave.held.is_none() || !current) {
+            if within(0.0) && (cave.held.is_none() || cave.stale) {
                 caves_gone.extend(cave.held.take());
+                cave.stale = false;
                 caves.push((i, cave.mesh(&self.terrain, i)));
             } else if !within(KEEP_M) {
                 caves_gone.extend(cave.held.take());
+                cave.stale = false;
             }
         }
         Changes { new, let_go: plan.let_go, caves, caves_gone, lacking: plan.lacking }
@@ -458,7 +535,6 @@ impl MadeGround {
         let p = self.terrain.planet();
         let radius = p.radius_m;
         let half = quad_side(self.lattice.max_level) * radius * std::f64::consts::FRAC_1_SQRT_2;
-        let rise = RISE * half;
         let (lowest, highest) = (radius - p.max_relief_m, radius + p.max_relief_m);
         let swept: Vec<(&Needs<V>, Vec<Stretch>)> = vessels.iter().map(|v| (v, v.sweep.stretches(&self.lattice, radius, lowest, highest))).collect();
         // The height at each patch's centre.
@@ -466,8 +542,16 @@ impl MadeGround {
         self.centres.retain(|k, _| under.contains(k));
         let mut unknown: Vec<QuadKey> = under.iter().copied().filter(|k| !self.centres.contains_key(k)).collect();
         let terrain = &self.terrain;
-        let heights = pool.map(&mut unknown, |k| surface_height(terrain, V3::from_array(patch_key(*k).centre())));
-        self.centres.extend(unknown.into_iter().zip(heights));
+        let volumes = terrain.volumes();
+        let known = pool.map(&mut unknown, |k| {
+            let key = patch_key(*k);
+            // A change may be steeper than the ground it is made on. Over a
+            // cave the centre may be its floor's.
+            let steep: f64 = terrain.edits().iter().filter(|e| terrain.edit_touches(e, key)).map(crate::ground_edits::steepness).sum();
+            let deep: f64 = terrain.volumes_under(key).iter().map(|i| volumes[*i].half_m).sum();
+            (surface_height(terrain, V3::from_array(key.centre())), (RISE + steep) * half + deep)
+        });
+        self.centres.extend(unknown.into_iter().zip(known));
         // Each patch lacking, by when it is first needed.
         let mut entry: BTreeSet<QuadKey> = BTreeSet::new();
         let mut late: BTreeMap<QuadKey, f64> = BTreeMap::new();
@@ -477,9 +561,8 @@ impl MadeGround {
             let mut now = BTreeSet::new();
             for s in stretches {
                 for k in &s.quads {
-                    let ground = radius + self.centres.get(k).copied().unwrap_or(0.0);
-                    // Over a cave the centre may be its floor's.
-                    let rise = rise + self.terrain.volumes_under(patch_key(*k)).iter().map(|i| self.terrain.volumes()[*i].half_m).sum::<f64>();
+                    let (height, rise) = self.centres.get(k).copied().unwrap_or((0.0, highest));
+                    let ground = radius + height;
                     if s.low > ground + rise || s.high < ground - rise || self.held.contains_key(k) {
                         continue;
                     }

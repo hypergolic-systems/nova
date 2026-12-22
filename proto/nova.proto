@@ -94,6 +94,19 @@ message SaveFile {
   // colliding (design §5.5), so that a load within the 2 s they last
   // keeps them apart as the unsaved game would.
   repeated KeptApart kept_apart = 14;
+  // nova-server: the changes made to the ground the server makes, by body,
+  // then in id order.
+  repeated TerrainEdit terrain_edits = 15;
+}
+
+// A change to a body's ground (nova-terrain's `Edit`), as the 49 bytes
+// `Edit::to_bytes` writes, little-endian: a tag (1 crater, 2 flatten, 3
+// mound), its id (u64), the unit direction of its middle (three f64,
+// body-fixed), its radius, m, and its depth, height above the body's radius,
+// or height above the ground, m (f64 each).
+message TerrainEdit {
+  uint32 body = 1;
+  bytes edit = 2;
 }
 
 // A collider pair of two vessels kept apart after a split: each collider by

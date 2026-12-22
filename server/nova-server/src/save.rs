@@ -331,6 +331,12 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
     pb::Vessel { structure: Some(structure), state: Some(state), structure_hash }
 }
 
+/// Changes to the ground, by body and in id order: as the client is told of
+/// them too.
+pub fn terrain_edits_to_proto(edits: &BTreeMap<u32, Vec<nova_terrain::Edit>>) -> Vec<pb::TerrainEdit> {
+    edits.iter().flat_map(|(body, edits)| edits.iter().map(|e| pb::TerrainEdit { body: *body, edit: e.to_bytes().to_vec() })).collect()
+}
+
 pub fn to_proto(world: &World) -> pb::SaveFile {
     pb::SaveFile {
         universal_time: world.ut,
@@ -348,6 +354,7 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         clock_anchor_ut: world.clock_anchor.0,
         clock_anchor_ticks: world.clock_anchor.1,
         terrain: world.terrain.iter().map(|((body, k), q)| ground_quad_to_proto(*body, *k, q)).collect(),
+        terrain_edits: terrain_edits_to_proto(&world.terrain_edits),
         kept_apart: world
             .kept_apart
             .iter()
@@ -887,6 +894,16 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
             depth_m: k.depth_m,
             steps_left: k.steps_left.min((nova_physics::KEEP_APART_S / crate::physics::STEP_S).ceil() as u64),
         });
+    }
+    for e in &file.terrain_edits {
+        let Some(edit) = nova_terrain::Edit::from_bytes(&e.edit) else {
+            return invalid(format!("a change to the ground of body {} is not one", e.body));
+        };
+        let edits = world.terrain_edits.entry(e.body).or_default();
+        if edits.last().is_some_and(|last| last.id >= edit.id) {
+            return invalid(format!("the changes to the ground of body {} are not in the order of their ids", e.body));
+        }
+        edits.push(edit);
     }
     let mut part_ids = BTreeSet::new();
     let mut unclassified = Vec::new();
