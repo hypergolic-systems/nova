@@ -9,7 +9,7 @@ sampler2D _Swell, _Chop, _Ripple, _Lace;
 float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
 float4 _Rough, _TexOffset, _Up, _HazeColour;
-float3 _Deep, _Shallow, _Clear, _SkyHigh, _SkyLow, _SkyDusk, _Below;
+float3 _Deep, _Shallow, _Clear, _Sky, _Below;
 float _NearEnds, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 #define PERIOD 12500.0
@@ -95,9 +95,9 @@ v2f vert (appdata v) {
   bool skirt = v.id >= 33u * 33u;
   o.bed = float4(bed, 0, skirt, 0);
   // The ground's skirts, which come after its own vertices, are the sea's:
-  // they close the hair between patches of two sizes. Where the bed is seen
-  // through the water a skirt would show, and is left out.
-  if (skirt) h -= 0.05 + 0.006 * away;
+  // they close the hair between patches. Where the bed is seen through the
+  // water a skirt would show, and is less than a pixel deep.
+  if (skirt) h -= _Skirts > 0.5 ? 0.05 + 0.006 * away : 0.005 + 0.0002 * away;
   o.flat = float4(at, h);
   float upright = saturate(dot(normalize(v.normal + v.lean * (2 * _Morph)), up));
   o.bed.y = sqrt(1 - upright * upright) / max(upright, 0.1);
@@ -184,20 +184,28 @@ float haze (float from, float away) {
   return 1 - exp(-_HazeDensity * max(mean, 0) * away);
 }
 
-// The sky a mirror to `way` shows, as light and not as seen.
-float3 sky (float3 way, float3 up, float3 sun, float spread, float day) {
-  float high = max(dot(way, up), 0);
+// The sky a mirror to `way` shows, as light and not as seen. KSP's sky over
+// Kerbin was measured with the Sun 4 degrees down, 6, 25 and 75 up, at the
+// horizon and high; it is dark 15 degrees down. It has no red in it.
+float3 at_hour (float set, float3 dusk, float3 low, float3 half_up, float3 noon) {
+  float3 c = dusk * saturate((set + 0.26) / 0.19);
+  c = lerp(c, low, saturate((set + 0.07) / 0.17));
+  c = lerp(c, half_up, saturate((set - 0.10) / 0.32));
+  return lerp(c, noon, saturate((set - 0.42) / 0.55)) / 255;
+}
+float3 sky (float3 way, float3 up, float3 sun, float spread) {
+  float high = max(dot(way, up), 0), set = dot(sun, up);
   high = sqrt(high * high + spread);
-  float3 low = _SkyLow;
-  float set = dot(sun, up);
-  // Toward a low Sun the horizon glows.
-  float3 across = normalize(sun - up * set + 1e-4);
-  float toward = saturate(dot(normalize(way - up * dot(way, up) + 1e-5), across) * 0.5 + 0.5);
-  low = lerp(low, _SkyDusk, smoothstep(0.35, 0.0, set) * toward * toward);
-  return GammaToLinearSpace(lerp(low, _SkyHigh, 1 - exp2(-5 * high)) * day);
+  float3 low = at_hour(set, float3(70, 84, 84), float3(118, 150, 180), float3(140, 180, 208), float3(200, 210, 210));
+  float3 top = at_hour(set, float3(9, 17, 26), float3(11, 23, 50), float3(14, 30, 67), float3(35, 63, 119));
+  return GammaToLinearSpace(lerp(low, top, 1 - exp2(-5 * high)) * _Sky.rgb);
 }
 
 float4 frag (v2f i) : SV_Target {
+  // A skirt has the bed of the edge it hangs from, not that of the ground's
+  // skirt below it.
+  float2 down = float2(ddx(i.bed.z), ddy(i.bed.z));
+  i.bed.x -= i.bed.z * dot(float2(ddx(i.bed.x), ddy(i.bed.x)), down) / max(dot(down, down), 1e-12);
   float depth = i.flat.w - i.bed.x;
   float3 up = up_at(i.flat.xyz);
   float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
@@ -215,11 +223,13 @@ float4 frag (v2f i) : SV_Target {
   float across_turn = fwidth(turns);
   // Fading, skirts would show as lines: two of the sea over each other. What
   // they close is a hair wide then, with the globe's sea behind it.
-  clip(min(depth, (_Opacity < 1 ? 0 : _Skirts) - i.bed.z));
+  clip(min(depth, _Opacity < 1 ? -i.bed.z : 1));
   // Where the camera for what is near draws over this one's picture, the sea
   // is that camera's: drawn by both it would be twice as thick over a bed
-  // that only this one sees.
-  if (_ProjectionParams.y > 10) clip(i.bed.w - _NearEnds * 0.9998);
+  // that only this one sees. A pixel the join runs through is drawn by both:
+  // the near one has only its samples this side of the join.
+  float wide_as = fwidth(i.bed.w);
+  if (_ProjectionParams.y > 10) clip(i.bed.w + wide_as - _NearEnds * 0.9998);
 
   float3 share = shares(-i.bed.x);
   Waves w = (Waves)0;
@@ -258,7 +268,7 @@ float4 frag (v2f i) : SV_Target {
     float window = smoothstep(0.62, 0.80, steep);
     // Far off, the colour the ground's haze has down here.
     float3 all_round = _Below * (_LightColor0.rgb * saturate(set * 2 + 0.2));
-    float3 c = lerp(all_round, _SkyLow * day, saturate(window * 0.7 + 0.25 * saturate(dot(lean, sun) * 6) + 0.12 * steep));
+    float3 c = lerp(all_round, float3(0.56, 0.72, 0.84) * _Sky * day, saturate(window * 0.7 + 0.25 * saturate(dot(lean, sun) * 6) + 0.12 * steep));
     float k = 1 - exp(-away / 45);
     return float4(lerp(c, all_round, k), 1);
   }
@@ -271,7 +281,7 @@ float4 frag (v2f i) : SV_Target {
   facing = max(dot(n, to), 0.02);
   // Of a rough sea (Bruneton, Neyret and Holzschuch 2010).
   float mirror = 0.02 + 0.98 * pow(1 - facing, 5 * exp(-2.69 * rough)) / (1 + 22.7 * pow(rough, 1.5));
-  float3 shown = sky(reflect(-to, n), up, sun, finer, day) * mirror;
+  float3 shown = sky(reflect(-to, n), up, sun, finer) * mirror;
   // The Sun, spread by the waves the pixel does not show.
   float3 half_way = normalize(to + sun);
   float c2 = max(dot(n, half_way), 1e-3); c2 *= c2;
@@ -299,21 +309,35 @@ float4 frag (v2f i) : SV_Target {
     fine = lace(float2(-527, -336), p);
     [branch] if (away < 1200) fine.x = lerp(fine.x, max(fine.x, lace(float2(237, 3116), p).x), 0.6);
   }
-  // Waves come in: a steep front, and foam left behind it that thins out.
-  float turn = frac(turns + _Surf + 0.35 * fine.y);
-  float front_line = smoothstep(0.0, 0.07, turn) * exp(-turn * 3.2);
-  front_line = lerp(front_line, 0.29, saturate(across_turn * 2 - 0.3));
-  float foam = at_shore * front_line * 1.5;
-  // The water's edge itself.
-  foam *= lerp(1, 0.6, smoothstep(80, 500, away));
-  foam = max(foam, 0.95 * smoothstep(0.16, 0.02, depth) * saturate(1 - across_turn));
+  float foam = 0, wet = 1;
+  [branch] if (foamy > 0 && shore < 80) {
+    // No two stretches of a shore are alike: slow noise, over some 100 m and
+    // some 10 m.
+    float broad = lace(float2(17, 11), p).y, bits = lace(float2(83, -60), p).y;
+    // Waves come in: a steep front, and foam left behind it that thins out;
+    // here more, there hardly any.
+    float turn = frac(turns + _Surf + 1.3 * broad + 0.5 * bits + 0.3 * fine.y);
+    float front_line = smoothstep(0.0, 0.07, turn) * exp(-turn * 3.2);
+    front_line = lerp(front_line, 0.29, saturate(across_turn * 2 - 0.3));
+    foam = at_shore * front_line * lerp(0.5, 2.1, smoothstep(0.35, 0.7, 0.6 * bits + 0.4 * broad));
+    // The last of each runs up the sand and back, so many metres short of
+    // where the level would end, and leaves the sand wet.
+    float run = 0.5 - 0.5 * cos(UNITY_PI * 2 * (_Surf + 1.3 * broad + 0.4 * bits));
+    float back = shore - (7 * run * (0.3 + broad) + 9 * bits - 2.5);
+    float soft = max(fwidth(shore), 0.4);
+    wet = saturate(back / soft + 0.5);
+    // Its rim: broad as it comes, thin and torn as it goes.
+    float rim = 0.6 + 5 * (1 - run) * bits;
+    foam = max(foam, smoothstep(rim + soft, 0, abs(back)) * lerp(0.35, 1.0, smoothstep(0.3, 0.65, bits)) * saturate(rim / soft));
+  }
+  foam *= lerp(1, 0.75, smoothstep(80, 500, away));
   // And here and there a crest, out at sea, while it is more than a speck.
   float crest = smoothstep(0.70, 1.25, w.height * gust) * share.x * smoothstep(1500, 500, away);
   foam = max(foam, crest * 0.45);
   // A little of it is lace, all of it solid.
   foam = saturate(foam * 1.7 - (1 - fine.x) * 0.8) * foamy;
   // Nothing at all of water: no hard edge.
-  float edge = saturate(depth / 0.05);
+  float edge = saturate(depth / 0.05) * wet;
 
   // ---- Together. Light adds up as light; the screen holds colours as seen,
   // and what comes through is there already: it is taken for sand.
@@ -326,7 +350,9 @@ float4 frag (v2f i) : SV_Target {
   float solid = _Opacity < 1 ? 1 : 1 - kept;
   c = lerp(c, 0.92 * light, foam);
   solid = lerp(solid, 1, foam);
-  c *= edge; solid *= edge;
+  c *= edge;
+  // Sand it has just left is darker.
+  solid = lerp(0.22 * saturate(depth / 0.02), solid, edge);
 
   [branch] if (_HazeDensity > 0) {
     float high = altitude(eye);

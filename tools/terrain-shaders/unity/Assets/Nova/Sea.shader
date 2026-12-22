@@ -8,8 +8,8 @@
 //   _Morph, _TexOffset, _Up   as the ground's.
 //   _Above      float  the patch's centre above the sea's level, metres,
 //               worked out in double precision.
-//   _Skirts     float  1: the patch's skirts are drawn, to hide the hair
-//               between patches of two sizes; 0 where the bed is seen.
+//   _Skirts     float  1: the patch's skirts, which hide the hair between
+//               patches, are deep; 0 where the bed is seen: a part of a pixel.
 //   The mesh's bounds must hold the sea's level over it.
 //
 // THE SEA (Material); the client's Sea.cs sets all of it
@@ -27,8 +27,8 @@
 //   _Deep, _Shallow   the water's colour as seen (gamma), in full sun: over
 //               deep and shallow ground, as the globe has them
 //               (nova_terrain::bake), and _Clear, clear water close to.
-//   _SkyHigh, _SkyLow, _SkyDusk   the sky it mirrors: overhead, at the
-//               horizon, and there toward a low Sun.
+//   _Sky        the sky it mirrors, against KSP's over Kerbin, which the
+//               shader knows by the Sun's height.
 //   _NearEnds   float  the far plane of the nearer of KSP's two cameras,
 //               which draws over the other's picture.
 //   _Inside     float  1: the eye is under the water, whose colour is _Below.
@@ -59,9 +59,7 @@ Shader "Nova/Sea" {
     _Deep ("Deep water", Color) = (0.046,0.117,0.214,1)
     _Shallow ("Shallows", Color) = (0.100,0.243,0.349,1)
     _Clear ("Clear shallows, close to", Color) = (0.16,0.50,0.52,1)
-    _SkyHigh ("Sky overhead", Color) = (0.16,0.24,0.42,1)
-    _SkyLow ("Sky at the horizon", Color) = (0.56,0.72,0.84,1)
-    _SkyDusk ("Sky toward a low Sun", Color) = (0.90,0.52,0.28,1)
+    _Sky ("Sky, against Kerbin's", Color) = (1,1,1,1)
     _NearEnds ("Where the near camera's picture ends", Float) = 0
     _Inside ("The eye is under water", Range(0,1)) = 0
     _Below ("Inside the water", Color) = (0.0,0.20,0.29,1)
