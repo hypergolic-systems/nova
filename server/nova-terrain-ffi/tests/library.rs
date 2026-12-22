@@ -575,6 +575,10 @@ fn a_cave_closes_with_the_patches_round_its_opening() {
         assert!(rim.len() > 60, "{} edges", rim.len());
         // Every one of them is a side of a triangle of a patch.
         let patches: Vec<Mesh> = open.iter().map(|k| build(h, *k)).collect();
+        // One that is all inside the hole is not one that failed: it has its
+        // vertices and no triangle, and the client must not make a mesh of it.
+        assert!(patches.iter().all(|m| !m.0.is_empty()));
+        assert!(patches.iter().any(|m| m.1.is_empty()), "no patch lies in the hole altogether");
         let mut sides = Vec::new();
         for m in &patches {
             let skirts = m.1.iter().position(|i| *i as usize >= (CELLS + 1) * (CELLS + 1)).unwrap_or(m.1.len()) / 3 * 3;

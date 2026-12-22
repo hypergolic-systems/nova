@@ -137,6 +137,7 @@ namespace Nova.Client.Planet {
         watch?.Threw();
         throw;
       }
+      listMs = 0.0;
       watch?.Frame(this, camera, at);
     }
 
@@ -152,8 +153,9 @@ namespace Nova.Client.Planet {
       Swap(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
-      double ms = clock.Elapsed.TotalMilliseconds;
-      figures.SelectMs += ms - beforeSelect;
+      // And what a new list took earlier in the frame (Change).
+      double ms = clock.Elapsed.TotalMilliseconds + listMs;
+      figures.SelectMs += clock.Elapsed.TotalMilliseconds - beforeSelect;
       figures.Samples[figures.Frames++ % figures.Samples.Length] = (float)ms;
       if (waitingFor > 0) figures.Coarser++;
       figures.MostDrawn = Math.Max(figures.MostDrawn, shown.Count);
@@ -316,13 +318,8 @@ namespace Nova.Client.Planet {
       if (of.Asked.TryGetValue(view.Key, out Node node)) {
         of.Asked.Remove(view.Key);
         node.Asked = false;
-        if (view.VertexCount == 0) {
-          node.Failed = true;
-          // What is there stays: nothing waits for it.
-          node.Fresh = node.Change != null;
-          figures.Failed++;
-          Log.Error("terrain: patch " + view.Key + " of " + of.Ground.Body.bodyName + " could not be built");
-        } else {
+        if (PatchTree.Handed(view.VertexCount, view.IndexCount) == PatchMesh.Failed) Fail(of, node);
+        else {
           if (made == null) made = PatchPool.Make(ref view, root, of.Material);
           made.Transform.localPosition = made.Centre - reference;
           if (node == of.Tree.Cave) {
@@ -340,6 +337,18 @@ namespace Nova.Client.Planet {
       figures.BuildMs += view.BuildMs;
       figures.WorstBuildMs = Math.Max(figures.WorstBuildMs, view.BuildMs);
       Native.nt_release(of.Ground.Handle, view.MeshId);
+    }
+
+    // No mesh of it can be had until its ground is changed again. What there
+    // is stays: nothing waits for it. Said once for each time it was asked for.
+    static void Fail(Globe g, Node n) {
+      n.Failed = true;
+      n.Fresh = n.Change != null;
+      if (instance != null) instance.figures.Failed++;
+      Log.Error("terrain: patch " + n.Key + " of " + g.Ground.Body.bodyName + " could not be built: " + (
+        n == g.Tree.Cave ? "the cave is not drawn, its opening is a pit"
+        : n.Built ? "its ground as it was before the change stays drawn, beside the changed"
+        : n.Parent != null ? "the coarser patch over it stays drawn" : "nothing is drawn there"));
     }
 
     // The mesh on its way into Unity is not wanted, or is of older ground.
@@ -388,7 +397,7 @@ namespace Nova.Client.Planet {
     }
 
     static void Request(Globe g, Node n, float priority) {
-      if (!Native.nt_request(g.Ground.Handle, n.Key, priority)) { n.Failed = true; return; }
+      if (!Native.nt_request(g.Ground.Handle, n.Key, priority)) { Fail(g, n); return; }
       n.Asked = true;
       g.Asked[n.Key] = n;
     }
@@ -458,7 +467,7 @@ namespace Nova.Client.Planet {
         Vector3d puppet = body.position + Frames.DirectionToWorld(Frames.RotateZ(fixedAxes, NovaClient.DrawnMeridian(body)));
         worstPuppet = Math.Max(worstPuppet, (puppet - InWorld(body, dir * ground)).magnitude);
         foreach (Patch p in v.shown) {
-          if ((p.Centre - dir * ground).magnitude > p.Mesh.bounds.size.magnitude) continue;
+          if (p.Mesh == null || (p.Centre - dir * ground).magnitude > p.Mesh.bounds.size.magnitude) continue;
           Vector3[] vertices = p.Mesh.vertices;
           int[] t = p.Mesh.triangles;
           Matrix4x4 m = p.Transform.localToWorldMatrix;
@@ -510,12 +519,12 @@ namespace Nova.Client.Planet {
       Figures f = v.figures;
       Native.nt_stats(v.ground.Handle, out Native.Stats s);
       long triangles = 0, bytes = 0;
-      int held = 0;
+      int held = 0, empty = 0;
       int[] levels = new int[v.ground.Info.MaxLevel + 1];
       foreach (Patch p in v.shown) triangles += p.Triangles;
       void Walk(PatchNode n) {
         Patch p = ((Node)n).Patch;
-        if (p != null) { held++; bytes += p.Bytes; if (p.Shown) levels[n.Key.Level]++; }
+        if (p != null) { held++; if (p.Mesh == null) empty++; bytes += p.Bytes; if (p.Shown) levels[n.Key.Level]++; }
         if (n.Children != null) foreach (PatchNode c in n.Children) Walk(c);
       }
       foreach (PatchNode n in v.roots) Walk(n);
@@ -527,7 +536,7 @@ namespace Nova.Client.Planet {
       var answer = new Dictionary<string, object> {
         ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["waiting_for"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
-        ["drawn"] = v.shown.Count, ["held"] = held - kept, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
+        ["drawn"] = v.shown.Count, ["held"] = held - kept, ["empty"] = empty, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
         ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,
         ["levels"] = string.Join(" ", Array.ConvertAll(levels, l => l.ToString())),
         ["seconds"] = seconds, ["frames"] = f.Frames, ["ms_a_frame"] = f.Ms / frames, ["worst_ms"] = f.WorstMs,

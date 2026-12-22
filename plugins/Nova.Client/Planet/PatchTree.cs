@@ -70,6 +70,12 @@ namespace Nova.Client.Planet {
     }
   }
 
+  // What the library handed over for a patch: nothing, as it could not be
+  // built; the ground without a triangle, as all of it is in a cave's opening;
+  // or something to draw. Only the last may become a mesh of Unity's: one
+  // with no indices is drawn from a buffer that is not there.
+  public enum PatchMesh { Failed, Empty, Triangles }
+
   // A place of the tree, whether built or not.
   public class PatchNode {
     public PatchKey Key;
@@ -149,6 +155,8 @@ namespace Nova.Client.Planet {
     public readonly double Radius, MaxRelief;
     public readonly uint MaxLevel;
     public readonly PatchNode[] Roots = new PatchNode[6];
+    public static PatchMesh Handed(uint vertices, uint indices) => vertices == 0 ? PatchMesh.Failed : indices == 0 ? PatchMesh.Empty : PatchMesh.Triangles;
+
     // The two of them that its tests set.
     public double Finest = RoughAt, UnderParent = UnderParentAt;
     readonly Func<PatchNode> make;

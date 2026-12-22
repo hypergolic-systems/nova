@@ -14,6 +14,8 @@ namespace Nova.Client.Planet {
     public Transform Transform;
     public MeshFilter Filter;
     public MeshRenderer Renderer;
+    // Null where the patch has no triangle (PatchMesh.Empty): it is a patch
+    // like others, and nothing of it is drawn.
     public Mesh Mesh;
     // About the planet's centre, in the PQS's axes, m.
     public Vector3d Centre;
@@ -77,14 +79,15 @@ namespace Nova.Client.Planet {
     static bool Step(Coming c, int bytes, Transform parent, Material material) {
       ref Native.MeshView view = ref c.View;
       int vertices = (int)view.VertexCount, indices = (int)view.IndexCount;
-      if (c.Mesh == null) {
+      bool empty = PatchTree.Handed(view.VertexCount, view.IndexCount) != PatchMesh.Triangles;
+      if (c.Mesh == null && !empty) {
         c.Mesh = new Mesh();
         c.Mesh.SetVertexBufferParams(vertices, Layout);
         c.Mesh.SetIndexBufferParams(indices, view.IndexBytes == 2 ? IndexFormat.UInt16 : IndexFormat.UInt32);
         if (bytes != int.MaxValue) return false;
       }
       Mesh mesh = c.Mesh;
-      if (!c.Copied) {
+      if (!empty && !c.Copied) {
         if (c.Vertices < vertices) {
           int n = Math.Min(vertices - c.Vertices, bytes / sizeof(Native.Vertex));
           mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Native.Vertex>(view.Vertices + c.Vertices, n, Allocator.None), 0, c.Vertices, n, 0, Quiet);
@@ -100,15 +103,17 @@ namespace Nova.Client.Planet {
       Patch p = spare.Count > 0 ? spare.Pop() : New();
       var bounds = new Bounds();
       bounds.SetMinMax(view.BoundsMin, view.BoundsMax);
-      mesh.subMeshCount = 1;
-      mesh.SetSubMesh(0, new SubMeshDescriptor(0, indices) { bounds = bounds, vertexCount = vertices }, Quiet);
-      mesh.bounds = bounds;
-      mesh.UploadMeshData(!Readable);
+      if (!empty) {
+        mesh.subMeshCount = 1;
+        mesh.SetSubMesh(0, new SubMeshDescriptor(0, indices) { bounds = bounds, vertexCount = vertices }, Quiet);
+        mesh.bounds = bounds;
+        mesh.UploadMeshData(!Readable);
+      }
       p.Mesh = mesh;
       p.Filter.sharedMesh = mesh;
       p.Centre = new Vector3d(view.CentreX, view.CentreZ, view.CentreY);
       p.Triangles = indices / 3;
-      p.Bytes = vertices * (long)sizeof(Native.Vertex) + indices * (long)view.IndexBytes;
+      p.Bytes = empty ? 0 : vertices * (long)sizeof(Native.Vertex) + indices * (long)view.IndexBytes;
       p.Level = view.Key.Level;
       p.Renderer.sharedMaterial = material;
       // The ground casts none; a cave's roof keeps the Sun off its floor.
@@ -149,7 +154,7 @@ namespace Nova.Client.Planet {
     public static void Show(Patch p, bool shown) {
       if (p.Shown == shown) return;
       p.Shown = shown;
-      p.Renderer.enabled = shown;
+      p.Renderer.enabled = shown && p.Mesh != null;
     }
 
     public static void Free(Patch p) {
@@ -157,7 +162,7 @@ namespace Nova.Client.Planet {
       if (p.Object == null) return;
       Show(p, false);
       p.Filter.sharedMesh = null;
-      Object.Destroy(p.Mesh);
+      if (p.Mesh != null) Object.Destroy(p.Mesh);
       p.Mesh = null;
       spare.Push(p);
     }

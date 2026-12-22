@@ -174,6 +174,15 @@ namespace Nova.ViewerCases {
       }
     }
 
+    // A patch all of which is in a cave's opening has vertices and no
+    // triangle: it is built, and no mesh of Unity's.
+    public static string Empty() {
+      Check(PatchTree.Handed(0, 0) == PatchMesh.Failed, "a patch that could not be built");
+      Check(PatchTree.Handed(1221, 0) == PatchMesh.Empty, "a patch with no triangle");
+      Check(PatchTree.Handed(1221, 3) == PatchMesh.Triangles, "a patch with one");
+      return null;
+    }
+
     // Two patches' textures meet though each wraps its own centre.
     public static string Wrap() {
       var random = new Random(5);

@@ -32,7 +32,21 @@ namespace Nova.Client.Planet {
       if (instance != null) foreach (Globe g in instance.globes) instance.Change(g);
     }
 
+    // What taking in new lists took since the last frame was drawn, ms: it is
+    // done as messages come, before LateUpdate, in the same frame.
+    double listMs;
+    readonly System.Diagnostics.Stopwatch listClock = new System.Diagnostics.Stopwatch();
+
     void Change(Globe g) {
+      listClock.Restart();
+      int entries = record?.Count ?? 0;
+      TakeIn(g);
+      double ms = listClock.Elapsed.TotalMilliseconds;
+      listMs += ms;
+      if (record != null && record.Count > entries) record[entries].List = ms;
+    }
+
+    void TakeIn(Globe g) {
       if (!edits.TryGetValue((uint)g.Ground.Body.flightGlobalsIndex, out var list)) list = nothing;
       var bytes = new byte[list.Count * Native.EditBytes];
       for (int i = 0; i < list.Count; i++) Buffer.BlockCopy(list[i].Key, 0, bytes, i * Native.EditBytes, Native.EditBytes);
@@ -122,9 +136,10 @@ namespace Nova.Client.Planet {
       public string Body;
       // When the command was sent (0: not from here), the list came, the last
       // patch was made and it was drawn, s; the longest frame between the
-      // first and the last, and the most of our own work in one.
+      // first and the last, the most of our own work in one, and how much of
+      // that was taking in the list, ms.
       public float From, Listed, Ready, Drawn, Frame;
-      public double Own, ShownTick;
+      public double Own, List, ShownTick;
       public int Patches, Swapped, Frames;
       public ulong Tick;
     }
@@ -150,7 +165,7 @@ namespace Nova.Client.Planet {
         all.Add(new Dictionary<string, object> {
           ["body"] = c.Body, ["tick"] = c.Tick, ["shown_tick"] = c.ShownTick, ["patches"] = c.Patches, ["swapped"] = c.Swapped,
           ["list_ms"] = (c.Listed - from) * 1e3, ["ready_ms"] = c.Ready == 0f ? -1 : (c.Ready - from) * 1e3, ["drawn_ms"] = c.Drawn == 0f ? -1 : (c.Drawn - from) * 1e3,
-          ["frames"] = c.Frames, ["longest_frame_ms"] = c.Frame * 1e3, ["most_own_ms"] = c.Own,
+          ["frames"] = c.Frames, ["longest_frame_ms"] = c.Frame * 1e3, ["most_own_ms"] = c.Own, ["take_in_ms"] = c.List,
         });
       }
       record.Clear();
@@ -187,7 +202,7 @@ namespace Nova.Client.Planet {
       double wide = 0;
       foreach (Vector3d c in corners) wide = Math.Max(wide, Math.Sqrt(c.x * c.x + c.y * c.y));
       foreach (Patch p in v.shown) {
-        if (Vector3.Distance(p.Renderer.bounds.ClosestPoint(at), at) > wide + 30) continue;
+        if (p.Mesh == null || Vector3.Distance(p.Renderer.bounds.ClosestPoint(at), at) > wide + 30) continue;
         Vector3[] vertices = p.Mesh.vertices;
         int[] t = p.Mesh.triangles;
         bool cave = p.Triangles > 100000 || p.Level == 0;
