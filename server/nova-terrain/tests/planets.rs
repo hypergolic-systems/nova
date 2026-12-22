@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
-use nova_terrain::math::{Detail, add, cross, direction, length, lerp, normalize, scale, V};
+use nova_terrain::math::{add, cross, direction, length, lerp, normalize, scale, unit, Detail, V};
 use nova_terrain::{recipe, Terrain};
 
 fn terrain(name: &str) -> Terrain {
@@ -28,8 +28,9 @@ fn from_ksc(t: &Terrain, east_m: f64, north_m: f64) -> V {
 #[test]
 fn ksc_ground_is_flat_and_at_its_height() {
     let t = terrain("Kerbin");
-    for east in (-30..=20).map(|i| i as f64 * 100.0) {
-        for north in (-25..=25).map(|i| i as f64 * 100.0) {
+    // From 3 km out the bank down to the shore begins.
+    for east in (-30..=29).map(|i| i as f64 * 100.0) {
+        for north in (-25..=25).map(|i| i as f64 * 100.0).filter(|n| n.hypot(east) < 3_000.0) {
             let h = t.height(from_ksc(&t, east, north));
             assert!((h - recipe::KSC_HEIGHT_M).abs() < 0.05, "{h} m at {east} m east, {north} m north");
         }
@@ -97,10 +98,61 @@ fn the_space_centres_shore_is_not_a_line() {
     }
 }
 
+/// Beyond the space centre's own ground too, the land by the water stands on a
+/// bank: 500 m inland a player is well above it, not on a flat.
+#[test]
+fn the_shore_by_the_space_centre_is_a_bank() {
+    let t = terrain("Kerbin");
+    let height = |east: f64, north: f64| t.height(from_ksc(&t, east, north));
+    let mut banks: Vec<f64> = (0..60)
+        .map(|k| -14_000.0 - 400.0 * k as f64)
+        .filter_map(|north| {
+            // The outermost shore: looked for from the sea.
+            let e = (0..1_200).map(|i| 25_000.0 - i as f64 * 25.0).find(|e| height(*e, north) > 0.0)?;
+            Some(height(e - 500.0, north))
+        })
+        .collect();
+    banks.sort_by(f64::total_cmp);
+    println!("banks {banks:.0?}");
+    assert!(banks.len() > 40, "a shore at only {} of 60", banks.len());
+    assert!(banks[banks.len() / 2] > 8.0, "half of the shore is lower than {} m 500 m from the water", banks[banks.len() / 2]);
+}
+
+/// In the mountains there are peaks: summits the ground falls away from all
+/// round, not only to the two sides of a crest. And in hollows between them,
+/// off the rivers' ways, there is water.
+#[test]
+fn kerbins_mountains_have_summits_and_tarns() {
+    let t = terrain("Kerbin");
+    let planet = t.planet();
+    let round = |d: V, far_m: f64, turns: f64| {
+        let (a, b) = (normalize([-d[1], d[0], 0.0]), cross(d, normalize([-d[1], d[0], 0.0])));
+        let (s, c) = (turns * std::f64::consts::TAU).sin_cos();
+        normalize(add(d, scale(add(scale(a, c), scale(b, s)), far_m / planet.radius_m)))
+    };
+    let (mut places, mut summits, mut tarns) = (0, 0, 0);
+    for (i, d) in spread(12_000).enumerate() {
+        if planet.zones[t.sample(d, 100.0).zone as usize] != "Mountains" {
+            continue;
+        }
+        places += 1;
+        let (top, high) = climb(planet.radius_m, d, 3_000.0, i as u64, |d| t.sample(d, 100.0).height_m);
+        let ring = (0..24).map(|k| t.sample(round(top, 2_000.0, k as f64 / 24.0), 100.0).height_m).fold(f64::MIN, f64::max);
+        summits += (high - ring > 550.0) as usize;
+        tarns += (1..=8).any(|k| (0..12).any(|j| {
+            let s = t.sample(round(d, 2_000.0 * k as f64, j as f64 / 12.0), 100.0);
+            s.height_m < 0.0 && planet.zones[s.zone as usize] != "River Valley"
+        })) as usize;
+    }
+    println!("{places} places in mountains: {summits} below a summit, {tarns} near a tarn");
+    assert!(summits * 4 > places, "summits by only {summits} of {places}");
+    assert!(tarns * 30 > places, "still water by only {tarns} of {places}");
+}
+
 /// Mountains stand well above their valleys, and here and there the valleys
 /// are deep enough to hold the sea.
 #[test]
-fn kerbins_mountains_have_peaks_and_water() {
+fn kerbins_mountains_have_relief_and_water() {
     let t = terrain("Kerbin");
     let r = t.planet().radius_m;
     let (mut places, mut tall, mut wet) = (0, 0, 0);
@@ -561,5 +613,103 @@ fn material_shares_come_to_one() {
             let sum: f32 = m.iter().sum();
             assert!((sum - 1.0).abs() < 1e-5 && m.iter().all(|&m| m >= 0.0), "{name} at {d:?}: {m:?} come to {sum}");
         }
+    }
+}
+
+/// How steep a side the gullies about `wavelength_m` apart and wider have at a
+/// place, whatever the ground they are cut in does: a cliff that stands has no
+/// part in it. Over a 64th of that: a fork in one is steep, but no taller.
+fn gully_side(t: &Terrain, d: V, wavelength_m: f64) -> f64 {
+    let planet = t.planet();
+    let cut = |d: V| {
+        let mut detail = Detail::new(0.125 * wavelength_m);
+        (planet.surface)(planet, d, &mut detail);
+        detail.cut_m
+    };
+    let (chord, e) = (wavelength_m / 64.0, wavelength_m / 128.0 / planet.radius_m);
+    let (a, b) = (normalize([-d[1], d[0], 0.0]), cross(d, normalize([-d[1], d[0], 0.0])));
+    let across = |way: V| (cut(normalize(add(d, scale(way, e)))) - cut(normalize(add(d, scale(way, -e))))) / chord;
+    let (x, y) = (across(a), across(b));
+    (x * x + y * y).sqrt()
+}
+/// Climbs from `d` to where `what` is greatest nearby: steps of `step_m` in
+/// any direction, shorter whenever none of some helps.
+fn climb(r: f64, mut d: V, mut step_m: f64, seed: u64, what: impl Fn(V) -> f64) -> (V, f64) {
+    let (mut best, mut k) = (what(d), 0);
+    while step_m > 4.0 {
+        let mut better = false;
+        for _ in 0..8 {
+            k += 1;
+            let way = [unit(seed, 3 * k) - 0.5, unit(seed, 3 * k + 1) - 0.5, unit(seed, 3 * k + 2) - 0.5];
+            let to = normalize(add(d, scale(way, 2.0 * step_m / r)));
+            let v = what(to);
+            if v > best {
+                (d, best, better) = (to, v, true);
+                break;
+            }
+        }
+        if !better {
+            step_m *= 0.6;
+        }
+    }
+    (d, best)
+}
+/// Gullies follow the slope, and near a top or a pass that turns about within
+/// less than a gully's width. If they were as deep there as elsewhere their
+/// sides would stand as walls, and a row of them as saw teeth. So nowhere is a
+/// side much steeper than gullies down a plane have, looked for where the
+/// ground is likeliest to have one: on tops, in passes and hollows, and uphill
+/// from them all to the steepest side there is.
+#[test]
+fn no_gully_leaves_a_wall_in_the_mountains() {
+    let t = terrain("Kerbin");
+    let (planet, r) = (t.planet(), t.planet().radius_m);
+    // Down planes of every steepness, with mountains' depth.
+    let up = [0.0, 0.0, 1.0];
+    let plane = |wavelength_m: f64, octaves: u32| {
+        (0..60_000u64)
+            .map(|i| {
+                let (p, a, steep) = ([unit(i, 1) * 1e5, unit(i, 2) * 1e5, 7.0], unit(i, 3) * std::f64::consts::TAU, 2.0 * unit(i, 4));
+                let slope = [steep * a.cos(), steep * a.sin(), 0.0];
+                let cut = |x: f64, y: f64| Detail::new(0.125 * wavelength_m).erode(3, add(p, [x, y, 0.0]), up, slope, 0.0, 3_800.0, octaves, 0.15).0;
+                let e = wavelength_m / 128.0;
+                let (x, y) = ((cut(e, 0.0) - cut(-e, 0.0)) / (2.0 * e), (cut(0.0, e) - cut(0.0, -e)) / (2.0 * e));
+                (x * x + y * y).sqrt()
+            })
+            .fold(0.0, f64::max)
+    };
+    // Where such walls once stood, and mountains all over.
+    let mut from: Vec<V> = [(15.96179, 17.13039), (38.22480, -5.84467), (10.30569, -175.75039)].iter().map(|&(a, b)| direction(a, b)).collect();
+    from.extend(spread(9_000).filter(|d| planet.zones[t.sample(*d, 100.0).zone as usize] == "Mountains"));
+    for (wavelength_m, octaves) in [(3_800.0, 1), (1_900.0, 2), (950.0, 3), (475.0, 4), (237.5, 5)] {
+        let most = 1.5 * plane(wavelength_m, octaves);
+        let work: Vec<Vec<V>> = (0..12).map(|k| from.iter().copied().skip(k).step_by(12).collect()).collect();
+        let found: Vec<(f64, V)> = std::thread::scope(|scope| {
+            let hands: Vec<_> = work.iter().map(|places| {
+                let t = &t;
+                scope.spawn(move || {
+                    let mut worst = (0.0, [0.0; 3]);
+                    for (i, d) in places.iter().enumerate() {
+                        let height = |d: V| t.sample(d, 0.125 * wavelength_m).height_m;
+                        let side = |d: V| gully_side(t, d, wavelength_m);
+                        let start = match i % 3 {
+                            0 => *d,
+                            1 => climb(r, *d, 1_500.0, i as u64, height).0,
+                            _ => climb(r, *d, 1_500.0, i as u64, |d| -height(d)).0,
+                        };
+                        let (at, steep) = climb(r, start, 900.0, 77 + i as u64, side);
+                        if steep > worst.0 {
+                            worst = (steep, at);
+                        }
+                    }
+                    worst
+                })
+            }).collect();
+            hands.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let worst = found.into_iter().fold((0.0, [0.0; 3]), |a, b| if b.0 > a.0 { b } else { a });
+        let (lat, lon) = (worst.1[2].asin().to_degrees(), worst.1[1].atan2(worst.1[0]).to_degrees());
+        println!("{} places, gullies from {wavelength_m} m: the steepest side {:.2} at {lat:.5} {lon:.5}, of {most:.2}", from.len(), worst.0);
+        assert!(worst.0 < most, "a gully's side of {:.2} at {lat:.5} {lon:.5}, where a plane's are {:.2} at most", worst.0, most / 1.5);
     }
 }

@@ -29,7 +29,7 @@ fn gradient_agrees(name: &str, f: impl Fn(V) -> Field, scale_m: f64) {
 fn a_fields_gradient_is_how_it_rises() {
     gradient_agrees("noise", |p| noise_field(5, p), 1.0);
     gradient_agrees("mask", |p| mask_field(5, p, 40.0, 5, 0.5), 40.0);
-    gradient_agrees("ranges", |p| ranges(5, p, 40.0, 3, 0.03), 40.0);
+    gradient_agrees("ranges", |p| ranges(5, p, 40.0, 3), 40.0);
     gradient_agrees("step", |p| mask_field(5, p, 40.0, 3, 0.5).step(-0.2, 0.3), 40.0);
     gradient_agrees("warped", |p| { let w = warp_field(9, p, 60.0, 20.0, 2); w.back(mask_field(5, w.at, 40.0, 3, 0.5)) }, 40.0);
 }
@@ -67,7 +67,7 @@ fn gullies_are_continuous_and_within_their_depth() {
     let ground: [(&str, fn(V) -> Field); 5] = [
         ("a plane", |_| Field { v: 0.0, g: [0.5, 0.2, 0.0] }),
         ("hills", |p| mask_field(5, p, 9_000.0, 3, 0.5) * 2_000.0),
-        ("ranges", |p| ranges(5, p, 38_000.0, 4, 0.03) * 4_300.0),
+        ("ranges", |p| ranges(5, p, 38_000.0, 4) * 4_300.0),
         ("hills over a plain", |p| (mask_field(5, p, 9_000.0, 2, 0.5) * 2_000.0).over(Field::flat(100.0), 60.0)),
         ("cones", |p| {
             let mut cones = Highest::default();
@@ -80,7 +80,7 @@ fn gullies_are_continuous_and_within_their_depth() {
         }),
     ];
     for (name, f) in ground {
-        let cut = |p: V| Detail::new(0.0).erode(3, p, up, f(p).g, 3_800.0, 5, 0.12).0;
+        let cut = |p: V| Detail::new(0.0).erode(3, p, up, f(p).g, 0.0, 3_800.0, 5, 0.12).0;
         for i in 0..200 {
             let p = [i as f64 * 613.0 - 60_000.0, i as f64 * 97.0 - 9_000.0, 40.0];
             let p = if name == "cones" { scale(p, 0.06) } else { p };
@@ -89,53 +89,75 @@ fn gullies_are_continuous_and_within_their_depth() {
         }
     }
 }
-/// Where the slope of the ground turns over within a few metres, as on a sharp
-/// ridge, gullies that follow it would leave one side for the other as fast,
-/// and the ridge be torn into walls and teeth. So the slope a landform says it
-/// has turns over no faster than leaves the gullies' own sides about as steep
-/// as on a plane.
+
+/// Gullies follow the slope. Where it turns about within less than their
+/// width, as on a sharp ridge, a top or a pass, they would stand as walls and
+/// teeth. So wherever one is, its sides are not much steeper than on a plane.
+/// Each ground is searched uphill for its steepest side, as the few worst
+/// places are what a player sees.
 #[test]
 fn gullies_do_not_tear_the_ridges_they_run_from() {
     const R: f64 = 600_000.0;
     let centre = direction(10.0, 20.0);
     let (east, north) = (normalize(cross([0.0, 0.0, 1.0], centre)), normalize(cross(centre, cross([0.0, 0.0, 1.0], centre))));
     let law = CraterLaw { complex_m: 7_000.0, wear: 0.8 };
-    type Ground<'a> = Box<dyn Fn(V, u64) -> V + 'a>;
-    let grounds: [(&str, f64, Ground); 4] = [
-        ("a horn", 8_000.0, Box::new(|p, h| horn(p, centre, R, 9_000.0, 4_000.0, h).g)),
-        ("ranges", 60_000.0, Box::new(|p, h| scale(ranges(h, p, 58_000.0, 4, 0.11).g, 3_600.0))),
-        ("two peaks", 6_000.0, Box::new(|p, h| {
-            let mut both = Peaks::default();
-            for (x, height_m) in [(-4_000.0, 3_000.0), (4_000.0, 2_500.0)] {
-                both.add(horn(p, normalize(add(scale(centre, R), scale(east, x))), R, 9_000.0, height_m, h));
-            }
-            both.get().g
-        })),
-        ("a crater's rim", 2_200.0, Box::new(|p, h| law.at(p, centre, R, 2_000.0, 0.2, h).0.g)),
-    ];
-    let depth = 0.12;
-    for (name, wide, slope) in &grounds {
-        let (mut steep, mut worst) = (vec![], (0.0, 0));
-        for i in 0..40_000u64 {
-            let (x, y, way) = (unit(i, 1) - 0.5, unit(i, 2) - 0.5, unit(i, 3) * std::f64::consts::TAU);
-            let p = scale(normalize(add(scale(centre, R), add(scale(east, 2.0 * x * wide), scale(north, 2.0 * y * wide)))), R);
-            let q = add(p, add(scale(east, 2.0 * way.cos()), scale(north, 2.0 * way.sin())));
-            // One size of gully, by a ridge that has many.
-            let cut = |p: V| Detail::new(0.0).erode(3, p, normalize(p), slope(p, i % 7), 3_800.0, 1, depth).0;
-            let s = (cut(q) - cut(p)).abs() / 2.0;
-            if s > worst.0 {
-                worst = (s, i);
-            }
-            steep.push(s);
+    let peaks = |p: V, h: u64, tops: &[(f64, f64)]| {
+        let mut all = Peaks::default();
+        for &(x, height_m) in tops {
+            all.add(horn(p, normalize(add(scale(centre, R), scale(east, x))), R, 9_000.0, height_m, h), 0.0, &Detail::new(0.0));
         }
-        steep.sort_by(f64::total_cmp);
-        // On a plane a gully's side is about this steep at most, but by its crest.
-        // (By a summit or a pass every way is down within a few metres; there
-        // are few of those.)
-        let side = depth * std::f64::consts::TAU;
-        let most = steep[steep.len() * 999 / 1000];
-        println!("{name}: {:.2} of 1000 {most:.2}, the worst {worst:?}", steep[steep.len() / 2]);
-        assert!(most < 2.0 * side, "{name}: one in a thousand gully sides is steeper than {most}, the worst {worst:?}");
+        let (up, bend) = all.get();
+        (up.g, bend)
+    };
+    // A slope, and how fast it turns about: a crater's does so slowly enough
+    // by itself.
+    type Ground<'a> = Box<dyn Fn(V, u64) -> (V, f64) + 'a>;
+    let grounds: [(&str, f64, Ground); 5] = [
+        ("a plane", 8_000.0, Box::new(|_, h| (scale(east, 0.3 * h as f64), 0.0))),
+        ("a horn", 8_000.0, Box::new(|p, h| peaks(p, h, &[(0.0, 4_000.0)]))),
+        ("ranges", 60_000.0, Box::new(|p, h| {
+            let (ridge, bend) = bent_ranges(h, p, 58_000.0, 4);
+            (scale(ridge.g, 3_600.0), 3_600.0 * bend)
+        })),
+        ("two peaks", 6_000.0, Box::new(|p, h| peaks(p, h, &[(-4_000.0, 3_000.0), (4_000.0, 2_500.0)]))),
+        ("a crater's rim", 2_200.0, Box::new(|p, h| (law.at(p, centre, R, 2_000.0, 0.2, h).0.g, 0.0))),
+    ];
+    let (depth, wide_m) = (0.12, 3_800.0);
+    let mut plane = 0.0;
+    for (name, wide, ground) in &grounds {
+        let mut worst = (0.0, 0);
+        for i in 0..1_500u64 {
+            // One size of gully, by a ridge that has many.
+            let cut = |x: f64, y: f64| {
+                let p = scale(normalize(add(scale(centre, R), add(scale(east, x), scale(north, y)))), R);
+                let (slope, bend) = ground(p, i % 7);
+                Detail::new(0.0).erode(3, p, normalize(p), slope, bend, wide_m, 1, depth).0
+            };
+            let e = wide_m / 128.0;
+            let side = |x: f64, y: f64| (cut(x + e, y) - cut(x - e, y)).hypot(cut(x, y + e) - cut(x, y - e)) / (2.0 * e);
+            let (mut x, mut y) = ((2.0 * unit(i, 1) - 1.0) * wide, (2.0 * unit(i, 2) - 1.0) * wide);
+            let (mut most, mut step, mut k) = (side(x, y), 600.0, 0);
+            while step > 4.0 {
+                let to = (0..8).find_map(|_| {
+                    k += 1;
+                    let (a, b) = (x + step * (2.0 * unit(i, 2 * k + 1) - 1.0), y + step * (2.0 * unit(i, 2 * k + 2) - 1.0));
+                    let s = side(a, b);
+                    (s > most).then_some((a, b, s))
+                });
+                match to {
+                    Some(to) => (x, y, most) = to,
+                    None => step *= 0.6,
+                }
+            }
+            if most > worst.0 {
+                worst = (most, i);
+            }
+        }
+        println!("{name}: the steepest side {:.2}, from {}", worst.0, worst.1);
+        if *name == "a plane" {
+            plane = worst.0;
+        }
+        assert!(worst.0 < 1.5 * plane, "{name}: a gully's side of {:.2}, from {}; a plane's are {plane:.2} at most", worst.0, worst.1);
     }
 }
 #[test]

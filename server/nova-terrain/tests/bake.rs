@@ -70,7 +70,7 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
         let (mean, most) = (off.iter().sum::<f64>() / off.len() as f64, off[off.len() * 95 / 100]);
         println!("{}: {} places, mean {mean:.4}, 95 % {most:.4}", p.name, off.len());
         assert!(off.len() > 5 * CELLS, "{}: too few places above the sea", p.name);
-        assert!(mean < 0.012 && most < 0.06, "{}: mean {mean}, 95 % {most}", p.name);
+        assert!(mean < 0.012 && most < 0.05, "{}: mean {mean}, 95 % {most}", p.name);
     }
 }
 
@@ -95,6 +95,30 @@ fn steep_ground_is_rock() {
         }
     }
     assert!(steep > 0);
+}
+
+/// Where a planet has a second, darker rock, a face of it stays that rock
+/// however steep it is, as under the ground's shader.
+#[test]
+fn a_steep_face_of_dark_rock_is_dark() {
+    for p in recipe::all().into_iter().filter(|p| p.dark_rock) {
+        let mut dark = 0;
+        for i in 0..200_000 {
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / 200_000.0;
+            let (turn, across) = (2.399_963 * i as f64, (1.0 - z * z).sqrt());
+            let mut detail = nova_terrain::math::Detail::new(2.0);
+            let m = (p.surface)(&p, [across * turn.cos(), across * turn.sin(), z], &mut detail).material;
+            if m[DARK_ROCK] < 0.95 {
+                continue;
+            }
+            dark += 1;
+            let face = p.colour(&m, 0.5);
+            // What little else lies on it, but none of the other rock.
+            let own = |c: usize| (0..MATERIALS).filter(|k| *k != ROCK).map(|k| m[k] * p.palette[k][c]).sum::<f32>();
+            assert!((0..3).all(|c| (face[c] - own(c)).abs() < 0.06 * p.palette[ROCK][c]), "{}: {face:?}", p.name);
+        }
+        assert!(dark > 0, "{} has no dark rock", p.name);
+    }
 }
 
 /// Places whose ground is known, found by latitude and longitude.

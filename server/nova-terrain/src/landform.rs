@@ -29,12 +29,16 @@ pub fn cliff(d: Field, wall_m: f64, talus_m: f64) -> Field {
 ///
 /// Its ridges are sharp but its slope turns from one face to the next over
 /// much of both: gullies follow the slope ([`Detail::erode`]), and where it
-/// turns within a few metres they tear the ground.
-pub fn horn(p: V, centre: V, planet_m: f64, radius_m: f64, height_m: f64, h: u64) -> Field {
+/// turns within a few metres they tear the ground. Also returns about how fast
+/// that slope changes, per metre.
+///
+/// Its buttresses are apart, in [`Horn::ribs`]: they run down from the summit
+/// and widen as they go, as no gully can that only knows the slope.
+pub fn horn(p: V, centre: V, planet_m: f64, radius_m: f64, height_m: f64, h: u64) -> Horn {
     let away = away_from(p, centre, planet_m);
     let out = away * (1.0 / radius_m);
     if out.v >= 1.0 {
-        return Field::flat(0.0);
+        return Horn { up: Field::flat(0.0), bend: 0.0, out: 1.0, lie: (1.0, 0.0), away_m: away.v, turn: 0.0 };
     }
     // Two ways across the ground, square to each other.
     let l = (centre[0] * centre[0] + centre[1] * centre[1]).sqrt().max(1e-6);
@@ -60,9 +64,66 @@ pub fn horn(p: V, centre: V, planet_m: f64, radius_m: f64, height_m: f64, h: u64
     let far: f64 = most.sqrt().sqrt().sqrt();
     // A summit some tens of metres round, not a point.
     let far = Field { v: (far * far + 4e-4).sqrt(), g: scale(turned, far / (far * far + 0.01).sqrt() / all) };
+    let t = ((1.25 - far.v) / 1.8).clamp(0.0, 1.0);
     let up = far.step(1.25, -0.55) * (2.0 / 1.6);
+    let ends = out.step(1.0, 0.55);
+    // Once round the summit it turns a whole turn, most of it from one face
+    // to the next: as if all the way round, or where it does would show.
+    let bend = 1.5 / (radius_m * radius_m * far.v) * 2.0 * up.v * (1.25 * 6.0 / 1.8) * t * (1.0 - t) * ends.v * height_m;
     let up = up * up;
-    up * out.step(1.0, 0.55) * height_m
+    let flat = (x * x + y * y).sqrt() + 1e-9;
+    Horn { up: up * ends * height_m, bend, out: out.v, lie: (x / flat, y / flat), away_m: away.v, turn: from }
+}
+
+/// A peak as [`horn`] makes it.
+#[derive(Clone, Copy, Debug)]
+pub struct Horn {
+    pub up: Field,
+    /// About how fast its slope changes, per metre.
+    pub bend: f64,
+    /// How far out it is, of its radius.
+    out: f64,
+    /// Which way from the summit, as a cosine and a sine.
+    lie: (f64, f64),
+    away_m: f64,
+    turn: f64,
+}
+impl Horn {
+    /// How far its buttresses stand out here, m, and how much more they could
+    /// were this looked at more finely.
+    ///
+    /// Only steep faces have them. `askew` is how many turns they lie askew by,
+    /// which may change over the ground as slowly as its ranges do.
+    pub fn ribs(&self, askew: f64, detail: &Detail) -> (f64, f64) {
+        // As tall as they are wide, so nothing at the summit; and they end in
+        // the scree at its foot.
+        let tall = self.away_m * smoothstep(1.0, 0.6, self.out) * smoothstep(0.25, 0.65, length(self.up.g));
+        if tall <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let wide = self.away_m * std::f64::consts::TAU;
+        let (large, small) = (0.060 * tall, 0.022 * tall);
+        let (w, w2) = (detail.shown(wide / 22.0), detail.shown(wide / 58.0));
+        let omitted = large * (1.0 - w) + small * (1.0 - w2);
+        if w <= 0.0 {
+            return (0.0, omitted);
+        }
+        // Two waves round it of unlike numbers, so that no two ribs are
+        // alike: a crest wherever they come to nothing.
+        let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+        let z = mul(self.lie, turn(self.turn + askew));
+        let z2 = mul(z, z);
+        let z4 = mul(z2, z2);
+        let z7 = mul(mul(z4, z2), z);
+        let z11 = mul(z7, z4);
+        let crest = |a: f64| 1.0 - 2.0 * (a * a + 0.004).sqrt();
+        let mut h = large * w * crest(0.55 * z7.0 + 0.45 * z11.1);
+        if w2 > 0.0 {
+            let z18 = mul(z7, z11);
+            h += small * w2 * crest(0.5 * z18.0 + 0.5 * mul(z18, z11).0);
+        }
+        (h, omitted)
+    }
 }
 
 /// Things scattered over the sphere, at most one to a cell of `cell_m`,
@@ -363,15 +424,40 @@ pub struct Peaks {
     most: f64,
     turned: V,
     all: f64,
+    leans: V,
+    steep2: f64,
+    bend: f64,
+    ribs: f64,
+    omitted: f64,
 }
 impl Peaks {
-    pub fn add(&mut self, h: Field) {
+    pub fn add(&mut self, peak: Horn, askew: f64, detail: &Detail) {
+        let (h, bend) = (peak.up, peak.bend);
         let v2 = h.v * h.v;
-        self.most += v2 * v2 * v2 * v2;
+        let v8 = v2 * v2 * v2 * v2;
+        if v8 <= 0.0 {
+            return;
+        }
+        let (ribs, omitted) = peak.ribs(askew, detail);
+        self.ribs += v8 * ribs;
+        self.omitted += v8 * omitted;
+        self.most += v8;
         self.turned = add(self.turned, scale(h.g, h.v));
         self.all += h.v;
+        self.leans = add(self.leans, h.g);
+        self.steep2 += dot(h.g, h.g);
+        self.bend += bend * h.v;
     }
-    pub fn get(self) -> Field {
-        Field { v: self.most.sqrt().sqrt().sqrt(), g: scale(self.turned, 1.0 / (self.all + 1.0)) }
+    /// The buttresses of whichever peak is here, m, and how much more they
+    /// could be ([`Horn::ribs`]).
+    pub fn ribs(&self) -> (f64, f64) {
+        let k = 1.0 / (self.most + 1e-9);
+        (k * self.ribs, k * self.omitted)
+    }
+    /// Their height and slope, and about how fast that changes.
+    pub fn get(self) -> (Field, f64) {
+        let all = 1.0 / (self.all + 1.0);
+        let g = scale(self.turned, all);
+        (Field { v: self.most.sqrt().sqrt().sqrt(), g }, all * (self.bend + (self.steep2 - dot(g, self.leans)).max(0.0)))
     }
 }
