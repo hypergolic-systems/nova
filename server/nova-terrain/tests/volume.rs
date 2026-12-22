@@ -328,10 +328,31 @@ fn what_is_left_out_of_a_changed_skylight_is_counted() {
 fn deep_rock_is_not_open_and_the_sky_is() {
     let t = mun(vec![]);
     let f = Frame::new(&t);
-    for (p, open) in [([0.0, 0.0, 30.0], true), ([0.0, 0.0, -30.0], true), ([100.0, 0.0, -45.0], true), ([100.0, 0.0, -8.0], false), ([0.0, 0.0, -90.0], false), ([0.0, 150.0, -45.0], false), ([5_000.0, 0.0, 200.0], true), ([5_000.0, 0.0, -300.0], false)] {
+    for (p, open) in [([0.0, 0.0, 30.0], true), ([0.0, 0.0, -30.0], true), ([100.0, 0.0, -45.0], true), ([100.0, 0.0, -8.0], false), ([0.0, 0.0, -90.0], false), ([0.0, 150.0, -45.0], false)] {
         assert_eq!(t.is_open(f.at(p), 0.0), open, "{p:?}");
     }
+    // Far from the cave the ground is all that counts, wherever it lies.
+    let away = normalize(f.at([5_000.0, 0.0, 0.0]));
+    let ground = t.planet().radius_m + t.height(away);
+    assert!(t.is_open(scale(away, ground + 1.0), 0.0) && !t.is_open(scale(away, ground - 1.0), 0.0) && !t.is_open(scale(away, ground - 300.0), 0.0));
     assert!(!t.is_open([0.0; 3], 0.0) && !t.is_open(scale(f.up, -100.0), 0.0));
+}
+
+/// In the cave is under the plain and in air: under the open skylight too,
+/// where there is no ground over it, and under one that was buried.
+#[test]
+fn in_the_cave_is_not_above_it_and_not_in_the_rock() {
+    let hill = Edit { id: 1, dir: mun(vec![]).volumes()[0].opening, shape: EditShape::Mound { radius_m: 300.0, height_m: 200.0 } };
+    for (t, what) in [(mun(vec![]), "as it was"), (mun(vec![hill]), "buried")] {
+        let f = Frame::new(&mun(vec![]));
+        for x in [0.0, 20.0, 90.0] {
+            assert!(t.is_in_volume(f.at([x, 0.0, -40.0]), 0.0), "{what}: {x} m along");
+            assert!(!t.is_in_volume(f.at([x, 0.0, -100.0]), 1.5), "{what}: under its floor");
+            assert!(!t.is_in_volume(f.at([x, 0.0, 300.0]), 1.5), "{what}: in the sky");
+        }
+        assert!(!t.is_in_volume(f.at([90.0, 0.0, -5.0]), 1.5), "{what}: in its roof");
+        assert!(!t.is_in_volume(f.at([2_000.0, 0.0, -0.5]), 1.5), "{what}: just under the plain, far off");
+    }
 }
 
 #[test]

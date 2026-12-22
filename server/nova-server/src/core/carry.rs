@@ -10,6 +10,7 @@
 //! Carried:
 //! - `scenery`, `install_failure`; `physics`'s ground, requests, counters
 //!   and shapes (`Physics::carry`);
+//! - `terrain_revision`;
 //! - `epoch`, `clock`, `lockstep`, `run`;
 //! - the connections: `control_unwelcomed`, `control`, `control_client`,
 //!   `client_scene`, `client_active`, `topic_conns`, `debug_conns`,
@@ -55,10 +56,10 @@
 //!   `preview`, `preview_of`, `editor_aero`.
 //! - `physics`'s made ground (`crate::made_ground`): which bodies have it
 //!   follows from `cfg` and `bodies`; its patches are let go at a load, live
-//!   and in replay, and made again under the new world's vessels. That
-//!   holds only while nothing changes the ground a planet starts with
-//!   (`Core::set_terrain`): once the ground can be edited, the edits must
-//!   be carried here, or a replay runs on ground the recording did not.
+//!   and in replay, and made again under the new world's vessels. The
+//!   changes made to it are the world's (`World::terrain_edits`): the load
+//!   brings its own (`Core::follow_edits`).
+//! - `ground_changes`: dropped by a load, and there are none before a game.
 //! - `aero`: models kept by what they were built from; a rebuild is the
 //!   same bits (the spec's choice).
 //! - `held_save`: a restored core's, consumed by its first input.
@@ -114,6 +115,7 @@ impl Core {
             epoch: self.epoch,
             run: self.run,
             lockstep: self.lockstep,
+            terrain_revision: self.terrain_revision,
             terrain: terrain_to_proto(&self.world.terrain),
             launch_terrain: terrain_to_proto(&self.launch_terrain),
             scenery: self.scenery.values().map(crate::scenery_cache::SceneryRecord::to_proto).collect(),
@@ -215,6 +217,7 @@ impl Core {
         self.epoch = c.epoch;
         self.run = c.run;
         self.lockstep = c.lockstep;
+        self.terrain_revision = c.terrain_revision;
         if let Some(bytes) = &c.world {
             let mut world = save::decode_with(&self.catalog, bytes).map_err(|e| format!("the world carried: {e}"))?;
             world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
@@ -233,6 +236,7 @@ impl Core {
         let made = self.physics.terrains();
         self.physics = crate::physics::Physics::restore(physics, &self.world.terrain, &self.scenery, &self.bodies)?;
         self.physics.set_terrains(made);
+        self.follow_edits();
         self.control_unwelcomed = c.control_unwelcomed.iter().copied().collect();
         self.control = c.control;
         self.control_client = c.control_client.clone();

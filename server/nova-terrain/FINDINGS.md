@@ -14,8 +14,8 @@ finer; not yet for steppes, volcanoes seen close, or islands seen from the
 beach.** At the present drawing distance rock faces look smooth: the detail is
 in the generator, but too few triangles are drawn to show it.
 
-This is judged from our own viewer's pictures. Nobody has yet compared them
-with stock's terrain in the game, nor measured KSP drawing them.
+This is judged from our own viewer's pictures of the ground; the globes are
+compared with stock's below.
 
 ### The owner's landforms
 
@@ -26,11 +26,11 @@ splits today, mountain faces and cliffs are only fair.
 
 | Landform | Close | Far | Falls short in |
 |---|---|---|---|
-| Mountain faces | Good: ribs, gullies, tilted ledges, rock showing through snow | Fair | Some crests are drawn as saws, with a row of white teeth where snow lies on them. From orbit ridges are soft and snow lies in patches |
+| Mountain faces | Good: ribs, gullies, tilted ledges, rock showing through snow | Fair | Some crests are drawn as saws. From orbit they are a brown and grey net with patches of snow on the highest |
 | Rock cliffs | Good: 500 to 1 000 m gorge walls with flutes, ledges, buttresses and scree | Good | No overhangs. The ground beyond the brink is plain. Odd pinnacles stand on some brinks |
 | Archipelagos | Fair: a steep green island and a curved beach | Good | From the beach, little but slope and water. Few small islands or stacks; some seas read as lakes in a green sheet |
-| Real volcanoes | Fair: rugged high slopes, summit crater | Good: a dark cone with a snow cap | Close up they could be any mountain: no lava flows with edges, no fresh vents. White teeth along the rim |
-| Steppes | **Poor**: the open steppe is a gently rolling plain. The pictures owe their interest to a river gorge | Fair | Needs its own forms: dry channels, low scarps, scattered rock |
+| Real volcanoes | Fair: rugged high slopes, summit crater | Good: a dark cone with a snow cap | Close up they could be any mountain: no lava flows with edges, no fresh vents. A few white teeth are left along the rim |
+| Steppes | Weak: broad steps of 75 to 95 m ending in low scarps, with outliers, and flat plain between | Fair | Much of it is still plain to the horizon. Needs dry channels and scattered rock |
 | River valleys | Good in dry country: a level river in a stepped gorge | Good | Not drainage; see below |
 
 **Rivers are not drainage.** Water does not flow in this generator. A river is
@@ -48,7 +48,33 @@ ripple when drawn coarsely. **Duna** has a canyon with stepped walls, tables,
 dune seas and a cracked northern plain. Level beds crossed by upright flutes
 make a waffle grid on its canyon walls. Beds are now buried in the gullies and
 stand out only on the ribs, which breaks up most of it; it still shows on the
-tallest buttresses. Its shield volcanoes look like flat discs from orbit.
+tallest buttresses. From orbit its shield volcanoes are still faint round discs.
+
+### The planets from space
+
+Drawn by `globe-view`, which lights a globe as KSP lights its scaled ones
+(gamma space, sun at 0.9) and stands within 5 to 8 % of KSP's own pictures of
+the first recipes. **These verdicts are from that stand-in, not from KSP.**
+
+| | Against stock's | Mean colour of the disc by day: stock, first recipes, now |
+|---|---|---|
+| Kerbin | Better: varied coasts, dry belts, woods, ice. Snow lies in broken patches on high ground, brighter than stock's | 35 49 55; 56 to 122, 74 to 123, 68 to 95; 32 to 81, 49 to 83, 53 to 58 |
+| Mun | Better: joined dark maria whose shores fade and break up, bright rays, highlands full of craters | 81 80 78; 115 to 135 grey; 84 to 106 grey |
+| Duna | Somewhat better by day: joined, ragged canyon troughs with dark floors, dark regions, sand that thins out in streaks. Stock's still has more relief where the sun is low | 98 48 35; 140 to 147, 95 to 100, 67 to 69; 99 to 109, 50 to 54, 34 to 36 |
+
+Left as they are on purpose, and still weak:
+
+- Steppe is mostly plain from the ground.
+- A volcano close up could be any mountain; from orbit volcanoes are bullseyes.
+- Islands are all of one grain.
+- Rivers keep one width from end to end.
+
+What mattered, in order: darker and more saturated palettes; edges broken by
+noise with energy at every scale; more than one shade in each kind of country.
+None of it needed the shader: the Mun's three unused materials became dark and
+pale highlands and crater floors.
+
+    cargo run --release -p nova-terrain --example globe-view -- Mun 4096 16 mun.png 8,0,10 8,0,70
 
 ### Tears, found in review
 
@@ -68,6 +94,16 @@ A second review found what was left: the middles of large craters, torn by up
 to 41 m. The slope of the central peak did not come to nothing there, so it
 pointed every way at once. The peak is now level at its middle.
 
+A third found that a new rule read the distance to Duna's canyon far outside
+the canyon, where the recipe swapped a rough course for a finer one: the scarp
+leapt by up to 38 m round a ring 62 km out. The swap had been harmless only
+because nothing read the value there. The canyon is now one continuous shape.
+While mending it we made the same kind of fault again, 72 m, where the fallen
+ground at the canyon's mouth stopped being asked for inside the reach of its
+smooth join; a walk aimed there found it. **Anything skipped "because it is too
+far to matter" must be past the reach of every use of it, smooth joins
+included.**
+
 All the tears we know of are mended. What the tests cover:
 
 - Walks of 400 m in 2 m steps, 1 500 spread over each planet, and longer or
@@ -77,6 +113,16 @@ All the tears we know of are mended. What the tests cover:
 - Walks in 2 cm steps straight over the middle of every large crater a survey
   finds on the Mun and Duna, 300 small ones on each, and volcanoes, basins and
   poles. The spread walks never cross a point, which is how these were missed.
+- Walks of 6 km across the shores of the Mun's maria and the edge of Duna's
+  lowlands; from bare ground onto both of Duna's ice sheets; over every bend,
+  join and end of its canyon; and 1 876 walks of 12 km all round it.
+- Eleven faults were planted, each a skip moved to where it matters: ice,
+  canyon (three), scarp, the Mun's shores (two) and basins, steppe steps, sea
+  cliffs, rivers. All were found. Three were found by a single walk (one of
+  the canyon's, its mouth, and the steppe), so those walks are only just dense
+  enough.
+- Once, by hand: 16 000 walks of 12 km in 8 m steps over each planet and 12 000
+  of 24 km round the canyon, 108 million samples. No tear.
 - The slope at the middle of each kind of crater and volcano, by itself.
 
 They sample; they do not prove there is no tear elsewhere. This class of fault
@@ -145,6 +191,23 @@ sending a mesh to KSP.
 Not done: about a fifth of a patch goes on sampling its parent again for the
 blend between levels, which keeping the parent's heights would save.
 
+Looking right from space costs little. The recipes from before that work and
+these, sampled in turn in one process, 6 000 places spread over each planet at
+2, 30, 300, 1 200 and 10 000 m, the best of 20, run
+three times (load 24 to 38, and 58 to 70 for the last):
+
+| | Mean change | Worst spacing |
+|---|---|---|
+| Kerbin | +2 to +6 % | +7 % |
+| Mun | -6 to -9 % | +5 % |
+| Duna | -6 to -8 % | +6 % |
+
+An earlier figure of 14 % for the Mun was too low; it was 19 %. What it cost was
+finding the craters, not drawing them, and that is now quicker for every planet
+without moving any ground: things too far off are dropped before their place is
+worked out, and most of the highlands are told from the plains without noise.
+The figures a patch above are from before this and were not measured again.
+
 ### How to make the pictures and figures
 
     cargo run --release -p nova-terrain --example terrain-view -- view Kerbin \
@@ -157,6 +220,6 @@ nor are the viewer's shadows.
 ### Verdict
 
 Go on no-go 1, on two conditions: finer splitting or normal maps on rough
-ground, and more work on steppes and volcanoes. The generator can afford the
+ground, and more work on volcanoes and, still, on steppes. The generator can afford the
 finer splitting on four threads, with a first view of up to 8 s in mountains
 unless coarse patches are drawn first. Whether KSP can draw it is not known.

@@ -31,8 +31,9 @@ pub fn scattered(seed: u64, dir: V, radius_m: f64, cell_m: f64, mut f: impl FnMu
     let p = scale(dir, shell);
     let base = p.map(|v| floor(v) as f64);
     // A centre is moved up to half a cell onto the sphere, and reaches half
-    // a cell along it: so it began within this of `p`.
-    const REACH2: f64 = 0.5 + 1e-6;
+    // a cell across it: so it began within this of `p`, squared. The last of
+    // it is the planet's curve, which matters where cells are large.
+    let reach2 = 0.5 + 0.125 / shell + 1e-6;
     // Along each axis, for the cell before, `p`'s own, and the one after:
     // how far `p` is from it, and how far up its middle is.
     let gap: [[f64; 3]; 3] = std::array::from_fn(|k| {
@@ -48,16 +49,20 @@ pub fn scattered(seed: u64, dir: V, radius_m: f64, cell_m: f64, mut f: impl FnMu
     for z in 0..3 {
         for y in 0..3 {
             let (g, u) = (gap[1][y] + gap[2][z], up[1][y] + up[2][z]);
-            if g > REACH2 {
+            if g > reach2 {
                 continue;
             }
             for x in 0..3 {
-                if (g + gap[0][x] > REACH2) | ((u + up[0][x]).abs() > thick) {
+                if (g + gap[0][x] > reach2) | ((u + up[0][x]).abs() > thick) {
                     continue;
                 }
                 let c = [base[0] + x as f64 - 1.0, base[1] + y as f64 - 1.0, base[2] + z as f64 - 1.0];
                 let h = hash(seed, c[0] as i64, c[1] as i64, c[2] as i64);
                 let at: V = std::array::from_fn(|i| c[i] + (h >> (21 * i) & 0x1f_ffff) as f64 / 2_097_152.0);
+                let off = sub(at, p);
+                if dot(off, off) > reach2 {
+                    continue;
+                }
                 // One shell a cell thick, so one to about each cell's area.
                 let d2 = dot(at, at);
                 if d2 > near2 && d2 < far2 {
@@ -125,41 +130,44 @@ impl CraterLaw {
     /// The height a crater of radius `radius_m` adds `distance_m` from its
     /// middle; `age` from 0 (new) to 1.
     pub fn height(&self, distance_m: f64, radius_m: f64, age: f64) -> f64 {
-        self.profile(distance_m / radius_m, radius_m, age, Slump::default())
+        self.profile(radius_m, age)(distance_m / radius_m, Slump::default())
     }
-    fn profile(&self, x: f64, radius_m: f64, age: f64, slump: Slump) -> f64 {
+    /// The height of a crater by radii from its middle. What is the same all
+    /// over it is worked out once.
+    fn profile(&self, radius_m: f64, age: f64) -> impl Fn(f64, Slump) -> f64 {
         let d = 2.0 * radius_m;
         let depth = self.depth(d);
         let complex = smoothstep(self.complex_m, 1.6 * self.complex_m, d);
         let kept = 1.0 - self.wear * age;
-        crater_profile(x, depth * 0.8 * kept, depth * 0.2 * kept * kept, complex, slump)
+        move |x, slump| crater_profile(x, depth * 0.8 * kept, depth * 0.2 * kept * kept, complex, slump)
     }
     /// One crater at `p`: its height and slope, and how many radii out `p`
     /// is, with its own ragged outline. `h` is the crater's hash.
     pub fn at(&self, p: V, centre: V, planet_m: f64, radius_m: f64, age: f64, h: u64) -> (Field, f64) {
         let away = away_from(p, centre, planet_m);
         // Not quite round; slumps bite into the wall of a large one.
-        let (mut lobes, mut slump) = (1.0 + 0.07 * noise(h, scale(away.g, 1.6)), Slump::default());
+        let mut lobes = 1.0 + 0.07 * noise(h, scale(away.g, 1.6));
+        let q = scale(p, 1.0 / radius_m);
         if radius_m > 350.0 {
-            let q = scale(p, 1.0 / radius_m);
             lobes += 0.07 * noise(h + 1, scale(q, 3.1)) + 0.03 * noise(h + 2, scale(q, 8.3));
-            if 2.0 * radius_m > self.complex_m {
-                slump = Slump { steps: noise(h + 3, scale(q, 2.3)), floor: noise(h + 4, scale(q, 4.7)) };
-            }
         }
         let out = away.v / radius_m;
         // However ragged, its blanket ends within the 2.5 radii it is looked
         // for in.
         let ends = smoothstep(2.0, 2.5, out);
         let x = out * lobes + (2.5 - out * lobes) * ends;
-        let v = self.profile(x, radius_m, age, slump);
+        // Over a little way, so that the slope does not leap at the rim.
+        const ROUND: f64 = 0.03;
+        // Only what is inside the rim has slumped.
+        let slumped = 2.0 * radius_m > self.complex_m && x - ROUND < 1.0;
+        let slump = if slumped { Slump { steps: noise(h + 3, scale(q, 2.3)), floor: noise(h + 4, scale(q, 4.7)) } } else { Slump::default() };
+        let profile = self.profile(radius_m, age);
+        let v = profile(x, slump);
         // Small ones start no gullies.
         if radius_m < 350.0 {
             return (Field::flat(v), x);
         }
-        // Over a little way, so that it does not leap at the rim.
-        const ROUND: f64 = 0.03;
-        let rise = (self.profile(x + ROUND, radius_m, age, slump) - self.profile(x - ROUND, radius_m, age, slump)) / (2.0 * ROUND) * lobes * (1.0 - ends) / radius_m;
+        let rise = (profile(x + ROUND, slump) - profile(x - ROUND, slump)) / (2.0 * ROUND) * lobes * (1.0 - ends) / radius_m;
         (Field { v, g: scale(away.g, rise) }, x)
     }
 }
@@ -216,12 +224,12 @@ impl Craters {
             class += 1;
         }
     }
-    /// Their height with its slope, and how much of the place is new
-    /// ejecta. The slope is in full from craters whose size class is wholly
+    /// Their height with its slope, how much of the place is new ejecta, and
+    /// how much is a crater's floor. The slope is in full from craters whose size class is wholly
     /// shown, and leaves out those under 700 m across.
-    pub fn at(&self, dir: V, radius_m: f64, detail: &mut Detail, kept: impl Fn(V, f64) -> f64) -> (Field, f64) {
+    pub fn at(&self, dir: V, radius_m: f64, detail: &mut Detail, kept: impl Fn(V, f64) -> f64) -> (Field, f64, f64) {
         let p = scale(dir, radius_m);
-        let (mut height, mut fresh) = (Field::flat(0.0), 0.0f64);
+        let (mut height, mut fresh, mut floor) = (Field::flat(0.0), 0.0f64, 0.0f64);
         let look = *detail;
         let mut omitted = 0.0;
         self.reaching(
@@ -238,20 +246,22 @@ impl Craters {
                 let age = c.age();
                 let (h, x) = self.law.at(p, c.centre, radius_m, c.radius_m, age, c.hash);
                 height = height + h * w;
+                // Some hold more dust than others.
+                floor = floor.max(smoothstep(0.80, 0.55, x) * unit(c.hash, 8) * w);
                 if age < 0.12 {
                     fresh = fresh.max((1.0 - age / 0.12) * smoothstep(2.4, 0.8, x) * w);
                 }
             },
         );
         detail.omitted_m += omitted;
-        (height, fresh)
+        (height, fresh, floor)
     }
 }
 
 /// [`Craters::at`], for the height alone.
 #[allow(clippy::too_many_arguments)]
 pub fn craters(seed: u64, dir: V, radius_m: f64, law: CraterLaw, largest_m: f64, smallest_m: f64, detail: &mut Detail, kept: impl Fn(V, f64) -> f64) -> (f64, f64) {
-    let (h, fresh) = Craters { seed, law, largest_m, smallest_m, kept: (0.0, 1.0) }.at(dir, radius_m, detail, kept);
+    let (h, fresh, _) = Craters { seed, law, largest_m, smallest_m, kept: (0.0, 1.0) }.at(dir, radius_m, detail, kept);
     (h.v, fresh)
 }
 
@@ -291,7 +301,7 @@ impl Volcano {
         let x = d.over(Field::flat(self.caldera_m), 0.3 * self.caldera_m) * (1.0 / self.radius_m);
         let left = 1.0 - x.v;
         let flank = x.map(self.height_m * libm::pow(left, self.hollow), -self.height_m * self.hollow * libm::pow(left, self.hollow - 1.0));
-        let h = flank * x.step(1.0, 0.9);
+        let h = flank * x.step(1.0, 0.75);
         (h + rim.step(self.caldera_m, 0.78 * self.caldera_m) * -self.caldera_depth_m, smoothstep(1.0, 0.75, x.v))
     }
     /// [`Volcano::field`], for the height alone.

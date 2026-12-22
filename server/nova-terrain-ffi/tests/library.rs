@@ -143,7 +143,12 @@ fn a_bad_argument_is_refused() {
         let deepest = {
             let mut i = MaybeUninit::uninit();
             assert!(nt_info(h, i.as_mut_ptr()));
-            i.assume_init().max_level
+            let i = i.assume_init();
+            // What the ground's shader mixes its colours from is what the
+            // globe's are baked with.
+            assert_eq!(i.palette, nova_terrain::recipe::mun().palette);
+            assert_eq!(i.rock_slope, nova_terrain::bake::ROCK_SLOPE.map(|c| c as f32));
+            i.max_level
         };
         for bad in [
             key(6, 0, 0, 0),

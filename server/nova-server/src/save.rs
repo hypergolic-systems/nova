@@ -348,6 +348,11 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
         clock_anchor_ut: world.clock_anchor.0,
         clock_anchor_ticks: world.clock_anchor.1,
         terrain: world.terrain.iter().map(|((body, k), q)| ground_quad_to_proto(*body, *k, q)).collect(),
+        terrain_edits: world
+            .terrain_edits
+            .iter()
+            .flat_map(|(body, edits)| edits.iter().map(|e| pb::TerrainEdit { body: *body, edit: e.to_bytes().to_vec() }))
+            .collect(),
         kept_apart: world
             .kept_apart
             .iter()
@@ -887,6 +892,20 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
             depth_m: k.depth_m,
             steps_left: k.steps_left.min((nova_physics::KEEP_APART_S / crate::physics::STEP_S).ceil() as u64),
         });
+    }
+    for e in &file.terrain_edits {
+        let Some(edit) = nova_terrain::Edit::from_bytes(&e.edit) else {
+            return invalid(format!("a change to the ground of body {} is not one", e.body));
+        };
+        // They count up from 1; there must be room for the next.
+        if edit.id > u32::MAX.into() {
+            return invalid(format!("a change to the ground of body {} has the id {}", e.body, edit.id));
+        }
+        let edits = world.terrain_edits.entry(e.body).or_default();
+        if edits.last().is_some_and(|last| last.id >= edit.id) {
+            return invalid(format!("the changes to the ground of body {} are not in the order of their ids", e.body));
+        }
+        edits.push(edit);
     }
     let mut part_ids = BTreeSet::new();
     let mut unclassified = Vec::new();

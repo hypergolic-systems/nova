@@ -47,6 +47,7 @@ pub mod meshes;
 pub mod net;
 pub mod orbit;
 pub mod ground;
+pub mod ground_edits;
 pub mod made_ground;
 pub mod journal;
 pub mod physics;

@@ -65,6 +65,7 @@ namespace Nova.Client.Planet {
       for (int i = 0; i < 8; i++) palette[i] = new Vector4(info.Palette[3 * i], info.Palette[3 * i + 1], info.Palette[3 * i + 2], 1f);
       // Not kept by Unity when a material's shader changes: set these again.
       m.SetVectorArray("_Palette", palette);
+      m.SetVector("_RockSlope", new Vector4(info.RockSlope[0], info.RockSlope[1], 0f, 0f));
       if (!Layers.TryGetValue(name, out float[] layers)) {
         Log.Error("terrain: no textures are chosen for " + name + "'s materials");
         layers = Layers["Mun"];

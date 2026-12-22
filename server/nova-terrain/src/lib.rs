@@ -9,6 +9,7 @@
 //! Transcendental functions are `libm`'s, never `std`'s, whose last bits
 //! differ between platforms: KSP and the server must make the same ground.
 
+pub mod bake;
 mod edit;
 pub mod landform;
 pub mod math;
@@ -18,6 +19,7 @@ mod sample;
 mod sphere;
 mod volume;
 
+pub use bake::GlobeMaps;
 pub use edit::{Edit, EditError, EditShape};
 pub use mesh::PatchMesh;
 pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS, ROCK};

@@ -121,13 +121,18 @@ impl Drop for Queue {
     }
 }
 
-fn work(shared: &Shared) {
-    // Below the game's own threads. On Linux a thread's own; elsewhere the
-    // scheduler is left to it (POSIX's nice would be the whole process's).
+/// Puts this thread, and those it starts, below the game's own. On Linux a
+/// thread's own; elsewhere the scheduler is left to it (POSIX's nice would be
+/// the whole process's).
+pub fn stand_back() {
     #[cfg(target_os = "linux")]
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t, 10);
     }
+}
+
+fn work(shared: &Shared) {
+    stand_back();
     loop {
         let key = {
             let mut s = shared.state();
