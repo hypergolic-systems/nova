@@ -1105,6 +1105,11 @@ namespace Nova.Client {
                 ["engine_state"] = output != null ? output.EngineState.ToString() : P.EngineState.EngineStateUnspecified.ToString(),
                 // Where the deploy animation is posed, 0..1; -1 if none.
                 ["deploy"] = nova != null ? nova.DeployPosed : -1.0,
+                // A landing leg: how far its strut is drawn pressed in, and
+                // its sole above the ground KSP draws under it, m (null: none near).
+                ["leg_out"] = output != null && output.Deploy != null ? Math.Min(1.0, Math.Max(0.0, output.Deploy.Value + output.Deploy.Rate * (ut - output.Deploy.Ut))) : -1.0,
+                ["leg_pressed"] = nova != null && nova.Leg != null ? (object)nova.Leg.Pressed : null,
+                ["leg_gap"] = nova != null && nova.Leg != null && !float.IsNaN(nova.Leg.Gap) ? (object)nova.Leg.Gap : null,
                 // Attitude control's settings, as the server last sent them.
                 ["gimbal"] = output != null && output.Gimbal != null ? new List<object> { output.Gimbal.X, output.Gimbal.Y } : new List<object> { 0.0, 0.0 },
                 ["rcs_throttles"] = Objects(output != null ? output.RcsThrottles : null),

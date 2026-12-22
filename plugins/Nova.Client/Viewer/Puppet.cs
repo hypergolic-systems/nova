@@ -79,7 +79,7 @@ namespace Nova.Client {
     sealed class Placed {
       public ulong Revision;
       public uint Body;
-      public double Ut;
+      public double Ut, Tau;
       public Vector3d Inertial, Velocity;
       public PoseMode Mode;
       public int Frame;
@@ -223,8 +223,31 @@ namespace Nova.Client {
       Vector3d velocity = new Vector3d(d.Pose.Velocity.X, d.Pose.Velocity.Y, d.Pose.Velocity.Z);
       Quat q = d.Pose.Rotation;
       PlaceAt(v, body, inertial, velocity, new Frames.Quat(q.X, q.Y, q.Z, q.W), d.Ut);
-      lastPlaced[lv.Id] = new Placed { Revision = d.Revision, Body = d.Body, Ut = d.Ut, Inertial = inertial, Velocity = velocity, Mode = d.Mode, Frame = Time.frameCount };
+      lastPlaced[lv.Id] = new Placed { Revision = d.Revision, Body = d.Body, Ut = d.Ut, Tau = d.Tau, Inertial = inertial, Velocity = velocity, Mode = d.Mode, Frame = Time.frameCount };
       stats.Placements++;
+    }
+
+    // A landing leg as its vessel was last placed: how far out its motor has
+    // it, 0..1, and how far the ground has its strut in, m. False before
+    // the server has said anything of it.
+    internal static bool LegDrawn(Part part, out float position, out float pressed) {
+      position = pressed = 0f;
+      NovaClient nova = Instance;
+      if (nova == null || part.vessel == null) return false;
+      uint id = nova.ServerIdOf(part.vessel);
+      double ut = Planetarium.GetUniversalTime();
+      if (id != 0 && nova.lastPlaced.TryGetValue(id, out Placed p)) {
+        ut = p.Ut;
+        if (nova.playout.Leg(id, p.Tau, part.persistentId, out double x, out double y)) {
+          position = (float)x;
+          pressed = (float)Math.Max(0.0, y);
+          return true;
+        }
+      }
+      P.PartOutput output = Output(part.persistentId);
+      if (output == null || output.Deploy == null) return false;
+      position = (float)(output.Deploy.Value + output.Deploy.Rate * Math.Max(0.0, ut - output.Deploy.Ut));
+      return true;
     }
 
     // Place `v` at an inertial position, velocity and attitude of the

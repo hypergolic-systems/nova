@@ -60,6 +60,7 @@ namespace Nova.ViewerCases {
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);
+      Run("a landing leg is drawn with its vessel", Cases.Legs);
       Run("a press of SAS or RCS asks for a state", ConnectionCases.SwitchPresses);
       if (failures > 0) {
         Console.Error.WriteLine(failures + " case(s) failed");
@@ -500,6 +501,33 @@ namespace Nova.ViewerCases {
       var p = new Playout();
       foreach (Snapshot s in snaps) p.Observe(s, s.ServerTime);
       return p;
+    }
+
+    // VesselMotion.legs: a leg at the server time its vessel's pose is drawn
+    // for, between what the snapshots around it say; still, and with nothing
+    // on it, in one that says nothing; not across a cut; and not known at
+    // all where neither says anything.
+    public static string Legs() {
+      VesselMotion With(ulong tick, bool cut, params LegMotion[] legs) {
+        VesselMotion m = Moving(1, tick * Dt, 0, 1, cut);
+        m.Legs.AddRange(legs);
+        return m;
+      }
+      LegMotion Leg(uint part, float position, float pressed) => new LegMotion { Part = part, Position = position, Pressed = pressed };
+      Playout p = Fed(
+        Snap(10, 1, With(10, false, Leg(7, 0.5f, 0f))),
+        Snap(11, 1, With(11, false, Leg(7, 0.6f, 0.1f))),
+        Snap(12, 1, With(12, false)),
+        Snap(13, 1, With(13, true, Leg(7, 0.2f, 0.3f), Leg(8, 1f, 0.2f))));
+      string At(double ticks, uint part, double position, double pressed) {
+        if (!p.Leg(1, ticks * Dt, part, out double x, out double y)) return F("leg {0} at tick {1} not known", part, ticks);
+        return Math.Abs(x - position) < 1e-6 && Math.Abs(y - pressed) < 1e-6 ? null : F("leg {0} at tick {1}: {2}, pressed {3}; not {4}, {5}", part, ticks, x, y, position, pressed);
+      }
+      string wrong = At(10, 7, 0.5, 0) ?? At(10.5, 7, 0.55, 0.05) ?? At(11.5, 7, 0.6, 0.05) ?? At(13, 7, 0.2, 0.3) ?? At(20, 8, 1, 0.2);
+      if (wrong != null) return wrong;
+      if (p.Leg(1, 12.5 * Dt, 7, out _, out _)) return "a leg drawn from beyond a cut";
+      if (p.Leg(1, 10.5 * Dt, 8, out _, out _) || p.Leg(2, 11 * Dt, 7, out _, out _)) return "a leg nothing was said of";
+      return null;
     }
 
     // Architecture §6: at physics warp the server runs more ticks a second
