@@ -78,7 +78,7 @@ fn ksp_vessel(all: &Value, id: u32) -> Result<&Value> {
 
 /// Put a craft straight into an orbit about `body` (DevPlace). Angles in
 /// radians. Returns the server's vessel id.
-fn place(ctx: &mut Ctx, name: &str, body: u32, el: &OrbitalElements, activate: bool) -> Result<u32> {
+pub(crate) fn place(ctx: &mut Ctx, name: &str, body: u32, el: &OrbitalElements, activate: bool) -> Result<u32> {
     let r = command_ok(
         ctx,
         "dev_place",
@@ -97,7 +97,7 @@ fn place_on_pad(ctx: &mut Ctx, name: &str) -> Result<u32> {
     Ok(f(&r["vessel"]) as u32)
 }
 
-fn circular(radius: f64, phase: f64) -> OrbitalElements {
+pub(crate) fn circular(radius: f64, phase: f64) -> OrbitalElements {
     OrbitalElements { mean_anomaly_at_epoch: phase, ..OrbitalElements::circular(radius) }
 }
 
@@ -164,7 +164,7 @@ fn server_patch(ui: &TopicProbe, id: u32) -> Result<(Orbit, f64)> {
 
 /// How far KSP has a vessel from where the server's orbit for it says it
 /// is at KSP's own UT, metres. Both read at one instant of KSP's clock.
-fn disagreement(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32) -> Result<(f64, f64)> {
+pub(crate) fn disagreement(ctx: &mut Ctx, ui: &mut TopicProbe, id: u32) -> Result<(f64, f64)> {
     ui.sync()?;
     let (orbit, mu) = server_patch(ui, id)?;
     let all = ksp_vessels(ctx)?;
@@ -238,7 +238,7 @@ fn bury(ctx: &mut Ctx, id: u32) -> Result<()> {
     Ok(())
 }
 
-fn subscribe_all(ctx: &mut Ctx, ids: &[u32]) -> Result<TopicProbe> {
+pub(crate) fn subscribe_all(ctx: &mut Ctx, ids: &[u32]) -> Result<TopicProbe> {
     let mut subs = vec![(tp::TopicKind::Vessels, 0), (tp::TopicKind::Session, 0), (tp::TopicKind::Clock, 0)];
     subs.extend(ids.iter().map(|id| (tp::TopicKind::VesselOrbit, *id)));
     topics(ctx, &subs)

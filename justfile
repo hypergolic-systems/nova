@@ -635,6 +635,16 @@ harness-nova-aero scenarios="nova-aero-drag nova-aero-chute": harness-nova-aero-
     target/release/ksp-harness --ksp-dir "{{harness_nova_aero_dir}}" --run-dir target/ksp-harness-nova-aero \
         --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run {{scenarios}}
 
+# The launch site's scenery (tools/ksp-harness/src/nova_scenery.rs), in two
+# KSPs on one data directory, which starts with none: sent once in the
+# first, not at all in the second.
+harness-nova-scenery: harness-nova-install
+    rm -rf "{{harness_nova_dir}}/NovaData/scenery"
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run nova-scenery
+    target/release/ksp-harness --ksp-dir "{{harness_nova_dir}}" --run-dir target/ksp-harness-nova \
+        --fast-boot stub-textures --ksp-env NOVA_DEV_COMMANDS=1 run nova-scenery-again
+
 # The scenarios for the world beyond one flight (tools/ksp-harness/src/nova_fleet.rs):
 # ghosts, the tracking station, time warp on rails, sphere-of-influence
 # changes, physics range, saves with several vessels, the active-vessel
