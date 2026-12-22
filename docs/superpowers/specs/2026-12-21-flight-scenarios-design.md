@@ -15,8 +15,8 @@ It is the first of many flight tests. So the harness gets what a growing set of 
 
 ## Non-goals
 
-- No autopilot for the player: no server embedding, commands, UI or behaviour spec. That is its own design.
-- No landing legs, slopes (#228), orbital manoeuvres or ascent to orbit.
+- No autopilot for the player yet: no commands, topics, UI, saved maneuver nodes (#98) or behaviour spec. That is its own design, on the foundations laid here.
+- No landing legs, slopes (#228) or ascent to orbit.
 - No fix to the contacts. This measures them.
 
 ## Anti-goals
@@ -57,7 +57,17 @@ These replace the `harness-nova*` recipes, whose install steps move into the run
 
 ## 2. The autopilot crate
 
-`server/nova-autopilot`: no IO, no clock, no dependency on the server. The caller steps it with the vessel's state and gets a command back.
+`server/nova-autopilot`: the foundations of a MechJeb for Nova's server (owner, 2026-12-21). No IO, no clock, no dependency on `nova-server`, which will depend on it. Two halves: **maneuver planning** and the **flight autopilot**.
+
+### Maneuver planning
+
+Pure functions from an orbit, a time and a goal to a maneuver: when, and what change of velocity in the orbit's own prograde, normal and radial directions. The foundations are the single-orbit ones (circularise, change apoapsis or periapsis, change inclination or plane), a transfer to another orbit about the same body (Hohmann, and Lambert between two positions), and how a burn of finite length is centred on its node given thrust, exhaust velocity and mass. Orbits and bodies are `nova-sim`'s; no second Kepler. A plan is checked by propagating the orbit it makes, never by its own arithmetic.
+
+Executing a maneuver (point, wait, burn, cut off) is a program of the flight autopilot, below.
+
+### The flight autopilot
+
+The caller steps it with the vessel's state and gets a command back.
 
 - **In:** UT; the body's gravity and spin; the vessel's position, velocity, attitude and turn rate; its mass, centre of mass, available thrust and turning authority; the ground's height under it; whether it touches.
 - **Guidance** decides where the thrust should point and how much there should be. First programs: climb to a height, translate to a place, descend to a touchdown speed, cut off at contact. A flight is a list of them.
@@ -100,7 +110,7 @@ These come from what a rigid craft on flat ground must do. They are stricter tha
 ## Order of work
 
 1. The scenario runner and the renames.
-2. The autopilot crate and its lockstep hop.
+2. The autopilot crate: its interface first, then the flight autopilot and its lockstep hop, then maneuver planning. It goes on beside step 1.
 3. `landing/flat`, its first runs, and what they show written up on #229.
 
 ## Left to the builder
