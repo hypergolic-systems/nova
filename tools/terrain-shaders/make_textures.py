@@ -20,7 +20,7 @@ import os
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
 N = 1024
@@ -63,12 +63,6 @@ def noise(seed, lo, hi=1e9, beta=1.0, stretch=(1, 1)):
     keep = r ** -(beta + 1.0) * step(lo * 0.5, lo, r) * (1 - step(hi, hi * 1.6, r))
     keep[0, 0] = 0
     return unit(np.fft.ifft2(white * keep).real)
-
-
-def warped(f, dx, dy):
-    """f moved by dx, dy (in tiles), wrapping."""
-    y, x = np.mgrid[0:N, 0:N].astype(float)
-    return map_coordinates(f, [y + dy * N, x + dx * N], order=1, mode="grid-wrap")
 
 
 def cells(seed, count, k=2, warp=0.0, squash=1.0):

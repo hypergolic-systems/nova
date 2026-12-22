@@ -92,7 +92,9 @@ float field (int level, float3 at, float3 offset) {
   float v = 0;
   for (int k = 0; k < 8; k++) {
     float3 c = float3(k & 1, (k >> 1) & 1, k >> 2), n = i + c;
-    n = wide ? n + 4194304.0 : n - cells * floor(n / cells);
+    // The half: a GPU's division may come out just under a whole number, and
+    // the two sides of a wrap would then differ.
+    n = wide ? n + 4194304.0 : n - cells * floor((n + 0.5) / cells);
     float3 w = lerp(1 - f, f, c);
     v += w.x * w.y * w.z * ((hash(uint3(n) + uint3(0, 0, 65536u * (uint)level)) & 65535u) / 65535.0);
   }
@@ -263,15 +265,20 @@ float haze (v2f i, out float3 up) {
   return 1 - exp(-_HazeDensity * max(mean, 0) * distance(eye, i.at));
 }
 
-// The Sun is behind the planet, whatever a slope faces.
-float risen (float3 up, float3 sun) { return smoothstep(-0.06, 0.04, dot(up, sun)); }
+// The Sun is behind the planet, whatever a slope faces. From a height the
+// horizon, taken to be at altitude 0, is lower.
+float risen (float3 at, float3 up, float3 sun) {
+  float high = max(length(_Up.xyz * _Up.w + at) - _PlanetRadius, 0);
+  float dip = sqrt(high * (2 * _PlanetRadius + high)) / max(_PlanetRadius + high, 1);
+  return smoothstep(-0.06, 0.04, dot(up, sun) + dip);
+}
 
 float4 base (v2f i) : SV_Target {
   Ground g = ground(i);
   float3 n = UnityObjectToWorldNormal(g.normal), up = UnityObjectToWorldNormal(g.up);
   float3 sun = _WorldSpaceLightPos0.xyz;
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * risen(up, sun));
+  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * risen(i.at, up, sun));
   light += max(ShadeSH9(float4(n, 1)), 0);
 #ifdef VERTEXLIGHT_ON
   light += Shade4PointLights(unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0,
@@ -296,7 +303,7 @@ float4 add (v2f i) : SV_Target {
   float3 n = UnityObjectToWorldNormal(g.normal), up = UnityObjectToWorldNormal(g.up);
   float3 to = normalize(UnityWorldSpaceLightDir(i.world));
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  if (_WorldSpaceLightPos0.w == 0) lit *= risen(up, to);
+  if (_WorldSpaceLightPos0.w == 0) lit *= risen(i.at, up, to);
   float3 c = g.albedo * _LightColor0.rgb * (max(dot(n, to), 0) * lit);
   [branch] if (_HazeDensity > 0) {
     float3 hup;

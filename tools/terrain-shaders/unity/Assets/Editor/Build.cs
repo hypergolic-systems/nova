@@ -13,14 +13,20 @@ public static class Build {
   const string BundleName = "nova-terrain";
 
   public static void Bundles() { Run(() => {
-    Textures();
-    Bundle(BuildTarget.StandaloneLinux64, "linux", GraphicsDeviceType.OpenGLCore);
+    Linux();
     Bundle(BuildTarget.StandaloneOSX, "macos", GraphicsDeviceType.Metal, GraphicsDeviceType.OpenGLCore);
     Bundle(BuildTarget.StandaloneWindows64, "windows", GraphicsDeviceType.Direct3D11);
   }); }
 
-  public static void Test() { Run(Tests.All); }
-  public static void Draw() { Run(Pictures.All); }
+  // Both draw with the bundle: it is built first, so that they judge the
+  // sources as they are now.
+  public static void Test() { Run(() => { Linux(); Tests.All(); }); }
+  public static void Draw() { Run(() => { Linux(); Pictures.All(); }); }
+
+  static void Linux() {
+    Textures();
+    Bundle(BuildTarget.StandaloneLinux64, "linux", GraphicsDeviceType.OpenGLCore);
+  }
 
   static void Run(Action what) {
     try {

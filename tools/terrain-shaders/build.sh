@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The terrain shader and its textures, as AssetBundles for KSP.
 #
-#   build.sh            textures if they are missing, then the three bundles
-#   build.sh test       the shader's tests, on the Linux bundle, drawn here
-#   build.sh draw       the views below, to tmp/terrain-shaders/*.png
+#   build.sh            textures if they are missing or old, then the three bundles
+#   build.sh test       the shader's tests, on a Linux bundle built first
+#   build.sh draw       the views of views.sh, to tmp/terrain-shaders/*.png, likewise
 #   build.sh textures   make the textures again
 #
 # Bundles: target/terrain-shaders/bundles/{linux,macos,windows}/nova-terrain,
@@ -24,6 +24,8 @@ unity() { # method, and the editor's own arguments
   local method=$1 log="$out/$1.log" rc=0
   shift
   mkdir -p "$project"
+  # An old "finished" must not count.
+  rm -f "$log"
   rsync -a --delete --exclude /Library --exclude /Bundles --exclude /Temp --exclude /Logs \
     --exclude '*.meta' --exclude '/Assets/Nova/*.asset' "$here/unity/" "$project/"
   LD_LIBRARY_PATH="$unity_libs" DISPLAY="${DISPLAY:-:1}" /usr/bin/unity --no-banner --non-interactive run "$project" \
@@ -36,6 +38,9 @@ unity() { # method, and the editor's own arguments
 }
 
 textures() { uv run -q "$here/make_textures.py" "$NOVA_TEXTURES"; }
+fresh_textures() { # the last file it writes is older than the script, or missing
+  if [ ! "$NOVA_TEXTURES/10-red_dust-normal.png" -nt "$here/make_textures.py" ]; then textures; fi
+}
 
 view() { # name planet sun-height sun-bearing morph haze/km, then terrain-export's arguments
   local name=$1 planet=$2 set="$3 $4 $5 $6"
@@ -47,7 +52,7 @@ view() { # name planet sun-height sun-bearing morph haze/km, then terrain-export
 case "${1:-bundles}" in
   textures) textures ;;
   bundles)
-    [ -e "$NOVA_TEXTURES/10-red_dust-normal.png" ] || textures
+    fresh_textures
     unity Build.Bundles -nographics
     rm -rf "$out/bundles"
     for p in linux macos windows; do
@@ -55,8 +60,12 @@ case "${1:-bundles}" in
     done
     ls -l "$out"/bundles/*/nova-terrain
     ;;
-  test) unity Build.Test -force-glcore ;;
+  test)
+    fresh_textures
+    unity Build.Test -force-glcore
+    ;;
   draw)
+    fresh_textures
     cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
     mkdir -p "$NOVA_VIEWS"
     : > "$NOVA_VIEWS/views.txt"

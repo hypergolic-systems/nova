@@ -12,8 +12,13 @@
 //                  subtract the position.
 // Triangles are clockwise seen from the sky (Unity's front). nova-terrain's are
 // anticlockwise in right-handed axes, and still are once two axes are swapped
-// for Unity: write (a, b, c) as (a, c, b). The patch's transform may turn and move; its scale must be 1. Renderer bounds must hold
-// the parent's shape too.
+// for Unity: write (a, b, c) as (a, c, b). The patch's transform may turn and
+// move; its scale must be 1. Renderer bounds must hold the parent's shape too.
+// Only the place morphs: normals and weights stay the patch's own, so light
+// and materials change at once when a patch is swapped for its parent.
+//
+// Material 4 is what steep ground becomes, on every planet, whatever the
+// weights say. Keep rock there.
 //
 // PER PATCH (MaterialPropertyBlock)
 //   _Morph      float  0: own shape; 1: the parent's.
@@ -32,16 +37,20 @@
 //                 6 beach  7 volcanic  8 regolith  9 mare  10 red dust
 //               Kerbin 0 1 2 3 4 5 6 7;  the Mun 8 9 8 9 4 8 8 8;
 //               Duna 10 9 3 10 4 5 4 7.
-//   _PlanetRadius  float, metres: altitude 0, for the haze.
+//   _PlanetRadius  float, metres: altitude 0, for the haze and
+//               for how low the Sun may stand (lower, seen from a height).
 //   _RockSlope  vector xy: the cosine of the slope where rock begins, and
 //               where it is all rock. terrain-view's are the default.
 //   _Detail, _NormalStrength   floats; 1 is as designed, 0 is off.
 //   Arrays have no default and are not saved in a material: a planet whose
-//   arrays are not set is black.
+//   arrays are not set is black. Changing a material's shader loses them:
+//   set them again after it.
 //
 // ALL PATCHES (Material, or Shader.SetGlobal*)
 //   _Opacity    float  1: ground; 0: only the globe behind it shows. The
-//               client works it out from the camera's altitude.
+//               client works it out from the camera's altitude. The globe
+//               must be drawn before the ground. At 0 a patch still writes
+//               depth and casts shadows: switch its renderer off.
 //   _HazeDensity      float, 1/m at altitude 0; 0 is off (the default).
 //   _HazeScaleHeight  float, metres.
 //   _HazeColour       colour as seen (gamma), lit by the Sun.

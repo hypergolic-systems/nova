@@ -86,12 +86,16 @@ public static class Tests {
     A_moved_origin_changes_nothing();
     Patches_meet_without_a_seam();
     Far_ground_is_the_palettes_colour();
+    Uneven_weights_are_shares();
     Steep_ground_is_rock();
+    Steep_is_measured_from_the_planets_up();
+    Bumps_are_lit_from_their_own_side();
     A_morphed_patch_is_its_parent();
     A_faded_patch_shows_what_is_behind();
     Ground_casts_and_receives_shadow();
     Lamps_light_the_ground();
     Ground_is_dark_when_the_sun_is_down();
+    A_peak_sees_the_sun_longer();
     Haze_hides_what_is_far();
     No_repeat_shows_at_any_distance();
     if (failures.Count > 0) throw new Exception(failures.Count + " failed: " + string.Join(", ", failures.ToArray()));
@@ -109,29 +113,30 @@ public static class Tests {
     }
   }
 
+  // The join is where the wrapped offsets start again on both axes along the
+  // ground, near a pole, so that the ground is level there. Seen from low
+  // down, with the finest tiles, up to where only the widest are drawn.
   static void Patches_meet_without_a_seam() {
-    Texture2D one, four;
-    using (var s = Lit()) {
-      s.Patch(Ground(0, 0, 32, (x, z) => 0, Mixed), Vector3.zero, Offset(0, 0), Up, 0);
-      Look(s, new Vector3(0.3f, 3, -4), new Vector3(0, 0, 0.5f));
-      one = s.Shoot(W, W);
-    }
-    using (var s = Lit()) {
-      for (int k = 0; k < 4; k++) {
-        double x = k % 2 * 32 - 16, z = k / 2 * 32 - 16;
-        // The materials of the one mesh, so that only the texture can differ.
-        s.Patch(Ground(x, z, 16, (a, b) => 0, (a, b) => 0), new Vector3((float)x, 0, (float)z), Offset(x, z), Up, 0);
+    double x0 = 2 * PERIOD, z0 = 3 * PERIOD, y0 = Math.Sqrt(R * R - x0 * x0 - z0 * z0);
+    foreach (float high in new[] { 3f, 60f, 1500f, 8000f, 40000f }) {
+      var seen = new List<Texture2D>();
+      double half = high < 10 ? 16 : high * 1.3;
+      foreach (int across in new[] { 1, 2 }) {
+        using (var s = Lit()) {
+          s.sun.shadows = LightShadows.None;
+          for (int k = 0; k < across * across; k++) {
+            double x = across == 1 ? 0 : (k % 2 * 2 - 1) * half, z = across == 1 ? 0 : (k / 2 * 2 - 1) * half;
+            double cx = x0 + x, cz = z0 + z, w = Math.Sqrt(cx * cx + y0 * y0 + cz * cz);
+            s.Patch(Ground(x, z, (float)(half * 2 / across), (a, b) => 0, (a, b) => 0), new Vector3((float)x, 0, (float)z),
+              new Vector3(Wrap(cx), Wrap(y0), Wrap(cz)), new Vector4((float)(cx / w), (float)(y0 / w), (float)(cz / w), (float)w), 0);
+          }
+          Look(s, new Vector3(0.1f * high, high, -0.7f * high), Vector3.zero);
+          seen.Add(s.Shoot(W, W));
+        }
       }
-      Look(s, new Vector3(0.3f, 3, -4), new Vector3(0, 0, 0.5f));
-      four = s.Shoot(W, W);
+      var d = Apart(seen[0], seen[1]);
+      Check("patches meet without a seam from " + high + " m", Spread(seen[0]) > 0.01 && d[0] < 1.5f, "one patch against four: mean " + d[0] + ", worst " + d[1] + " of 255; contrast " + Spread(seen[0]).ToString("0.000"));
     }
-    using (var s = Lit()) {
-      s.Patch(Ground(0, 0, 32, (x, z) => 0, (a, b) => 0), Vector3.zero, Offset(0, 0), Up, 0);
-      Look(s, new Vector3(0.3f, 3, -4), new Vector3(0, 0, 0.5f));
-      one = s.Shoot(W, W);
-    }
-    var d = Apart(one, four);
-    Check("patches meet without a seam", Spread(one) > 0.02 && d[0] < 1.5f, "one patch against four: mean " + d[0] + ", worst " + d[1] + " of 255");
   }
 
   static void Far_ground_is_the_palettes_colour() {
@@ -153,6 +158,34 @@ public static class Tests {
     }
   }
 
+  // Close by, the higher material shows through, so only from afar is the
+  // mean of a blend its shares' colour.
+  static void Uneven_weights_are_shares() {
+    using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(1);
+      foreach (float high in new[] { 3f, 2000f }) {
+        var seen = new List<Texture2D>();
+        foreach (float sum in new[] { 1f, 0.4f, 1.6f }) {
+          var mesh = Ground(0, 0, high * 2, (x, z) => 0, (x, z) => 0);
+          mesh.SetUVs(0, Enumerable.Repeat(new Vector4(0.7f * sum, 0, 0, 0), mesh.vertexCount).ToList());
+          mesh.SetUVs(1, Enumerable.Repeat(new Vector4(0, 0, 0.3f * sum, 0), mesh.vertexCount).ToList());
+          var g = s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
+          Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
+          seen.Add(s.Shoot(W, W));
+          UnityEngine.Object.DestroyImmediate(g.gameObject);
+        }
+        float less = Apart(seen[0], seen[1])[0], more = Apart(seen[0], seen[2])[0];
+        Check("weights need not sum to 1, from " + high + " m", less < 0.5f && more < 0.5f, "against a sum of 1: mean " + less + " at 0.4, " + more + " at 1.6, of 255");
+        if (high < 1000) continue;
+        var c = Mean(seen[1]);
+        var want = ((Color)(0.7f * Palette()[0] + 0.3f * Palette()[6])).gamma;
+        float off = Mathf.Max(Mathf.Abs(c.r - want.r), Mathf.Abs(c.g - want.g), Mathf.Abs(c.b - want.b));
+        Check("a blend from " + high + " m is its shares' colour", off < 0.02f, "off by " + off);
+      }
+    }
+  }
+
   static void Steep_ground_is_rock() {
     using (var s = Lit()) {
       s.sun.enabled = false;
@@ -163,6 +196,96 @@ public static class Tests {
       var want = ((Color)Palette()[4]).gamma;
       Check("steep ground is rock", Mathf.Abs(c.r - want.r) < 0.02f && Mathf.Abs(c.g - want.g) < 0.02f, c + " for " + want);
     }
+  }
+
+  // One slope, on two places of the planet: level at the first, steep at the
+  // second.
+  static void Steep_is_measured_from_the_planets_up() {
+    using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(1);
+      var n = new Vector3(0, 1, -2).normalized;
+      var got = new List<Color>();
+      foreach (var up in new[] { n, new Vector3(0, 1, 2).normalized }) {
+        var g = s.Patch(Ground(0, 0, 500, (x, z) => 2 * z, (x, z) => 0), Vector3.zero, Offset(0, 0), new Vector4(up.x, up.y, up.z, (float)R), 0);
+        Look(s, n * 500, Vector3.zero);
+        got.Add(Mean(s.Shoot(W, W)));
+        UnityEngine.Object.DestroyImmediate(g.gameObject);
+      }
+      Color own = ((Color)Palette()[0]).gamma, rock = ((Color)Palette()[4]).gamma;
+      Check("steep is measured from the planet's up", Mathf.Abs(got[0].g - own.g) < 0.02f && Mathf.Abs(got[1].g - rock.g) < 0.02f, "level " + got[0].g + " for " + own.g + ", steep " + got[1].g + " for " + rock.g);
+    }
+  }
+
+  // On ground that faces each way along each axis: what the texture's own
+  // height says is a slope towards a light is brighter under that light.
+  static void Bumps_are_lit_from_their_own_side() {
+    using (var s = Lit()) {
+      s.sun.shadows = LightShadows.None;
+      s.ground.SetFloatArray("_LayerOf", Enumerable.Repeat(4f, 8).ToArray());
+      s.ground.SetVectorArray("_Palette", Enumerable.Repeat(new Vector4(0.2f, 0.2f, 0.2f, 0), 8).ToArray());
+      var real = s.ground.GetTexture("_Albedo");
+      var heights = Heights("04-rock-albedo.png");
+      foreach (var n in new[] { Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back }) {
+        var turn = Quaternion.LookRotation(-n, Mathf.Abs(n.y) > 0.5f ? Vector3.forward : Vector3.up);
+        // The mesh's up, y, to n.
+        var lay = turn * Quaternion.Euler(-90, 0, 0);
+        var mesh = Ground(0, 0, 8, (x, z) => 0, (x, z) => 0);
+        mesh.vertices = mesh.vertices.Select(v => lay * v).ToArray();
+        mesh.normals = mesh.normals.Select(v => lay * v).ToArray();
+        mesh.RecalculateBounds();
+        var g = s.Patch(mesh, Vector3.zero, Offset(0, 0), new Vector4(n.x, n.y, n.z, (float)R), 0);
+        s.camera.transform.position = n * 5;
+        s.camera.transform.rotation = turn;
+        s.camera.nearClipPlane = 0.3f;
+
+        s.ground.SetTexture("_Albedo", heights);
+        s.ground.SetFloat("_Detail", 1); s.ground.SetFloat("_NormalStrength", 0);
+        s.sun.enabled = false; s.Ambient(1);
+        var height = s.Shoot(W, W);
+        s.ground.SetTexture("_Albedo", real);
+        s.ground.SetFloat("_Detail", 0); s.ground.SetFloat("_NormalStrength", 1);
+        s.sun.enabled = true; s.Ambient(0);
+        var alike = new List<double>();
+        foreach (var side in new[] { turn * Vector3.right, turn * Vector3.up }) {
+          var lit = new List<Texture2D>();
+          foreach (int way in new[] { 1, -1 }) {
+            s.sun.transform.rotation = Quaternion.LookRotation(-(side * way + n));
+            lit.Add(s.Shoot(W, W));
+          }
+          alike.Add(LitSlope(height, lit[0], lit[1], alike.Count == 0 ? 1 : 0));
+        }
+        Check("bumps on ground facing " + n + " are lit from their own side", alike.All(a => a > 0.3), "alike " + alike[0].ToString("0.00") + " across, " + alike[1].ToString("0.00") + " up");
+        UnityEngine.Object.DestroyImmediate(g.gameObject);
+      }
+      UnityEngine.Object.DestroyImmediate(heights);
+    }
+  }
+
+  // An albedo array whose every layer shows the height of one texture.
+  static Texture2DArray Heights(string file) {
+    var png = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+    png.LoadImage(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("NOVA_TEXTURES"), file)));
+    var p = png.GetPixels32().Select(c => new Color32(c.a, c.a, c.a, c.a)).ToArray();
+    var all = new Texture2DArray(png.width, png.height, 11, TextureFormat.RGBA32, true, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+    for (int k = 0; k < 11; k++) all.SetPixels32(p, k);
+    all.Apply(true);
+    UnityEngine.Object.DestroyImmediate(png);
+    return all;
+  }
+
+  // How alike the fall of `height` along a picture's axis and the gain from
+  // being lit from that axis's far side are, from -1 to 1.
+  static double LitSlope(Texture2D height, Texture2D from, Texture2D against, int alongX) {
+    Color32[] h = height.GetPixels32(), a = from.GetPixels32(), b = against.GetPixels32();
+    int step = alongX == 1 ? 1 : W;
+    double uu = 0, vv = 0, uv = 0;
+    for (int y = 1; y < W - 1; y++) for (int x = 1; x < W - 1; x++) {
+      int i = y * W + x;
+      double u = h[i - step].g - h[i + step].g, v = a[i].g - b[i].g;
+      uu += u * u; vv += v * v; uv += u * v;
+    }
+    return uv / Math.Sqrt(Math.Max(uu * vv, 1e-9));
   }
 
   static void A_morphed_patch_is_its_parent() {
@@ -248,6 +371,27 @@ public static class Tests {
       s.sun.transform.rotation = Quaternion.Euler(10, 180, 0);
       float up = Mean(s.Shoot(W, W)).g;
       Check("ground is dark when the Sun is down", down < 0.005f && up > 0.1f, down + " below, " + up + " above");
+    }
+  }
+
+  // From 5 km up on a planet of 600 km the horizon is 7.4 degrees down.
+  static void A_peak_sees_the_sun_longer() {
+    using (var s = Lit()) {
+      s.Ambient(0);
+      s.sun.shadows = LightShadows.None;
+      s.ground.SetFloat("_PlanetRadius", (float)R);
+      // A slope that faces the Sun.
+      var mesh = Ground(0, 0, 30, (x, z) => -0.5 * z, (x, z) => 0);
+      Look(s, new Vector3(0, 8, 0), new Vector3(0, 0, 0.001f));
+      Func<float, float, float> seen = (up, below) => {
+        s.sun.transform.rotation = Quaternion.Euler(-below, 180, 0);
+        var g = s.Patch(mesh, Vector3.zero, Offset(0, 0), new Vector4(0, 1, 0, (float)R + up), 0);
+        float c = Mean(s.Shoot(W, W)).g;
+        UnityEngine.Object.DestroyImmediate(g.gameObject);
+        return c;
+      };
+      float peak = seen(5000, 5), shore = seen(0, 5), night = seen(5000, 12);
+      Check("a peak sees the Sun longer", peak > 0.1f && shore < 0.005f && night < 0.005f, "Sun 5 degrees down: " + peak + " at 5 km, " + shore + " at the shore; 12 degrees down: " + night + " at 5 km");
     }
   }
 
