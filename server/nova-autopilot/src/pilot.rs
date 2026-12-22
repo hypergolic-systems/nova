@@ -17,9 +17,10 @@ use crate::state::{angle, finite, rotate, VesselState};
 /// The rate loop's time constant with no delay, s, and how much longer it is
 /// per second of delay.
 const RATE_TIME: f64 = 0.12;
-const RATE_TIME_PER_DELAY: f64 = 1.5;
-/// The angle loop's time constant, in rate loops: critical damping.
-const ANGLE_TIMES: f64 = 4.0;
+const RATE_TIME_PER_DELAY: f64 = 0.75;
+/// The angle loop's time constant, in rate loops: a little under critical
+/// damping (4), for a twentieth part of overshoot at most.
+const ANGLE_TIMES: f64 = 2.5;
 /// The share of authority a turn's stop is planned on.
 const BRAKE_SHARE: f64 = 0.5;
 /// Over how long the thrust's direction in the vessel is averaged, s: the
@@ -138,14 +139,16 @@ impl Pilot {
     /// it, its `ut` the moment the command acts).
     pub fn fly(&mut self, state: &VesselState, aim: &Aim) -> Command {
         let command = match *aim {
-            Aim::Thrust { direction, newtons } if finite(direction) && newtons.is_finite() => self.steer(state, direction, newtons),
+            Aim::Thrust { direction, newtons, turning } if finite(direction) && finite(turning) && newtons.is_finite() => {
+                self.steer(state, direction, newtons, turning)
+            },
             _ => Command::HANDS_OFF,
         };
         self.given.push((state.ut, command));
         command
     }
 
-    fn steer(&self, state: &VesselState, direction: Vec3d, newtons: f64) -> Command {
+    fn steer(&self, state: &VesselState, direction: Vec3d, newtons: f64, turning: Vec3d) -> Command {
         let most = state.thrust.norm();
         // With no engine to point, the way the vessel faces.
         let thrust = if most > 0.0 { rotate(state.rotation, state.thrust / most) } else { state.forward() };
@@ -164,7 +167,7 @@ impl Pilot {
             let (up, down) = (answer(state.torque.positive[i]), answer(state.torque.negative[i]));
             let left = if i == 2 { 0.0 } else { off * about.dot(axes[i]) };
             let brake = if left > 0.0 { down } else { up };
-            let wanted = left.signum() * (near * left.abs()).min((2.0 * BRAKE_SHARE * brake * left.abs()).sqrt());
+            let wanted = left.signum() * (near * left.abs()).min((2.0 * BRAKE_SHARE * brake * left.abs()).sqrt()) + turning.dot(axes[i]);
             let accel = rate * (wanted - state.angular_velocity.dot(axes[i]));
             let full = if accel > 0.0 { up } else { down };
             stick[i] = if full > 0.0 { (accel / full).clamp(-1.0, 1.0) } else { 0.0 };

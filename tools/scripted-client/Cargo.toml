@@ -18,6 +18,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 nova-aero = { path = "../../server/nova-aero" }
+nova-autopilot = { path = "../../server/nova-autopilot" }
 nova-proto = { path = "../../server/nova-proto" }
 nova-server = { path = "../../server/nova-server" }
 nova-physics = { path = "../../server/nova-physics" }

@@ -53,6 +53,29 @@ pub fn height(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> f64 {
     }
 }
 
+/// The height above `body`'s radius of what a vessel over the body-fixed
+/// direction `dir` (unit) would land on: a site's pad where there is one,
+/// else the ground, or the sea over it.
+pub fn top(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> f64 {
+    for s in sites.iter().filter(|s| s.body == body.id.0) {
+        let up_v = up(s.latitude, s.longitude);
+        let east = V3::new(-s.longitude.sin(), s.longitude.cos(), 0.0);
+        let north = up_v.cross(east);
+        // Where the line from the centre meets the pad's plane.
+        let across = dir.dot(up_v);
+        let at = dir * ((body.radius + s.altitude) / across);
+        if across > 0.0 && at.dot(east).abs() <= PAD_HALF_M && at.dot(north).abs() <= PAD_HALF_M {
+            return at.length() - body.radius;
+        }
+    }
+    let ground = height(body, sites, dir);
+    if body.surface.ocean {
+        ground.max(0.0)
+    } else {
+        ground
+    }
+}
+
 /// KSP's answer to `w`: every quad asked for, built on the synthetic
 /// ground. `None` for a body that is not in `bodies` or has no lattice.
 pub fn quads(w: &cp::TerrainWanted, bodies: &nova_sim::Ephemeris, sites: &[LaunchSite]) -> Option<cp::TerrainQuads> {

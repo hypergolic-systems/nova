@@ -57,6 +57,9 @@ pub enum Program {
     /// does not enter until it is steady over the place. At contact the
     /// command is [`Command::HANDS_OFF`] from that step on, and it is done.
     ///
+    /// A vessel whose thrust does not stand along its axis hangs at a lean;
+    /// for the touch it is stood upright, over the last second and a half.
+    ///
     /// The descent is at a steady speed when it touches, so the thrust is
     /// the weight or less (the ground slows it, and it gives way): a contact
     /// flag that comes a few steps late does no harm.
@@ -110,8 +113,10 @@ pub enum Aim {
     /// Nothing: the engine cut, nobody turning it.
     HandsOff,
     /// Thrust (N, along `direction`, a unit inertial vector). With none, the
-    /// vessel is still turned to point there.
-    Thrust { direction: Vec3d, newtons: f64 },
+    /// vessel is still turned to point there. `turning` is how fast the
+    /// direction is meant to turn just then (rad/s, inertial, right-handed),
+    /// where that is known beforehand; zero where it only answers errors.
+    Thrust { direction: Vec3d, newtons: f64, turning: Vec3d },
 }
 
 /// The player's stick and throttle, as `ControlSample` has them: held until
@@ -175,13 +180,17 @@ pub enum Fault {
     /// The program is not done in the time it could reasonably take. The
     /// guidance goes on with it.
     Late,
-    /// The maneuver cannot be flown: its orbit or numbers make no sense, or
-    /// its time has passed. The program is skipped.
+    /// The flight asks for something that cannot be flown to: a speed that is
+    /// not positive, a place that is not a number, a limit of nothing. It is
+    /// refused whole, from the start: hands off.
+    Program,
+    /// The maneuver cannot be flown from where the vessel is: its time has
+    /// passed, or there is no orbit to make it on. The program is skipped.
     Maneuver,
 }
 
-/// How a descent met the ground: the state in the last step without
-/// contact, which the ground has not touched.
+/// How a descent met the ground: the last state the ground had not yet
+/// changed, which may be some steps before the first that says contact.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Touchdown {
     /// Its UT, and that of the first step that said contact.

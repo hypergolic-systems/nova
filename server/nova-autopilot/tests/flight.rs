@@ -48,7 +48,7 @@ fn hops_and_lands_whatever_the_delay() {
     let to = PAD.offset(KERBIN.radius, 150.0, 80.0);
     for speed in [0.5, 1.0, 2.0] {
         for (every, late) in [(1, 1), (1, 4), (2, 8), (3, 8), (5, 6)] {
-            for trim in [0.0f64, 0.7] {
+            for trim in [0.0f64, 1.5] {
                 let mut m = Model::on_the_pad(trim.to_radians());
                 let start = m.ut;
                 let mut a = Autopilot::new(hop(to, 100.0, speed), Limits::default());
@@ -68,7 +68,7 @@ fn hops_and_lands_whatever_the_delay() {
 fn a_wrong_delay_is_survived() {
     let to = PAD.offset(KERBIN.radius, 60.0, 0.0);
     for (said, real) in [(3, 6), (6, 3), (1, 4), (8, 5)] {
-        let mut m = Model::on_the_pad(0.01);
+        let mut m = Model::on_the_pad(0.02);
         let mut a = Autopilot::new(hop(to, 30.0, 1.0), Limits::default());
         while m.ut < 700.0 && !a.status().finished {
             let c = a.step(&m.state(), said as f64 * model::DT);
@@ -241,6 +241,24 @@ fn a_blind_autopilot_lets_go() {
     s.ut -= 100.0;
     assert_eq!(a.step(&s, 0.02), Command::HANDS_OFF);
     assert_eq!(a.status().fault, Some(Fault::State));
+}
+
+/// A flight that asks for what cannot be flown to never begins.
+#[test]
+fn nonsense_is_refused_whole() {
+    let place = Place { latitude: f64::NAN, longitude: 0.0 };
+    for program in [
+        Program::Climb { height: -5.0 },
+        Program::Translate { to: place },
+        Program::Descend { speed: 0.0, onto: None },
+        Program::Descend { speed: 1.0, onto: Some(place) },
+    ] {
+        let mut a = Autopilot::new(vec![Program::Climb { height: 50.0 }, program], Limits::default());
+        assert_eq!(a.step(&Model::on_the_pad(0.0).state(), 0.02), Command::HANDS_OFF);
+        assert_eq!(a.status().fault, Some(Fault::Program), "{program:?}");
+    }
+    let still = Limits { sideways_speed: 0.0, ..Limits::default() };
+    assert_eq!(Autopilot::new(vec![], still).status().fault, Some(Fault::Program));
 }
 
 /// A vessel its engines cannot lift says so.

@@ -25,6 +25,9 @@ const STOP_SHARE: f64 = 0.4;
 /// The least thrust wanted in flight, as a share of the weight: engines
 /// steer by their thrust, so it never lets go of it.
 const LEAST_LIFT: f64 = 0.3;
+/// The share of the lean there may be that is asked for: turning to it runs
+/// over a little.
+const LEAN_SHARE: f64 = 0.95;
 /// Below this height a climb goes straight up, m.
 const CLEAR: f64 = 2.0;
 
@@ -36,8 +39,31 @@ const STILL: f64 = 0.15;
 const STEADY_DRIFT: f64 = 0.04;
 const STEADY_TURN: f64 = 0.01;
 
+/// Standing up for the touch. A vessel whose centre of mass is off its
+/// thrust hangs under it at a lean; stood upright it is pushed aside, by its
+/// weight times that angle's tangent. So the last seconds are a course
+/// worked out back from the touch: upright for [`STAND`] s, turned there
+/// over the [`RIGHTING`] s before, and in the [`LEAD`] s before that (begun
+/// over [`EASING`] s) leaned [`COUNTER`] times as far the other way, which
+/// brings it to just the drift that the push then takes out.
+const STAND: f64 = 0.8;
+const RIGHTING: f64 = 1.2;
+const LEAD: f64 = 2.0;
+const EASING: f64 = 1.0;
+const COUNTER: f64 = (STAND + RIGHTING / 2.0) / (RIGHTING / 2.0 + LEAD + EASING / 2.0);
+const COURSE: f64 = STAND + RIGHTING + LEAD + EASING;
+/// The parts the course is summed in.
+const COURSE_PARTS: usize = 64;
+/// How far off a descent may get and still go on, m and m/s.
+const ASTRAY: f64 = 1.0;
+const ASTRAY_DRIFT: f64 = 0.2;
+
 /// The share of a landing's speed lost at once that is taken for the ground.
 const STRUCK: f64 = 0.5;
+/// How late a contact flag may be, s; and a change of speed that no thrust
+/// asked for makes in a step, m/s.
+const LATELY: f64 = 0.3;
+const JOLT: f64 = 0.05;
 
 /// How long engines may take to light before their lack is a fault, s; and
 /// how long an unusable state may last.
@@ -45,6 +71,8 @@ const LIGHTING: f64 = 1.0;
 const BLIND: f64 = 1.0;
 /// Unusable states without a UT to time them by, in steps.
 const BLIND_STEPS: u32 = 50;
+const GIVEN_UP: u32 = u32::MAX;
+/// Past this lean it is falling over, rad.
 const TOPPLED: f64 = std::f64::consts::FRAC_PI_4;
 
 /// A burn is throttled to give what is left of it in this long, s, which
@@ -67,7 +95,9 @@ struct Running {
     over: Place,
     /// The height it began at, m.
     height: f64,
-    /// A descent is in its last metres.
+    /// A descent is steady over its place and going down to touch.
+    committed: bool,
+    /// And in its last metres.
     landing: bool,
     /// The maneuver, inertial.
     burn: Option<Burn>,
@@ -90,8 +120,10 @@ pub struct Guidance {
     running: Option<Running>,
     /// The last usable state, and the aim it got.
     last: Option<VesselState>,
+    /// Those of the last [`LATELY`] seconds, oldest first.
+    lately: Vec<VesselState>,
     aim: Aim,
-    /// Unusable states since then; [`u32::MAX`] once it has given up.
+    /// Unusable states since then; [`GIVEN_UP`] once it has given up.
     blind: u32,
     /// UT since when the engines cannot hold it up.
     weak_since: Option<f64>,
@@ -119,6 +151,55 @@ fn to_place(state: &VesselState, place: &Place) -> Vec3d {
     flat * (angle(up, there) * (state.body.radius + state.ground))
 }
 
+/// Where a vessel standing up for a touch should be.
+struct Course {
+    /// From where it should touch to where it should be, m; its drift, m/s;
+    /// the push aside, m/s², and how fast that grows, m/s³. All along the
+    /// ground.
+    offset: Vec3d,
+    drift: Vec3d,
+    push: Vec3d,
+    growing: Vec3d,
+}
+
+/// The course to the touch ([`STAND`]), `to_touch` seconds before it.
+fn standing_up(s: &VesselState, to_touch: f64) -> Course {
+    let up = s.up();
+    // The way the thrust leans with the vessel upright: in the control
+    // point's axes, laid on the ground.
+    let axis = |a| sideways(rotate(s.rotation, rotate(s.control, a)), up).normalize();
+    let (x, y, forward) = (axis(Vec3d::new(1.0, 0.0, 0.0)), axis(Vec3d::new(0.0, 1.0, 0.0)), s.forward());
+    let thrust = rotate(s.rotation, s.thrust);
+    let along = thrust.dot(forward);
+    let mut push = Vec3d::ZERO;
+    if along > 0.0 {
+        let c = |a| thrust.dot(rotate(s.rotation, rotate(s.control, a))) / along;
+        push = (x * c(Vec3d::new(1.0, 0.0, 0.0)) + y * c(Vec3d::new(0.0, 1.0, 0.0))) * s.body.gravity(s.mass_position()).norm();
+    }
+    // Shares of the push, by the time left, and how fast they grow.
+    let share = |t: f64| {
+        let mut t = t;
+        for (length, from, to) in [(STAND, 1.0, 1.0), (RIGHTING, 1.0, -COUNTER), (LEAD, -COUNTER, -COUNTER), (EASING, -COUNTER, 0.0)] {
+            if t < length {
+                return (from + (to - from) * t / length, (from - to) / length);
+            }
+            t -= length;
+        }
+        (0.0, 0.0)
+    };
+    let left = to_touch.clamp(0.0, COURSE);
+    let h = left / COURSE_PARTS as f64;
+    let (mut speed, mut gone) = (0.0, 0.0);
+    for i in 0..COURSE_PARTS {
+        let more = share((i as f64 + 0.5) * h).0 * h;
+        gone += (speed + more / 2.0) * h;
+        speed += more;
+    }
+    // Back from the touch, where the drift is none.
+    let (now, growing) = share(to_touch);
+    Course { offset: push * gone, drift: push * -speed, push: push * now, growing: push * growing }
+}
+
 impl Guidance {
     pub fn new(flight: Vec<Program>, limits: Limits) -> Guidance {
         let status = Status {
@@ -133,11 +214,34 @@ impl Guidance {
             off_place: 0.0,
             touchdown: None,
         };
-        Guidance { flight, limits, status, running: None, last: None, aim: Aim::HandsOff, blind: 0, weak_since: None }
+        let mut guidance = Guidance { flight, limits, status, running: None, last: None, lately: Vec::new(), aim: Aim::HandsOff, blind: 0, weak_since: None };
+        if !guidance.sensible() {
+            guidance.fault(Fault::Program);
+            guidance.blind = GIVEN_UP;
+        }
+        guidance
     }
 
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    /// Whether every number asked for can be flown to.
+    fn sensible(&self) -> bool {
+        let l = &self.limits;
+        let positive = |x: f64| x.is_finite() && x > 0.0;
+        let real = |p: &Place| p.latitude.is_finite() && p.longitude.is_finite();
+        [l.max_lean, l.climb_speed, l.descent_speed, l.sideways_speed, l.vertical_acceleration, l.final_height].into_iter().all(positive)
+            && l.max_lean < TOPPLED
+            && self.flight.iter().all(|p| match p {
+                Program::Climb { height } => positive(*height),
+                Program::Translate { to } => real(to),
+                Program::Descend { speed, onto } => positive(*speed) && onto.as_ref().is_none_or(real),
+                Program::Rest { seconds } => seconds.is_finite(),
+                Program::Execute { maneuver: m, exhaust_velocity } => {
+                    positive(*exhaust_velocity) && positive(m.size()) && m.ut.is_finite()
+                }
+            })
     }
 
     fn fault(&mut self, fault: Fault) {
@@ -146,12 +250,12 @@ impl Guidance {
 
     /// Whether it has given up: hands off for good.
     fn given_up(&self) -> bool {
-        self.blind == u32::MAX
+        self.blind == GIVEN_UP
     }
 
     fn give_up(&mut self) -> Aim {
         self.fault(Fault::State);
-        self.blind = u32::MAX;
+        self.blind = GIVEN_UP;
         self.running = None;
         self.aim = Aim::HandsOff;
         self.aim
@@ -181,6 +285,9 @@ impl Guidance {
         self.observe(now);
         self.aim = self.decide(now, acting);
         self.last = Some(*now);
+        self.lately.push(*now);
+        let old = self.lately.iter().take_while(|s| s.ut < now.ut - LATELY).count();
+        self.lately.drain(..old);
         self.aim
     }
 
@@ -290,7 +397,7 @@ impl Guidance {
             }
         };
         // A NaN here is never late.
-        Some(Running { since: now.ut, due: now.ut + time, over, height, landing: false, burn })
+        Some(Running { since: now.ut, due: now.ut + time, over, height, committed: false, landing: false, burn })
     }
 
     /// The thrust that accelerates the vessel by `up_by` up and `along`
@@ -307,9 +414,9 @@ impl Guidance {
         let lift = push.dot(up).max(LEAST_LIFT * gravity.norm());
         // The lean is the vessel's: its thrust may stand a little off it.
         let trim = if s.thrust == Vec3d::ZERO { 0.0 } else { angle(rotate(s.rotation, s.thrust), s.forward()) };
-        let lean = (self.limits.max_lean - trim).max(0.0);
+        let lean = (self.limits.max_lean * LEAN_SHARE - trim).max(0.0);
         let push = up * lift + within(sideways(push, up), lift * lean.tan());
-        Aim::Thrust { direction: push.normalize(), newtons: s.mass * push.norm() }
+        Aim::Thrust { direction: push.normalize(), newtons: s.mass * push.norm(), turning: Vec3d::ZERO }
     }
 
     /// The upward acceleration that brings the climb to `speed` (up).
@@ -327,19 +434,18 @@ impl Guidance {
         left.signum() * (HEIGHT_GAIN * left.abs()).min(stop).min(most)
     }
 
-    /// The sideways acceleration that takes it to over `place` and stops it
-    /// there; with none, that stops it.
-    fn over(&self, s: &VesselState, place: Option<&Place>) -> Vec3d {
+    /// The sideways acceleration that takes it `left` (m, along the ground)
+    /// and stops it there.
+    fn over_point(&self, s: &VesselState, left: Vec3d) -> Vec3d {
         let l = &self.limits;
-        let wanted = match place {
-            Some(p) => {
-                let left = to_place(s, p);
-                let stop = 2.0 * STOP_SHARE * s.body.gravity(s.mass_position()).norm() * l.max_lean.tan() * left.norm();
-                within(left * PLACE_GAIN, stop.sqrt().min(l.sideways_speed))
-            }
-            None => Vec3d::ZERO,
-        };
+        let stop = 2.0 * STOP_SHARE * s.body.gravity(s.mass_position()).norm() * l.max_lean.tan() * left.norm();
+        let wanted = within(left * PLACE_GAIN, stop.sqrt().min(l.sideways_speed));
         (wanted - sideways(s.ground_velocity(), s.up())) * DRIFT_GAIN
+    }
+
+    /// The same, to over `place`.
+    fn over(&self, s: &VesselState, place: &Place) -> Vec3d {
+        self.over_point(s, to_place(s, place))
     }
 
     fn climb(&mut self, now: &VesselState, acting: &VesselState, run: &Running, height: f64) -> Option<Aim> {
@@ -348,7 +454,7 @@ impl Guidance {
         if (height - self.status.height).abs() < AT_HEIGHT && self.status.climbing.abs() < STILL && self.status.sideways < STILL {
             return None;
         }
-        let along = if acting.height() < CLEAR { Vec3d::ZERO } else { self.over(acting, Some(&run.over)) };
+        let along = if acting.height() < CLEAR { Vec3d::ZERO } else { self.over(acting, &run.over) };
         Some(self.thrust(acting, self.climb_at(acting, self.to_height(acting, height)), along))
     }
 
@@ -358,41 +464,74 @@ impl Guidance {
         if self.status.off_place < AT_PLACE && self.status.sideways < STILL && self.status.climbing.abs() < STILL {
             return None;
         }
-        Some(self.thrust(acting, self.climb_at(acting, self.to_height(acting, run.height)), self.over(acting, Some(&to))))
+        Some(self.thrust(acting, self.climb_at(acting, self.to_height(acting, run.height)), self.over(acting, &to)))
     }
 
     fn descend(&mut self, now: &VesselState, acting: &VesselState, run: &mut Running, speed: f64) -> Option<Aim> {
         let l = self.limits;
         self.status.off_place = to_place(now, &run.over).norm();
         if now.contact || (run.landing && self.struck(now, speed)) {
-            if let Some(last) = self.last.filter(|s| !s.contact && s.ut >= run.since) {
-                self.status.touchdown = Some(touchdown(&last, now, &run.over));
-            }
+            self.status.touchdown = self.before_touch(now, run.since).map(|last| touchdown(&last, now, &run.over));
             return None;
         }
-        let above = acting.height() - l.final_height;
-        let steady =
-            self.status.off_place < AT_PLACE && self.status.sideways < STEADY_DRIFT && now.angular_velocity.norm() < STEADY_TURN + now.body.spin.abs();
-        run.landing |= steady && above <= 0.0;
-        // Slowing down along the way, what the slowing itself takes.
-        let mut braking = 0.0;
-        let (climb, along) = if run.landing {
-            self.status.doing = Doing::Landing;
-            (-speed, self.over(acting, None))
-        } else if steady && above > 0.0 {
-            self.status.doing = Doing::Descending;
-            let brake = STOP_SHARE * l.vertical_acceleration;
-            let stop = (speed * speed + 2.0 * brake * above).sqrt();
-            let most = l.descent_speed.max(speed);
-            if stop < most {
-                braking = brake;
-            }
-            (-stop.min(most), self.over(acting, Some(&run.over)))
+        let height = acting.height();
+        let above = height - l.final_height;
+        let brake = STOP_SHARE * l.vertical_acceleration;
+        let fastest = l.descent_speed.max(speed);
+        // Down to the final height at a speed it can slow from, then on; and
+        // the time to the ground that way, but for a stretch at the fastest,
+        // which is before anything that depends on it.
+        let down_at = |height: f64| (speed * speed + 2.0 * brake * (height - l.final_height).max(0.0)).sqrt().min(fastest);
+        let time_from = |height: f64| (down_at(height) - speed) / brake + height.min(l.final_height).max(0.0) / speed;
+        let down = down_at(height);
+        let to_touch = time_from(height);
+        // Not steady yet, it goes to where the whole course is before it.
+        let course = standing_up(acting, if run.committed { to_touch } else { COURSE });
+        let astray = to_place(acting, &run.over) + course.offset;
+        let drift = sideways(acting.ground_velocity(), acting.up()) - course.drift;
+        let was = run.committed;
+        run.committed = if was {
+            run.landing || (astray.norm() < ASTRAY && drift.norm() < ASTRAY_DRIFT)
         } else {
-            self.status.doing = if above > 1.0 { Doing::Descending } else { Doing::Settling };
-            (self.to_height(acting, l.final_height), self.over(acting, Some(&run.over)))
+            astray.norm() < AT_PLACE && drift.norm() < STEADY_DRIFT && now.angular_velocity.norm() < STEADY_TURN + now.body.spin.abs()
         };
-        Some(self.thrust(acting, self.climb_at(acting, climb) + braking, along))
+        run.landing |= was && run.committed && above <= 0.0;
+        if !was || !run.committed {
+            let enough = |hold: &f64| time_from(*hold) >= COURSE || down_at(*hold) >= fastest;
+            let hold = (0..400).map(|i| l.final_height + 0.25 * i as f64).find(enough).unwrap_or(l.final_height) + AT_HEIGHT;
+            // What may begin the course is high enough for it.
+            run.committed &= to_touch >= COURSE;
+            if !run.committed {
+                self.status.doing = if height > hold + 1.0 { Doing::Descending } else { Doing::Settling };
+                let over = self.over_point(acting, astray);
+                return Some(self.thrust(acting, self.climb_at(acting, self.to_height(acting, hold)), over));
+            }
+        }
+        self.status.doing = if run.landing { Doing::Landing } else { Doing::Descending };
+        let braking = if above > 0.0 && down < fastest { brake } else { 0.0 };
+        // Close to the ground it only keeps to the drift, not to the place.
+        let back = if to_touch < STAND + RIGHTING { Vec3d::ZERO } else { within(astray * PLACE_GAIN, ASTRAY_DRIFT) };
+        let along = course.push + (back - drift) * DRIFT_GAIN;
+        let mut aim = self.thrust(acting, self.climb_at(acting, -down) + braking, along);
+        if let Aim::Thrust { turning, .. } = &mut aim {
+            *turning = acting.up().cross(course.growing) / acting.body.gravity(acting.mass_position()).norm();
+        }
+        Some(aim)
+    }
+
+    /// The last state the ground had not yet touched, of this program: the
+    /// one before the first of the last few steps in which the vessel's fall
+    /// was slowed by more than its thrust would (the flag comes later than
+    /// the touch), else the last that did not say contact.
+    fn before_touch(&self, now: &VesselState, since: f64) -> Option<VesselState> {
+        let seen: Vec<&VesselState> = self.lately.iter().filter(|s| s.ut >= since && !s.contact).collect();
+        let slowed = |a: &VesselState, b: &VesselState| {
+            let gained = b.ground_velocity().dot(b.up()) - a.ground_velocity().dot(a.up());
+            gained > 1.5 * self.limits.vertical_acceleration * (b.ut - a.ut) + JOLT
+        };
+        let after = seen.iter().copied().skip(1).chain([now]);
+        let first = seen.iter().copied().zip(after).find(|(a, b)| slowed(a, b)).map(|(a, _)| a);
+        first.or(seen.last().copied()).copied()
     }
 
     /// The ground has stopped it since the last state, though neither says
@@ -429,13 +568,13 @@ impl Guidance {
             let burn_at = at - length;
             self.status.doing = Doing::Waiting { burn_at };
             if acting.ut < burn_at {
-                return Some(Aim::Thrust { direction: burn.along, newtons: 0.0 });
+                return Some(Aim::Thrust { direction: burn.along, newtons: 0.0, turning: Vec3d::ZERO });
             }
             burn.started = true;
         }
         let points = if acting.thrust == Vec3d::ZERO { acting.forward() } else { rotate(acting.rotation, acting.thrust) };
         let newtons = if angle(points, burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
-        Some(Aim::Thrust { direction: burn.along, newtons })
+        Some(Aim::Thrust { direction: burn.along, newtons, turning: Vec3d::ZERO })
     }
 }
 
