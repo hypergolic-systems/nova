@@ -53,6 +53,9 @@
 //! - Worked out again from the document when it is wanted, each keyed by
 //!   the document and its definitions, which the load replaces:
 //!   `preview`, `preview_of`, `editor_aero`.
+//! - `physics`'s made ground (`crate::made_ground`): which bodies have it
+//!   follows from `cfg` and `bodies`; its patches are let go at a load, live
+//!   and in replay, and made again under the new world's vessels.
 //! - `aero`: models kept by what they were built from; a rebuild is the
 //!   same bits (the spec's choice).
 //! - `held_save`: a restored core's, consumed by its first input.
@@ -224,7 +227,9 @@ impl Core {
             .collect::<Result<_, String>>()?;
         self.install_failure = c.install_failure.clone();
         let physics = c.physics.as_ref().ok_or("no physics carried")?;
+        let made = self.physics.terrains();
         self.physics = crate::physics::Physics::restore(physics, &self.world.terrain, &self.scenery, &self.bodies)?;
+        self.physics.set_terrains(made);
         self.control_unwelcomed = c.control_unwelcomed.iter().copied().collect();
         self.control = c.control;
         self.control_client = c.control_client.clone();

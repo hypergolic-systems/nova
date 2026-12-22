@@ -19,8 +19,10 @@
 //! - **Escape**: the orbit reaches the body's sphere of influence going
 //!   outward. The time is exact (a radius crossing of a conic).
 //! - **Impact**: the orbit reaches the body's radius going inward. Exact
-//!   likewise. Terrain is not known to the server; the radius is the
-//!   datum.
+//!   likewise. Where the ground is KSP's, the server does not know it away
+//!   from its vessels, and the radius is the datum; where the server makes
+//!   the ground it is looked for along the patch, and the patch ends where
+//!   the vessel meets it ([`Trajectory::seek_ground`]).
 //! - **Encounter**: the vessel comes within a daughter body's sphere of
 //!   influence. There is no closed form for this, so it is searched for:
 //!   the search steps forward by no more than the time in which the two
@@ -128,6 +130,9 @@ pub struct Patch {
     /// Infinite for [`PatchEnd::Final`].
     pub end: f64,
     pub end_kind: PatchEnd,
+    /// Made ground (`crate::made_ground`) has been looked for along it, and
+    /// `end` is where it meets it if it does.
+    pub ground_sought: bool,
 }
 
 /// An upcoming point on a trajectory, for display and for warp limits.
@@ -235,8 +240,9 @@ fn end_of(bodies: &Ephemeris, orbit: &Orbit, from: f64, until: f64) -> (f64, Pat
             return (from, PatchEnd::Escape { to: parent.0 });
         }
     }
-    if orbit::periapsis(el) < b.radius {
-        if let Some(t) = orbit::radius_crossing(b.mu, el, b.radius, false, from) {
+    let floor = b.radius + b.surface.lowest_m;
+    if orbit::periapsis(el) < floor {
+        if let Some(t) = orbit::radius_crossing(b.mu, el, floor, false, from) {
             end = (t, PatchEnd::Impact);
         }
     }
@@ -336,6 +342,33 @@ impl Trajectory {
         t
     }
 
+    /// End the first patch that meets made ground where it does, looking
+    /// from `now` over each patch's first time round (a later one meets
+    /// ground that has turned: the core looks as it flies). `terrain`: the
+    /// ground of a body, if it is made.
+    pub fn seek_ground<'a>(&mut self, bodies: &Ephemeris, now: f64, terrain: impl Fn(u32) -> Option<&'a nova_terrain::Terrain>) {
+        /// Looks along one patch, at most (some 10 ms).
+        const MOST: usize = 512;
+        for i in 0..self.patches.len() {
+            let p = &mut self.patches[i];
+            if std::mem::replace(&mut p.ground_sought, true) {
+                continue;
+            }
+            let (Some(b), Some(ground)) = (body(bodies, p.orbit.body), terrain(p.orbit.body)) else { continue };
+            let from = p.start.max(now);
+            let to = p.end.min(from + orbit::period(b.mu, &p.orbit.elements));
+            if !to.is_finite() {
+                continue;
+            }
+            if let Some(at) = crate::made_ground::meets_ground(ground, b, &p.orbit.elements, from, to, MOST) {
+                p.end = at;
+                p.end_kind = PatchEnd::Impact;
+                self.patches.truncate(i + 1);
+                return;
+            }
+        }
+    }
+
     pub fn current(&self) -> Option<&Patch> {
         self.patches.first()
     }
@@ -345,7 +378,7 @@ impl Trajectory {
     fn push(&mut self, bodies: &Ephemeris, orbit: Orbit, start: f64, now: f64) {
         let until = now.max(start) + lookahead(bodies, &orbit);
         let (end, end_kind) = end_of(bodies, &orbit, start, until);
-        self.patches.push(Patch { orbit, start, end, end_kind });
+        self.patches.push(Patch { orbit, start, end, end_kind, ground_sought: false });
     }
 
     /// Work out the patches that follow the last one, up to

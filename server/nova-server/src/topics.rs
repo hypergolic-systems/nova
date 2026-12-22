@@ -351,7 +351,7 @@ fn orbit_payload(view: &View, v: &Vessel) -> Payload {
     } else {
         view.osculating
             .get(&v.id)
-            .map(|o| trajectory::Patch { orbit: *o, start: ut, end: f64::INFINITY, end_kind: PatchEnd::Final })
+            .map(|o| trajectory::Patch { orbit: *o, start: ut, end: f64::INFINITY, end_kind: PatchEnd::Final, ground_sought: false })
             .into_iter()
             .collect()
     };

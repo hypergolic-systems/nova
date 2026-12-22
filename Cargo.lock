@@ -907,6 +907,7 @@ dependencies = [
  "nova-scripted-client",
  "nova-sim",
  "nova-solver",
+ "nova-terrain",
  "num_cpus",
  "prost",
  "rayon",

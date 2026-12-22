@@ -33,6 +33,7 @@ pub fn config_to_proto(c: &Config) -> pj::ServerConfig {
         topics_url: c.topics_url.clone(),
         log_path: c.log_path.clone(),
         immortal_crew: c.rules.immortal_crew,
+        nova_terrain: c.nova_terrain,
     }
 }
 
@@ -49,6 +50,7 @@ pub fn recorded_config(c: &pj::ServerConfig, data_dir: std::path::PathBuf) -> Co
         topics_url: c.topics_url.clone(),
         log_path: c.log_path.clone(),
         journal: false,
+        nova_terrain: c.nova_terrain,
         rules: Rules { immortal_crew: c.immortal_crew },
     }
 }

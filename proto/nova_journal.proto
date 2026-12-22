@@ -61,6 +61,9 @@ message ServerConfig {
   // The game's rules relaxed (`--debug`; rules::Rules), which a replay
   // follows as the recorded run did.
   bool immortal_crew = 9;
+  // The server makes the ground of Nova's planets itself (`--terrain nova`).
+  // What it makes is a function of its own code: never carried.
+  bool nova_terrain = 10;
 }
 
 // What the catalogue was built from (catalog::Catalog::sources), in the

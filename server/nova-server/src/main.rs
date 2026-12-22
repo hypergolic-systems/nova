@@ -176,6 +176,17 @@ struct Args {
     /// development commands): every input from each load on.
     #[arg(long, value_enum, default_value_t = Journal::On)]
     journal: Journal,
+    /// Whose ground vessels stand on: `ksp`, the quads KSP is asked for;
+    /// or `nova`, the server's own on the bodies Nova has planets for
+    /// (nova-terrain), told to the client in Welcome.
+    #[arg(long, value_enum, default_value_t = Terrain::Ksp, env = "NOVA_TERRAIN")]
+    terrain: Terrain,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Terrain {
+    Ksp,
+    Nova,
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +382,7 @@ fn main() -> ExitCode {
                 topics_url,
                 log_path: log_path.display().to_string(),
                 journal,
+                nova_terrain: args.terrain == Terrain::Nova,
                 rules,
             },
             catalog,

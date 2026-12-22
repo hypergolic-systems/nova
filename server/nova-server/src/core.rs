@@ -194,6 +194,9 @@ pub struct Config {
     /// The black box records (docs/superpowers/specs/2026-12-19-black-box-design.md):
     /// each load that goes ahead sets [`Output::journal`].
     pub journal: bool,
+    /// The server makes the ground of the bodies Nova has planets for
+    /// (`--terrain nova`; `crate::made_ground`): KSP is asked for none.
+    pub nova_terrain: bool,
     /// The game's rules relaxed (`--debug`), whatever `dev` and
     /// `dev_commands` say.
     pub rules: Rules,
@@ -968,7 +971,10 @@ impl Core {
         // body file naming none of them is simply unused until then.
         let mut bodies = nova_sim::fixtures::kerbol_bodies();
         crate::catalog::with_air(&mut bodies, &catalog);
+        let made = if cfg.nova_terrain { crate::made_ground::planets(&mut bodies) } else { BTreeMap::new() };
         let bodies = nova_sim::Ephemeris::new(bodies);
+        let mut physics = crate::physics::Physics::default();
+        physics.set_terrains(made);
         let comms = crate::comms::CommsNetwork::new(&catalog, &bodies);
         Core {
             cfg,
@@ -1007,7 +1013,7 @@ impl Core {
             out_parts: BTreeMap::new(),
             out_control: BTreeMap::new(),
             out_engines: BTreeMap::new(),
-            physics: crate::physics::Physics::default(),
+            physics,
             scenery: BTreeMap::new(),
             input: [0.0; 6],
             realtime_port: 0,
@@ -1130,6 +1136,9 @@ impl Core {
     /// warnings of air for bodies it lacks.
     fn take_bodies(&mut self, mut bodies: Vec<nova_sim::Body>) -> Vec<String> {
         let warnings = crate::catalog::with_air(&mut bodies, &self.catalog);
+        if self.cfg.nova_terrain {
+            self.physics.set_terrains(crate::made_ground::planets(&mut bodies));
+        }
         self.bodies = nova_sim::Ephemeris::new(bodies);
         self.comms.reconfigure_ground(&self.catalog, &self.bodies);
         warnings
@@ -1192,6 +1201,13 @@ impl Core {
             v.kinematics = kinematics;
             self.physics.forget(vessel);
         }
+    }
+
+    /// `body`'s ground is `terrain` from the next tick on, in place of what
+    /// it was, within `within` of a body-fixed direction or everywhere
+    /// ([`crate::physics::Physics::set_terrain`]).
+    pub fn set_terrain(&mut self, body: u32, terrain: std::sync::Arc<nova_terrain::Terrain>, within: Option<(nova_physics::V3, f64)>) {
+        self.physics.set_terrain(body, terrain, within);
     }
 
     /// The materialised vessels' aerodynamic models.
@@ -2874,7 +2890,7 @@ impl Core {
                         body: sp.body,
                         latitude: sp.latitude,
                         longitude: sp.longitude,
-                        altitude: sp.altitude,
+                        altitude: sp.altitude + self.made_height(sp.body, sp.latitude, sp.longitude),
                     })
                 } else {
                     // Exactly the site named (Launch falls back to the first).
@@ -2912,6 +2928,13 @@ impl Core {
         self.pending.upserted.insert(id);
         self.send_desired_world(false);
         Outcome { vessel: id, ..Outcome::ok() }
+    }
+
+    /// How high the ground the server makes is above the radius of `body` at
+    /// a latitude and longitude, m; 0 where it makes none.
+    fn made_height(&self, body: u32, lat: f64, lon: f64) -> f64 {
+        let dir = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+        self.physics.terrain(body).map_or(0.0, |t| crate::made_ground::surface_height(t, dir))
     }
 
     fn forget_vessel(&mut self, vessel: VesselId, reason: tp::AbsentReason, successor: VesselId) {
@@ -3069,6 +3092,7 @@ impl Core {
             realtime_port: self.realtime_port.into(),
             session_key: key,
             tick: self.clock.tick,
+            made_ground: if self.cfg.nova_terrain { nova_terrain::recipe::all().iter().map(|p| p.name.to_string()).collect() } else { Vec::new() },
         }));
         self.send_desired_world(true);
     }
@@ -3498,7 +3522,7 @@ impl Core {
         // What physics cannot hold (nothing to collide with) stays on rails
         // (D30); what would reach ground the server does not have yet waits
         // for it where it is, and the ground ahead is asked for (D33).
-        let synced = self.physics.sync(&mut self.world, &self.bodies, &held, crate::ground::HORIZON_S);
+        let synced = self.physics.sync(&mut self.world, &self.bodies, &held, crate::ground::HORIZON_S, self.sims.pool());
         for w in &synced.wanted {
             self.send_control(cp::server_to_client::Kind::TerrainWanted(cp::TerrainWanted {
                 request_id: w.request_id,
@@ -3543,7 +3567,7 @@ impl Core {
         self.trace_attitude(traced);
         let ut = self.world.ut;
         self.advance_to(to);
-        self.propagate();
+        self.propagate(ut);
         // The vessels the replay's trace describes; none in a live server.
         let detail: BTreeSet<VesselId> = match self.trace {
             Some(_) => held.iter().copied().filter(|id| self.tracing(Subsystem::Physics, Some(*id)) || self.tracing(Subsystem::Aero, Some(*id))).collect(),
@@ -3643,8 +3667,13 @@ impl Core {
     }
 
     /// Move every vessel on rails along its trajectory to the world's UT:
-    /// sphere-of-influence changes and impacts that have happened by now.
-    fn propagate(&mut self) {
+    /// sphere-of-influence changes and impacts that have happened by now,
+    /// having last been moved to `from`.
+    fn propagate(&mut self, from: f64) {
+        /// Looks for made ground along what one vessel flew in a tick, at
+        /// most (some 2 ms). At a rate that takes more, a ridge may be
+        /// passed over; it is met on another time round.
+        const MOST_LOOKS: usize = 64;
         let ut = self.world.ut;
         let ids: Vec<VesselId> = self.world.vessels.values().filter(|v| v.orbit.is_some()).map(|v| v.id).collect();
         let mut crashed = Vec::new();
@@ -3654,6 +3683,15 @@ impl Core {
             let Some(v) = self.world.vessels.get_mut(&id) else { continue };
             let known = v.trajectory.patches.len();
             let last = v.trajectory.patches.last().map(|p| (p.end, p.end_kind));
+            v.trajectory.seek_ground(&self.bodies, from, |b| self.physics.terrain(b).map(|t| &**t));
+            if let Some(p) = v.trajectory.current().filter(|p| p.end_kind != PatchEnd::Impact) {
+                if let (Some(b), Some(t)) = (trajectory::body(&self.bodies, p.orbit.body), self.physics.terrain(p.orbit.body)) {
+                    if let Some(at) = crate::made_ground::meets_ground(t, b, &p.orbit.elements, from.max(p.start), ut.min(p.end), MOST_LOOKS) {
+                        crashed.push((id, at));
+                        continue;
+                    }
+                }
+            }
             let happened = v.trajectory.advance(&self.bodies, ut);
             if v.trajectory.patches.len() != known || v.trajectory.patches.last().map(|p| (p.end, p.end_kind)) != last {
                 self.pending.orbit.insert(id);
@@ -5582,6 +5620,10 @@ impl Core {
         // Only what the server's physics moves can have gone through the
         // ground: a vessel on rails, or held for its ground, is where the
         // server put it.
+        if self.physics.terrain(v.kinematics.body).is_some() {
+            // The server's own ground: KSP's is not the one to judge by.
+            return Outcome::ok();
+        }
         if !self.physics.holds(vessel) {
             return Outcome::new(cp::Status::Refused, format!("{} is not in the server's physics", v.name));
         }
@@ -6055,8 +6097,9 @@ impl Core {
             self.put_on_rails(id);
         }
         self.solve_dirty();
+        let from = self.world.ut;
         self.advance_to(ut);
-        self.propagate();
+        self.propagate(from);
         // In flight, what is materialised still follows the active
         // vessel's distance, on rails as off them (D22).
         self.proximity();
@@ -6093,7 +6136,7 @@ impl Core {
             "ground" => {
                 let v = self.world.vessels.get(&id).ok_or_else(|| format!("no vessel {id}"))?;
                 match self.physics.ground_clearance(&self.world, &self.bodies, id) {
-                    Some((c, n)) => format!("vessel {id} ({}): lowest collider point {c:.4} m above the server's ground under it ({n} hull points over ground)\nquads kept: {}", v.name, self.world.terrain.len()),
+                    Some((c, n)) => format!("vessel {id} ({}): lowest collider point {c:.4} m above the server's ground under it ({n} hull points over ground)\nquads kept: {}", v.name, self.physics.terrain_quads_held()),
                     None => format!("vessel {id} ({}): not in the physics, or no ground under it", v.name),
                 }
             }

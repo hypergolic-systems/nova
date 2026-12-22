@@ -49,6 +49,11 @@ const PAD_CLEARANCE_M: f64 = 0.001;
 /// building or a pad standing above the terrain puts a vessel into.
 const SCENERY_PENETRATION_M: f64 = 0.005;
 
+/// A centre of mass that moves farther than this over the ground in a step
+/// (50 m/s), m, may pass through the ground between two of them; one slower
+/// is stopped by its colliders.
+const THROUGH_M: f64 = 1.0;
+
 /// A vessel in the physics.
 struct Held {
     body: u32,
@@ -195,6 +200,8 @@ pub struct Physics {
     held: BTreeMap<VesselId, Held>,
     /// The ground known and asked for (architecture §5.10).
     ground: crate::ground::Ground,
+    /// The ground of the bodies the server makes it for, by body.
+    made: BTreeMap<u32, crate::made_ground::MadeGround>,
     /// Vessels held where they are until their ground arrives.
     waiting: BTreeSet<VesselId>,
     shapes: BTreeMap<VesselId, Shape>,
@@ -657,6 +664,10 @@ impl Physics {
         self.lift_on_entry.clear();
         self.restore_apart = true;
         self.held.clear();
+        // Made ground is made again under the new timeline's vessels.
+        for m in self.made.values_mut() {
+            m.forget();
+        }
         // Every body's physics is made anew with its ground, so that the new
         // timeline steps the same whatever the old one did: Rapier's state
         // (its handles, its broad phase) is the history of what was put in
@@ -756,6 +767,9 @@ impl Physics {
         let Some(b) = crate::trajectory::body(bodies, body).filter(|b| b.radius.is_finite() && b.radius > 0.0) else {
             return Err(crate::ground::Refusal::Unknown(format!("there is no body {body}")));
         };
+        if self.made.contains_key(&body) {
+            return Err(crate::ground::Refusal::Superseded(format!("the server makes {}'s ground", b.name)));
+        }
         let Some(lattice) = b.surface.lattice.as_ref() else {
             return Err(crate::ground::Refusal::Unknown(format!("{} has no terrain", b.name)));
         };
@@ -779,6 +793,96 @@ impl Physics {
         Ok(())
     }
 
+    /// The bodies whose ground the server makes, and what of: in place of
+    /// those there were.
+    pub fn set_terrains(&mut self, terrains: BTreeMap<u32, std::sync::Arc<nova_terrain::Terrain>>) {
+        for body in self.made.keys().copied().collect::<Vec<_>>() {
+            if !terrains.contains_key(&body) {
+                for id in self.made.remove(&body).map(|m| m.held).unwrap_or_default().into_values() {
+                    self.world(body).remove_ground(id);
+                }
+            }
+        }
+        for (body, terrain) in terrains {
+            self.set_terrain(body, terrain, None);
+        }
+    }
+
+    /// `body`'s ground is `terrain`, made here and never asked of KSP. The
+    /// one place a body's ground changes: it may be called while vessels
+    /// stand on it, and what is held of it (within `within`, a direction
+    /// and metres along the surface about it, if the change is no wider) is
+    /// made again and its colliders replaced at the next
+    /// [`Physics::sync`], before the next step.
+    pub fn set_terrain(&mut self, body: u32, terrain: std::sync::Arc<nova_terrain::Terrain>, within: Option<(V3, f64)>) {
+        match self.made.get_mut(&body) {
+            Some(m) => m.replace(terrain, within),
+            None => {
+                self.made.insert(body, crate::made_ground::MadeGround::new(terrain));
+            }
+        }
+    }
+
+    /// The bodies whose ground is made, and what of.
+    pub fn terrains(&self) -> BTreeMap<u32, std::sync::Arc<nova_terrain::Terrain>> {
+        self.made.iter().map(|(b, m)| (*b, m.terrain().clone())).collect()
+    }
+
+    /// The ground `body` is made with; `None`: it is KSP's.
+    pub fn terrain(&self, body: u32) -> Option<&std::sync::Arc<nova_terrain::Terrain>> {
+        self.made.get(&body).map(|m| m.terrain())
+    }
+
+    /// Make the ground the vessels of `keep` need, on each body whose
+    /// ground is made (`crate::made_ground`), and let go of what none does:
+    /// the vessels that must wait for more of it.
+    fn make_ground(&mut self, world: &World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>, known: &BTreeSet<VesselId>, pool: &crate::pool::Pool) -> BTreeSet<VesselId> {
+        let mut lacking = BTreeSet::new();
+        let ut = world.ut;
+        for body in self.made.keys().copied().collect::<Vec<_>>() {
+            let Some(b) = crate::trajectory::body(bodies, body) else { continue };
+            let (turn, spin) = planet(b, ut);
+            let mut vessels = Vec::new();
+            for id in keep {
+                let Some(v) = world.vessels.get(id) else { continue };
+                let k = v.rails_kinematics(bodies, ut).unwrap_or(v.kinematics);
+                if k.body != body {
+                    continue;
+                }
+                let shape = self.shape(v, ut, world.kerbal_mass_kg);
+                let Some(bound) = shape.bound_m else { continue };
+                let mass = v.mass(ut, world.kerbal_mass_kg);
+                let at = v3(k.position);
+                let sweep = crate::made_ground::Sweep {
+                    at: turn.inverse() * at,
+                    velocity: turn.inverse() * (v3(k.velocity) - spin.cross(at)),
+                    // An orbit is the centre of mass's: the root is within
+                    // the bounds of it.
+                    bound_m: if v.orbit.is_some() { 2.0 * bound } else { bound },
+                    accel: if mass > 0.0 { shape.thrust_n / mass } else { 0.0 } + gravity(b.mu, at).length(),
+                };
+                vessels.push(crate::made_ground::Needs { vessel: *id, sweep, entering: !known.contains(id) });
+            }
+            let Some(m) = self.made.get_mut(&body) else { continue };
+            if vessels.is_empty() && m.held.is_empty() {
+                continue;
+            }
+            let (new, let_go, waiting) = m.tick(&vessels, self.syncs, pool);
+            let gone: Vec<u64> = let_go.iter().chain(new.iter().map(|(k, _)| k)).filter_map(|k| m.held.remove(k)).collect();
+            let ids: Vec<u64> = new.iter().map(|_| self.ground.next_ground_id()).collect();
+            m.held.extend(new.iter().map(|(k, _)| *k).zip(ids.iter().copied()));
+            let w = self.world(body);
+            for id in gone {
+                w.remove_ground(id);
+            }
+            for (id, (_, (vertices, triangles))) in ids.into_iter().zip(new) {
+                w.add_terrain(id, vertices, triangles);
+            }
+            lacking.extend(waiting);
+        }
+        lacking
+    }
+
     /// Give each body's ground a collider for every quad the world keeps,
     /// and none for a quad it does not.
     fn sync_terrain(&mut self, world: &World, bodies: &nova_sim::Ephemeris) {
@@ -796,7 +900,7 @@ impl Physics {
             }
         }
         for (k, q) in &world.terrain {
-            if self.ground.quads.contains_key(k) {
+            if self.ground.quads.contains_key(k) || self.made.contains_key(&k.0) {
                 continue;
             }
             let Some(b) = crate::trajectory::body(bodies, k.0) else { continue };
@@ -832,7 +936,12 @@ impl Physics {
 
     /// How many terrain quads have colliders.
     pub fn terrain_quads_held(&self) -> usize {
-        self.ground.quads.len()
+        self.ground.quads.len() + self.made.values().map(|m| m.held.len()).sum::<usize>()
+    }
+
+    /// How many patches of ground the server has made.
+    pub fn patches_made(&self) -> u64 {
+        self.made.values().map(|m| m.made).sum()
     }
 
     /// Whether `vessel` is held where it is until its ground arrives.
@@ -890,15 +999,19 @@ impl Physics {
     /// [`Synced::waiting`]), whether it was or not. Patches far from every
     /// vessel of `keep` are let go.
     ///
+    /// On a body whose ground the server makes (`crate::made_ground`) it is
+    /// made here, on `pool`, and nothing is asked for.
+    ///
     /// What cannot be held for want of a collidable part is left for the
     /// core to keep on rails (it stays on them if it is). A vessel with no
     /// mass, or parts whose poses are not numbers, is not held either.
-    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>, horizon_s: f64) -> Synced {
+    pub fn sync(&mut self, world: &mut World, bodies: &nova_sim::Ephemeris, keep: &BTreeSet<VesselId>, horizon_s: f64, pool: &crate::pool::Pool) -> Synced {
         use crate::ground::ASK_AHEAD;
         let mut out = Synced::default();
         self.syncs += 1;
         self.ground.expire(self.syncs);
         self.sync_terrain(world, bodies);
+        let was_held: Vec<VesselId> = self.held.keys().copied().collect();
         let stale: Vec<VesselId> = self
             .held
             .iter()
@@ -913,6 +1026,8 @@ impl Physics {
         self.shapes.retain(|id, _| world.vessels.contains_key(id));
         self.lift_on_entry.retain(|id| world.vessels.get(id).is_some_and(|v| v.landed()));
         let was_waiting = std::mem::take(&mut self.waiting);
+        let known = was_held.into_iter().chain(was_waiting.iter().copied()).collect();
+        let unmade = self.make_ground(world, bodies, keep, &known, pool);
         let ut = world.ut;
         let kerbal_kg = world.kerbal_mass_kg;
         // What each vessel's sweep covers, widened: the quads kept.
@@ -941,7 +1056,8 @@ impl Physics {
             // Ask ahead of need (design §5.8) for the quads neither held nor
             // asked for.
             let lattice = b.surface.lattice.as_ref();
-            if let Some(ahead) = Physics::need(b, &k, &shape, mass, ut, horizon_s * ASK_AHEAD) {
+            let made = self.made.contains_key(&b.id.0);
+            if let Some(ahead) = Physics::need(b, &k, &shape, mass, ut, horizon_s * ASK_AHEAD).filter(|_| !made) {
                 regions.push(crate::ground::Disc { radius_m: ahead.radius_m + crate::ground::KEEP_MARGIN_M, ..ahead });
                 if let Some(lattice) = lattice {
                     let lacking: Vec<crate::ground::QuadKey> = self.ground.lacking(lattice, &ahead, b.radius).into_iter().collect();
@@ -955,7 +1071,10 @@ impl Physics {
             // where it is with its motion, one on an orbit taken off it
             // first (its body made and let go of at once, so that its
             // root is where the orbit has its centre of mass).
-            let wait = Physics::need(b, &k, &shape, mass, ut, horizon_s).is_some_and(|now| !self.ground.known(lattice, &now, b.radius));
+            let wait = match made {
+                true => unmade.contains(id),
+                false => Physics::need(b, &k, &shape, mass, ut, horizon_s).is_some_and(|now| !self.ground.known(lattice, &now, b.radius)),
+            };
             if wait {
                 if self.held.contains_key(id) || (!v.on_rails() && !was_waiting.contains(id)) {
                     log::info!(target: "physics", "vessel {id} ({}) is held until the ground ahead of it arrives", v.name);
@@ -1140,7 +1259,8 @@ impl Physics {
             }
         }
         let mut needed: BTreeSet<(u32, crate::ground::QuadKey)> = BTreeSet::new();
-        for d in &regions {
+        // (Of a body whose ground is made the world keeps none.)
+        for d in regions.iter().filter(|d| !self.made.contains_key(&d.body)) {
             let Some(b) = crate::trajectory::body(bodies, d.body) else { continue };
             let Some(lattice) = b.surface.lattice.as_ref() else { continue };
             needed.extend(crate::ground::quads_under(lattice, d, b.radius).into_iter().map(|q| (d.body, q)));
@@ -1334,6 +1454,12 @@ impl Physics {
                 }
                 inputs.push(VesselInput { handle: h.handle, loads, gravity: gravity(b.mu, com) });
             }
+            // On made ground: each centre of mass, body-fixed, before it.
+            let made = self.made.contains_key(&body);
+            let before: Vec<(VesselId, V3)> = match made {
+                true => self.held.iter().filter(|(_, h)| h.body == body).map(|(id, h)| (*id, turn.inverse() * w.centre_of_mass(h.handle))).collect(),
+                false => Vec::new(),
+            };
             let report = w.step(&inputs);
             let of: BTreeMap<VesselHandle, (VesselId, &Held)> = self.held.iter().filter(|(_, h)| h.body == body).map(|(id, h)| (h.handle, (*id, h))).collect();
             for r in &report.vessels {
@@ -1400,6 +1526,23 @@ impl Physics {
                         },
                     ));
                 }
+            }
+            // Ground has no thickness: what is fast enough to be on either
+            // side of it from one step to the next touches nothing. Its
+            // centre of mass went through: it struck the ground, whole.
+            let after = planet(b, ut + STEP_S).0.inverse();
+            for (id, from) in before {
+                let Some(h) = self.held.get(&id) else { continue };
+                let moved = after * w.centre_of_mass(h.handle) - from;
+                let far = moved.length();
+                if !(far > THROUGH_M) || w.cast_ground(from, moved / far, far).is_none() {
+                    continue;
+                }
+                log::info!(target: "physics", "vessel {id} went through the ground at {:.0} m/s: it struck it", far / STEP_S);
+                stepped.crashed.retain(|(v, _)| *v != id);
+                stepped.broken.retain(|(v, _)| *v != id);
+                stepped.impact_speeds.extend(h.parts.iter().map(|p| (*p, far / STEP_S)));
+                stepped.crashed.push((id, h.parts.clone()));
             }
             let touching: BTreeMap<VesselHandle, bool> = report.vessels.iter().map(|r| (r.handle, !r.touching.is_empty())).collect();
             // On a body with a sea, a vessel touching ground at sea level

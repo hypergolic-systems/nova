@@ -85,6 +85,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         };
         let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
@@ -1175,6 +1176,7 @@ fn dev_overload_joint_is_refused_where_it_cannot_act() {
         topics_url: String::new(),
         log_path: String::new(),
         journal: false,
+        nova_terrain: false,
         rules: Default::default(),
     };
     let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };

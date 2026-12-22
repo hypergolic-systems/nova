@@ -94,6 +94,7 @@ fn config(name: &str, journal: bool) -> Config {
         topics_url: "ws://x/topics".into(),
         log_path: String::new(),
         journal,
+        nova_terrain: false,
         rules: Default::default(),
     }
 }
@@ -125,7 +126,13 @@ impl Session {
     /// [`Session::new_journaled`] with the game's rules relaxed as `rules`
     /// says.
     pub fn new_journaled_by(name: &str, catalog: Catalog, workers: usize, rules: Rules) -> Session {
-        let cfg = Config { rules, ..config(name, true) };
+        Session::new_journaled_on(name, catalog, workers, rules, false)
+    }
+
+    /// [`Session::new_journaled_by`], on Nova's own planets if
+    /// `nova_terrain` (the server makes the ground).
+    pub fn new_journaled_on(name: &str, catalog: Catalog, workers: usize, rules: Rules, nova_terrain: bool) -> Session {
+        let cfg = Config { rules, nova_terrain, ..config(name, true) };
         let dir = cfg.data_dir.clone();
         let mut core = Core::with_catalog(cfg, catalog);
         core.set_sim_workers(workers);

@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 40;
+  PROTOCOL_VERSION_CURRENT = 41;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +204,12 @@ message Welcome {
   // The ticks the server's clock has run (nova_realtime.proto
   // Snapshot.tick): the first snapshot is for a tick after it.
   uint64 tick = 10;
+  // The bodies whose ground Nova makes (nova-server --terrain nova), by
+  // name: KSP's body of that name and radius has the ground of nova-terrain's
+  // planet, which the client draws from the same crate. The server asks for
+  // none of it (TerrainWanted) and takes no BelowTerrain for a vessel there.
+  // Empty: every body's ground is KSP's.
+  repeated string made_ground = 11;
 }
 
 enum RejectReason {
@@ -850,7 +856,8 @@ message Scenery {
 // it, every part, as a high-speed penetration (DestroyParts; its crew die).
 // STATUS_UNKNOWN_TARGET for a vessel that does not exist; STATUS_REFUSED for
 // one not in the server's physics (on rails, or held for its ground: it is
-// where the server put it).
+// where the server put it). Answered STATUS_OK and nothing done on a body
+// whose ground the server makes (Welcome.made_ground): it knows.
 message BelowTerrain {
   uint32 vessel = 1;
 }
@@ -861,8 +868,9 @@ message SurfacePlace {
   uint32 body = 2;
   double latitude = 3;   // radians
   double longitude = 4;  // radians
-  // Of the ground there, metres above the body's radius. The server does
-  // not know the terrain: the caller says.
+  // Of the ground there, metres above the body's radius: the server does
+  // not know the terrain, the caller says. On a body whose ground the
+  // server makes (Welcome.made_ground), metres above that ground.
   double altitude = 5;
 }
 

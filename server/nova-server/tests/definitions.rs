@@ -1777,6 +1777,7 @@ fn actuator_geometry_reported_by_ksp_is_kept_across_install_reports() {
         topics_url: String::new(),
         log_path: String::new(),
         journal: false,
+        nova_terrain: false,
         rules: Default::default(),
     });
     let mut now = 0.0;
