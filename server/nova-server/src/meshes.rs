@@ -105,6 +105,8 @@ pub struct Placement {
     pub layer: i32,
     /// A collider that is a trigger.
     pub trigger: bool,
+    /// It slides with a landing leg's strut.
+    pub strut: bool,
     /// The object's name, for messages.
     pub object: String,
 }
@@ -115,6 +117,7 @@ pub struct Resolved {
     pub kind: MeshKind,
     pub layer: i32,
     pub trigger: bool,
+    pub strut: bool,
     pub shape: PartShape,
 }
 
@@ -301,7 +304,7 @@ fn place(p: &Placement, source: &PartShape) -> Result<Resolved, String> {
     if p.kind == MeshKind::MeshCollider {
         shape = shape.convex_hull();
     }
-    Ok(Resolved { kind: p.kind, layer: p.layer, trigger: p.trigger, shape })
+    Ok(Resolved { kind: p.kind, layer: p.layer, trigger: p.trigger, strut: p.strut, shape })
 }
 
 // ---- KSP's report (proto/nova_control.proto, PartMeshes) --------------------------
@@ -358,11 +361,11 @@ impl std::fmt::Display for MeshesRefused {
 }
 
 /// The animation a part's shape is reported at both ends of (its solar
-/// panel's or folding radiator's, else its antenna's: the order of
+/// panel's or folding radiator's, else its antenna's, else its landing leg's: the order of
 /// `world::Part::deploy_ramp`), `None` for a part that does not change
 /// shape: it is reported `FIXED` only (Decision 12).
 pub fn deploy_animation(def: &crate::catalog::PartDef) -> Option<&str> {
-    def.panel_deploy().or(def.antenna_deploy()).map(|d| d.animation.as_str())
+    def.panel_deploy().or(def.antenna_deploy()).or(def.leg.as_ref().map(|l| &l.deploy)).map(|d| d.animation.as_str())
 }
 
 /// One placement of a report, checked (Decision 19): a known kind; either
@@ -416,7 +419,7 @@ pub fn placement_from_proto(m: &cp::MeshPlacement) -> Result<Placement, MeshesRe
             (MeshSource::File { model: m.model.clone(), path: m.path.clone(), component: m.component }, to_part)
         }
     };
-    Ok(Placement { kind, source, to_part, layer: m.layer, trigger: m.trigger, object: object.clone() })
+    Ok(Placement { kind, source, to_part, layer: m.layer, trigger: m.trigger, strut: m.strut, object: object.clone() })
 }
 
 /// KSP's report of a part's meshes in one state, checked (Decision 19: at
@@ -862,6 +865,7 @@ pub fn assemble_from_config(
                 to_part,
                 layer: object.layer,
                 trigger,
+                strut: false,
                 object: object.name.clone(),
             })
         };
@@ -893,9 +897,10 @@ pub fn assemble_from_config(
 /// A part's colliders for the physics (design §5.2): each collider mesh
 /// that is not a trigger (mesh, box, sphere and capsule colliders), as
 /// its own triangles in the part's axes, whatever FAR's choice for the air
-/// is ([`choose`]). Empty meshes are left out.
+/// is ([`choose`]). Empty meshes are left out, and those of a landing leg's
+/// strut, which is a body of its own there (`physics::leg_specs`).
 pub fn colliders(meshes: &[Resolved]) -> Vec<PartShape> {
-    meshes.iter().filter(|m| m.kind.is_collider() && !m.trigger && !m.shape.is_empty()).map(|m| m.shape.clone()).collect()
+    meshes.iter().filter(|m| m.kind.is_collider() && !m.trigger && !m.strut && !m.shape.is_empty()).map(|m| m.shape.clone()).collect()
 }
 
 // ---- FAR's choice --------------------------------------------------------------

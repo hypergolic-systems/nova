@@ -226,7 +226,8 @@ export class MockSession {
       cmd.op.case === 'setPartStage' || cmd.op.case === 'moveStage' ||
       cmd.op.case === 'addStage' || cmd.op.case === 'removeStage' || cmd.op.case === 'setTankLoadout' ||
       cmd.op.case === 'loadTanksForEngine' || cmd.op.case === 'setTankFeeds' || cmd.op.case === 'setPartShape' ||
-      cmd.op.case === 'setSeatTitle'
+      cmd.op.case === 'setSeatTitle' ||
+      cmd.op.case === 'setLegsAtLaunch'
     ) {
       const craft = this.world.craft;
       if (!craft) {
@@ -248,6 +249,7 @@ export class MockSession {
             : op.case === 'setTankFeeds' ? craft.setTankFeeds(op.value.parts, op.value.stages)
             : op.case === 'setPartShape' ? craft.setPartShape(op.value.part, op.value.dims)
             : op.case === 'setSeatTitle' ? craft.setSeatTitle(op.value.part, op.value.seat, op.value.title)
+            : op.case === 'setLegsAtLaunch' ? craft.setLegsAtLaunch(op.value.parts, op.value.extended)
             : op.case === 'loadTanksForEngine' ? craft.loadTanksForEngine(op.value.parts, op.value.engine)
             : op.case === 'moveStage' ? craft.moveStage(op.value.stage, op.value.to)
             : op.case === 'addStage' ? craft.addStage(op.value.at)

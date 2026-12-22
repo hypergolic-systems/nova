@@ -185,6 +185,7 @@ message Carried {
   double last_snapshot_ut = 35;
   repeated FiguresAt figures_at = 36;
   repeated StressSent stress_sent = 37;
+  repeated LegsSent legs_sent = 59;
 
   // The game, the editor and their files.
   bool in_game = 38;
@@ -248,6 +249,12 @@ message StressSent {
   uint32 vessel = 1;
   double at = 2;
   repeated JointGauge joints = 3;
+}
+
+message LegsSent {
+  uint32 vessel = 1;
+  double at = 2;
+  nova.topics.VesselLegs legs = 3;
 }
 
 message CraftHistory {

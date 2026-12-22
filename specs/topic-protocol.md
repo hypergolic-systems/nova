@@ -90,7 +90,7 @@ A topic is `TopicRef { kind, id }`. `kind` is a `TopicKind`; each kind has a fix
 | Scope | `id` | Defined | Planned (indicative) |
 |---|---|---|---|
 | World | 0 | `CLOCK`, `SESSION`, `VESSELS`, `BODIES`, `EDITOR_CRAFT` (§5.4), `CATALOG` (§5.5: resources, insulation tiers, parts), `CRAFT_FILES` (§5.6), `LAUNCH_SETUP` (§5.12), `EDITOR_AERO` (§5.14) | `SCIENCE_ARCHIVE`, `CREW_ROSTER`, `CAREER`, `SAVES`, `EDITOR_PREVIEW` |
-| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11), `VESSEL_CONTROL` (§5.13), `VESSEL_STRESS` (§5.15) | `VESSEL_SUMMARY` |
+| Vessel | vessel id | `VESSEL_STRUCTURE`, `VESSEL_TANKS`, `VESSEL_POWER`, `VESSEL_ORBIT`, `VESSEL_STAGING` (§5.7), `VESSEL_COMMS`, `VESSEL_PROPULSION` (§5.8), `VESSEL_THERMAL` (§5.9), `VESSEL_CREW` (§5.10), `VESSEL_SCIENCE` (§5.11), `VESSEL_CONTROL` (§5.13), `VESSEL_STRESS` (§5.15), `VESSEL_LEGS` (§5.16) | `VESSEL_SUMMARY` |
 | Part | part id | none | `PART_DETAIL` (one part's full component state, for an inspector) |
 
 Ids are 32-bit unsigned integers minted by the server, and are also KSP's own ids for the same vessel or part (architecture D18), so they can be used directly with Dragonglass's in-game topics. Zero is never an id; where an id may be missing (`Session.active_vessel`, `PartNode.parent` of the root, `TopicAbsent.successor`) zero means none. Ids are never reused within a timeline. A revert rewinds the id counters with everything else, so the same events replayed after a revert mint the same ids.
@@ -181,6 +181,7 @@ CraftPart {
   max_thrust, isp          // an engine: newtons at full throttle; seconds (vacuum). 0 otherwise
   shape: {key: value}      // a part whose shape the player sets: the dimensions set, by key; the rest are its definition's defaults
   seat_titles: [title]     // a part with seats: one per seat of PartInfo.seats, in seat order; "" is untitled (Passenger)
+  has_leg, legs_extended   // whether it is a landing leg, and whether it is out at launch (EDIT-38)
 }
 CraftStage {
   id                       // stable while the stage exists; never 0; never reused in a document
@@ -510,6 +511,22 @@ VesselStress {
 
 - **The shares** are of the joint's strength (1: it breaks), smoothed over 0.1 s: `force` the larger of tension and shear, `torque` the larger of bending and torsion. Compression is not counted: it never breaks a joint.
 - They are the same numbers KSP is sent for the bars it draws on the parts (`nova_control.proto`, `PartOutput.gauge`), so the UI and the bars never disagree.
+
+### 5.16 A vessel's landing legs: `VESSEL_LEGS`
+
+`TopicRef { kind: VESSEL_LEGS, id: vessel }`. What each landing leg is doing, what it bears and how much of its travel is used (`design/landing-legs.md` LEG-17). Never a delta: resent whole when a leg's state changes, or a figure moves by more than 0.02 of its range; like §5.15 at most 20 frames a second of real time while it changes, and none while the vessel stands.
+
+```
+VesselLegs {
+  vessel
+  legs: [Leg { part, state, extended, position, down, load, strength, pressed, travel }]   // in part order
+}
+```
+
+- **State**: `FOLDED`, `EXTENDING`, `RETRACTING`, `OUT`, or `STALLED` (asked to move and held: by its load, by the ground, or for want of power). `extended` is what was last asked for, which is what a control offers the opposite of; `position` how far it is, 0 folded to 1 out.
+- `down`: its foot is on the ground. `load` (N, along the leg) is of `strength`; `pressed` (m) is of `travel`.
+- **`SetLegs { vessel, extended, parts }`** extends or retracts the named legs, or with no parts all of the vessel's (LEG-1). It names the state wanted, never a change: a leg already asked for it is left as it is, and one on its way the other way turns back. `UNKNOWN_TARGET`, and nothing changed: no such vessel, a vessel with no legs, or a named part that is not a leg of it.
+- **`SetLegsAtLaunch { parts, extended }`** sets whether legs of the editor's document are out at launch (EDIT-38): one step of history. `UNKNOWN_TARGET`: a part that is not a landing leg.
 
 ## 6. Time-varying values
 

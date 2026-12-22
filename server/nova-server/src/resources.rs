@@ -80,7 +80,8 @@
 //!   first and refilled last, wherever a consumer reaches both.
 //! - Loads are served by class (power.md POW-18): avionics, cryocoolers and
 //!   boil-off in [`CLASS_HIGH`] (the old design's `Priority.High`: a
-//!   shortage of power is shared between avionics and coolers); engines in
+//!   shortage of power is shared between avionics and coolers); landing
+//!   legs' motors in [`CLASS_SECOND`]; engines in
 //!   [`CLASS_ENGINE`], whose demand is the throttle; the test load, lights
 //!   and the refilling of a fuel cell's manifold in [`CLASS_LOW`] (the old
 //!   `Priority.Low`, the default). Boil-off sits on a private node of its
@@ -153,13 +154,16 @@ pub const CLASS_THERMAL: i32 = -1;
 /// radiators, so that it takes no radiator capacity it does not need.
 pub const CLASS_PASSIVE: i32 = -2;
 pub const CLASS_HIGH: i32 = 0;
+/// The second class of power (POW-18): what goes on moving or running
+/// after the avionics have theirs. Landing legs' motors.
+pub const CLASS_SECOND: i32 = 1;
 /// Engines: they draw propellant, never power, so they meet the power
 /// classes only where propellant is shared with a fuel cell's manifold.
-pub const CLASS_ENGINE: i32 = 1;
-pub const CLASS_LOW: i32 = 2;
+pub const CLASS_ENGINE: i32 = 2;
+pub const CLASS_LOW: i32 = 3;
 /// Radiators come last: they take what heat there is, and no more, once
 /// every load that makes heat has been served as far as it can be.
-pub const CLASS_RADIATOR: i32 = 3;
+pub const CLASS_RADIATOR: i32 = 4;
 /// Curtail ranks of generators: a fuel cell is turned down before solar
 /// panels and RTGs, which turn down only once it is at nothing, so that
 /// reactants are not burnt while free power is thrown away (solver-spec
@@ -290,6 +294,8 @@ enum ProcessKey {
     Wheel(PartId),
     /// Recharging a wheel's store from the bus (POW-22).
     WheelRefill(PartId),
+    /// A landing leg's motor (LEG-2).
+    Leg(PartId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -496,6 +502,12 @@ impl Layout {
                 b.process(Process::load(CLASS_LOW).named("antenna").demand(demand).input(bus, antenna.tx_power_w));
                 processes.push((ProcessKey::Antenna(part.id), antenna.tx_power_w));
             }
+            if let Some(leg) = &def.leg {
+                // It asks for all of its power while it has way to go; its
+                // pace is the share of it that it gets.
+                b.process(Process::load(CLASS_SECOND).named("landing leg").demand(leg_demand(vessel, part)).input(bus, leg.motor_power_w));
+                processes.push((ProcessKey::Leg(part.id), leg.motor_power_w));
+            }
             if def.generator_watts > 0.0 {
                 let demand = generator_demand(part, ut);
                 b.process(Process::producer(GENERATOR_RANK).named("generator").demand(demand).output(bus, def.generator_watts));
@@ -677,6 +689,28 @@ fn solar_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
     crate::world::solar_fraction(vessel)
 }
 
+/// An activity, 0 or 1 where it is that but for rounding.
+fn snap(a: f64) -> f64 {
+    if a < ACTIVITY_EPS {
+        0.0
+    } else if (a - 1.0).abs() < ACTIVITY_EPS {
+        1.0
+    } else {
+        a
+    }
+}
+
+/// What a landing leg's motor asks for: all of its power while it has way
+/// to go (LEG-2), except on rails on the ground, where legs wait (LEG-5).
+fn leg_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+    let waits = vessel.on_rails() && vessel.landed();
+    if part.leg.is_some_and(|l| l.wants()) && !waits {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 /// The next time a part of `vessel` changes on its own after `ut`: a panel
 /// or antenna ends a move, an RTG takes a step of decay.
 fn next_local_change(vessel: &Vessel, ut: f64) -> f64 {
@@ -686,6 +720,9 @@ fn next_local_change(vessel: &Vessel, ut: f64) -> f64 {
             next = next.min(end);
         }
         if let Some(end) = p.antenna_deploy.as_ref().and_then(|d| d.ends()) {
+            next = next.min(end);
+        }
+        if let Some(end) = p.leg.as_ref().and_then(|l| l.deploy.ends()) {
             next = next.min(end);
         }
         if let (Some(half_life), Some(since), true) =
@@ -716,6 +753,9 @@ fn settle_deploys(vessel: &mut Vessel, ut: f64) -> (Vec<PartId>, bool) {
             antenna_settled = true;
         }
         if p.deploy.as_mut().is_some_and(|d| d.settle(ut)) {
+            hit = true;
+        }
+        if p.leg.as_mut().is_some_and(|l| l.settle(ut)) {
             hit = true;
         }
         if p.antenna_deploy.as_mut().is_some_and(|d| d.settle(ut)) {
@@ -1348,6 +1388,7 @@ impl GroupSim {
                 // refill is its watches'.
                 ProcessKey::FuelCell(_) if !batteries => 1.0,
                 ProcessKey::FuelCell(_) | ProcessKey::Refill(_) | ProcessKey::WheelRefill(_) => continue,
+                ProcessKey::Leg(part) => vessel.part(part).map_or(0.0, |p| leg_demand(vessel, p)),
                 ProcessKey::Rcs(part) => vessel.part(part).map_or(0.0, |p| rcs_demand(vessel, p)),
                 ProcessKey::Wheel(part) => vessel.part(part).map_or(0.0, |p| wheel_demand(vessel, p)),
                 ProcessKey::Cooler(part, ti, stage) => {
@@ -1462,15 +1503,6 @@ impl GroupSim {
             Box::new(touched.processes.iter().copied())
         };
         let mut cooled: BTreeSet<(PartId, usize)> = BTreeSet::new();
-        let snap = |a: f64| {
-            if a < ACTIVITY_EPS {
-                0.0
-            } else if (a - 1.0).abs() < ACTIVITY_EPS {
-                1.0
-            } else {
-                a
-            }
-        };
         for i in processes {
             let Some(&(key, rated)) = self.layout.processes.get(i) else { continue };
             let id = ProcessId(i);
@@ -1556,6 +1588,7 @@ impl GroupSim {
                 | ProcessKey::TestLoad(part)
                 | ProcessKey::Light(part)
                 | ProcessKey::Thermometer(part)
+                | ProcessKey::Leg(part)
                 | ProcessKey::Antenna(part) => {
                     let running = self.sim.setpoint(id) > 0.0;
                     let Some(p) = self.part_mut(vessel, part) else { continue };
@@ -1567,6 +1600,7 @@ impl GroupSim {
                         ProcessKey::Refill(_) => devices.refill = snap(activity),
                         ProcessKey::TestLoad(_) => devices.test_load = snap(activity),
                         ProcessKey::Light(_) => devices.light = snap(activity),
+                        ProcessKey::Leg(_) => devices.leg = snap(activity),
                         ProcessKey::Antenna(_) => devices.antenna = snap(activity),
                         ProcessKey::Thermometer(_) => devices.thermometer = snap(activity),
                         _ => devices.fuel_cell = snap(activity),
@@ -1847,6 +1881,28 @@ impl GroupSim {
         Ok(())
     }
 
+    /// The landing legs' motors go at the power they get from now on
+    /// (LEG-2). On rails in space nothing bears on a leg (LEG-5).
+    fn drive_legs(&self, vessel: &mut Vessel, changes: &mut Changes) {
+        let free = vessel.on_rails() && !vessel.landed();
+        for (i, (key, _)) in self.layout.processes.iter().enumerate() {
+            let ProcessKey::Leg(id) = *key else { continue };
+            let power = snap(self.sim.activity(ProcessId(i)));
+            let Some(p) = self.part_mut(vessel, id) else { continue };
+            let Some(deploy_s) = p.def().and_then(|d| d.leg.as_ref()).map(|l| l.deploy_s) else { continue };
+            let Some(leg) = p.leg.as_mut() else { continue };
+            let (was, moving) = (leg.power, leg.deploy.moving());
+            leg.power = power;
+            if free {
+                leg.pace = 1.0;
+            }
+            leg.drive(deploy_s, self.sim.time());
+            if leg.power != was || leg.deploy.moving() != moving {
+                changes.output.insert(id);
+            }
+        }
+    }
+
     /// Advance to `ut` and refresh the mirror in `vessel`. Touches nothing
     /// but the group's own simulation and vessel: this is what a worker
     /// thread runs.
@@ -1863,6 +1919,7 @@ impl GroupSim {
             .enumerate()
             .filter_map(|(i, (k, _))| matches!(k, ProcessKey::Antenna(_)).then_some(i))
             .collect();
+        let leg_procs: Vec<usize> = self.layout.processes.iter().enumerate().filter_map(|(i, (k, _))| matches!(k, ProcessKey::Leg(_)).then_some(i)).collect();
         // One sunlight window at a time: at the end of each the schedule is
         // worked out again for the next.
         for _ in 0..100_000 {
@@ -1873,6 +1930,9 @@ impl GroupSim {
             // Parts that change on their own (a panel or antenna ending a
             // move, an RTG's decay) are brought in line at the time they do.
             let now = self.sim.time();
+            if !leg_procs.is_empty() {
+                self.drive_legs(vessel, &mut out.changes);
+            }
             let local = next_local_change(vessel, now);
             let target = ut.min(self.sun_until.max(now)).min(local.max(now));
             let skips = self.sim.stats().skips;
@@ -1880,7 +1940,8 @@ impl GroupSim {
             let watch_keys = &self.watch_keys;
             let mut antenna_stop = false;
             let mut stretches = trace.is_some().then(|| Stretches::start(&self.sim, &self.layout.problem));
-            let result = if antenna_procs.is_empty() {
+            let mut leg_stop = false;
+            let result = if antenna_procs.is_empty() && leg_procs.is_empty() {
                 self.sim.advance_with(target, &mut |e| {
                     touched.note(e);
                     if let Some(s) = stretches.as_mut() {
@@ -1904,12 +1965,10 @@ impl GroupSim {
                             Cause::Scheduled { .. } => true,
                             _ => false,
                         });
-                    if tripped || recover {
-                        antenna_stop = true;
-                        false
-                    } else {
-                        true
-                    }
+                    // A leg goes on at the power it gets from here.
+                    leg_stop = e.processes.iter().any(|p| leg_procs.contains(&p.process.0));
+                    antenna_stop = tripped || recover;
+                    !(antenna_stop || leg_stop)
                 })
             };
             if self.sim.stats().skips != skips {
@@ -1930,6 +1989,7 @@ impl GroupSim {
             }
             let result = match result {
                 Ok(_) if antenna_stop => self.reconcile_antennas(vessel, &mut touched, &mut out.changes).map(|()| true),
+                Ok(_) if leg_stop => Ok(true),
                 Ok(_) if target < ut => {
                     let (settled, antenna_settled) = settle_deploys(vessel, self.sim.time());
                     if antenna_settled {
@@ -2157,7 +2217,8 @@ impl GroupSim {
             | ProcessKey::RtgOutlet(p)
             | ProcessKey::Rcs(p)
             | ProcessKey::Wheel(p)
-            | ProcessKey::WheelRefill(p) => p,
+            | ProcessKey::WheelRefill(p)
+            | ProcessKey::Leg(p) => p,
         })
     }
 
@@ -3274,7 +3335,7 @@ mod tests {
                         feeds: Vec::new(),
                         placement: Default::default(),
                         tanks: (*name == "cryoTank").then(|| vec![catalog::TankDef::full("Liquid Hydrogen".to_string(), 2000.0, tier)]),
-                        antenna_relay: false,
+                        antenna_relay: false, legs_extended: false,
                         shape: Default::default(),
                         seat_titles: Vec::new(), source: (0, 0),
                     })
@@ -3884,7 +3945,7 @@ mod tests {
                     feeds: Vec::new(),
                     placement: Default::default(),
                     tanks: None,
-                    antenna_relay: false,
+                    antenna_relay: false, legs_extended: false,
                     shape: Default::default(),
                     seat_titles: Vec::new(), source: (0, 0),
                 })

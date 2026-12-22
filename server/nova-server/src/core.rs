@@ -437,10 +437,16 @@ fn topic_status(s: cp::Status) -> tp::CommandStatus {
     }
 }
 
-/// A procedural part's shape as the client is sent it: every dimension,
-/// defaults included. `None` for any other part.
+/// What the client draws of a part's configuration: a procedural part's
+/// every dimension, defaults included, or how a landing leg launches
+/// (EDIT-38). `None` for any other part.
 fn part_shape(p: &craft::DocPart) -> Option<cp::PartShape> {
-    let def = p.def.as_deref()?.shape.as_ref()?;
+    let def = p.def.as_deref()?;
+    if def.leg.is_some() {
+        let extended = if p.config.legs_extended { 1.0 } else { 0.0 };
+        return Some(cp::PartShape { part: p.id, kind: "leg".into(), dims: [("extended".to_string(), extended)].into() });
+    }
+    let def = def.shape.as_ref()?;
     Some(cp::PartShape { part: p.id, kind: def.kind.name().to_string(), dims: crate::shape::resolved_values(def, &p.config.shape) })
 }
 
@@ -825,6 +831,8 @@ pub struct Core {
     /// Per vessel watched on `VESSEL_STRESS`: when its last frame went
     /// (server time) and the joints it listed (topic-protocol §5.15).
     stress_sent: BTreeMap<VesselId, (f64, Vec<(PartId, (f32, f32))>)>,
+    /// The last `VESSEL_LEGS` frame of each watched vessel, and when.
+    legs_sent: BTreeMap<VesselId, (f64, tp::VesselLegs)>,
     /// The UT of the last snapshot.
     last_snapshot_ut: f64,
     /// What each part was last told to do by attitude control, as it was
@@ -1023,6 +1031,7 @@ impl Core {
             gauges: BTreeMap::new(),
             gauges_now: BTreeMap::new(),
             stress_sent: BTreeMap::new(),
+            legs_sent: BTreeMap::new(),
             last_snapshot_ut: 0.0,
             told: BTreeMap::new(),
             launch_snapshot: None,
@@ -1863,6 +1872,7 @@ impl Core {
                         | K::VesselCrew
                         | K::VesselControl
                         | K::VesselScience
+                        | K::VesselLegs
                 )
             })
             .map(|(_, id)| *id)
@@ -1998,6 +2008,38 @@ impl Core {
     /// Owe a `VESSEL_STAGING` frame for every watched vessel whose burning
     /// stage's figures are stale: an engine started or stopped burning, or
     /// one has burnt for [`FIGURES_REFRESH`] since they were worked out.
+    /// The same for `VESSEL_LEGS` (landing-legs.md LEG-17), at the same
+    /// most.
+    fn refresh_legs(&mut self, pending: &mut topics::Pending) {
+        let watched: BTreeSet<VesselId> = self
+            .topic_conns
+            .values()
+            .filter(|c| c.welcomed)
+            .flat_map(|c| c.subs.values())
+            .filter(|(kind, _)| *kind == tp::TopicKind::VesselLegs)
+            .map(|(_, id)| *id)
+            .collect();
+        self.legs_sent.retain(|v, _| watched.contains(v));
+        for id in watched {
+            let Some(v) = self.world.vessels.get(&id) else {
+                self.legs_sent.remove(&id);
+                continue;
+            };
+            let legs = topics::vessel_legs(v, self.world.ut);
+            let answered = pending.reset || pending.upserted.contains(&id) || pending.structure.contains(&id);
+            let owed = match self.legs_sent.get(&id) {
+                _ if answered => false,
+                Some((_, sent)) if *sent == legs => continue,
+                Some((at, _)) if self.now - at < STRESS_INTERVAL => continue,
+                _ => true,
+            };
+            if owed {
+                pending.legs.insert(id);
+            }
+            self.legs_sent.insert(id, (self.now, legs));
+        }
+    }
+
     fn refresh_burning_figures(&mut self, pending: &mut topics::Pending) {
         let watched: BTreeSet<VesselId> = self
             .topic_conns
@@ -2024,6 +2066,7 @@ impl Core {
         let mut pending = std::mem::take(&mut self.pending);
         self.refresh_burning_figures(&mut pending);
         self.refresh_stress(&mut pending);
+        self.refresh_legs(&mut pending);
         let mut results = std::mem::take(&mut self.topic_results);
         if pending.is_empty() && results.is_empty() {
             return;
@@ -3232,6 +3275,7 @@ impl Core {
                 sas: v.attitude.sas,
                 rcs: v.attitude.rcs,
                 control_point: v.control_point(&self.world.roster).unwrap_or(0),
+                legs: v.parts.iter().any(|p| p.leg.is_some()) && v.parts.iter().filter_map(|p| p.leg.as_ref()).all(|l| l.extend),
                 frame: match v.attitude.frame {
                     ReferenceFrame::Surface => cp::ReferenceFrame::Surface,
                     ReferenceFrame::Orbit => cp::ReferenceFrame::Orbit,
@@ -4016,6 +4060,8 @@ impl Core {
             }
             Op::SetSas(c) => self.op_set_sas(self.control_target_id(c.vessel), c.on),
             Op::SetRcs(c) => self.op_set_rcs(self.control_target_id(c.vessel), c.on),
+            // The gear key, on a vessel with legs or without.
+            Op::SetLegs(c) => self.op_set_legs(self.control_target_id(c.vessel), c.extended, &[]),
             Op::SetReferenceFrame(c) => match cp::ReferenceFrame::try_from(c.frame) {
                 Ok(cp::ReferenceFrame::Surface) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Surface),
                 Ok(cp::ReferenceFrame::Orbit) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Orbit),
@@ -4108,7 +4154,7 @@ impl Core {
         }
         let Some(doc) = self.world.editor.as_ref() else { return };
         for p in &doc.parts {
-            if before.part(p.id).is_none_or(|old| old.config.shape != p.config.shape || old.name != p.name) {
+            if before.part(p.id).is_none_or(|old| old.config.shape != p.config.shape || old.config.legs_extended != p.config.legs_extended || old.name != p.name) {
                 if let Some(shape) = part_shape(p) {
                     self.editor_shapes.insert(p.id, shape);
                 }
@@ -5084,6 +5130,7 @@ impl Core {
             .parts()
             .map(|p| cp::SimulatedPart {
                 name: p.name.clone(),
+                leg_animation: p.leg.as_ref().map(|l| l.deploy.animation.clone()).unwrap_or_default(),
                 command: p.command,
                 thrust_transform: p.engine.as_ref().map(|e| e.thrust_transform.clone()).unwrap_or_default(),
                 solar: p.solar.as_ref().map(|s| cp::SolarModel {
@@ -5169,6 +5216,7 @@ impl Core {
                 .map(|d| d.name.clone())
                 .collect();
             redefined.extend(taken.actuated);
+            redefined.extend(taken.legs);
             self.redefine(&redefined, true);
             self.comms.invalidate();
         }
@@ -5899,6 +5947,15 @@ impl Core {
                     cut,
                     air_density: air_density as f32,
                     mach: mach as f32,
+                    legs: v
+                        .parts
+                        .iter()
+                        .filter_map(|p| {
+                            let l = p.leg.as_ref()?;
+                            let pressed = if l.out { l.up_m - l.short_m } else { 0.0 };
+                            (l.wants() || pressed.abs() > 1e-4).then(|| rp::LegMotion { part: p.id, position: l.deploy.position.at(ut, 1.0) as f32, pressed: pressed as f32 })
+                        })
+                        .collect(),
                 });
             }
         }
@@ -6315,6 +6372,11 @@ impl Core {
                         self.stress_sent.insert(topic.id, (self.now, topics::stress_joints(v, &self.gauges)));
                     }
                 }
+                if kind == tp::TopicKind::VesselLegs && !self.legs_sent.contains_key(&topic.id) {
+                    if let Some(v) = self.world.vessels.get(&topic.id) {
+                        self.legs_sent.insert(topic.id, (self.now, topics::vessel_legs(v, self.world.ut)));
+                    }
+                }
                 let staging = if kind == tp::TopicKind::VesselStaging {
                     let burning = self.burning(topic.id);
                     self.figures_at.insert(topic.id, (self.now, burning));
@@ -6369,6 +6431,8 @@ impl Core {
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
             Op::SetSas(c) => self.op_set_sas(c.vessel, c.on),
             Op::SetRcs(c) => self.op_set_rcs(c.vessel, c.on),
+            Op::SetLegs(c) => self.op_set_legs(c.vessel, c.extended, &c.parts),
+            Op::SetLegsAtLaunch(c) => self.op_document(|doc, _| doc.set_legs_at_launch(&c.parts, c.extended)),
             Op::SetReferenceFrame(c) => match tp::ReferenceFrame::try_from(c.frame) {
                 Ok(tp::ReferenceFrame::Surface) => self.op_set_reference_frame(c.vessel, ReferenceFrame::Surface),
                 Ok(tp::ReferenceFrame::Orbit) => self.op_set_reference_frame(c.vessel, ReferenceFrame::Orbit),
@@ -6563,6 +6627,41 @@ impl Core {
             v.attitude.rcs = on;
             v.dirty = true;
             self.pending.control.insert(vessel);
+        }
+        Outcome::ok()
+    }
+
+    /// Extend or retract landing legs, all of `vessel`'s or `parts` alone
+    /// (landing-legs.md LEG-1). One on its way the other way turns back.
+    fn op_set_legs(&mut self, vessel: VesselId, extended: bool, parts: &[PartId]) -> Outcome {
+        let ut = self.world.ut;
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
+        };
+        for id in parts {
+            match v.part(*id) {
+                Some(p) if p.leg.is_some() => {}
+                Some(p) => return Outcome::new(cp::Status::UnknownTarget, format!("{} is not a landing leg", p.title())),
+                None => return Outcome::new(cp::Status::UnknownTarget, format!("no part {id} on the vessel")),
+            }
+        }
+        if v.parts.iter().all(|p| p.leg.is_none()) {
+            return Outcome::new(cp::Status::UnknownTarget, format!("{} has no landing legs", v.name));
+        }
+        let mut turned = Vec::new();
+        for p in v.parts.iter_mut().filter(|p| parts.is_empty() || parts.contains(&p.id)) {
+            let Some(leg) = p.leg.as_mut().filter(|l| l.extend != extended) else { continue };
+            // Its motor starts with the power the next advance gives it.
+            leg.deploy.position = world::Level { ut, value: leg.deploy.position.at(ut, 1.0), rate: 0.0 };
+            leg.extend = extended;
+            leg.pace = 1.0;
+            leg.power = 0.0;
+            turned.push(p.id);
+        }
+        if !turned.is_empty() {
+            v.dirty = true;
+            self.pending.power_changed(vessel, turned.iter().copied());
+            self.out_parts.entry(vessel).or_default().extend(turned);
         }
         Outcome::ok()
     }

@@ -309,7 +309,7 @@ fn a_model_that_cannot_be_read_is_left_out_with_a_warning() {
 // ---- FAR's choice ---------------------------------------------------------------
 
 fn resolved(kind: MeshKind, trigger: bool, shape: PartShape) -> Resolved {
-    Resolved { kind, layer: 0, trigger, shape }
+    Resolved { kind, layer: 0, trigger, strut: false, shape }
 }
 
 /// Decision 2 (study §1.1.3): colliders when they cover the renderers
@@ -382,6 +382,7 @@ fn urls_cannot_leave_gamedata() {
 fn bad_placements_are_errors_not_panics() {
     let mut library = MeshLibrary::new(None);
     let file = |path: Vec<u32>, kind: MeshKind, component: u32| Placement {
+        strut: false,
         kind,
         source: MeshSource::File { model: "NovaFixture/Models/radiator".into(), path, component },
         to_part: nova_aero::geometry::Affine::IDENTITY,
@@ -461,6 +462,7 @@ const TO_PART: [f64; 12] = [2.0, 0.0, 0.0, 0.1, 0.0, 2.0, 0.0, -0.2, 0.0, 0.0, 2
 
 fn file_placement(model: &str, path: Vec<u32>) -> cp::MeshPlacement {
     cp::MeshPlacement {
+        strut: false,
         kind: cp::MeshKind::Renderer as i32,
         model: model.into(),
         path,
@@ -483,6 +485,7 @@ fn resolve_report_turns_files_into_triangles() {
     let outside = file_placement("NovaFixture/../NovaFixture/Models/decoupler", renderer_path("decoupler"));
     let missing = file_placement("NovaFixture/Models/noSuchModel", vec![]);
     let given = cp::MeshPlacement {
+        strut: false,
         kind: cp::MeshKind::BoxCollider as i32,
         triangles: Some(cp::MeshTriangles { vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], indices: vec![0, 1, 2] }),
         ..Default::default()
@@ -801,6 +804,7 @@ fn an_open_mesh_collider_is_the_solid_it_bounds() {
         wall.triangles.extend([[v, v + 2, v + 1], [v, v + 3, v + 2]]);
     }
     let placement = Placement {
+        strut: false,
         kind: MeshKind::MeshCollider,
         source: MeshSource::Triangles(wall.clone()),
         to_part: nova_aero::geometry::Affine::IDENTITY,

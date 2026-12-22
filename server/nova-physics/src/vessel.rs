@@ -28,6 +28,11 @@ pub(crate) struct Part {
     pub solved: Vec<Contact>,
     /// It was pushed at one of them: the first step of that is its impact.
     pub pressed: bool,
+    /// The same of the foot of a leg on its strut, which is not in
+    /// `pressed`.
+    pub foot_pressed: bool,
+    /// It touches the ground with a leg's strut after the last step.
+    pub foot_down: bool,
     /// The joint's two shares of strength, smoothed for the gauge and for
     /// breaking.
     pub shown: (f64, f64),
@@ -107,13 +112,36 @@ pub(crate) struct Before {
     pub pose: rapier3d_f64::math::Pose,
 }
 
+/// A leg part's hulls (in `Vessel::hulls`), colliders, mass at unit
+/// density and vertices in the root's frame: folded, or out.
+#[derive(Default)]
+pub(crate) struct LegShape {
+    pub hulls: Vec<usize>,
+    pub colliders: Vec<ColliderHandle>,
+    pub unit: Option<MassProperties>,
+    pub root: Vec<V3>,
+}
+
+/// What a leg is for contacts.
+pub(crate) struct LegBody {
+    /// Folded, out.
+    pub shapes: [LegShape; 2],
+    /// The colliders of the strut, the part's pose, and how far from fully
+    /// extended they were last put.
+    pub strut: Vec<ColliderHandle>,
+    pub pose: Pose,
+    pub drawn: V3,
+}
+
 pub(crate) struct Vessel {
     pub body: RigidBodyHandle,
     pub parts: Vec<Part>,
     /// Every convex hull of its parts, in part order.
     pub hulls: Vec<Hull>,
-    /// Its contacts with the ground in the last step.
+    /// Its contacts with the ground in the last step, and its legs.
     pub ground: VesselGround,
+    /// Its legs' hulls and colliders, by leg.
+    pub legs: Vec<LegBody>,
     /// It touched another vessel in the last step.
     pub leaning: bool,
     /// Steps taken since it was added.
@@ -144,6 +172,52 @@ pub(crate) struct Vessel {
 }
 
 impl Vessel {
+    /// Leg `i`'s part has the shape its leg has now.
+    pub fn show_leg(&mut self, i: usize, colliders: &mut ColliderSet) {
+        let leg = &self.ground.legs[i];
+        let (out, part) = (leg.out, leg.part);
+        for (shape, on) in self.legs[i].shapes.iter().zip([!out, out]) {
+            shape.hulls.iter().for_each(|&h| self.hulls[h].on = on);
+            for &c in &shape.colliders {
+                if let Some(c) = colliders.get_mut(c).filter(|c| c.is_enabled() != on) {
+                    c.set_enabled(on);
+                }
+            }
+        }
+        let shape = &self.legs[i].shapes[usize::from(out)];
+        let p = &mut self.parts[part];
+        p.unit = shape.unit;
+        p.hull_root.clone_from(&shape.root);
+        self.slide_leg(i, colliders);
+    }
+
+    /// Leg `i`'s strut's colliders are where the strut is.
+    pub fn slide_leg(&mut self, i: usize, colliders: &mut ColliderSet) {
+        let by = self.ground.legs[i].shift();
+        let body = &mut self.legs[i];
+        if body.drawn == by {
+            return;
+        }
+        body.drawn = by;
+        for &c in &body.strut {
+            if let Some(c) = colliders.get_mut(c) {
+                c.set_position_wrt_parent(Pose::from_parts(body.pose.translation + by, body.pose.rotation));
+            }
+        }
+    }
+
+    /// What the ground did to its legs' feet in the last step, as loads on
+    /// their parts where the body `b` is now.
+    pub fn leg_loads(&self, b: &RigidBody, dt: f64) -> Vec<PartLoad> {
+        let pose = b.position();
+        self.ground
+            .legs
+            .iter()
+            .filter(|l| l.down)
+            .map(|l| PartLoad { part: l.part, force: pose.rotation * l.impulse / dt, at: pose * (l.foot + l.shift()), torque: pose.rotation * l.moment / dt })
+            .collect()
+    }
+
     /// The whole vessel's mass properties in the root's frame.
     pub fn mass_properties(&self, masses: impl Iterator<Item = f64>) -> MassProperties {
         self.parts

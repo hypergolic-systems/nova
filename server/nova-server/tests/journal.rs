@@ -996,3 +996,31 @@ fn attitude_trace_matches_applied() {
     let rcs = allocations.iter().any(|a| a.data["result"]["parts"].as_array().unwrap().iter().any(|p| p["rcs"].as_array().is_some_and(|r| r.iter().any(|t| t.as_f64().unwrap() > 0.0))));
     assert!(rcs, "the RCS fired");
 }
+
+/// Landing legs put out under a standing craft, a quickload midway, a UI
+/// told of them, and the craft dropped on them (landing-legs.md LEG-18).
+#[test]
+fn landing_legs_replay() {
+    let catalog = || Catalog::from_dirs(None, &[common::shipped_definitions(), common::extracted_definitions()]);
+    let journals = record_and_replay("journal-legs", catalog, |s| {
+        new_game(s);
+        s.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report()));
+        let vessel = s.command(cp::command::Op::Launch(cp::Launch { craft: nova_server::crafts::POD_LANDER.into(), ..Default::default() })).vessel;
+        s.topic(nova_proto::topics::client_message::Kind::Subscribe(nova_proto::topics::Subscribe {
+            sub: 903,
+            topic: Some(nova_proto::topics::TopicRef { kind: nova_proto::topics::TopicKind::VesselLegs as i32, id: vessel }),
+        }));
+        tick_for(s, 1.0);
+        s.command(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended: true }));
+        tick_for(s, 4.0);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+        tick_for(s, 1.0);
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        tick_for(s, 8.0);
+        let v = &s.core.world().vessels[&vessel];
+        assert!(v.parts.iter().filter_map(|p| p.leg).all(|l| l.down && l.load_n > 0.0), "it stands on its legs");
+        s.command(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended: false }));
+        tick_for(s, 3.0);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
+}

@@ -19,11 +19,13 @@
 mod compliance;
 mod contact;
 mod ground;
+mod leg;
 mod loads;
 mod vessel;
 mod world;
 
 pub use contact::ROCKING_DAMPING;
+pub use leg::{LegDrive, LegReport, LegSpec};
 pub use world::{KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};
 
 /// Rapier's vector and rotation (glam's `DVec3`, `DQuat`).

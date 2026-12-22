@@ -110,6 +110,7 @@ namespace Nova.Client {
         if (v == null || v.state == Vessel.State.DEAD || !controlStates.TryGetValue(lv.Id, out P.VesselControlState c)) continue;
         if (v.ActionGroups[KSPActionGroup.SAS] != c.Sas) v.ActionGroups[KSPActionGroup.SAS] = c.Sas;
         if (v.ActionGroups[KSPActionGroup.RCS] != c.Rcs) v.ActionGroups[KSPActionGroup.RCS] = c.Rcs;
+        if (v.ActionGroups[KSPActionGroup.Gear] != c.Legs) v.ActionGroups[KSPActionGroup.Gear] = c.Legs;
         if (v == FlightGlobals.ActiveVessel) {
           FlightGlobals.SpeedDisplayModes mode = c.Frame == P.ReferenceFrame.ReferenceFrameOrbit
             ? FlightGlobals.SpeedDisplayModes.Orbit : FlightGlobals.SpeedDisplayModes.Surface;

@@ -3,11 +3,11 @@
 //! (docs/superpowers/specs/2026-12-21-flight-scenarios-design.md §3).
 
 use super::touchdown::{Figures, Ground, REST_WITHIN_S, STANDS_S};
-use super::{Below, Flight, Helper};
+use super::{Below, Flight, Helper, Leg};
 use crate::scenario::Scenario;
 use anyhow::{Context, Result};
 use nova_autopilot::{Inertia, Limits, Program, Status};
-use nova_server::crafts::{ATTITUDE_STOCK, POD_HOPPER};
+use nova_server::crafts::{ATTITUDE_STOCK, POD_HOPPER, POD_LANDER};
 
 /// A touchdown of the pod craft: one a flight, so that one it does not
 /// survive hides no other.
@@ -16,7 +16,19 @@ macro_rules! pod {
         Scenario {
             name: $name,
             about: $about,
-            ..Scenario::flight(|flight| land(flight, POD_HOPPER, vec![Asked { on: On::Grass, speed: $speed, sas: $sas, cut_after: $cut_after }]))
+            ..Scenario::flight(|flight| land(flight, POD_HOPPER, false, vec![Asked { on: On::Grass, speed: $speed, sas: $sas, cut_after: $cut_after }]))
+        }
+    };
+}
+
+/// The pod craft with four LT-2 on its tank: legs out on the pad, then up,
+/// over and down onto them.
+macro_rules! legs {
+    ($name:literal, $speed:literal, $sas:literal, $about:literal) => {
+        Scenario {
+            name: $name,
+            about: $about,
+            ..Scenario::flight(|flight| land(flight, POD_LANDER, true, vec![Asked { on: On::Grass, speed: $speed, sas: $sas, cut_after: 0.0 }]))
         }
     };
 }
@@ -35,11 +47,14 @@ pub const ALL: &[Scenario] = &[
     pod!("landing/pod-sas-3", 3.0, true, 0.0, "the same at 3 m/s, SAS on"),
     pod!("landing/pod-late-2.5", 2.5, false, 0.3, "the same at 2.5 m/s, SAS off, the engine cut 0.3 s after contact: its swing must die, not grow"),
     pod!("landing/pod-late-3", 3.0, false, 0.3, "the same at 3 m/s, the engine cut 0.3 s late"),
+    legs!("landing/legs-2", 2.0, false, "the pod craft with four LT-2 legs: it stands on the pad on its bell, brings its legs out and is lifted, flies to the grass and lands on them at 2 m/s, SAS off: at rest and square within 5 s, then still for a minute; with KSP, the feet are drawn on the ground and the legs heard"),
+    legs!("landing/legs-4", 4.0, false, "the same at 4 m/s"),
+    legs!("landing/legs-sas-3", 3.0, true, "the same at 3 m/s, SAS on"),
 ];
 
 fn flat(flight: &mut Flight) -> Result<()> {
     let to = |on, speed| Asked { on, speed, sas: false, cut_after: 0.0 };
-    land(flight, ATTITUDE_STOCK, vec![to(On::Grass, 0.5), to(On::Grass, 1.0), to(On::Grass, 2.0), to(On::Pad, 1.0)])
+    land(flight, ATTITUDE_STOCK, false, vec![to(On::Grass, 0.5), to(On::Grass, 1.0), to(On::Grass, 2.0), to(On::Pad, 1.0)])
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,11 +98,14 @@ const LEFT_ALONE_S: f64 = REST_WITHIN_S + STANDS_S + 1.0;
 const SAS_BEFORE_S: f64 = 0.06;
 
 /// The design's flight, with `craft`: from the pad to each touchdown.
-fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> {
+fn land(flight: &mut Flight, craft: &str, on_legs: bool, touchdowns: Vec<Asked>) -> Result<()> {
     let pad = flight.to_pad(craft)?;
     let parts = flight.parts()?;
     let (sas, rcs) = flight.helpers()?;
     flight.report.check(!sas && !rcs, "SAS and RCS are off: nothing but the pilot steers")?;
+    if on_legs {
+        legs_out(flight)?;
+    }
 
     let grass = flight.level_place(pad, 0.2f64.to_radians(), 20.0, 1500.0)?;
     flight.report.metric("grass", format!("{:.0} m east, {:.0} m north of the pad, {:.3} degrees off level, {:.1} m to its facet's edge", grass.east, grass.north, grass.slope.to_degrees(), grass.margin));
@@ -141,6 +159,10 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
             break;
         }
     }
+    if on_legs && fell.is_none() {
+        let legs = flight.legs_now()?;
+        feet_drawn(flight, "standing after the landing", &legs);
+    }
     // A vessel that is gone has no helpers.
     let sas_asked = fell.is_none() && flown.last().is_some_and(|t| t.asked.sas);
     let helpers = flight.helpers()?;
@@ -162,7 +184,7 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
         report.check(f.let_go(t.asked.sas), at(&format!("the engine was cut {:.2} s after contact, and from then on {} ({} N, {} N m)", f.cut_off_after, if t.asked.sas { "nothing but SAS's wheels acts" } else { "no engine, wheel or thruster acts" }, f.thrust_after, f.moment_after)))?;
         let lost: Vec<&str> = traced.losses.iter().filter(|(ut, _)| (t.from..=t.until).contains(ut)).map(|(_, what)| what.as_str()).collect();
         report.judge(lost.is_empty(), at(&format!("2. no part or joint is lost {}", lost.join("; "))));
-        for (ok, what) in f.judged() {
+        for (ok, what) in f.judged(on_legs) {
             report.judge(ok, at(&what));
         }
         report.metric(&format!("touchdown_{}_swing", n + 1), &stood);
@@ -201,6 +223,37 @@ fn land(flight: &mut Flight, craft: &str, touchdowns: Vec<Asked>) -> Result<()> 
 }
 
 const DRAWN_M: f64 = 2e-3;
+
+/// How near the ground KSP draws a foot that stands on it, m.
+const FOOT_DRAWN_M: f64 = 0.02;
+
+/// On the pad, standing on its bell: the legs come out, and the craft stands
+/// on them.
+fn legs_out(flight: &mut Flight) -> Result<()> {
+    let low = flight.standing_height()?;
+    let legs = flight.legs(true, 60.0)?;
+    flight.stand_still()?;
+    let (high, lean) = (flight.standing_height()?, flight.standing()?.2.to_degrees());
+    flight.report.check(!legs.is_empty() && high > low + 0.05 && lean < 0.1, format!("its {} legs come out and lift it off its bell, square ({:.3} m, leaning {lean:.3} degrees)", legs.len(), high - low))?;
+    let legs = flight.legs_now()?;
+    feet_drawn(flight, "standing on the pad", &legs);
+    for l in legs.iter().filter_map(|l| l.drawn.as_ref()) {
+        let begun = |role: &str| l.sounds.iter().find(|s| s.0 == role).map_or((0, false), |s| (s.1, s.2));
+        let heard = begun("extend").0 == 1 && begun("extending").0 >= 1 && !begun("extending").1 && begun("extended").0 == 1;
+        flight.report.judge(heard, format!("a leg is heard starting, moving and stopping, once ({:?})", l.sounds));
+    }
+    Ok(())
+}
+
+/// Where KSP draws it: each leg as far out as the server has it, its strut
+/// pressed in by the weight, its sole on the ground.
+fn feet_drawn(flight: &mut Flight, when: &str, legs: &[Leg]) {
+    for (n, leg) in legs.iter().enumerate() {
+        let Some(d) = &leg.drawn else { continue };
+        let on = d.gap.is_some_and(|g| g.abs() < FOOT_DRAWN_M);
+        flight.report.judge(d.out == leg.out && d.pressed > 0.0 && on, format!("{when}, KSP draws leg {} out ({}), its strut in by {:.1} mm and its sole within 2 cm of the ground ({} mm)", n + 1, d.out, d.pressed * 1e3, d.gap.map_or("none near".into(), |g| format!("{:.1}", g * 1e3))));
+    }
+}
 
 fn row(f: &Figures) -> String {
     format!(

@@ -99,7 +99,7 @@ fn part(name: &str, parent: Option<usize>, p: [f64; 3], q: Quat, attachment: Opt
             attachment,
         },
         tanks: None,
-        antenna_relay: false,
+        antenna_relay: false, legs_extended: false,
         shape: Default::default(),
         seat_titles: Vec::new(), source: (0, 0),
     }

@@ -446,13 +446,19 @@ impl Figures {
     }
 
     /// Checks 3 to 6: whether each holds, and what it found.
-    pub fn judged(&self) -> Vec<(bool, String)> {
+    /// A craft `on_legs` springs back by what they had stored.
+    pub fn judged(&self, on_legs: bool) -> Vec<(bool, String)> {
         let rest = self.rest_after.map_or(format!("not at rest for a second at any time in {:.0} s", REST_WITHIN_S + self.watched), |t| format!("at rest after {t:.2} s"));
-        vec![
+        let energy = if on_legs {
+            (self.energy_above <= ENERGY_NOISE_J, format!("3. from cut-off its energy never rises above what it had at contact ({:+.3} J at most; it had {:.1} J to lose; its legs gave back at most {:.1} J)", self.energy_above, self.energy_at_contact, self.energy_regained))
+        } else {
             (
                 self.energy_above <= ENERGY_NOISE_J && self.energy_regained <= REGAINED_J,
                 format!("3. from cut-off its energy never rises above what it had at contact, nor by more than {REGAINED_J} J from what it had got down to ({:+.3} J at most; it had {:.1} J to lose, and gained back at most {:.3} J)", self.energy_above, self.energy_at_contact, self.energy_regained),
-            ),
+            )
+        };
+        vec![
+            energy,
             (
                 self.sideways_after <= self.sideways + self.tipping,
                 format!("4. its centre of mass goes sideways no faster than at contact and tipping flat account for ({:.4} m/s; {:.4} and {:.4})", self.sideways_after, self.sideways, self.tipping),
@@ -534,7 +540,7 @@ mod tests {
 
     /// Which of checks 3 to 6 fail.
     fn failing(f: &Figures) -> Vec<usize> {
-        f.judged().iter().enumerate().filter(|(_, (ok, _))| !ok).map(|(i, _)| i + 3).collect()
+        f.judged(false).iter().enumerate().filter(|(_, (ok, _))| !ok).map(|(i, _)| i + 3).collect()
     }
 
     #[test]

@@ -215,6 +215,8 @@ message PartConfiguration {
   // order; empty is untitled (shown as Passenger). A new part's seats are
   // titled from their consoles (Pilot, Engineer).
   repeated string seat_titles = 7;
+  // A landing leg is out at launch (specs/design/editor.md EDIT-38).
+  bool legs_extended = 8;
 }
 
 // One tank of a tank volume's loadout in a craft document.
@@ -536,23 +538,28 @@ message AntennaState {
   bool tripped = 4;
 }
 
-// Landing-leg deploy state. `requires_staging` and `starts_deployed`
-// are editor-tunable properties — persist across loads, applied as
-// fresh-spawn defaults by NovaLandingLegModule.OnStart. `activated`
-// is the staging-gate runtime flag (set on OnActive when
-// requires_staging=true; born true when requires_staging=false).
-// `position` is the continuous deploy fraction (0=stowed,
-// 1=extended); `target_position` is the player's current request
-// (equals position at rest, 0 or 1 while in motion). A mid-deploy
-// freeze (EC starvation) round-trips: a quicksaved half-deployed
-// leg reloads at the same position with target_position still set,
-// and resumes if the bus recovers.
+// A landing leg (specs/design/landing-legs.md LEG-18).
 message LandingLegState {
-  bool   requires_staging = 1;
-  bool   starts_deployed  = 2;
-  bool   activated        = 3;
-  double position         = 4;
-  double target_position  = 5;
+  // How far it is out, 0 folded to 1 out, as a ramp.
+  StoreSegment position = 1;
+  // What the player asked for last.
+  bool extend = 2;
+  // The shape it last came to rest in: out rather than folded.
+  bool settled_out = 3;
+  // It has swung out and stands on what it meets.
+  bool out = 4;
+  // How far its strut is up its axis from fully extended, m.
+  double up_m = 5;
+  // The share of its motor's full pace its load lets it have, and the share
+  // of its power it gets.
+  double pace = 6;
+  double power = 7;
+  // What it bore along its axis in the last step, N, and whether its foot
+  // was on the ground.
+  double load_n = 8;
+  bool down = 9;
+  // How far up its axis its motor has its strut, m.
+  double short_m = 10;
 }
 
 // NTR (LV-N) reactor state. The reactor sits in one of five state-

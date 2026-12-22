@@ -46,6 +46,8 @@ namespace Nova.Client {
     sealed class Entry {
       public readonly List<P.PartMeshes> States = new List<P.PartMeshes>();
       public readonly List<List<Source>> Sources = new List<List<Source>>();
+      // A landing leg's sliding strut: the object it hangs from, or null.
+      public string Strut;
     }
 
     static readonly Dictionary<string, Entry> reports = new Dictionary<string, Entry>();
@@ -108,9 +110,9 @@ namespace Nova.Client {
     // shrouds off): FIXED, or for a part that deploys FOLDED at the start
     // of its animation and EXTENDED at its end (both at the rest pose if
     // the animation was not found). Kept for SendMeshes and a reconnect.
-    public static List<P.PartMeshes> Report(Part prefab, string name, string variant, bool deploys, Animation animation, string clip) {
+    public static List<P.PartMeshes> Report(Part prefab, string name, string variant, bool deploys, Animation animation, string clip, string strut = null) {
       Index();
-      var entry = new Entry();
+      var entry = new Entry { Strut = strut };
       AnimationClip c = animation != null && !string.IsNullOrEmpty(clip) ? animation.GetClip(clip) : null;
       Transform part = prefab.transform;
       if (!deploys) {
@@ -125,38 +127,51 @@ namespace Nova.Client {
       return entry.States;
     }
 
-    // Both ends of the deploy animation. Sampled on the prefab; if that
+    // Both ends of the deploy animation.
+    static void Deployed(Part prefab, string name, string variant, Animation animation, AnimationClip clip, Entry entry) {
+      bool found = Sampled(prefab, name, animation, clip, (root, part, pre, sample) => {
+        sample(0f);
+        Describe(root, part, pre, name, variant, P.ShapeState.ShapeStateFolded, entry);
+        sample(1f);
+        Describe(root, part, pre, name, variant, P.ShapeState.ShapeStateExtended, entry);
+      });
+      if (found) return;
+      Transform rest = prefab.transform;
+      Describe(rest, rest, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateFolded, entry);
+      Describe(rest, rest, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateExtended, entry);
+    }
+
+    // What is read of a model with its deploy clip held at shares of its
+    // length: `root` the object read from, `part` the one whose activity is
+    // not tested (null for a copy), `pre` from root's space to the part's
+    // axes, `sample` the clip held at a share.
+    public delegate void Reading(Transform root, Transform part, Matrix4x4 pre, Action<float> sample);
+
+    // Read a part's model along its deploy clip. Sampled on the prefab; if that
     // moves nothing (a prefab is inactive), on an active copy of its model,
     // destroyed at once. The prefab is left as it was: a clip also writes
     // what is not a transform (objects on or off, components enabled,
     // materials, blend shapes), so it is sampled at its start again, then
     // every transform, object and component is put back as it was, even if
-    // describing it throws.
-    static void Deployed(Part prefab, string name, string variant, Animation animation, AnimationClip clip, Entry entry) {
+    // reading it throws. False if the clip's object is not in the model.
+    public static bool Sampled(Part prefab, string name, Animation animation, AnimationClip clip, Reading read) {
       Transform part = prefab.transform;
       Snapshot rest = Take(part);
       bool moved;
       try {
         clip.SampleAnimation(animation.gameObject, clip.length);
         moved = rest.Moved();
-        if (moved) {
-          clip.SampleAnimation(animation.gameObject, 0f);
-          Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateFolded, entry);
-          clip.SampleAnimation(animation.gameObject, clip.length);
-          Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateExtended, entry);
-        }
+        if (moved) read(part, part, Matrix4x4.identity, share => clip.SampleAnimation(animation.gameObject, share * clip.length));
       } finally {
         clip.SampleAnimation(animation.gameObject, 0f);
         rest.Restore();
       }
-      if (moved) return;
+      if (moved) return true;
       Transform model = part.Find("model");
       List<int> toAnimation = model != null ? PathTo(model, animation.transform) : null;
       if (toAnimation == null) {
         Log.Warn("the deploy animation " + clip.name + " of " + name + " is not under its model; both of its shapes are its rest pose");
-        Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateFolded, entry);
-        Describe(part, part, Matrix4x4.identity, name, variant, P.ShapeState.ShapeStateExtended, entry);
-        return;
+        return false;
       }
     // The copy's `model` stands where the prefab's does in the part.
       Matrix4x4 partFromModel = part.worldToLocalMatrix * model.localToWorldMatrix;
@@ -168,13 +183,11 @@ namespace Nova.Client {
         Snapshot copyRest = Take(copy.transform);
         clip.SampleAnimation(at.gameObject, clip.length);
         if (!copyRest.Moved()) Log.Warn("the deploy animation " + clip.name + " of " + name + " moves nothing; both of its shapes are its rest pose");
-        clip.SampleAnimation(at.gameObject, 0f);
-        Describe(copy.transform, null, partFromModel, name, variant, P.ShapeState.ShapeStateFolded, entry);
-        clip.SampleAnimation(at.gameObject, clip.length);
-        Describe(copy.transform, null, partFromModel, name, variant, P.ShapeState.ShapeStateExtended, entry);
+        read(copy.transform, null, partFromModel, share => clip.SampleAnimation(at.gameObject, share * clip.length));
       } finally {
         UnityEngine.Object.DestroyImmediate(copy);
       }
+      return true;
     }
 
     static List<int> PathTo(Transform root, Transform t) {
@@ -266,6 +279,7 @@ namespace Nova.Client {
       }
 
       foreach (Transform t in all) {
+        int before = report.Meshes.Count;
         Matrix4x4 m = toPart * t.localToWorldMatrix;
         int layer = t.gameObject.layer;
         MeshRenderer renderer = t.GetComponent<MeshRenderer>();
@@ -315,6 +329,8 @@ namespace Nova.Client {
             Log.Info("the " + kind + " collider of " + name + "'s " + t.name + " is in no model file; it is left out of its shape");
           }
         }
+        if (entry.Strut != null && report.Meshes.Count > before && Under(t, root, entry.Strut))
+          for (int i = before; i < report.Meshes.Count; i++) report.Meshes[i].Strut = true;
       }
       // The server refuses the report (proto: PartMeshes' limits); said
       // here too, so that KSP's log names the part.
@@ -322,6 +338,11 @@ namespace Nova.Client {
         Log.Warn("the meshes of " + name + " (" + state + ") are " + report.Meshes.Count + " placements, more than the " + MaxMeshesPerPart + " the server takes");
       entry.States.Add(report);
       entry.Sources.Add(sources);
+    }
+
+    static bool Under(Transform t, Transform root, string name) {
+      for (; t != null && t != root; t = t.parent) if (t.name == name) return true;
+      return false;
     }
 
     // A primitive collider's place in a model file: the object's path from
@@ -479,7 +500,7 @@ namespace Nova.Client {
               continue;
             }
             P.MeshTriangles triangles = source != null ? TrianglesOf(source) : new P.MeshTriangles();
-            answer.Meshes.Add(new P.MeshPlacement { Kind = m.Kind, Triangles = triangles, Layer = m.Layer, Trigger = m.Trigger, Object = m.Object });
+            answer.Meshes.Add(new P.MeshPlacement { Kind = m.Kind, Triangles = triangles, Strut = m.Strut, Layer = m.Layer, Trigger = m.Trigger, Object = m.Object });
           }
           answers.Add(answer);
         }
@@ -501,7 +522,7 @@ namespace Nova.Client {
       foreach (int i in order) {
         if (Size(fitted) <= bytes) break;
         P.MeshPlacement m = fitted.Meshes[i];
-        fitted.Meshes[i] = new P.MeshPlacement { Kind = m.Kind, Triangles = new P.MeshTriangles(), Layer = m.Layer, Trigger = m.Trigger, Object = m.Object };
+        fitted.Meshes[i] = new P.MeshPlacement { Kind = m.Kind, Triangles = new P.MeshTriangles(), Strut = m.Strut, Layer = m.Layer, Trigger = m.Trigger, Object = m.Object };
         dropped.Add(m.Object);
       }
       Log.Warn("the meshes of " + report.Name + " (" + report.State + ") are too large to send; sent without " + string.Join(", ", dropped.ToArray()));

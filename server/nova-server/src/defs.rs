@@ -312,10 +312,15 @@
 //! [landing_leg]
 //! deploy_animation = "Deploy"
 //! motor_power_w = 30
-//! deploy_s = 2
-//! deploy_threshold = 1.0
-//! requires_staging = true
-//! starts_deployed = false
+//! deploy_s = 2                   # the whole way, unloaded, at full power
+//! lift_n = 40000                 # the load along the leg its motor stalls at
+//! travel_m = 0.75                # how far its strut can be pushed in
+//! preload_n = 30000              # the load its spring is held in at
+//! spring_n_per_m = 60000
+//! damping_in_n_s_per_m = 6000    # as the strut goes in, and comes out
+//! damping_out_n_s_per_m = 90000
+//! strength_n = 120000            # the most it bears along its axis
+//! stop_m = 0.05                  # how far its stop gives before it breaks
 //!
 //! [effects]                  # the engine's plume, for Waterfall
 //! waterfall_template = "waterfall-kerolox-sustainer-1"
@@ -470,7 +475,6 @@ pub const INERT_COMPONENTS: &[&str] = &[
     "ion_engine",
     "docking_port",
     "mystery_goo",
-    "landing_leg",
     "effects",
 ];
 
@@ -985,12 +989,16 @@ struct MysteryGooDoc {
 #[allow(dead_code)]
 struct LandingLegDoc {
     deploy_animation: String,
-    motor_power_w: f64,
-    deploy_s: f64,
-    /// Fraction deployed at which the foot takes load.
-    deploy_threshold: f64,
-    requires_staging: bool,
-    starts_deployed: bool,
+    motor_power_w: Spanned<f64>,
+    deploy_s: Spanned<f64>,
+    lift_n: Spanned<f64>,
+    travel_m: Spanned<f64>,
+    preload_n: Spanned<f64>,
+    spring_n_per_m: Spanned<f64>,
+    damping_in_n_s_per_m: Spanned<f64>,
+    damping_out_n_s_per_m: Spanned<f64>,
+    strength_n: Spanned<f64>,
+    stop_m: Spanned<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1612,11 +1620,33 @@ fn part(
             deploy,
         });
     }
-    let spans: [(&str, Option<Range<usize>>); 5] = [
+    if let Some(leg) = &doc.landing_leg {
+        let _ = declared("landing_leg", leg.span())?;
+        let l = leg.get_ref();
+        let strength_n = place.positive(&l.strength_n, "strength_n")?;
+        let preload_n = place.finite_at_least(&l.preload_n, 0.0, "preload_n")?;
+        if preload_n >= strength_n {
+            return Err(place.problem(l.preload_n.span(), format!("`preload_n = {preload_n}` is not below `strength_n = {strength_n}`")));
+        }
+        def.leg = Some(crate::catalog::LandingLegDef {
+            deploy: crate::catalog::DeployDef { animation: l.deploy_animation.clone(), retractable: true, seconds: Some(place.positive(&l.deploy_s, "deploy_s")?) },
+            motor_power_w: place.finite_at_least(&l.motor_power_w, 0.0, "motor_power_w")?,
+            deploy_s: *l.deploy_s.get_ref(),
+            lift_n: place.positive(&l.lift_n, "lift_n")?,
+            travel_m: place.positive(&l.travel_m, "travel_m")?,
+            preload_n,
+            spring_n_per_m: place.positive(&l.spring_n_per_m, "spring_n_per_m")?,
+            damping_in_n_s_per_m: place.positive(&l.damping_in_n_s_per_m, "damping_in_n_s_per_m")?,
+            damping_out_n_s_per_m: place.positive(&l.damping_out_n_s_per_m, "damping_out_n_s_per_m")?,
+            strength_n,
+            stop_m: place.positive(&l.stop_m, "stop_m")?,
+            geometry: None,
+        });
+    }
+    let spans: [(&str, Option<Range<usize>>); 4] = [
         ("ion_engine", doc.ion_engine.as_ref().map(Spanned::span)),
         ("docking_port", doc.docking_port.as_ref().map(Spanned::span)),
         ("mystery_goo", doc.mystery_goo.as_ref().map(Spanned::span)),
-        ("landing_leg", doc.landing_leg.as_ref().map(Spanned::span)),
         ("effects", doc.effects.as_ref().map(Spanned::span)),
     ];
     debug_assert!(spans.iter().map(|(name, _)| *name).eq(INERT_COMPONENTS.iter().copied()));
@@ -2493,9 +2523,14 @@ initial_samples = ["prime", "prime", "dark"]
 deploy_animation = "Deploy"
 motor_power_w = 30
 deploy_s = 2
-deploy_threshold = 1.0
-requires_staging = true
-starts_deployed = false
+lift_n = 40000
+travel_m = 0.75
+preload_n = 30000
+spring_n_per_m = 60000
+damping_in_n_s_per_m = 6000
+damping_out_n_s_per_m = 90000
+strength_n = 120000
+stop_m = 0.05
 [radiator]
 vacuum_cooling_w = 5000
 atm_cooling_w = 7000
@@ -2643,6 +2678,7 @@ max_force_n = 200000"#;
             ("a missing key", "pitch_torque_nm = 5000\n", "", "missing field `pitch_torque_nm`"),
             ("a negative torque", "yaw_torque_nm = 5000", "yaw_torque_nm = -1", "`reaction_wheel.yaw_torque_nm = -1` is not a number of at least 0"),
             ("a number that is not one", "deploy_s = 2", "deploy_s = nan", "`landing_leg.deploy_s = NaN` is not a number of at least 0"),
+            ("a leg that springs at more than it bears", "preload_n = 30000", "preload_n = 130000", "`preload_n = 130000` is not below `strength_n = 120000`"),
             ("text for a number", "gain = 1", "gain = \"high\"", "invalid type: string \"high\""),
             ("RCS burning what nobody defines", "thruster_transform = \"RCSthruster\"\n[[rcs.propellant]]\nresource = \"Fuel\"", "[[rcs.propellant]]\nresource = \"Unobtainium\"", "resource \"Unobtainium\" is not defined"),
             ("RCS burning nothing", "thruster_transform = \"RCSthruster\"\n[[rcs.propellant]]\nresource = \"Fuel\"\nratio = 1", "", "the RCS has no propellant with mass"),

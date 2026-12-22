@@ -178,10 +178,10 @@ namespace Nova.Client {
   //         (the debug toolbar's reload) would put stock's crew mass back.
   //
   // H. Attitude control is the server's (specs/design/control.md).
-  //    30-31. ActionGroupList.ToggleGroup / SetGroup, for the SAS and RCS
+  //    30-31. ActionGroupList.ToggleGroup / SetGroup, for the SAS, RCS and gear
   //         groups of a vessel the server knows, in flight: the one funnel
-  //         under stock's T and R keys, the F key's hold, and the lamps'
-  //         buttons. They become the SetSas and SetRcs commands, which name
+  //         under stock's T, R and G keys, the F key's hold, and the lamps'
+  //         buttons. They become the SetSas, SetRcs and SetLegs commands, which name
   //         the state wanted (Switches.cs; SetGroup only when it would change
   //         it), and the group stays as it is; the server's answer comes
   //         back in VesselOutput.control, which
@@ -648,9 +648,9 @@ namespace Nova.Client {
     }
 
     // H. Attitude control is the server's.
-    static bool IsSwitch(KSPActionGroup group) => group == KSPActionGroup.SAS || group == KSPActionGroup.RCS;
+    static bool IsSwitch(KSPActionGroup group) => group == KSPActionGroup.SAS || group == KSPActionGroup.RCS || group == KSPActionGroup.Gear;
 
-    // The player flipped SAS or RCS on `list`'s vessel, or set it to `to`:
+    // The player flipped SAS, RCS or the landing gear on `list`'s vessel, or set it to `to`:
     // the server is asked for the state that comes to, unless it is in it.
     static void AskSwitch(ActionGroupList list, KSPActionGroup group, bool? to = null) {
       NovaClient nova = NovaClient.Instance;
@@ -659,7 +659,7 @@ namespace Nova.Client {
         Log.Info(group + " switched on a vessel the server does not know; ignored");
         return;
       }
-      Switches.Which which = group == KSPActionGroup.SAS ? Switches.Which.Sas : Switches.Which.Rcs;
+      Switches.Which which = group == KSPActionGroup.SAS ? Switches.Which.Sas : group == KSPActionGroup.RCS ? Switches.Which.Rcs : Switches.Which.Legs;
       bool expected = nova.SwitchExpected(id, which, list[group]);
       bool on = to ?? !expected;
       if (on != expected) nova.SetSwitch(id, which, on);

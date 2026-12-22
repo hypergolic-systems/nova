@@ -45,7 +45,7 @@ fn placed(p: &str, parent: Option<usize>, stage: Option<usize>, at: [f32; 3]) ->
             ..Default::default()
         },
         tanks: None,
-        antenna_relay: false,
+        antenna_relay: false, legs_extended: false,
         shape: Default::default(),
         seat_titles: Vec::new(),
         source: (0, 0),

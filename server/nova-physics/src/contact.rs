@@ -22,10 +22,12 @@
 //! what it keeps. So a point the vessel only comes near never changes its
 //! velocity, but for an impact, which takes time (`IMPACT_S`): the points
 //! that would strike while the first is still being stopped are stopped with
-//! it, the later the less (`VesselGround::solve`). Nothing is carried from step to step (but the last push, for a
+//! it, the later the less (`VesselGround::solve`). A landing leg's foot does
+//! not strike: its strut is one more unknown of the problem (`leg`). Nothing is carried from step to step (but the last push, for a
 //! vessel that touches another one: `VesselGround::push`).
 
 use crate::ground::{GroundMesh, Hull, Point, Search};
+use crate::leg::{Leg, Slide};
 use crate::loads::{footprint, Contact};
 use crate::{Q, V3};
 use rapier3d_f64::math::Matrix;
@@ -110,6 +112,8 @@ pub(crate) struct Touched {
     /// It was on the ground when it pushed (an impact also stops points
     /// about to strike: `IMPACT_S`).
     pub pressed: bool,
+    /// It is on the strut of a leg that slides.
+    pub leg: Option<usize>,
     key: [u32; 5],
 }
 
@@ -138,6 +142,8 @@ pub(crate) struct VesselGround {
     patches: BTreeMap<usize, (V3, f64)>,
     points: Vec<Point>,
     pub touched: Vec<Touched>,
+    /// The vessel's legs, for the step.
+    pub legs: Vec<Leg>,
     /// Where in `touched` a point is.
     index: BTreeMap<[u32; 5], usize>,
     /// The most iterations a solve of the step took, and how many ended
@@ -149,19 +155,21 @@ pub(crate) struct VesselGround {
 impl VesselGround {
     /// Before a step: what of the ground the vessel may touch in it, from
     /// its pose and motion and the change of motion its known forces make.
-    pub fn new(hulls: &[Hull], ground: &Ground, pose: &Pose, com: V3, velocity: (V3, V3), change: (V3, V3), dt: f64) -> VesselGround {
+    pub fn new(hulls: &[Hull], ground: &Ground, pose: &Pose, com: V3, velocity: (V3, V3), change: (V3, V3), dt: f64, legs: Vec<Leg>) -> VesselGround {
         let turn = ground.rotation.inverse();
         let at = pose * com;
         if hulls.is_empty() || ground.meshes.is_empty() || !(at.is_finite() && velocity.0.is_finite() && velocity.1.is_finite()) {
-            return VesselGround::default();
+            return VesselGround { legs, ..Default::default() };
         }
         let origin = turn * at;
         let rotation = turn * pose.rotation;
         let radius = hulls.iter().map(|h| (h.centre - com).length() + h.radius).fold(0.0, f64::max);
         let speed = (velocity.0 - ground.spin.cross(at)).length() + change.0.length() + ((velocity.1 - ground.spin).length() + change.1.length()) * radius;
         let reach = MARGIN_M + speed * (dt * 1.5 + IMPACT_S);
-        let search = Search::new(hulls, &ground.meshes, origin, &Pose::from_parts(-(rotation * com), rotation), reach);
-        VesselGround { search, com, radius, rate: (change.0 / dt, change.1 / dt), ..Default::default() }
+        // A strut comes out by itself too.
+        let reach = legs.iter().filter(|l| l.slides()).map(|l| reach + 1.5 * dt * l.free(dt).abs()).fold(reach, f64::max);
+        let search = Search::new(hulls, &ground.meshes, origin, &Pose::from_parts(-(rotation * com), rotation), &|h| slid(hulls, &legs, h), reach);
+        VesselGround { search, com, radius, rate: (change.0 / dt, change.1 / dt), legs, ..Default::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -172,6 +180,18 @@ impl VesselGround {
         if self.search.is_empty() {
             return;
         }
+        let mut legs = std::mem::take(&mut self.legs);
+        if body.pass == SolvePass::Biased {
+            legs.iter_mut().for_each(Leg::begin);
+        }
+        self.solve_with(body, hulls, ground, &mut legs);
+        if !matches!(body.pass, SolvePass::Biased | SolvePass::WarmStart) {
+            legs.iter_mut().for_each(|l| l.end(body.dt));
+        }
+        self.legs = legs;
+    }
+
+    fn solve_with(&mut self, body: &mut SubstepBody, hulls: &[Hull], ground: &Ground, legs: &mut [Leg]) {
         if body.pass == SolvePass::WarmStart {
             self.applied = self.push;
             if self.push != (V3::ZERO, V3::ZERO) {
@@ -207,10 +227,22 @@ impl VesselGround {
             }
         };
         let speed = (u - ground_at(com)).length() + (w - spin).length() * self.radius;
-        let reach = if biased { 0.005 + 2.0 * h * speed } else { ON_M };
-        let motion = |x: V3| if biased { (u + w.cross(x - com) - ground_at(x)) * h } else { V3::ZERO };
+        // The struts, as they would move with nothing on their feet.
+        let free_speed: Vec<f64> = legs.iter().map(|l| if l.slides() { l.free(h) } else { 0.0 }).collect();
+        let fastest = free_speed.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        let reach = if biased { 0.005 + 2.0 * h * (speed + fastest) } else { ON_M };
+        let axes: Vec<V3> = legs.iter().map(|l| rotation * l.axis).collect();
+        let slides_with = |hull: usize| hulls[hull].leg.filter(|&l| legs[l].slides());
+        let motion = |hull: usize, x: V3| {
+            if !biased {
+                return V3::ZERO;
+            }
+            let strut = slides_with(hull).map_or(V3::ZERO, |l| axes[l] * free_speed[l]);
+            (u + w.cross(x - com) + strut - ground_at(x)) * h
+        };
         self.points.clear();
-        self.search.points(hulls, &ground.meshes, &at, reach, &motion, &mut self.points);
+        self.search.points(hulls, &ground.meshes, &at, &|h| slid(hulls, legs, h), reach, &motion, &mut self.points);
+        let leg_of = |p: &Point| slides_with(p.key[0] as usize);
 
         let im = body.inv_mass.x;
         let half_mass = im.max(0.0).sqrt();
@@ -232,14 +264,15 @@ impl VesselGround {
             };
             let t1 = p.normal.any_orthonormal_vector();
             let t2 = p.normal.cross(t1);
-            Row { n: along(p.normal), t: [along(t1), along(t2)], bound, short: bound - rel.dot(p.normal), slip: [rel.dot(t1), rel.dot(t2)], limit, stiff: STIFF_SLIP / im.max(1e-300), centre: [0.0; 2], width: 0.0, rocks: None, push: 0.0, off: 0.0 }
+            let slide = leg_of(p).map(|l| (l, [p.normal, t1, t2].map(|d| d.dot(axes[l]))));
+            Row { slide, n: along(p.normal), t: [along(t1), along(t2)], bound, short: bound - rel.dot(p.normal), slip: [rel.dot(t1), rel.dot(t2)], limit, stiff: STIFF_SLIP / im.max(1e-300), centre: [0.0; 2], width: 0.0, rocks: None, push: 0.0, off: 0.0, drag: [0.0; 2] }
         };
         let limits = std::mem::take(&mut self.limits);
         let limit = |p: &Point| limits.binary_search_by(|l| l.0.cmp(&p.key)).map_or(0.0, |i| limits[i].1);
         let effort = &mut (self.iterations, self.unconverged);
-        let mut solved = |rows: &mut [Row]| {
+        let mut solved = |rows: &mut [Row], slides: &mut [Slide]| {
             let mut z = [0.0; 6];
-            let (n, ok) = solve(rows, 1.0 / im, &mut z);
+            let (n, ok) = solve(rows, slides, 1.0 / im, &mut z);
             effort.0 = effort.0.max(n);
             effort.1 += usize::from(!ok);
             (V3::new(z[0], z[1], z[2]) * half_mass, half_inertia * V3::new(z[3], z[4], z[5]))
@@ -252,10 +285,21 @@ impl VesselGround {
         if biased {
             self.start = at;
         }
+        // What the ground does at each point on a strut, along its normal and
+        // across it.
+        let mut on_legs: Vec<(usize, Point, V3)> = Vec::new();
         // The moment against rocking and rolling on what it touches: from the
-        // points on the ground, about their middle.
+        // points on the ground, about their middle. A leg's foot turns at its
+        // ankle and bears none.
         let patches = &mut self.patches;
         let mut rocking = |points: &[Point]| -> Option<Rocking> {
+            let solid: Vec<Point>;
+            let points = if legs.is_empty() {
+                points
+            } else {
+                solid = points.iter().filter(|p| leg_of(p).is_none()).copied().collect();
+                &solid
+            };
             let n = points.iter().map(|p| p.normal).sum::<V3>().normalize_or_zero();
             if biased || ground.rocking <= 0.0 || im <= 0.0 || n == V3::ZERO {
                 return None;
@@ -264,7 +308,7 @@ impl VesselGround {
                 if !patches.contains_key(&p.part) {
                     let patch = {
                         let on: Vec<Contact> = points.iter().filter(|q| q.part == p.part).map(|q| Contact { point: at * q.body, normal: q.normal }).collect();
-                        let verts: Vec<V3> = hulls.iter().filter(|h| h.part == p.part).flat_map(|h| h.points.iter().map(|&x| at * x)).collect();
+                        let verts: Vec<V3> = hulls.iter().filter(|h| h.part == p.part && h.on).flat_map(|h| h.points.iter().map(|&x| at * x)).collect();
                         let (middle, half) = footprint(&on, &verts).unwrap_or((at * p.body, 0.0));
                         (at.inverse() * middle, half)
                     };
@@ -289,15 +333,41 @@ impl VesselGround {
             let x = at * p.body;
             -(before.0 + before.1.cross(x - com) - ground_at(x)).dot(p.normal)
         };
-        let struck = !biased && im > 0.0 && self.points.iter().any(|p| closing(p) * IMPACT_S > ON_M);
+        let struck = !biased && im > 0.0 && self.points.iter().any(|p| leg_of(p).is_none() && closing(p) * IMPACT_S > ON_M);
+        let mut slides: Vec<Slide> = legs.iter().map(|l| l.slide(h, STIFF_NORMAL / im.max(1e-300))).collect();
+        let friction = |rows: &[Row], points: &[Point], out: &mut Vec<(usize, Point, V3)>| {
+            for (r, p) in rows.iter().zip(points) {
+                if let Some((l, _)) = r.slide {
+                    let t1 = p.normal.any_orthonormal_vector();
+                    let t2 = p.normal.cross(t1);
+                    out.push((l, *p, p.normal * r.push + t1 * r.drag[0] + t2 * r.drag[1]));
+                }
+            }
+        };
         if struck {
+            // The legs bear what they bear at the speed it comes in at; what
+            // strikes is stopped from what they leave of it.
+            let mut feet: Vec<Point> = Vec::new();
+            if !legs.is_empty() {
+                feet = self.points.iter().filter(|p| leg_of(p).is_some()).copied().collect();
+                self.points.retain(|p| leg_of(p).is_none());
+            }
+            let mut feet_pushes = Vec::new();
+            if !feet.is_empty() {
+                let mut rows: Vec<Row> = feet.iter().map(|p| row(p, (u, w), 0.0, limit(p))).collect();
+                change = solved(&mut rows, &mut slides);
+                feet_pushes = rows.iter().map(|r| (r.push, true)).collect();
+                friction(&rows, &feet, &mut on_legs);
+            }
+
             // From where the substep began, when each point gets to the
             // ground: those on it now, and those that will be soon.
             let ahead = h + IMPACT_S;
             let on: Vec<Point> = std::mem::take(&mut self.points);
             let mut soon = Vec::new();
             let towards = |x: V3| (before.0 + before.1.cross(x - self.start * self.com) - ground_at(x)) * ahead;
-            self.search.points(hulls, &ground.meshes, &self.start, speed * ahead, &towards, &mut soon);
+            self.search.points(hulls, &ground.meshes, &self.start, &|h| slid(hulls, legs, h), speed * ahead, &|_, x| towards(x), &mut soon);
+            soon.retain(|p| leg_of(p).is_none());
             soon.sort_unstable_by_key(|p| p.key);
             let when = |p: &Point| {
                 let c = closing(p);
@@ -339,7 +409,7 @@ impl VesselGround {
                     }
                     rows.push(k.row(now.1 - spin));
                 }
-                let z = solved(&mut rows);
+                let z = solved(&mut rows, &mut []);
                 change = (change.0 + z.0 * share, change.1 + z.1 * share);
                 for (r, i) in rows.iter().zip(of) {
                     pushes[i].0 += r.push * share;
@@ -348,7 +418,8 @@ impl VesselGround {
             for ((_, _, on), push) in points.iter().zip(&mut pushes) {
                 push.1 = *on;
             }
-            self.points = points.into_iter().map(|p| p.0).collect();
+            self.points = points.into_iter().map(|p| p.0).chain(feet).collect();
+            pushes.extend(feet_pushes);
         } else if im > 0.0 && !self.points.is_empty() {
             let mut rows: Vec<Row> = self.points.iter().map(|p| row(p, (u, w), 0.0, limit(p))).collect();
             if let Some(k) = rocking(&self.points) {
@@ -369,7 +440,11 @@ impl VesselGround {
                 if biased {
                     for ((p, r), off) in self.points.iter().zip(&mut rows).zip(&mut off) {
                         let x = at * p.body - com;
-                        let bent = p.normal.dot(turned * x - x - (w + change.1).cross(x) * h);
+                        let mut bent = p.normal.dot(turned * x - x - (w + change.1).cross(x) * h);
+                        if let Some((l, _)) = r.slide {
+                            let strut = axes[l] * (slides[l].speed * h);
+                            bent += p.normal.dot(turned * strut - strut);
+                        }
                         let gap = p.gap + bent;
                         let bound = if gap > NO_GAP_M {
                             -gap / h
@@ -387,17 +462,37 @@ impl VesselGround {
                 if again > 0 && far <= 0.01 * ON_M {
                     break;
                 }
-                change = solved(&mut rows);
+                change = solved(&mut rows, &mut slides);
                 if !biased {
                     break;
                 }
             }
             rows.truncate(self.points.len());
+            friction(&rows, &self.points, &mut on_legs);
             pushes = rows.iter().map(|r| (r.push, true)).collect();
             self.limits.extend(self.points.iter().zip(&rows).map(|(p, r)| (p.key, r.limit)));
             self.limits.sort_unstable_by_key(|l| l.0);
         }
         (self.iterations, self.unconverged) = *effort;
+        if biased {
+            let mut on = vec![false; legs.len()];
+            self.points.iter().filter_map(leg_of).for_each(|l| on[l] = true);
+            for (l, leg) in legs.iter_mut().enumerate() {
+                if leg.held {
+                    leg.up = leg.up.max((leg.short + leg.rate * h).max(0.0));
+                } else if leg.out {
+                    leg.moved(if on[l] && im > 0.0 { slides[l].speed } else { free_speed[l] }, h);
+                }
+            }
+        } else {
+            let to_body = rotation.inverse();
+            for (l, p, impulse) in &on_legs {
+                let (leg, j) = (&mut legs[*l], to_body * *impulse);
+                leg.moment += (p.body - leg.foot - leg.axis * leg.up).cross(j);
+                leg.impulse += j;
+                leg.down = true;
+            }
+        }
         let push = (turn * change.0, turn * change.1);
         if !(push.0.is_finite() && push.1.is_finite()) {
             // Nothing sensible can be done to a body of no sensible motion.
@@ -418,7 +513,7 @@ impl VesselGround {
                     Some(t) => (t.impulse, t.pressed) = (t.impulse + push, t.pressed || on),
                     None => {
                         self.index.insert(p.key, self.touched.len());
-                        self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: push, pressed: on, key: p.key });
+                        self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: push, pressed: on, leg: hulls[p.key[0] as usize].leg.filter(|&l| legs[l].slides()), key: p.key });
                     }
                 }
             }
@@ -436,14 +531,15 @@ impl VesselGround {
         let turned = back * pose.rotation;
         let at = Pose::from_parts(back * (pose * self.com) - self.search.origin - turned * self.com, turned);
         self.points.clear();
-        self.search.points(hulls, &ground.meshes, &at, near, &|_| V3::ZERO, &mut self.points);
+        let legs = &self.legs;
+        self.search.points(hulls, &ground.meshes, &at, &|h| slid(hulls, legs, h), near, &|_, _| V3::ZERO, &mut self.points);
         for t in &mut self.touched {
             t.near = false;
         }
         for p in &self.points {
             match self.index.get(&p.key).map(|&i| &mut self.touched[i]) {
                 Some(t) => (t.body, t.normal, t.gap, t.near) = (p.body, p.normal, p.gap, true),
-                None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: 0.0, pressed: false, key: p.key }),
+                None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: 0.0, pressed: false, leg: hulls[p.key[0] as usize].leg.filter(|&l| legs[l].slides()), key: p.key }),
             }
         }
         for t in &mut self.touched {
@@ -451,6 +547,11 @@ impl VesselGround {
         }
         self.touched.sort_by_key(|t| t.key);
     }
+}
+
+/// How far a hull is from where it is drawn: a strut in its leg.
+fn slid(hulls: &[Hull], legs: &[Leg], hull: usize) -> V3 {
+    hulls[hull].leg.map_or(V3::ZERO, |l| legs[l].shift())
 }
 
 /// The moment against a vessel's rocking and rolling on the ground. A rocking
@@ -486,7 +587,7 @@ impl Rocking {
 
     /// With the vessel turning at `rate` against the ground.
     fn row(&self, rate: V3) -> Row {
-        Row { n: [0.0; 6], t: self.t, bound: 0.0, short: f64::NEG_INFINITY, slip: self.axes.map(|a| rate.dot(a)), limit: 0.0, stiff: 0.0, centre: [0.0; 2], width: 0.0, rocks: Some(self.per_root), push: 0.0, off: 0.0 }
+        Row { slide: None, drag: [0.0; 2], n: [0.0; 6], t: self.t, bound: 0.0, short: f64::NEG_INFINITY, slip: self.axes.map(|a| rate.dot(a)), limit: 0.0, stiff: 0.0, centre: [0.0; 2], width: 0.0, rocks: Some(self.per_root), push: 0.0, off: 0.0 }
     }
 }
 
@@ -495,6 +596,9 @@ impl Rocking {
 /// what it is without the ground plus that direction's row times `z`.
 #[derive(Clone, Copy, Debug)]
 struct Row {
+    /// On a leg's strut: which, and what the strut's speed adds to the
+    /// point's along the normal and the two directions across it.
+    slide: Option<(usize, [f64; 3])>,
     n: V6,
     t: [V6; 2],
     /// The least it may leave the ground by, m/s.
@@ -521,6 +625,8 @@ struct Row {
     push: f64,
     /// How far the limit was from what the push allows, N·s.
     off: f64,
+    /// What friction does to the vessel along `t`, N·s.
+    drag: [f64; 2],
 }
 
 impl Row {
@@ -531,6 +637,34 @@ impl Row {
         } else {
             [0.0; 2]
         }
+    }
+
+    /// Its velocities along the normal and across it that `z` and the
+    /// struts' speeds make.
+    fn moves(&self, z: &V6, speed: impl Fn(usize) -> f64) -> [f64; 3] {
+        let mut v = [dot(&self.n, z), dot(&self.t[0], z), dot(&self.t[1], z)];
+        if let Some((l, k)) = self.slide {
+            let s = speed(l);
+            v = [v[0] + k[0] * s, v[1] + k[1] * s, v[2] + k[2] * s];
+        }
+        v
+    }
+}
+
+/// A strut's share of a Newton step: its own gradient and curvature, and
+/// the curvature between it and the vessel's six velocities.
+#[derive(Clone, Copy, Default)]
+struct Strut {
+    g: f64,
+    h: f64,
+    across: V6,
+}
+
+impl Strut {
+    /// `k`·(a, s)·(a, s)ᵀ for a row of `s` on the strut and `a` on the rest.
+    fn curve(&mut self, a: &V6, s: f64, k: f64) {
+        self.h += k * s * s;
+        add(&mut self.across, a, k * s);
     }
 }
 
@@ -543,11 +677,13 @@ fn dot(a: &V6, b: &V6) -> f64 {
 /// iterations taken and whether it converged. However few it is given, what
 /// it returns has no more kinetic energy relative to the ground than the
 /// free motion at the limits it used.
-fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
+fn solve(rows: &mut [Row], slides: &mut [Slide], mass: f64, z: &mut V6) -> (usize, bool) {
     let kn = STIFF_NORMAL * mass;
     // (1e-10 m/s)² of the vessel's mass.
     let still = mass * 1e-20;
     let (mut taken, mut share) = (0, 1.0);
+    let mut struts = vec![Strut::default(); slides.len()];
+    let mut by = vec![0.0; slides.len()];
     for outer in 0..LIMITS {
         let mut converged = false;
         for _ in 0..NEWTON {
@@ -557,22 +693,37 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
             for (i, h) in hess.iter_mut().enumerate() {
                 h[i] = 1.0;
             }
+            for (s, l) in struts.iter_mut().zip(slides.iter()) {
+                let (g, h) = l.resists(l.speed);
+                *s = Strut { g, h, across: [0.0; 6] };
+            }
             for r in rows.iter() {
-                let e = r.short - dot(&r.n, z);
+                let v = r.moves(z, |l| slides[l].speed);
+                let e = r.short - v[0];
                 if e > 0.0 {
                     add(&mut g, &r.n, -kn * e);
                     outer_product(&mut hess, &r.n, &r.n, kn);
+                    if let Some((l, k)) = r.slide {
+                        struts[l].g -= kn * e * k[0];
+                        struts[l].curve(&r.n, k[0], kn);
+                    }
                 }
                 if r.limit > 0.0 {
                     let kt = r.stiff;
                     let about = r.about();
-                    let s = [r.slip[0] + dot(&r.t[0], z), r.slip[1] + dot(&r.t[1], z)];
+                    let s = [r.slip[0] + v[1], r.slip[1] + v[2]];
                     let q = [kt * s[0] - about[0], kt * s[1] - about[1]];
                     let size = (q[0] * q[0] + q[1] * q[1]).sqrt();
                     if size <= r.limit {
                         for (t, s) in r.t.iter().zip(s) {
                             add(&mut g, t, kt * s);
                             outer_product(&mut hess, t, t, kt);
+                        }
+                        if let Some((l, k)) = r.slide {
+                            for i in 0..2 {
+                                struts[l].g += kt * s[i] * k[i + 1];
+                                struts[l].curve(&r.t[i], k[i + 1], kt);
+                            }
                         }
                     } else {
                         let (c, d) = (q[0] / size, q[1] / size);
@@ -582,18 +733,36 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
                             *a = c * r.t[1][i] - d * r.t[0][i];
                         }
                         outer_product(&mut hess, &across, &across, kt * r.limit / size);
+                        if let Some((l, k)) = r.slide {
+                            struts[l].g += r.limit * (c * k[1] + d * k[2]);
+                            struts[l].curve(&across, c * k[2] - d * k[1], kt * r.limit / size);
+                        }
                     }
                 }
             }
+            // Each strut's speed is in its own rows only: taken out of the
+            // step first, and found from it after.
+            for s in &mut struts {
+                s.h = s.h.max(1e-9 * mass);
+                add(&mut g, &s.across, -s.g / s.h);
+                outer_product(&mut hess, &s.across, &s.across, -1.0 / s.h);
+            }
             let Some(d) = descend(&mut hess, &g) else { return (taken, false) };
-            let fall = -dot(&g, &d);
+            let mut fall = -dot(&g, &d);
+            for (s, by) in struts.iter().zip(&mut by) {
+                *by = -(s.g + dot(&s.across, &d)) / s.h;
+                fall += s.g * s.g / s.h;
+            }
             if fall.partial_cmp(&still) != Some(std::cmp::Ordering::Greater) {
                 converged = fall.is_finite();
                 break;
             }
-            let a = search(rows, z, &d, kn);
+            let a = search(rows, slides, z, &d, &by, kn);
             for (z, d) in z.iter_mut().zip(d) {
                 *z += a * d;
+            }
+            for (l, by) in slides.iter_mut().zip(&by) {
+                l.speed += a * by;
             }
         }
         // How far each limit is from what its push now allows, and how that
@@ -607,7 +776,14 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
                 r.centre = centre;
                 held
             } else {
-                r.push = kn * (r.short - dot(&r.n, z)).max(0.0);
+                let v = r.moves(z, |l| slides[l].speed);
+                r.push = kn * (r.short - v[0]).max(0.0);
+                if r.slide.is_some() {
+                    let q = [r.stiff * (r.slip[0] + v[1]), r.stiff * (r.slip[1] + v[2])];
+                    let size = (q[0] * q[0] + q[1] * q[1]).sqrt();
+                    let k = if size > r.limit { r.limit / size } else { 1.0 };
+                    r.drag = [-k * q[0], -k * q[1]];
+                }
                 pushed += r.push;
                 held += r.width * r.push;
                 centre = [centre[0] + r.centre[0] * r.push, centre[1] + r.centre[1] * r.push];
@@ -639,12 +815,15 @@ fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
 
 /// How far to go along `d` from `z` for the least of the function: it is
 /// convex, so where its slope, which only rises, crosses zero.
-fn search(rows: &[Row], z: &V6, d: &V6, kn: f64) -> f64 {
+fn search(rows: &[Row], slides: &[Slide], z: &V6, d: &V6, by: &[f64], kn: f64) -> f64 {
     let (zd, dd) = (dot(z, d), dot(d, d));
     // Each row along the line: its value at `z` and its change per unit.
     let lines: Vec<([f64; 6], &Row)> = rows
         .iter()
-        .map(|r| ([r.short - dot(&r.n, z), -dot(&r.n, d), r.slip[0] + dot(&r.t[0], z), dot(&r.t[0], d), r.slip[1] + dot(&r.t[1], z), dot(&r.t[1], d)], r))
+        .map(|r| {
+            let (v, dv) = (r.moves(z, |l| slides[l].speed), r.moves(d, |l| by[l]));
+            ([r.short - v[0], -dv[0], r.slip[0] + v[1], dv[1], r.slip[1] + v[2], dv[2]], r)
+        })
         .collect();
     let slope = |a: f64| {
         let (mut s, mut c) = (zd + a * dd, dd);
@@ -667,6 +846,11 @@ fn search(rows: &[Row], z: &V6, d: &V6, kn: f64) -> f64 {
                     c += k * kt * (x * dy - y * dx).powi(2) / (size * size);
                 }
             }
+        }
+        for (l, by) in slides.iter().zip(by) {
+            let (force, rise) = l.resists(l.speed + a * by);
+            s += force * by;
+            c += rise * by * by;
         }
         (s, c)
     };

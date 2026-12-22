@@ -610,6 +610,39 @@ namespace Nova.Client.Viewer {
       return true;
     }
 
+    // A landing leg of `vessel` at server time `tau`, as its pose is drawn
+    // there (VesselMotion.legs): between the two snapshots around τ, past
+    // the newest or up to a cut as the last had it. A snapshot that says
+    // nothing of the leg has it still and with nothing on it. False if none
+    // around τ says anything: it is where its PartOutput.deploy has it.
+    public bool Leg(uint vessel, double tau, uint part, out double position, out double pressed) {
+      position = pressed = 0;
+      VesselMotion a = null, c = null;
+      double at = 0, ct = 0;
+      foreach (Snapshot s in buffer) {
+        VesselMotion m = Find(s, vessel);
+        if (m == null) continue;
+        if (s.ServerTime <= tau || a == null) { a = m; at = s.ServerTime; continue; }
+        c = m;
+        ct = s.ServerTime;
+        break;
+      }
+      if (a == null) return false;
+      if (c != null && (at > tau || c.Cut || a.StructureRevision != c.StructureRevision)) c = null;
+      LegMotion la = LegOf(a, part), lc = c != null ? LegOf(c, part) : null;
+      if (la == null && lc == null) return false;
+      double share = c == null ? 0 : (tau - at) / (ct - at);
+      position = la == null ? lc.Position : lc == null ? la.Position : la.Position + (lc.Position - la.Position) * share;
+      double pa = la != null ? la.Pressed : 0, pc = c == null ? pa : lc != null ? lc.Pressed : 0;
+      pressed = pa + (pc - pa) * share;
+      return Num.IsFinite(position) && Num.IsFinite(pressed);
+    }
+
+    static LegMotion LegOf(VesselMotion m, uint part) {
+      foreach (LegMotion l in m.Legs) if (l.Part == part) return l;
+      return null;
+    }
+
     // The UT at server time `tau`: between the snapshots around it, as the
     // clock ran between them; past the newest, on at its rate for at most
     // the extrapolation cap; before the oldest, the oldest's. NaN with no

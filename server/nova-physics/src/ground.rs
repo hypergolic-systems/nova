@@ -291,6 +291,10 @@ pub(crate) struct Hull {
     edges: Vec<HullEdge>,
     pub centre: V3,
     pub radius: f64,
+    /// It is there now (a leg's hulls folded, or those of it out).
+    pub on: bool,
+    /// The leg it slides with (`VesselGround::legs`).
+    pub leg: Option<usize>,
 }
 
 impl Hull {
@@ -336,7 +340,7 @@ impl Hull {
                 Some(HullEdge { p, into: [into[0]?, into[1]?] })
             })
             .collect();
-        Hull { part, points, faces, edges, centre, radius }
+        Hull { part, points, faces, edges, centre, radius, on: true, leg: None }
     }
 }
 
@@ -403,10 +407,12 @@ impl Search {
     }
 
     /// `at` takes body axes to body-fixed ones relative to `origin`, now;
-    /// `reach` is how far any of the vessel's points can come in the step.
-    pub fn new(hulls: &[Hull], meshes: &[&GroundMesh], origin: V3, at: &Pose, reach: f64) -> Search {
+    /// `slid` is how far a hull is from where it is drawn, body axes, and
+    /// `reach` how far any of the vessel's points can come in the step.
+    pub fn new(hulls: &[Hull], meshes: &[&GroundMesh], origin: V3, at: &Pose, slid: &dyn Fn(usize) -> V3, reach: f64) -> Search {
         let mut near = Vec::new();
-        for (h, hull) in hulls.iter().enumerate() {
+        for (h, hull) in hulls.iter().enumerate().filter(|(_, h)| h.on) {
+            let at = &slide(at, slid(h));
             let centre = at * hull.centre;
             let r = hull.radius + reach;
             let around = Aabb::new(centre - V3::splat(r), centre + V3::splat(r));
@@ -504,10 +510,15 @@ impl Search {
 
     /// Every point where the hulls touch the ground, or are within `reach`
     /// of it, with the body at `at` and its point `x` (relative to the
-    /// origin) moving by `motion(x)` over the time looked ahead.
-    pub fn points(&self, hulls: &[Hull], meshes: &[&GroundMesh], at: &Pose, reach: f64, motion: &dyn Fn(V3) -> V3, out: &mut Vec<Point>) {
+    /// origin) on hull `h` moving by `motion(h, x)` over the time looked
+    /// ahead; `slid` as in [`Search::new`].
+    pub fn points(&self, hulls: &[Hull], meshes: &[&GroundMesh], at: &Pose, slid: &dyn Fn(usize) -> V3, reach: f64, motion: &dyn Fn(usize, V3) -> V3, out: &mut Vec<Point>) {
         for near in &self.near {
             let hull = &hulls[near.hull];
+            let by = slid(near.hull);
+            let at = &slide(at, by);
+            let motion = &|x: V3| motion(near.hull, x);
+            let first = out.len();
             let up = (self.origin + at * hull.centre).normalize_or_zero();
             let look = Look { origin: self.origin, hull, index: near.hull as u32, near, meshes, at, up, reach };
             let mut i = 0;
@@ -531,7 +542,19 @@ impl Search {
                     }
                 }
             }
+            if by != V3::ZERO {
+                out[first..].iter_mut().for_each(|p| p.body += by);
+            }
         }
+    }
+}
+
+/// `at` for a hull `by` from where it is drawn, body axes.
+fn slide(at: &Pose, by: V3) -> Pose {
+    if by == V3::ZERO {
+        *at
+    } else {
+        Pose::from_parts(at * by, at.rotation)
     }
 }
 

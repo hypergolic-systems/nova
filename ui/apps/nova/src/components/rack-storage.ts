@@ -3,7 +3,7 @@
 // build may have left there (missing, corrupt, or naming a section that no
 // longer exists), falling back to the defaults for anything it cannot use.
 
-export type SectionId = 'system' | 'power' | 'thermal' | 'prp' | 'tank' | 'science' | 'crew';
+export type SectionId = 'system' | 'power' | 'thermal' | 'prp' | 'tank' | 'science' | 'crew' | 'legs';
 
 export const RACK_STORAGE_KEY = 'nova.rack.sections';
 
@@ -19,6 +19,7 @@ export const RACK_DEFAULTS: Readonly<Record<SectionId, boolean>> = Object.freeze
   tank: false,
   science: false,
   crew: false,
+  legs: false,
 });
 
 /** The open state of every section from the stored JSON, defaults where it says nothing usable. */

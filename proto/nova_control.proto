@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 43;
+  PROTOCOL_VERSION_CURRENT = 45;
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +413,9 @@ message VesselControlState {
   bool rcs = 2;
   uint32 control_point = 3;  // part id; 0: none
   ReferenceFrame frame = 4;
+  // It has landing legs and every one is out or was asked out (landing-legs.md
+  // LEG-1): KSP's gear lamp, and what its gear key asks the opposite of.
+  bool legs = 5;
 }
 
 // What SAS and the navball measure against (specs/design/control.md CTL-25).
@@ -572,6 +575,8 @@ message Command {
     SetRcs set_rcs = 28;
     // A click on KSP's speed display; vessel 0 is the active one.
     SetReferenceFrame set_reference_frame = 29;
+    // KSP's gear key: all of a vessel's landing legs (LEG-1).
+    SetLegs set_legs = 32;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
@@ -625,6 +630,11 @@ message SetSas {
 message SetRcs {
   uint32 vessel = 1;
   bool on = 2;
+}
+// Extend or retract every landing leg of a vessel (landing-legs.md LEG-1).
+message SetLegs {
+  uint32 vessel = 1;
+  bool extended = 2;
 }
 
 // The player clicked KSP's speed display: the reference frame they want for
@@ -1165,7 +1175,9 @@ message EditorPart {
 // by key (the unit in the key), defaults included.
 message PartShape {
   uint32 part = 1;  // the server's id
-  string kind = 2;  // "payload" or "adapter"
+  // "payload" or "adapter"; or "leg", a landing leg, whose one dimension,
+  // "extended" (1 or 0), is how it is set to launch (EDIT-38).
+  string kind = 2;
   map<string, double> dims = 3;
 }
 
@@ -1335,6 +1347,10 @@ message SimulatedPart {
   ShapeRequest shape = 8;
   // Parachutes: what draws the canopy (unset for any other part).
   ParachuteDrawing parachute = 9;
+  // Landing legs: the animation that brings one out, its strut and foot to
+  // be measured on the model (PartGeometry.leg) and posed by it and by how
+  // far the strut is pressed in (LegMotion).
+  string leg_animation = 11;
 }
 
 // How KSP draws a parachute's canopy, as its definition names it: the
@@ -1447,6 +1463,7 @@ message MeshPlacement {
   int32 layer = 7;             // the object's Unity layer
   bool trigger = 8;            // a collider that is a trigger
   string object = 9;           // the object's name, for messages
+  bool strut = 10;             // it slides with a landing leg's strut
 }
 
 message MeshTriangles {
@@ -1489,6 +1506,27 @@ message PartGeometry {
   Quatd control_rotation = 9;
   bool has_gimbal = 10;
   bool has_control = 11;
+  // A landing leg's strut (landing-legs.md): unset if the model has none
+  // KSP can find.
+  LegGeometry leg = 12;
+}
+
+// Where a landing leg's strut is on its part, measured with its deploy
+// animation at even shares of its time (KSP's own part axes, as attach nodes'
+// are given).
+message LegGeometry {
+  // What the foot turns about, the leg fully out; for a foot that does not
+  // turn, the middle of its sole.
+  Vec3d foot = 1;
+  // The way the ground pushes the strut in, unit.
+  Vec3d axis = 2;
+  // At each share, from 0 (folded) to 1 (out) in even steps: how far up the
+  // axis the foot is from where it is fully out, m; negative where it is
+  // not on the axis (it is still swinging out).
+  repeated double drawn = 3;
+  // How far the sole is below `foot`, the foot level, m; 0 for one that
+  // does not turn.
+  double sole = 4;
 }
 
 // A nozzle: where it is and the way the exhaust leaves (thrust is opposite),

@@ -409,6 +409,13 @@ namespace Nova.Client {
           double seconds = ResolveDeployClip(prefab, simulated.AntennaDeployAnimation, out clip);
           geometry = new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d(), DeploySeconds = seconds };
         }
+        bool leg = !string.IsNullOrEmpty(simulated.LegAnimation);
+        Legs.Rig rig = null;
+        if (leg) {
+          geometry = new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d() };
+          geometry.DeploySeconds = ResolveDeployClip(prefab, simulated.LegAnimation, out clip, out Animation out_);
+          geometry.Leg = Legs.Measure(prefab, simulated.Name, out_, clip, out rig);
+        }
         ModuleRCS rcsModule = prefab.FindModuleImplementing<ModuleRCS>();
         bool rcsUseZ = rcsModule != null && rcsModule.useZaxis;
         ModuleDockingNode dock = prefab.FindModuleImplementing<ModuleDockingNode>();
@@ -455,12 +462,12 @@ namespace Nova.Client {
           if (!string.IsNullOrEmpty(deploy) && animation == null)
             Log.Warn("the deploy animation " + deploy + " of " + info.name + " was not found; its shapes are its rest pose");
           string variant = variants != null && prefab.baseVariant != null ? prefab.baseVariant.Name : "";
-          Meshes.Add(PartMeshes.Report(prefab, info.name, variant, !string.IsNullOrEmpty(deploy), animation, shapeClip));
+          Meshes.Add(PartMeshes.Report(prefab, info.name, variant, !string.IsNullOrEmpty(deploy), animation, shapeClip, leg ? Legs.StrutOf(prefab) : null));
         } catch (Exception e) {
           Log.Error("could not describe the meshes of " + info.name + ": " + e);
         }
 
-        // The part's engine and thruster sounds, which its modules name.
+        // The part's sounds, which its modules name.
         Sounds.Read(prefab, info);
 
         // Every stock module comes off but Waterfall's: its effects are
@@ -484,6 +491,19 @@ namespace Nova.Client {
         nova.controlTransformName = controlTransform;
         nova.command = simulated.Command;
         nova.deployAnimation = clip;
+        nova.leg = leg;
+        if (rig != null) {
+          nova.strutTransform = rig.Strut;
+          nova.footTransform = rig.Foot;
+          nova.strutAxis = rig.Axis;
+          nova.footHinge = rig.Hinge;
+          nova.footUp = rig.FootUp;
+          nova.footPoint = rig.FootPoint;
+          nova.footMinPitch = rig.MinPitch;
+          nova.footMaxPitch = rig.MaxPitch;
+          nova.footPitchRate = rig.PitchRate;
+          nova.footSole = rig.Sole;
+        }
         nova.semiAnimation = chute != null ? chute.SemiAnimation ?? "" : "";
         nova.fullAnimation = chute != null ? chute.FullAnimation ?? "" : "";
         nova.canopyTransform = chute != null ? chute.CanopyTransform ?? "" : "";
