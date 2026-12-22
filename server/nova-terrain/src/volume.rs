@@ -579,6 +579,7 @@ impl Grid<'_> {
             centre,
             morph: positions.clone(),
             positions,
+            morph_normals: normals.iter().map(|n| single(*n)).collect(),
             normals: normals.into_iter().map(single).collect(),
             material,
             triangles,

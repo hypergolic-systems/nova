@@ -85,6 +85,10 @@ fn morph_lies_on_the_parent() {
                 let at = std::array::from_fn(|c| child.centre[c] + m[c] as f64);
                 let d = distance(at, world(&parent, (oy + j / 2) * N + ox + i / 2));
                 assert!(d <= tolerance, "{k:?} ({i}, {j}): {d} m off its parent");
+                // Lit as its parent too, so that nothing shows at a swap.
+                let (n, own) = (child.morph_normals[j * N + i], parent.normals[(oy + j / 2) * N + ox + i / 2]);
+                let off = distance(n.map(f64::from), own.map(f64::from));
+                assert!(off < 1e-3, "{k:?} ({i}, {j}): its normal is {off} from its parent's");
             }
         }
     });

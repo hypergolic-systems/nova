@@ -22,6 +22,9 @@ pub struct PatchMesh {
     /// centre: a patch drawn there is its parent. Round a volume's opening
     /// it is the vertex itself, so that the hole keeps its edge.
     pub morph: Vec<[f32; 3]>,
+    /// The parent's normal there, between its vertices as a renderer has it
+    /// (so not of length one).
+    pub morph_normals: Vec<[f32; 3]>,
     /// Anticlockwise seen from the sky.
     pub triangles: Vec<[u32; 3]>,
     /// The farthest vertex from the centre, m.
@@ -132,50 +135,62 @@ impl Terrain {
                 triangles.push([v + 1, up, up + 1]);
             }
         }
-        let mut morph = self.morph(key, centre, &positions);
+        let (mut morph, mut morph_normals) = self.morph(key, centre, &positions, &normals);
         if holed {
             for j in 0..N {
                 for i in 0..N {
                     // Any vertex of the hole's edge has air within a cell.
                     if (0..9).any(|k| rock[(j + k / 3) * M + i + k % 3] < 0.0) {
                         morph[j * N + i] = positions[j * N + i];
+                        morph_normals[j * N + i] = normals[j * N + i];
                     }
                 }
             }
         }
-        PatchMesh { centre, morph, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
+        PatchMesh { centre, morph, morph_normals, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
     }
 
-    fn morph(&self, key: PatchKey, centre: V, positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    fn morph(&self, key: PatchKey, centre: V, positions: &[[f32; 3]], normals: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
         if key.level == 0 {
-            return positions.to_vec();
+            return (positions.to_vec(), normals.to_vec());
         }
         let r = self.planet().radius_m;
         let spacing = self.spacing(key.level - 1);
-        // The parent's vertices are this patch's even ones.
-        const H: usize = CELLS / 2 + 1;
+        // The parent's vertices are this patch's even ones; one ring more,
+        // for its normals.
+        const H: usize = CELLS / 2 + 3;
         let mut coarse = Vec::with_capacity(H * H);
-        for j in 0..H {
-            for i in 0..H {
-                let dir = key.direction(2 * i as i64, 2 * j as i64);
+        for j in 0..H as i64 {
+            for i in 0..H as i64 {
+                let dir = key.direction(2 * i - 2, 2 * j - 2);
                 coarse.push(sub(scale(dir, r + self.sample(dir, spacing).height_m), centre));
             }
         }
-        let at = |i: usize, j: usize| coarse[j * H + i];
+        let at = |i: usize, j: usize| coarse[(j + 1) * H + i + 1];
+        let normal = |i: usize, j: usize| {
+            let k = (j + 1) * H + i + 1;
+            // As the parent's own are made.
+            let n = cross(sub(coarse[k + H], coarse[k - H]), sub(coarse[k + 1], coarse[k - 1]));
+            let l = length(n);
+            if l > 0.0 { scale(n, 1.0 / l) } else { key.centre() }
+        };
         let mid = |a: V, b: V| scale(add(a, b), 0.5);
-        let mut out = Vec::with_capacity(N * N);
+        let (mut places, mut leans) = (Vec::with_capacity(N * N), Vec::with_capacity(N * N));
         for j in 0..N {
             for i in 0..N {
                 let (x, y) = (i / 2, j / 2);
-                out.push(single(match (i % 2, j % 2) {
-                    (0, 0) => at(x, y),
-                    (1, 0) => mid(at(x, y), at(x + 1, y)),
-                    (0, _) => mid(at(x, y), at(x, y + 1)),
-                    // On the diagonal the parent's cell is cut along.
-                    _ => mid(at(x + 1, y), at(x, y + 1)),
-                }));
+                // Between two of the parent's vertices, on the diagonal its
+                // cell is cut along where both are odd.
+                let (a, b) = match (i % 2, j % 2) {
+                    (0, 0) => ((x, y), (x, y)),
+                    (1, 0) => ((x, y), (x + 1, y)),
+                    (0, _) => ((x, y), (x, y + 1)),
+                    _ => ((x + 1, y), (x, y + 1)),
+                };
+                places.push(single(mid(at(a.0, a.1), at(b.0, b.1))));
+                leans.push(single(mid(normal(a.0, a.1), normal(b.0, b.1))));
             }
         }
-        out
+        (places, leans)
     }
 }
