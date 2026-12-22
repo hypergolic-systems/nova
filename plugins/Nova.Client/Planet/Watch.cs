@@ -56,7 +56,7 @@ namespace Nova.Client.Planet {
         }
         // Nothing shown is a hole, whatever the tree says of itself.
         bool whole = v.ground == at && v.covered && v.shown.Count > 0;
-        foreach (Patch p in v.shown) whole &= p.Object != null && p.Object.activeInHierarchy && p.Renderer.enabled && p.Mesh != null;
+        foreach (Patch p in v.shown) whole &= p.Object != null && p.Object.activeInHierarchy && (p.Renderer.enabled || Planet.Sea.Hides(p)) && (p.Water == null || p.Water.Renderer.enabled) && p.Mesh != null;
         if (!whole) {
           Holes++;
           if (loading) HolesBehindLoading++;
@@ -85,7 +85,7 @@ namespace Nova.Client.Planet {
 
       static int Lost(CelestialBody body) {
         PQS sea = body.ocean ? Array.Find(body.pqsController.ChildSpheres, s => s.name == body.name + "Ocean") : null;
-        if (sea == null || !sea.isActive || sea.quads == null) return 0;
+        if (sea == null || Planet.Sea.Replaces(sea) || !sea.isActive || sea.quads == null) return 0;
         int lost = 0;
         void Walk(PQ q) {
           if (q == null) { lost++; return; }

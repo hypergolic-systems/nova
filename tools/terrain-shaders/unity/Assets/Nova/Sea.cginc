@@ -1,0 +1,337 @@
+// Nova/Sea. The interface is in Sea.shader; the waves are SeaWaves.cs's.
+#ifndef NOVA_SEA_INCLUDED
+#define NOVA_SEA_INCLUDED
+
+#include "UnityCG.cginc"
+#include "Lighting.cginc"
+
+sampler2D _Swell, _Chop, _Ripple, _Lace;
+float4 _Swell_TexelSize, _Chop_TexelSize;
+float4 _Lay[3];
+float4 _Rough, _TexOffset, _Up, _HazeColour;
+float3 _Deep, _Shallow, _Clear, _SkyHigh, _SkyLow, _SkyDusk, _Below;
+float _NearEnds, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
+
+#define PERIOD 12500.0
+
+#ifdef NOVA_COUNT
+static float samples = 0;
+#define SAMPLED samples++
+#else
+#define SAMPLED
+#endif
+
+struct appdata {
+  float4 vertex : POSITION;
+  float3 normal : NORMAL;
+  float3 morph : TEXCOORD2;
+  float3 lean : TEXCOORD3;
+  uint id : SV_VertexID;
+};
+struct v2f {
+  float4 pos : SV_POSITION;
+  // On the level sea; how high the water stands over it there.
+  float4 flat : TEXCOORD0;
+  // The ground above the level, and how steep it is; more than 0 on a skirt;
+  // how far in front of the camera.
+  float4 bed : TEXCOORD1;
+};
+
+float2 times (float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+float length2 (float3 v) { return dot(v, v); }
+
+// Above the level, exact to single precision of the height itself and not of
+// the planet's radius.
+float altitude (float3 at) {
+  float w = _Up.w, more = 2 * w * dot(at, _Up.xyz) + dot(at, at);
+  return _Above + more / (w + sqrt(max(w * w + more, 0)));
+}
+float3 up_at (float3 at) { return normalize(_Up.xyz * _Up.w + at); }
+
+// SeaWaves.Planes, SeaWaves.Share.
+float3 planes_of (float3 up) {
+  float3 p = max(abs(up) - 0.35, 0);
+  p *= p;
+  return p / length(p);
+}
+float3 shares (float depth) {
+  depth = max(depth, 0);
+  return float3((0.12 + 0.88 * saturate(depth / 18)) * (0.75 + 0.5 * saturate(depth / 300)),
+    0.30 + 0.70 * saturate(depth / 5), 0.55 + 0.45 * saturate(depth / 2));
+}
+
+// ---- The surface's height, for vertices
+//
+// As much of the waves as vertices so far apart can carry: farther off the
+// ground's patches are wider cells, about a 54th of the distance. The mip
+// goes by the distance and not by the patch, so that two patches that meet
+// agree.
+float lod (float away, float4 texel, float2 lay) {
+  float cell = max(2.5, away / 40);
+  return log2(max(cell * 1.6 * texel.z * length(lay) / PERIOD, 1));
+}
+float height_on (sampler2D tile, float2 lay, float2 at, float2 offset, float mip) {
+  return tex2Dlod(tile, float4(times(lay, at / PERIOD) + frac(times(lay, offset / PERIOD)), 0, mip)).x;
+}
+float height_of (sampler2D tile, float4 lay, float4 texel, float3 at, float3 planes, float away) {
+  float mip = lod(away, texel, lay.xy), h = 0;
+  float3 o = _TexOffset.xyz;
+  if (mip > 6.5) return 0;
+  if (planes.x > 0) h += planes.x * (height_on(tile, lay.xy, at.yz, o.yz, mip) + height_on(tile, lay.zw, at.yz, o.yz, mip));
+  if (planes.y > 0) h += planes.y * (height_on(tile, lay.xy, at.zx, o.zx, mip) + height_on(tile, lay.zw, at.zx, o.zx, mip));
+  if (planes.z > 0) h += planes.z * (height_on(tile, lay.xy, at.xy, o.xy, mip) + height_on(tile, lay.zw, at.xy, o.xy, mip));
+  return h * 0.70711;
+}
+
+v2f vert (appdata v) {
+  v2f o;
+  float3 ground = v.vertex.xyz + v.morph * _Morph, up = up_at(ground);
+  float bed = altitude(ground);
+  float3 at = ground - up * bed;
+  float away = distance(mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz, at);
+  float3 planes = planes_of(up), share = shares(-bed);
+  float h = share.x * height_of(_Swell, _Lay[0], _Swell_TexelSize, at, planes, away)
+    + share.y * height_of(_Chop, _Lay[1], _Chop_TexelSize, at, planes, away);
+  bool skirt = v.id >= 33u * 33u;
+  o.bed = float4(bed, 0, skirt, 0);
+  // The ground's skirts, which come after its own vertices, are the sea's:
+  // they close the hair between patches of two sizes. Where the bed is seen
+  // through the water a skirt would show, and is left out.
+  if (skirt) h -= 0.05 + 0.006 * away;
+  o.flat = float4(at, h);
+  float upright = saturate(dot(normalize(v.normal + v.lean * (2 * _Morph)), up));
+  o.bed.y = sqrt(1 - upright * upright) / max(upright, 0.1);
+  o.pos = UnityObjectToClipPos(float4(at + up * h, 1));
+  o.bed.w = o.pos.w;
+  return o;
+}
+
+// ---- What a pixel sees of the waves: the slope there, and the mean square
+// of the slopes too fine for it.
+
+struct Waves { float3 slope; float finer, height; };
+struct Place { float3 at, dx, dy, planes; };
+
+void lay_on (sampler2D tile, float2 lay, float2 at, float2 offset, float2 dx, float2 dy, float share, inout float2 slope, inout float2 rest) {
+  SAMPLED;
+  // A little coarser than the pixel: a wave's glint must not come and go
+  // with where in the pixel it is.
+  float2 k = lay * (1.4 / PERIOD);
+  float4 t = tex2Dgrad(tile, times(lay, at / PERIOD) + frac(times(lay, offset / PERIOD)), times(k, dx), times(k, dy));
+  // Back from the tile's turn to the plane's axes.
+  slope += times(float2(lay.x, -lay.y) / length(lay), t.yz) * share;
+  rest += float2(share * share * max(t.w - dot(t.yz, t.yz), 0), share * t.x);
+}
+void add (sampler2D tile, float4 lay, float share, Place p, inout Waves w) {
+  bool twice = any(lay.zw != 0);
+  if (twice) share *= 0.70711;
+  float2 rest = 0;
+  float3 o = _TexOffset.xyz;
+  [branch] if (p.planes.x > 0) {
+    lay_on(tile, lay.xy, p.at.yz, o.yz, p.dx.yz, p.dy.yz, share * p.planes.x, w.slope.yz, rest);
+    [branch] if (twice) lay_on(tile, lay.zw, p.at.yz, o.yz, p.dx.yz, p.dy.yz, share * p.planes.x, w.slope.yz, rest);
+  }
+  [branch] if (p.planes.y > 0) {
+    float2 s = 0;
+    lay_on(tile, lay.xy, p.at.zx, o.zx, p.dx.zx, p.dy.zx, share * p.planes.y, s, rest);
+    [branch] if (twice) lay_on(tile, lay.zw, p.at.zx, o.zx, p.dx.zx, p.dy.zx, share * p.planes.y, s, rest);
+    w.slope.zx += s;
+  }
+  [branch] if (p.planes.z > 0) {
+    lay_on(tile, lay.xy, p.at.xy, o.xy, p.dx.xy, p.dy.xy, share * p.planes.z, w.slope.xy, rest);
+    [branch] if (twice) lay_on(tile, lay.zw, p.at.xy, o.xy, p.dx.xy, p.dy.xy, share * p.planes.z, w.slope.xy, rest);
+  }
+  w.finer += rest.x;
+  w.height += rest.y;
+}
+
+// The static texture, `lay` a whole complex number: foam, noise.
+float2 lace (float2 lay, Place p) {
+  float2 sum = 0;
+  float3 o = _TexOffset.xyz, share = p.planes * p.planes;
+  [branch] if (share.x > 0) { SAMPLED; sum += share.x * tex2Dgrad(_Lace, times(lay, p.at.yz / PERIOD) + frac(times(lay, o.yz / PERIOD)), times(lay, p.dx.yz / PERIOD), times(lay, p.dy.yz / PERIOD)).xy; }
+  [branch] if (share.y > 0) { SAMPLED; sum += share.y * tex2Dgrad(_Lace, times(lay, p.at.zx / PERIOD) + frac(times(lay, o.zx / PERIOD)), times(lay, p.dx.zx / PERIOD), times(lay, p.dy.zx / PERIOD)).xy; }
+  [branch] if (share.z > 0) { SAMPLED; sum += share.z * tex2Dgrad(_Lace, times(lay, p.at.xy / PERIOD) + frac(times(lay, o.xy / PERIOD)), times(lay, p.dx.xy / PERIOD), times(lay, p.dy.xy / PERIOD)).xy; }
+  return sum;
+}
+
+// From 0 to 1, in cells of `cell` m about the planet's centre.
+uint hash (uint3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v.x ^ v.z;
+}
+float wide (float3 at, float cell) {
+  float3 x = (_Up.xyz * _Up.w + at) / cell + 4096, c = floor(x), f = x - c;
+  f = f * f * (3 - 2 * f);
+  float v = 0;
+  for (int k = 0; k < 8; k++) {
+    float3 o = float3(k & 1, (k >> 1) & 1, k >> 2), w = lerp(1 - f, f, o);
+    v += w.x * w.y * w.z * ((hash(uint3(c + o)) & 65535u) / 65535.0);
+  }
+  return v;
+}
+
+// ---- Light
+
+// The share of the light on its way that the haze takes: the ground's rule
+// (NovaTerrain.cginc), from the eye to a place on the level.
+float haze (float from, float away) {
+  float h = max(_HazeScaleHeight, 1), a = exp(-max(from, 0) / h), climb = -from / h;
+  float mean = abs(climb) < 0.01 ? 0.5 * (a + 1) : (a - 1) / climb;
+  return 1 - exp(-_HazeDensity * max(mean, 0) * away);
+}
+
+// The sky a mirror to `way` shows, as light and not as seen.
+float3 sky (float3 way, float3 up, float3 sun, float spread, float day) {
+  float high = max(dot(way, up), 0);
+  high = sqrt(high * high + spread);
+  float3 low = _SkyLow;
+  float set = dot(sun, up);
+  // Toward a low Sun the horizon glows.
+  float3 across = normalize(sun - up * set + 1e-4);
+  float toward = saturate(dot(normalize(way - up * dot(way, up) + 1e-5), across) * 0.5 + 0.5);
+  low = lerp(low, _SkyDusk, smoothstep(0.35, 0.0, set) * toward * toward);
+  return GammaToLinearSpace(lerp(low, _SkyHigh, 1 - exp2(-5 * high)) * day);
+}
+
+float4 frag (v2f i) : SV_Target {
+  float depth = i.flat.w - i.bed.x;
+  float3 up = up_at(i.flat.xyz);
+  float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
+  float3 to = eye - (i.flat.xyz + up * i.flat.w);
+  float away = length(to);
+  to /= away;
+
+  Place p;
+  p.at = i.flat.xyz;
+  p.dx = ddx(p.at);
+  p.dy = ddy(p.at);
+  p.planes = planes_of(up);
+  // Of the shore's own waves, a turn a wave.
+  float shore = depth / clamp(i.bed.y, 0.015, 1.5), turns = shore / 13;
+  float across_turn = fwidth(turns);
+  clip(min(depth, _Skirts - i.bed.z));
+  // Where the camera for what is near draws over this one's picture, the sea
+  // is that camera's: drawn by both it would be twice as thick over a bed
+  // that only this one sees.
+  if (_ProjectionParams.y > 10) clip(i.bed.w - _NearEnds * 0.9998);
+
+  float3 share = shares(-i.bed.x);
+  Waves w = (Waves)0;
+  add(_Swell, _Lay[0], share.x, p, w);
+  // The finer ones only where a pixel is not wider than their tiles.
+  float near = smoothstep(9000, 6000, away), close = smoothstep(700, 450, away);
+  [branch] if (near > 0) add(_Chop, _Lay[1], share.y * near, p, w);
+  [branch] if (close > 0) add(_Ripple, _Lay[2], share.z * close, p, w);
+  w.finer += _Rough.y * share.y * share.y * (1 - near * near) + _Rough.z * share.z * share.z * (1 - close * close);
+  // Wind is not the same everywhere: smoother and rougher water by the
+  // kilometre, which is all there is to see of the waves from a height.
+  // The wide of it never repeats; the rest does, and is gone before enough of
+  // it is in sight to tell.
+  float gust = 0.5 + 0.60 * (wide(i.flat.xyz, 5000) - 0.5) + 0.35 * (wide(i.flat.xyz, 1300) - 0.5);
+  float fair = smoothstep(9000, 4000, away), nigh = smoothstep(2500, 1000, away);
+  [branch] if (fair > 0) gust += 0.35 * fair * (lace(float2(3, -2), p).y - 0.5);
+  [branch] if (nigh > 0) gust += 0.25 * nigh * (lace(float2(17, 11), p).y - 0.5);
+  gust = lerp(1, 0.30 + 1.4 * gust, smoothstep(250000, 60000, away));
+  w.finer = (w.finer + _Rough.w) * gust * gust;
+
+  float3 lean = w.slope - up * dot(w.slope, up);
+  float3 n = normalize(up - lean);
+  float3 sun = normalize(mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz));
+  // How much day there is, for what the sky gives.
+  float set = dot(sun, up);
+  float3 beam = _LightColor0.rgb * smoothstep(-0.06, 0.04, set);
+  float day = smoothstep(-0.18, 0.25, set) * dot(_LightColor0.rgb, 0.3333);
+  float3 ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
+  // As the globe is lit, so that the two are one where it takes over.
+  float3 light = beam * max(set, 0) + ambient;
+
+  [branch] if (_Inside > 0.5) {
+    // From inside the water: bright overhead, where the sky comes through,
+    // and the water's own colour all round.
+    float steep = saturate(dot(-to, n));
+    float window = smoothstep(0.62, 0.80, steep);
+    float3 c = lerp(_Below, _SkyLow, window * 0.6 + 0.08 * saturate(dot(lean, sun) * 8)) * (day + ambient);
+    float k = 1 - exp(-away / 45);
+    return float4(lerp(c, _Below * (day + ambient), k), 1);
+  }
+
+  // ---- The mirror
+  float finer = max(w.finer, 1e-5), rough = sqrt(finer);
+  float facing = dot(n, to);
+  // Waves that lean away are not seen: the next one is.
+  n = facing < 0.02 ? normalize(n + to * (0.02 - facing)) : n;
+  facing = max(dot(n, to), 0.02);
+  // Of a rough sea (Bruneton, Neyret and Holzschuch 2010).
+  float mirror = 0.02 + 0.98 * pow(1 - facing, 5 * exp(-2.69 * rough)) / (1 + 22.7 * pow(rough, 1.5));
+  float3 shown = sky(reflect(-to, n), up, sun, finer, day) * mirror;
+  // The Sun, spread by the waves the pixel does not show.
+  float3 half_way = normalize(to + sun);
+  float c2 = max(dot(n, half_way), 1e-3); c2 *= c2;
+  float glint = exp((1 - 1 / c2) / (2 * finer)) / (2 * UNITY_PI * finer * c2 * c2);
+  float half_mirror = 0.02 + 0.98 * pow(1 - saturate(dot(to, half_way)), 5);
+  // It is far brighter than a screen: rolled off, so that its middle keeps
+  // some of the waves.
+  glint *= half_mirror / (4 * max(facing, 0.12));
+  shown += beam * (1.15 * glint / (glint + 1.3)) * smoothstep(-0.02, 0.10, set);
+
+  // ---- The water, and the bed through it
+  float path = depth * (1 + 0.6 * (1 - dot(to, up)));
+  float through = exp(-path / 5.5);
+  float3 water = lerp(_Deep, _Shallow, exp(-depth / 120));
+  water = lerp(water, _Clear, exp(-depth / 9) * smoothstep(40000, 8000, away));
+  // Waves let the light through where they stand up toward the eye.
+  water += _Clear * (0.35 * saturate(w.height * 0.7) * saturate(1 - facing) * share.x);
+  water *= light;
+
+  // ---- Foam
+  float2 fine = 0.5;
+  float foamy = smoothstep(30000, 4000, away);
+  float at_shore = exp(-shore / 16) * saturate(1.6 - i.bed.y * 0.5);
+  [branch] if (foamy > 0 && (at_shore > 0.01 || away < 3000)) {
+    fine = lace(float2(-527, -336), p);
+    [branch] if (away < 1200) fine.x = lerp(fine.x, max(fine.x, lace(float2(237, 3116), p).x), 0.6);
+  }
+  // Waves come in: a steep front, and foam left behind it that thins out.
+  float turn = frac(turns + _Surf + 0.35 * fine.y);
+  float front_line = smoothstep(0.0, 0.07, turn) * exp(-turn * 3.2);
+  front_line = lerp(front_line, 0.29, saturate(across_turn * 2 - 0.3));
+  float foam = at_shore * front_line * 1.5;
+  // The water's edge itself.
+  foam *= lerp(1, 0.6, smoothstep(80, 500, away));
+  foam = max(foam, 0.95 * smoothstep(0.16, 0.02, depth) * saturate(1 - across_turn));
+  // And here and there a crest, out at sea, while it is more than a speck.
+  float crest = smoothstep(0.70, 1.25, w.height * gust) * share.x * smoothstep(1500, 500, away);
+  foam = max(foam, crest * 0.45);
+  // A little of it is lace, all of it solid.
+  foam = saturate(foam * 1.7 - (1 - fine.x) * 0.8) * foamy;
+  // Nothing at all of water: no hard edge.
+  float edge = saturate(depth / 0.05);
+
+  // ---- Together. Light adds up as light; the screen holds colours as seen,
+  // and what comes through is there already: it is taken for sand.
+  float kept = through * (1 - mirror);
+  float3 sand = float3(0.50, 0.46, 0.38) * light;
+  float3 c = LinearToGammaSpace(shown + GammaToLinearSpace(water) * (1 - through) * (1 - mirror) + GammaToLinearSpace(sand) * kept);
+  // Fading, it is drawn before the ground and hides its bed: it keeps that
+  // sand of its own, or the bed would show through it over the globe.
+  if (_Opacity >= 1) c = max(c - sand * kept, 0);
+  float solid = _Opacity < 1 ? 1 : 1 - kept;
+  c = lerp(c, 0.92 * light, foam);
+  solid = lerp(solid, 1, foam);
+  c *= edge; solid *= edge;
+
+  [branch] if (_HazeDensity > 0) {
+    float high = altitude(eye);
+    float3 glow = _HazeColour.rgb * (_LightColor0.rgb * saturate(set * 2 + 0.2));
+    c = lerp(c, glow * solid, haze(high, away));
+  }
+#ifdef NOVA_COUNT
+  return float4(samples / 32, 0, 0, 1);
+#endif
+  return float4(c, solid) * _Opacity;
+}
+#endif

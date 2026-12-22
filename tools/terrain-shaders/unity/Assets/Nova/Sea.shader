@@ -1,0 +1,88 @@
+// Nova's sea, from the surface to orbit: drawn with the ground's own patches
+// (Terrain.shader has their mesh), each vertex set on the sea's level over
+// its ground. So the sea is as finely cut as the ground, every pixel of it
+// knows how deep its water is from the very ground that is drawn there, and
+// the shore needs no depth buffer: it is where that depth is nothing.
+//
+// PER PATCH (MaterialPropertyBlock)
+//   _Morph, _TexOffset, _Up   as the ground's.
+//   _Above      float  the patch's centre above the sea's level, metres,
+//               worked out in double precision.
+//   _Skirts     float  1: the patch's skirts are drawn, to hide the hair
+//               between patches of two sizes; 0 where the bed is seen.
+//   The mesh's bounds must hold the sea's level over it.
+//
+// THE SEA (Material); the client's Sea.cs sets all of it
+//   _Swell, _Chop, _Ripple    the tiles of waves SeaWaves.shader draws every
+//               frame: height, slope along the tile's u and v, and the
+//               slope's square, so that what a smaller mip has lost of the
+//               slopes is known and becomes roughness.
+//   _Lay        vector[3]  how each is laid (SeaWaves.Tile: AX AY BX BY).
+//   _Lace       static: r foam, g slow noise.
+//   _Rough      vector  the mean square slope of each tile, and of what is
+//               finer than all of them.
+//   _Surf       float  0 to 1: how far the waves at the shore have come.
+//   _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight, _HazeColour
+//               as the ground's.
+//   _Deep, _Shallow   the water's colour as seen (gamma), in full sun: over
+//               deep and shallow ground, as the globe has them
+//               (nova_terrain::bake), and _Clear, clear water close to.
+//   _SkyHigh, _SkyLow, _SkyDusk   the sky it mirrors: overhead, at the
+//               horizon, and there toward a low Sun.
+//   _NearEnds   float  the far plane of the nearer of KSP's two cameras,
+//               which draws over the other's picture.
+//   _Inside     float  1: the eye is under the water, whose colour is _Below.
+//
+// Drawn after the ground, over it; while it fades (_Opacity under 1) the
+// client draws it before the ground instead, whose bed it then hides, so that
+// only the globe shows through. It writes depth. It takes no shadow and
+// no light but the Sun's and the ambient. Texture samples a pixel: at most
+// 11 where one plane counts (nearly everywhere), 22 where two do.
+Shader "Nova/Sea" {
+  Properties {
+    _Swell ("Swell", 2D) = "black" {}
+    _Chop ("Chop", 2D) = "black" {}
+    _Ripple ("Ripples", 2D) = "black" {}
+    _Lace ("Foam, noise", 2D) = "gray" {}
+    _Rough ("Mean square slopes", Vector) = (0.001,0.003,0.01,0.006)
+    _Surf ("Waves at the shore", Range(0,1)) = 0
+    _Morph ("Morph to parent", Range(0,1)) = 0
+    _TexOffset ("Centre from the planet's, wrapped", Vector) = (0,0,0,0)
+    _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)
+    _Above ("Centre above the sea", Float) = 0
+    _Skirts ("Skirts", Range(0,1)) = 0
+    _PlanetRadius ("Planet radius", Float) = 600000
+    _Opacity ("Opacity", Range(0,1)) = 1
+    _HazeDensity ("Haze density", Float) = 0
+    _HazeScaleHeight ("Haze scale height", Float) = 5000
+    _HazeColour ("Haze colour", Color) = (0.67,0.78,0.90,1)
+    _Deep ("Deep water", Color) = (0.046,0.117,0.214,1)
+    _Shallow ("Shallows", Color) = (0.100,0.243,0.349,1)
+    _Clear ("Clear shallows, close to", Color) = (0.16,0.50,0.52,1)
+    _SkyHigh ("Sky overhead", Color) = (0.16,0.24,0.42,1)
+    _SkyLow ("Sky at the horizon", Color) = (0.56,0.72,0.84,1)
+    _SkyDusk ("Sky toward a low Sun", Color) = (0.90,0.52,0.28,1)
+    _NearEnds ("Where the near camera's picture ends", Float) = 0
+    _Inside ("The eye is under water", Range(0,1)) = 0
+    _Below ("Inside the water", Color) = (0.0,0.20,0.29,1)
+  }
+  SubShader {
+    Tags { "Queue"="AlphaTest" "RenderType"="Transparent" "IgnoreProjector"="True" }
+    Pass {
+      Name "FORWARD"
+      Tags { "LightMode"="ForwardBase" }
+      // Its colour comes with the bed's share taken off already.
+      Blend One OneMinusSrcAlpha
+      Cull Off
+      // Where sea and ground nearly meet far off, the sea is the one seen: it
+      // leaves out by itself what is land.
+      Offset 0, -2
+      CGPROGRAM
+      #pragma target 3.5
+      #pragma vertex vert
+      #pragma fragment frag
+      #include "Sea.cginc"
+      ENDCG
+    }
+  }
+}

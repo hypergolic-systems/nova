@@ -462,10 +462,10 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     esac
     cp "target/release/libnova_terrain_ffi.$library" "$ksp/GameData/Nova/libNovaTerrain.$library"
     bundle="target/terrain-shaders/bundles/$platform/nova-terrain"
-    if [ -f "$bundle" ]; then
-        cp "$bundle" "$ksp/GameData/Nova/"
+    if [ -f "$bundle" ] && [ -f "$(dirname "$bundle")/nova-sea" ]; then
+        cp "$bundle" "$(dirname "$bundle")/nova-sea" "$ksp/GameData/Nova/"
     else
-        echo "warning: no $bundle (tools/terrain-shaders/build.sh makes it): Nova's own planets cannot be drawn in this install"
+        echo "warning: no $bundle, or no nova-sea beside it (tools/terrain-shaders/build.sh makes it): Nova's own planets cannot be drawn in this install"
     fi
     # Mono's C# evaluator, for development commands only (DevEval.cs).
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$ksp/GameData/Nova/0Mono.CSharp.dll"
@@ -545,9 +545,10 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     # both have been built (terrain-mac-build; tools/terrain-shaders/build.sh).
     library=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
     bundle=target/terrain-shaders/bundles/macos/nova-terrain
-    if [ -f "$library" ] && [ -f "$bundle" ]; then
+    if [ -f "$library" ] && [ -f "$bundle" ] && [ -f "$(dirname "$bundle")/nova-sea" ]; then
         put "$library" "$nova/libNovaTerrain.dylib"
         put "$bundle" "$nova/nova-terrain"
+        put "$(dirname "$bundle")/nova-sea" "$nova/nova-sea"
     fi
     [ -d "$gd/Waterfall" ] || echo "warning: Waterfall is not installed on the laptop: Nova will refuse to start. Install WaterfallRestock with CKAN (it brings Waterfall)." >&2
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do

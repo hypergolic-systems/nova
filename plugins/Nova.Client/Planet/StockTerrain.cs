@@ -20,9 +20,9 @@ namespace Nova.Client.Planet {
   //      hidden while Nova's surface covers all of the body that can be seen,
   //      and is whole behind it once it begins to fade.
   //
-  // With Nova's planets off, none of these is made. The sea is a PQS of its own and is left alone.
+  // With Nova's planets off, none of these is made. The sea is a PQS of its own: T2 and T3 hold for it too where Nova draws the sea (Sea.cs).
   static class StockTerrain {
-    static bool Ours(PQS pqs) => NovaTerrain.Of(pqs) != null;
+    static bool Ours(PQS pqs) => NovaTerrain.Of(pqs) != null || Sea.Replaces(pqs);
 
     [HarmonyPatch(typeof(PQS), "Mod_OnVertexBuildHeight")]
     static class VertexHeight {
