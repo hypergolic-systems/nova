@@ -24,15 +24,21 @@ pub const FINGERPRINT: u64 = {
     ];
     let (mut h, mut i) = (0xcbf2_9ce4_8422_2325u64, 0);
     while i < SOURCES.len() {
-        let mut k = 0;
-        while k < SOURCES[i].len() {
-            h = (h ^ SOURCES[i][k] as u64).wrapping_mul(0x0100_0000_01b3);
-            k += 1;
-        }
+        h = fingerprint(h, SOURCES[i]);
         i += 1;
     }
     h
 };
+
+/// `h` with a source file taken in: FNV-1a.
+pub const fn fingerprint(mut h: u64, source: &[u8]) -> u64 {
+    let mut k = 0;
+    while k < source.len() {
+        h = (h ^ source[k] as u64).wrapping_mul(0x0100_0000_01b3);
+        k += 1;
+    }
+    h
+}
 
 /// The cosines of the slopes where bare rock begins to show and where it is
 /// all there is.
@@ -132,13 +138,17 @@ fn over_pole(width: usize, column: i64, row: i64) -> usize {
     (row * w + column.rem_euclid(w)) as usize
 }
 
-/// `row(j, its pixels)` for every row of a map, on `threads` threads.
-fn rows<T: Send>(out: &mut [T], width: usize, threads: usize, row: impl Fn(usize, &mut [T]) + Sync) {
+/// `row(j, its pixels)` for every row of a map, on `threads` threads; false,
+/// with rows left out, once `stop` says so.
+fn rows<T: Send>(out: &mut [T], width: usize, threads: usize, stop: &(dyn Fn() -> bool + Sync), row: impl Fn(usize, &mut [T]) + Sync) -> bool {
     let rows: Vec<Mutex<&mut [T]>> = out.chunks_mut(width).map(Mutex::new).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..threads.max(1) {
             s.spawn(|| loop {
+                if stop() {
+                    break;
+                }
                 let j = next.fetch_add(1, Ordering::Relaxed);
                 let Some(r) = rows.get(j) else { break };
                 // Never waited for: each number is taken once.
@@ -146,12 +156,20 @@ fn rows<T: Send>(out: &mut [T], width: usize, threads: usize, row: impl Fn(usize
             });
         }
     });
+    !stop()
 }
 
 impl Terrain {
     /// The planet's globe, `width` pixels round (even, and at least 8), made
     /// on `threads` threads: the same bits on any number of them.
     pub fn bake(&self, width: usize, threads: usize) -> GlobeMaps {
+        // Never stopped, so always made.
+        self.bake_unless(width, threads, &|| false).unwrap()
+    }
+
+    /// The same, given up (`None`) soon after `stop` first says so, which it
+    /// then has to go on saying. Asked often, from every thread.
+    pub fn bake_unless(&self, width: usize, threads: usize, stop: &(dyn Fn() -> bool + Sync)) -> Option<GlobeMaps> {
         let width = (width.max(8) / 8) * 8;
         let planet = self.planet();
         let pixel = std::f64::consts::TAU * planet.radius_m / width as f64;
@@ -163,7 +181,7 @@ impl Terrain {
             material: [u8; MATERIALS],
         }
         let mut ground = vec![Ground::default(); width * (width / 2)];
-        rows(&mut ground, width, threads, |j, row| {
+        let whole = rows(&mut ground, width, threads, stop, |j, row| {
             let step = crowd(libm::cos(latitude(width, j)), width / 8);
             for i in (0..width).step_by(step) {
                 let s = self.sample(place(width, i, j), pixel);
@@ -175,10 +193,13 @@ impl Terrain {
                 row[i] = Ground { height: a.height + (b.height - a.height) * t, material: std::array::from_fn(|k| (a.material[k] as f32 * (1.0 - t) + b.material[k] as f32 * t + 0.5) as u8) };
             }
         });
+        if !whole {
+            return None;
+        }
 
         let level = |g: &Ground| if planet.sea { (g.height as f64).max(0.0) } else { g.height as f64 };
         let mut maps = vec![([0u8; 4], [0u8; 2]); ground.len()];
-        rows(&mut maps, width, threads, |j, row| {
+        let whole = rows(&mut maps, width, threads, stop, |j, row| {
             let across = libm::cos(latitude(width, j)) * pixel;
             // As far either way as north and south, as near as may be.
             let reach = ((pixel / across).round() as i64).clamp(1, width as i64 / 8);
@@ -208,8 +229,11 @@ impl Terrain {
                 *out = ([srgb(colour[0]), srgb(colour[1]), srgb(colour[2]), (open * 255.0 + 0.5) as u8], [part(shown[0]), part(shown[1])]);
             }
         });
+        if !whole {
+            return None;
+        }
         let height = ground.iter().map(|g| g.height).collect();
         drop(ground);
-        GlobeMaps { width, colour: maps.iter().map(|m| m.0).collect(), normal: maps.iter().map(|m| m.1).collect(), height }
+        Some(GlobeMaps { width, colour: maps.iter().map(|m| m.0).collect(), normal: maps.iter().map(|m| m.1).collect(), height })
     }
 }

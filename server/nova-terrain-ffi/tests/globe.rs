@@ -7,8 +7,15 @@ use nova_terrain::{recipe, GlobeMaps, Terrain};
 use nova_terrain_ffi::*;
 
 fn globe(name: &str, width: u32, keep: Option<&str>) -> *mut NtGlobe {
+    globe_as(name, width, false, keep, null())
+}
+fn globe_as(name: &str, width: u32, dxt5: bool, keep: Option<&str>, stop: *const u32) -> *mut NtGlobe {
     let (name, keep) = (CString::new(name).unwrap(), keep.map(|k| CString::new(k).unwrap()));
-    unsafe { nt_globe(name.as_ptr(), width, 6, keep.as_ref().map_or(null(), |k| k.as_ptr())) }
+    unsafe { nt_globe(name.as_ptr(), width, 6, dxt5 as u32, keep.as_ref().map_or(null(), |k| k.as_ptr()), stop) }
+}
+fn kept(name: &str, width: u32, dxt5: bool, keep: &str) -> bool {
+    let (name, keep) = (CString::new(name).unwrap(), CString::new(keep).unwrap());
+    unsafe { nt_globe_kept(name.as_ptr(), width, dxt5 as u32, keep.as_ptr()) }
 }
 fn maps(g: &NtGlobe) -> [&[u8]; 2] {
     [g.colour, g.normal].map(|p| unsafe { std::slice::from_raw_parts(p, g.map_bytes as usize) })
@@ -122,7 +129,9 @@ fn the_mesh_is_the_planet() {
 fn a_kept_globe_is_the_one_that_was_made() {
     let dir = std::env::temp_dir().join(format!("nova-globe-{}", std::process::id()));
     let keep = dir.join("a").to_str().unwrap().to_owned();
+    assert!(!kept("Mun", 256, false, &keep));
     let (first, again) = (globe("Mun", 256, Some(&keep)), globe("Mun", 256, Some(&keep)));
+    assert!(kept("Mun", 256, false, &keep) && !kept("Mun", 512, false, &keep) && !kept("Mun", 256, true, &keep) && !kept("Duna", 256, false, &keep));
     let (a, b) = unsafe { (&*first, &*again) };
     assert_eq!((a.kept, b.kept), (0, 1));
     assert!(maps(a) == maps(b) && vertices(a) == vertices(b));
@@ -133,12 +142,25 @@ fn a_kept_globe_is_the_one_that_was_made() {
     other[0] ^= 1;
     for bad in [&other[..], &good[..good.len() - 1], &good[..100], &[]] {
         std::fs::write(&file, bad).unwrap();
+        assert!(!kept("Mun", 256, false, &keep));
         let g = globe("Mun", 256, Some(&keep));
         assert_eq!(unsafe { (*g).kept }, 0);
         assert!(maps(unsafe { &*g }) == maps(a));
         unsafe { nt_globe_free(g) };
         assert!(std::fs::read(&file).unwrap() == good);
     }
+    // What a killed process left goes when the next is written; what one may
+    // still be writing stays, and so does another globe's.
+    let beside = |of: &str, age: u64| {
+        let path = std::path::Path::new(&keep).join(of);
+        std::fs::File::create(&path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).unwrap();
+        path
+    };
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let (dead, alive, other) = (beside(&format!("{name}.1"), 7200), beside(&format!("{name}.2"), 60), beside("Duna-256.globe.1", 7200));
+    std::fs::remove_file(&file).unwrap();
+    unsafe { nt_globe_free(globe("Mun", 256, Some(&keep))) };
+    assert!(file.exists() && !dead.exists() && alive.exists() && other.exists());
     // Nowhere to keep it: made all the same.
     std::fs::write(dir.join("file"), b"").unwrap();
     let g = globe("Mun", 256, Some(dir.join("file/under").to_str().unwrap()));
@@ -151,6 +173,44 @@ fn a_kept_globe_is_the_one_that_was_made() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A bake that is not wanted any more ends long before it would have, and
+/// keeps nothing.
+#[test]
+fn a_bake_can_be_stopped() {
+    let dir = std::env::temp_dir().join(format!("nova-globe-stop-{}", std::process::id()));
+    let stop = std::sync::atomic::AtomicU32::new(0);
+    let (made, took) = std::thread::scope(|s| {
+        // Minutes of work.
+        let bake = s.spawn(|| globe_as("Kerbin", 16384, false, Some(dir.to_str().unwrap()), stop.as_ptr()) as usize);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!bake.is_finished());
+        let from = std::time::Instant::now();
+        stop.store(1, std::sync::atomic::Ordering::Relaxed);
+        (bake.join().unwrap(), from.elapsed())
+    });
+    println!("stopped in {took:?}");
+    assert!(made == 0 && took.as_secs() < 5 && !dir.exists(), "{took:?}");
+}
+
+/// For a card without BC7. Its five and six bits a channel lose more.
+#[test]
+fn the_colours_can_be_had_in_dxt5() {
+    const W: usize = 512;
+    let g = globe_as("Kerbin", W as u32, true, None, null());
+    let [colour, _] = maps(unsafe { &*g });
+    let made = Terrain::new(recipe::by_name("Kerbin").unwrap(), Vec::new()).bake(W, 6);
+    let mut off = [0.0f64; 4];
+    for i in 0..W * W / 2 {
+        let c = pixel(colour, W, i % W, i / W);
+        for k in 0..4 {
+            off[k] += (c[k] - made.colour[i][k] as f64).abs() / (W * W / 2) as f64;
+        }
+    }
+    println!("{off:.2?}");
+    assert!(off.iter().all(|o| *o < 6.0), "{off:?}");
+    unsafe { nt_globe_free(g) };
+}
+
 #[test]
 fn bad_arguments_are_refused() {
     assert!(globe("Jool", 512, None).is_null());
@@ -158,7 +218,7 @@ fn bad_arguments_are_refused() {
         assert!(globe("Mun", width, None).is_null());
     }
     unsafe {
-        assert!(nt_globe(null(), 512, 1, null()).is_null());
+        assert!(nt_globe(null(), 512, 1, 0, null(), null()).is_null() && !nt_globe_kept(null(), 512, 0, null()));
         nt_globe_free(std::ptr::null_mut());
         assert!(!nt_palette(null(), std::ptr::null_mut()));
         let name = CString::new("Duna").unwrap();

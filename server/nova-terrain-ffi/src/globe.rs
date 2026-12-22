@@ -3,20 +3,21 @@
 //! on disk, because they take some seconds to make.
 
 use std::ffi::{c_char, CStr};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use nova_terrain::bake::{srgb, FINGERPRINT, ROCK_SLOPE};
+use nova_terrain::bake::{fingerprint, srgb, FINGERPRINT, ROCK_SLOPE};
 use nova_terrain::{recipe, GlobeMaps, Planet, Terrain, MATERIALS};
 
 use crate::queue::stand_back;
 use crate::{guard, with, Handle};
 
-/// Changes with what this file makes of the maps.
-const KEPT_VERSION: u64 = 2;
+/// What a kept globe has to have been made by: the planet, and what this file
+/// makes of its maps.
+const MADE_BY: u64 = fingerprint(FINGERPRINT, include_bytes!("globe.rs"));
 /// Quads round the mesh, and half as many from pole to pole: the most with
 /// 16-bit indices.
 const ROUND: usize = 360;
@@ -39,8 +40,8 @@ pub struct GlobeVertex {
 #[repr(C)]
 #[derive(Debug)]
 pub struct NtGlobe {
-    /// BC7, `width` by half of it, largest mip first, down to 1 by 1; sRGB,
-    /// with the share of open sea in alpha.
+    /// BC7 or DXT5, as asked for, `width` by half of it, largest mip first,
+    /// down to 1 by 1; sRGB, with the share of open sea in alpha.
     pub colour: *const u8,
     /// DXT5, as Unity packs a normal map: x in alpha, y in green.
     pub normal: *const u8,
@@ -69,14 +70,19 @@ struct Globe {
 /// 16384), or read it back from the directory `keep` (null: nowhere) if it was
 /// made there by this version of the planet. Seconds of work on `threads`
 /// threads (0: the library's choice): call it on a thread of its own, which
-/// it puts below the game's. Null for no such planet or a bad width. A globe that cannot be kept is given all
-/// the same.
+/// it puts below the game's. Its colours are in BC7, or, for a graphics card
+/// without that, in DXT5 (`dxt5` not 0), whose greys are a little green or
+/// purple. A globe that cannot be kept is given all the same. Null for no such
+/// planet or a bad width, and soon after the number at `stop` (null: none) is
+/// no longer 0.
 ///
 /// # Safety
-/// `planet` and `keep` are null or zero-terminated strings.
+/// `planet` and `keep` are null or zero-terminated strings; `stop` is null or
+/// a number that is there, and only ever written whole, until this returns.
 #[no_mangle]
-pub unsafe extern "C" fn nt_globe(planet: *const c_char, width: u32, threads: u32, keep: *const c_char) -> *mut NtGlobe {
-    let text = |p: *const c_char| if p.is_null() { None } else { CStr::from_ptr(p).to_str().ok() };
+pub unsafe extern "C" fn nt_globe(planet: *const c_char, width: u32, threads: u32, dxt5: u32, keep: *const c_char, stop: *const u32) -> *mut NtGlobe {
+    let stop = stop.cast::<AtomicU32>().as_ref();
+    let stop = move || stop.is_some_and(|s| s.load(Ordering::Relaxed) != 0);
     guard(std::ptr::null_mut(), || {
         let Some(planet) = text(planet).and_then(recipe::by_name) else { return std::ptr::null_mut() };
         if !width.is_power_of_two() || !(256..=16384).contains(&width) {
@@ -88,10 +94,27 @@ pub unsafe extern "C" fn nt_globe(planet: *const c_char, width: u32, threads: u3
         };
         stand_back();
         let start = Instant::now();
-        let mut globe = Box::new(make(planet, width as usize, threads, text(keep).map(Path::new)));
+        let Some(globe) = make(planet, width as usize, threads, dxt5 != 0, text(keep).map(Path::new), &stop) else { return std::ptr::null_mut() };
+        let mut globe = Box::new(globe);
         globe.view.ms = start.elapsed().as_secs_f32() * 1e3;
         Box::into_raw(globe).cast()
     })
+}
+
+/// Whether `nt_globe`, asked the same, would read its globe from disk.
+///
+/// # Safety
+/// `planet` and `keep` are null or zero-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn nt_globe_kept(planet: *const c_char, width: u32, dxt5: u32, keep: *const c_char) -> bool {
+    guard(false, || {
+        let (Some(planet), Some(keep)) = (text(planet).and_then(recipe::by_name), text(keep)) else { return false };
+        width.is_power_of_two() && open(&file(Path::new(keep), planet.name, width as usize, dxt5 != 0), map_bytes(width as usize)).is_some()
+    })
+}
+
+unsafe fn text<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() { None } else { CStr::from_ptr(p).to_str().ok() }
 }
 
 /// # Safety
@@ -119,25 +142,27 @@ pub unsafe extern "C" fn nt_palette(h: *const Handle, out: *mut f32) -> bool {
     })
 }
 
-fn make(planet: Planet, width: usize, threads: usize, keep: Option<&Path>) -> Globe {
-    let file = keep.map(|k| k.join(format!("{}-{width}.globe", planet.name)));
-    let id = FINGERPRINT ^ KEPT_VERSION.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+type Made = (Vec<u8>, Vec<u8>, Vec<GlobeVertex>);
+
+fn make(planet: Planet, width: usize, threads: usize, plain: bool, keep: Option<&Path>, stop: &(dyn Fn() -> bool + Sync)) -> Option<Globe> {
+    let file = keep.map(|k| file(k, planet.name, width, plain));
     let bytes = map_bytes(width);
-    let read = file.as_deref().and_then(|f| read(f, id, bytes));
+    let read = file.as_deref().and_then(|f| read(f, bytes));
     let kept = read.is_some();
-    let (colour, normal, vertices) = read.unwrap_or_else(|| {
-        let maps = Terrain::new(planet.clone(), Vec::new()).bake(width, threads);
-        let colour = mips(width, threads, |i| { let c = maps.colour[i]; [linear(c[0]), linear(c[1]), linear(c[2]), c[3] as f32 / 255.0] }, |[r, g, b, a]| [srgb(r), srgb(g), srgb(b), byte(a)], bc7);
+    let fresh = || -> Option<Made> {
+        let maps = Terrain::new(planet.clone(), Vec::new()).bake_unless(width, threads, stop)?;
+        let colour = mips(width, threads, |i| { let c = maps.colour[i]; [linear(c[0]), linear(c[1]), linear(c[2]), c[3] as f32 / 255.0] }, |[r, g, b, a]| [srgb(r), srgb(g), srgb(b), byte(a)], if plain { dxt5 } else { bc7 }, stop)?;
         // Unity's packing: x in alpha, y in green, and red at its most, by
         // which some of its shaders multiply alpha.
-        let normal = mips(width, threads, |i| [1.0, maps.normal[i][1] as f32 / 255.0, 1.0, maps.normal[i][0] as f32 / 255.0], |c| c.map(byte), dxt5);
+        let normal = mips(width, threads, |i| [1.0, maps.normal[i][1] as f32 / 255.0, 1.0, maps.normal[i][0] as f32 / 255.0], |c| c.map(byte), dxt5, stop)?;
         let vertices = vertices(&maps, &planet);
         if let Some(f) = &file {
             // Not kept: made again the next time.
-            let _ = write(f, id, &colour, &normal, &vertices);
+            let _ = write(f, &colour, &normal, &vertices);
         }
-        (colour, normal, vertices)
-    });
+        Some((colour, normal, vertices))
+    };
+    let (colour, normal, vertices) = read.or_else(fresh)?;
     let indices = indices();
     let view = NtGlobe {
         colour: colour.as_ptr(),
@@ -151,7 +176,7 @@ fn make(planet: Planet, width: usize, threads: usize, keep: Option<&Path>) -> Gl
         kept: kept as u32,
         ms: 0.0,
     };
-    Globe { view, colour, normal, vertices, indices }
+    Some(Globe { view, colour, normal, vertices, indices })
 }
 
 fn byte(c: f32) -> u8 {
@@ -211,8 +236,8 @@ type Pixels = [[u8; 4]; 16];
 
 /// Every mip of a map, compressed. Averages are of what `pixel` gives; `store`
 /// makes one into its bytes, and `pack` sixteen of those, four by four, into
-/// a block's.
-fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, store: impl Fn([f32; 4]) -> [u8; 4] + Sync, pack: fn(&Pixels) -> [u8; 16]) -> Vec<u8> {
+/// a block's. `None` once `stop` says so.
+fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, store: impl Fn([f32; 4]) -> [u8; 4] + Sync, pack: fn(&Pixels) -> [u8; 16], stop: &(dyn Fn() -> bool + Sync)) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(map_bytes(width));
     // The mip above the one being made; none beside the first, which is
     // `pixel`'s.
@@ -225,7 +250,14 @@ fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, 
                 let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| (y + b).min(tall - 1) * w * 2 + x + a).map(|i| if k == 1 { pixel(i) } else { above[i] });
                 std::array::from_fn(|c| four.iter().map(|p| p[c]).sum::<f32>() * 0.25)
             };
-            above = (0..w * h).map(half).collect();
+            let mut mip = Vec::with_capacity(w * h);
+            for y in 0..h {
+                if stop() {
+                    return None;
+                }
+                mip.extend((y * w..(y + 1) * w).map(half));
+            }
+            above = mip;
         }
         let at = |i: usize| if k == 0 { pixel(i) } else { above[i] };
         let (across, down) = (w.div_ceil(4), h.div_ceil(4));
@@ -235,6 +267,9 @@ fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, 
         std::thread::scope(|s| {
             for _ in 0..threads.min(down) {
                 s.spawn(|| loop {
+                    if stop() {
+                        break;
+                    }
                     let j = next.fetch_add(1, Ordering::Relaxed);
                     let Some(line) = lines.get(j) else { break };
                     let mut line = line.lock().unwrap_or_else(PoisonError::into_inner);
@@ -245,9 +280,12 @@ fn mips(width: usize, threads: usize, pixel: impl Fn(usize) -> [f32; 4] + Sync, 
             }
         });
         drop(lines);
+        if stop() {
+            return None;
+        }
         out.extend_from_slice(&blocks);
     }
-    out
+    Some(out)
 }
 
 /// The ends of a block's pixels on the line they spread most along.
@@ -372,33 +410,59 @@ fn raw(v: &[GlobeVertex]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), std::mem::size_of_val(v)) }
 }
 
-fn read(file: &Path, id: u64, bytes: usize) -> Option<(Vec<u8>, Vec<u8>, Vec<GlobeVertex>)> {
+fn file(keep: &Path, planet: &str, width: usize, plain: bool) -> PathBuf {
+    keep.join(format!("{planet}-{width}{}.globe", if plain { "-dxt5" } else { "" }))
+}
+
+const VERTICES: usize = (ROUND + 1) * (ROUND / 2 + 1);
+
+/// A kept globe that is whole and this version's, past its first mark.
+fn open(file: &Path, bytes: usize) -> Option<std::fs::File> {
     let mut f = std::fs::File::open(file).ok()?;
-    let mut mark = [0u8; 8];
-    f.read_exact(&mut mark).ok()?;
-    if mark != id.to_le_bytes() {
-        return None;
-    }
+    let mut marks = [[0u8; 8]; 2];
+    f.seek(SeekFrom::End(-8)).ok()?;
+    f.read_exact(&mut marks[1]).ok()?;
+    f.rewind().ok()?;
+    f.read_exact(&mut marks[0]).ok()?;
+    let whole = 16 + 2 * bytes + VERTICES * std::mem::size_of::<GlobeVertex>();
+    (marks == [MADE_BY.to_le_bytes(); 2] && f.metadata().ok()?.len() == whole as u64).then_some(f)
+}
+
+fn read(file: &Path, bytes: usize) -> Option<Made> {
+    let mut f = open(file, bytes)?;
     let (mut colour, mut normal) = (vec![0u8; bytes], vec![0u8; bytes]);
     f.read_exact(&mut colour).ok()?;
     f.read_exact(&mut normal).ok()?;
-    let mut vertices = vec![GlobeVertex::default(); (ROUND + 1) * (ROUND / 2 + 1)];
+    let mut vertices = vec![GlobeVertex::default(); VERTICES];
     let len = std::mem::size_of_val(&vertices[..]);
     f.read_exact(unsafe { std::slice::from_raw_parts_mut(vertices.as_mut_ptr().cast(), len) }).ok()?;
-    f.read_exact(&mut mark).ok()?;
-    (mark == id.to_le_bytes()).then_some((colour, normal, vertices))
+    Some((colour, normal, vertices))
 }
 
-fn write(file: &Path, id: u64, colour: &[u8], normal: &[u8], vertices: &[GlobeVertex]) -> std::io::Result<()> {
+/// What a process that was killed as it wrote `file` left beside it. No
+/// globe takes an hour to write, so nobody is at it still.
+fn sweep(file: &Path) {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else { return };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let aside = entry.file_name().to_str().and_then(|n| n.strip_prefix(name)).is_some_and(|rest| rest.starts_with('.'));
+        let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if aside && age.is_some_and(|a| a > Duration::from_secs(3600)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn write(file: &Path, colour: &[u8], normal: &[u8], vertices: &[GlobeVertex]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    sweep(file);
     // Beside it first: a globe half written is never read.
     let mut aside = file.as_os_str().to_owned();
     aside.push(format!(".{}", std::process::id()));
     let aside = PathBuf::from(aside);
     let done = std::fs::File::create(&aside).and_then(|mut f| {
-        for part in [&id.to_le_bytes()[..], colour, normal, raw(vertices), &id.to_le_bytes()] {
+        for part in [&MADE_BY.to_le_bytes()[..], colour, normal, raw(vertices), &MADE_BY.to_le_bytes()] {
             f.write_all(part)?;
         }
         Ok(())

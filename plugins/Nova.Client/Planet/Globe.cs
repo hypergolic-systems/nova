@@ -5,6 +5,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -40,7 +42,8 @@ namespace Nova.Client.Planet {
       public Vector4 Tangent;
       public Vector2 Uv;
     }
-    [DllImport("NovaTerrain")] static extern View* nt_globe(byte[] planet, uint width, uint threads, byte[] keep);
+    [DllImport("NovaTerrain")] static extern View* nt_globe(byte[] planet, uint width, uint threads, uint dxt5, byte[] keep, int* stop);
+    [DllImport("NovaTerrain")] [return: MarshalAs(UnmanagedType.U1)] static extern bool nt_globe_kept(byte[] planet, uint width, uint dxt5, byte[] keep);
     [DllImport("NovaTerrain")] static extern void nt_globe_free(View* globe);
 
     // Pixels round a globe: as many as stock's maps have.
@@ -55,7 +58,7 @@ namespace Nova.Client.Planet {
       public MeshFilter Filter;
       public Texture2D Colour, Normal;
       public Mesh Mesh;
-      // What stock had there, for the test hook's comparison and on quitting.
+      // What stock had there, for the test hook's comparison.
       public Mesh StockMesh;
       public Texture StockColour, StockNormal;
       public Color StockTint;
@@ -67,8 +70,14 @@ namespace Nova.Client.Planet {
     static string keep;
     readonly Dictionary<CelestialBody, Globe> globes = new Dictionary<CelestialBody, Globe>();
     // Made by the thread, taken by Update.
-    readonly Queue<KeyValuePair<Globe, IntPtr>> ready = new Queue<KeyValuePair<Globe, IntPtr>>();
-    volatile bool quitting;
+    readonly Queue<Taking> ready = new Queue<Taking>();
+    Taking taking;
+    // Not 0 once the game quits: a bake then gives up, which the game's end
+    // would wait for. In memory of its own, never freed, since the bake reads
+    // it from outside Mono.
+    int* stop;
+    // The colours' format: BC7, or DXT5 on a graphics card without it.
+    TextureFormat format;
     bool started, shown = true;
 
     public static void Install(GameObject on, string dataDirectory) {
@@ -92,7 +101,11 @@ namespace Nova.Client.Planet {
     // ground begins to fade, so that black shows through both. Ours is whole
     // wherever the ground is not.
     public static void Fade(ScaledSpaceFader fader) {
-      if (fader.r == null || instance == null || !instance.globes.ContainsKey(fader.celestialBody)) return;
+      if (fader.r == null || instance == null) return;
+      if (!instance.globes.ContainsKey(fader.celestialBody)) {
+        if (PlanetView.Covers(fader.celestialBody)) fader.r.enabled = false;
+        return;
+      }
       if (FlightGlobals.currentMainBody != fader.celestialBody || MapView.MapIsEnabled) return;
       bool behind = PlanetView.Covers(fader.celestialBody) && GroundOpacity(fader.celestialBody) >= 1f;
       fader.r.enabled = !behind;
@@ -105,21 +118,32 @@ namespace Nova.Client.Planet {
         started = true;
         Begin();
       }
-      // One a frame: the copies into textures are most of a frame's time.
-      KeyValuePair<Globe, IntPtr> next;
-      lock (ready) {
-        if (ready.Count == 0) return;
-        next = ready.Dequeue();
+      if (taking == null) {
+        lock (ready) {
+          if (ready.Count == 0) return;
+          taking = ready.Dequeue();
+        }
       }
-      var view = (View*)next.Value;
+      bool more = false;
       try {
-        Take(next.Key, *view);
+        more = taking.Step();
       } finally {
-        nt_globe_free(view);
+        if (!more) {
+          nt_globe_free(taking.View);
+          taking = null;
+        }
       }
     }
 
     void Begin() {
+      if (!SystemInfo.SupportsTextureFormat(TextureFormat.DXT5)) {
+        Log.Error("globes: this graphics card has no DXT5 textures; the planets' globes stay stock's");
+        return;
+      }
+      format = SystemInfo.SupportsTextureFormat(TextureFormat.BC7) ? TextureFormat.BC7 : TextureFormat.DXT5;
+      if (format != TextureFormat.BC7) Log.Info("globes: this graphics card has no BC7 textures; the globes' colours are in DXT5");
+      stop = (int*)Marshal.AllocHGlobal(sizeof(int));
+      *stop = 0;
       foreach (NovaTerrain.Ground ground in NovaTerrain.Grounds.Values) {
         GameObject scaled = ground.Body.scaledBody;
         Renderer r = scaled != null ? scaled.GetComponent<Renderer>() : null;
@@ -142,9 +166,7 @@ namespace Nova.Client.Planet {
 
     void Bake(List<Globe> work) {
       try {
-        // A file may be there and be another recipe's: stock's globe is then
-        // shown until the fine bake is done.
-        foreach (Globe g in work) if (!File.Exists(Path.Combine(keep, g.Name + "-" + g.Width + ".globe"))) Make(g, Coarse, null);
+        foreach (Globe g in work) if (!nt_globe_kept(Text(g.Name), g.Width, Plain, Text(keep))) Make(g, Coarse, null);
         foreach (Globe g in work) Make(g, g.Width, keep);
       } catch (Exception e) {
         Log.Error("globes: " + e);
@@ -152,36 +174,103 @@ namespace Nova.Client.Planet {
     }
 
     void Make(Globe g, uint width, string at) {
-      if (quitting) return;
-      View* view = nt_globe(Text(g.Name), width, 0, at == null ? null : Text(at));
+      View* view = nt_globe(Text(g.Name), width, 0, Plain, at == null ? null : Text(at), stop);
+      if (Volatile.Read(ref *stop) != 0) return;
       if (view == null) { Log.Error("globes: " + g.Name + "'s could not be made"); return; }
-      lock (ready) ready.Enqueue(new KeyValuePair<Globe, IntPtr>(g, (IntPtr)view));
+      var made = new Taking(this, g, view);
+      lock (ready) ready.Enqueue(made);
     }
+    uint Plain => format == TextureFormat.BC7 ? 0u : 1u;
     static byte[] Text(string s) => Encoding.UTF8.GetBytes(s + "\0");
 
-    void Take(Globe g, View v) {
-      var clock = Stopwatch.StartNew();
-      Texture2D colour = Map(g.Name + " colour", TextureFormat.BC7, v.Colour, v), normal = Map(g.Name + " normal", TextureFormat.DXT5, v.Normal, v);
-      double maps = clock.Elapsed.TotalMilliseconds;
-      var mesh = new Mesh { name = "Nova's " + g.Name };
-      int n = (int)v.VertexCount;
-      Vector3[] at = new Vector3[n], up = new Vector3[n];
-      var tangent = new Vector4[n];
-      var uv = new Vector2[n];
-      for (int i = 0; i < n; i++) { at[i] = v.Vertices[i].Position; up[i] = v.Vertices[i].Normal; tangent[i] = v.Vertices[i].Tangent; uv[i] = StockUv(v.Vertices[i].Uv); }
-      var indices = new int[v.IndexCount];
-      for (int i = 0; i < indices.Length; i++) indices[i] = v.Indices[i];
-      mesh.indexFormat = IndexFormat.UInt16;
-      mesh.vertices = at; mesh.normals = up; mesh.tangents = tangent; mesh.uv = uv;
-      mesh.triangles = indices;
-      mesh.RecalculateBounds();
-      Texture2D oldColour = g.Colour, oldNormal = g.Normal;
-      Mesh oldMesh = g.Mesh;
-      g.Colour = colour; g.Normal = normal; g.Mesh = mesh;
-      if (shown) Dress(g);
-      if (oldColour != null) { Destroy(oldColour); Destroy(oldNormal); Destroy(oldMesh); }
-      g.Made = v.Width + " pixels, " + (v.Kept != 0 ? "read" : "made") + " in " + (v.Ms / 1e3).ToString("F2") + " s, " + (2 * v.MapBytes / 1e6).ToString("F0") + " MB, taken in " + clock.Elapsed.TotalMilliseconds.ToString("F0") + " ms (maps " + maps.ToString("F0") + ")";
-      Log.Info("globes: " + g.Name + ", " + g.Made);
+    // A globe made, being given to Unity a piece a frame: whole it is a frame
+    // that is seen to stick. The globe shown until the last piece is the one
+    // before it.
+    sealed class Taking {
+      // How much of a map is copied in a frame.
+      const long PieceBytes = 8L << 20;
+
+      public readonly View* View;
+      readonly Globes owner;
+      readonly Globe globe;
+      // The mesh as Unity takes it, made on the bake's thread.
+      readonly Vector3[] at, up;
+      readonly Vector4[] tangent;
+      readonly Vector2[] uv;
+      readonly int[] indices;
+      Texture2D colour, normal;
+      Mesh mesh;
+      int step, frames;
+      long copied;
+      double total, worst;
+      string worstAt = "";
+
+      public Taking(Globes owner, Globe globe, View* view) {
+        this.owner = owner; this.globe = globe; View = view;
+        int n = (int)view->VertexCount;
+        at = new Vector3[n]; up = new Vector3[n]; tangent = new Vector4[n]; uv = new Vector2[n];
+        for (int i = 0; i < n; i++) {
+          Vertex v = view->Vertices[i];
+          at[i] = v.Position; up[i] = v.Normal; tangent[i] = v.Tangent; uv[i] = StockUv(v.Uv);
+        }
+        indices = new int[view->IndexCount];
+        for (int i = 0; i < indices.Length; i++) indices[i] = view->Indices[i];
+      }
+
+      // Whether there is more to do.
+      public bool Step() {
+        var clock = Stopwatch.StartNew();
+        string what = "";
+        bool done = true;
+        switch (step) {
+          case 0: what = "colour, made"; colour = Map(owner.format); break;
+          case 1: what = "colour, copied"; done = Copy(View->Colour, colour); break;
+          case 2: what = "colour, sent"; colour.Apply(false, true); break;
+          case 3: what = "normal, made"; normal = Map(TextureFormat.DXT5); break;
+          case 4: what = "normal, copied"; done = Copy(View->Normal, normal); break;
+          case 5: what = "normal, sent"; normal.Apply(false, true); break;
+          case 6: what = "mesh"; Shape(); break;
+          case 7: what = "worn"; Wear(); break;
+        }
+        if (done) step++;
+        double ms = clock.Elapsed.TotalMilliseconds;
+        frames++;
+        total += ms;
+        if (ms > worst) { worst = ms; worstAt = what; }
+        if (step < 8) return true;
+        globe.Made = View->Width + " pixels, " + (View->Kept != 0 ? "read" : "made") + " in " + (View->Ms / 1e3).ToString("F2") + " s, " + (2 * View->MapBytes / 1e6).ToString("F0") + " MB, taken in " + total.ToString("F0") + " ms over " + frames + " frames, the longest " + worst.ToString("F0") + " ms (" + worstAt + ")";
+        Log.Info("globes: " + globe.Name + ", " + globe.Made);
+        return false;
+      }
+
+      Texture2D Map(TextureFormat format) =>
+        new Texture2D((int)View->Width, (int)View->Width / 2, format, true, true) { name = "Nova's " + globe.Name, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 9 };
+
+      bool Copy(IntPtr from, Texture2D to) {
+        NativeArray<byte> into = to.GetRawTextureData<byte>();
+        long all = (long)View->MapBytes, piece = Math.Min(PieceBytes, all - copied);
+        if (into.Length != all) throw new InvalidOperationException(to.name + " has room for " + into.Length + " bytes, not " + all);
+        Buffer.MemoryCopy((byte*)from + copied, (byte*)into.GetUnsafePtr() + copied, piece, piece);
+        copied += piece;
+        if (copied < all) return false;
+        copied = 0;
+        return true;
+      }
+
+      void Shape() {
+        mesh = new Mesh { name = "Nova's " + globe.Name, indexFormat = IndexFormat.UInt16 };
+        mesh.vertices = at; mesh.normals = up; mesh.tangents = tangent; mesh.uv = uv;
+        mesh.triangles = indices;
+        mesh.RecalculateBounds();
+      }
+
+      void Wear() {
+        Texture2D oldColour = globe.Colour, oldNormal = globe.Normal;
+        Mesh oldMesh = globe.Mesh;
+        globe.Colour = colour; globe.Normal = normal; globe.Mesh = mesh;
+        if (owner.shown) Dress(globe);
+        if (oldColour != null) { Destroy(oldColour); Destroy(oldNormal); Destroy(oldMesh); }
+      }
     }
 
     // Stock's own mapping of a globe (0.25 less a turn's share of the
@@ -189,13 +278,6 @@ namespace Nova.Client.Planet {
     // made for. Nova's maps run east from 180 degrees west: the material's
     // scale and offset turn the one into the other (Dress).
     static Vector2 StockUv(Vector2 east) => new Vector2(0.75f - east.x, east.y);
-
-    static Texture2D Map(string name, TextureFormat format, IntPtr data, View v) {
-      var t = new Texture2D((int)v.Width, (int)v.Width / 2, format, true, true) { name = "Nova's " + name, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 9 };
-      t.LoadRawTextureData(data, (int)v.MapBytes);
-      t.Apply(false, true);
-      return t;
-    }
 
     static void Dress(Globe g) {
       if (g.Mesh == null) return;
@@ -207,7 +289,8 @@ namespace Nova.Client.Planet {
         m.SetTextureScale(map, new Vector2(-1f, 1f));
         m.SetTextureOffset(map, new Vector2(0.75f, 0f));
       }
-      // Stock dims the Mun's map with it.
+      // Stock dims the Mun's map with it (0.73). Nova's colours are the
+      // ground's own, so that nothing changes where the globe takes over.
       if (m.HasProperty("_Color")) m.SetColor("_Color", Color.white);
     }
 
@@ -223,7 +306,9 @@ namespace Nova.Client.Planet {
       if (m.HasProperty("_Color")) m.SetColor("_Color", g.StockTint);
     }
 
-    void OnApplicationQuit() => quitting = true;
+    void OnApplicationQuit() {
+      if (stop != null) Volatile.Write(ref *stop, 1);
+    }
 
     // TEST HOOK ONLY (op=globes): Nova's globes or stock's shown, and how
     // each of Nova's was made.
