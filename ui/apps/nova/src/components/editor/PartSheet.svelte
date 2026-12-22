@@ -59,6 +59,8 @@
     'Radiator pump': 'radiator',
     'Cryocoolers': 'tank',
     'Antenna': 'antenna',
+    'Landing leg': 'leg',
+    'Landing-leg motor': 'leg',
   };
   const marqueeIcon = $derived<ComponentKind | null>(sheet.groups.map((g) => GROUP_ICON[g.label]).find(Boolean) ?? null);
 

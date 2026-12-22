@@ -72,6 +72,8 @@ export interface MockCraftPart {
   seats?: string[];
   /** Each seat's title (SetSeatTitle); '' untitled. One per seat. */
   seatTitles?: string[];
+  /** A landing leg: out at launch (EDIT-38). */
+  legsExtended?: boolean;
 }
 
 /** A new part's seat titles, from their consoles (CREW-13). */
@@ -597,6 +599,19 @@ export class MockCraft {
 
   /** Title one seat of a part (SetSeatTitle): trimmed, and "Passenger"
    *  (any case) or empty leaves it untitled. */
+  setLegsAtLaunch(parts: number[], extended: boolean): CraftError | undefined {
+    const found = parts.map((id) => this.part(id));
+    if (found.some((p) => !p || !this.isLeg(p))) return unknown('no such landing leg');
+    if (found.every((p) => (p!.legsExtended ?? false) === extended)) return undefined;
+    for (const p of found) p!.legsExtended = extended;
+    this.revision += 1;
+    return undefined;
+  }
+
+  private isLeg(p: MockCraftPart): boolean {
+    return CATALOGUE[p.name]?.power?.some(([kind]) => kind === K.LANDING_LEG) ?? false;
+  }
+
   setSeatTitle(part: number, seat: number, title: string): CraftError | undefined {
     const p = this.part(part);
     if (!p) return unknown(NO_PART);
@@ -719,6 +734,8 @@ export class MockCraft {
         batteryCapacity: p.battery,
         shape: { ...(p.shape ?? {}) },
         seatTitles: [...(p.seatTitles ?? [])],
+        hasLeg: this.isLeg(p),
+        legsExtended: p.legsExtended ?? false,
       })),
       stages: this.stages.map((s, i) => ({
         id: s.id,

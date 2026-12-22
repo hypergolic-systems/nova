@@ -81,6 +81,9 @@ export interface DocPart {
   /** A crewed part: each seat's title (SetSeatTitle), one per seat of
    *  its definition; '' is untitled, read as "Passenger". */
   seatTitles?: string[];
+  /** A landing leg, and whether it is out at launch (EDIT-38). */
+  hasLeg?: boolean;
+  legsExtended?: boolean;
 }
 
 /** What a stage gives when the server burns the craft stage by stage
