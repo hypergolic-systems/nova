@@ -32,7 +32,7 @@ pub use mesh::{Vertex, LEAN, WHOLE};
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 6;
 
 pub struct Handle {
     queue: Queue,
