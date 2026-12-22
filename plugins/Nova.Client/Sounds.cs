@@ -225,14 +225,16 @@ namespace Nova.Client {
     }
 
     // What a leg is doing: moving, at rest at an end of its way ("extended",
-    // "retracted"), "stalled" between, or null for a part that has none.
+    // "retracted"), "stalled" between, or null for a part that has none. It
+    // has arrived when the server says it stands at the end, not when its
+    // last ramp would have it there: a leg whose pace changes on the way
+    // (another's motor stopping leaves it more power) is restated short of
+    // the end, and would be heard to arrive twice.
     static string Leg(P.PartOutput output) {
       if (output == null || output.Deploy == null) return null;
       P.Ramp r = output.Deploy;
-      double at = r.Value + r.Rate * Math.Max(0.0, Planetarium.GetUniversalTime() - r.Ut);
-      if (at >= 1.0 && r.Rate >= 0.0) return "extended";
-      if (at <= 0.0 && r.Rate <= 0.0) return "retracted";
-      return r.Rate > 0.0 ? "extending" : r.Rate < 0.0 ? "retracting" : "stalled";
+      if (r.Rate != 0.0) return r.Rate > 0.0 ? "extending" : "retracting";
+      return r.Value >= 1.0 ? "extended" : r.Value <= 0.0 ? "retracted" : "stalled";
     }
 
     // The sound a change of an engine's state makes, or null. Opening and

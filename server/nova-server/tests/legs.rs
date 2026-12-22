@@ -167,6 +167,28 @@ fn stands(s: &mut Session, v: u32) {
     assert!(rise.abs() < 1e-3 && slide < 1e-3, "moving {rise} {slide} ({ground:?} {up:?})");
 }
 
+/// What KSP was told of each leg's way from output `since` on: it stands at
+/// `end` once, in the last word on it, and until then is under way.
+fn arrives_once(s: &Session, v: u32, since: usize, end: f64) {
+    for leg in vessel(s, v).parts.iter().filter(|p| p.leg.is_some()) {
+        let told: Vec<(f64, f64)> = s.outs[since..]
+            .iter()
+            .flat_map(|o| &o.control)
+            .filter_map(|(_, m)| match &m.kind {
+                Some(cp::server_to_client::Kind::PartUpdates(u)) => Some(u),
+                _ => None,
+            })
+            .flat_map(|u| &u.vessels)
+            .flat_map(|x| &x.parts)
+            .filter(|p| p.part == leg.id)
+            .filter_map(|p| p.deploy.as_ref().map(|d| (d.value, d.rate)))
+            .collect();
+        let (last, before) = told.split_last().expect("KSP is told of the leg");
+        assert_eq!(*last, (end, 0.0), "leg {}: {told:?}", leg.id);
+        assert!(before.iter().all(|(at, rate)| *rate != 0.0 || *at != end), "leg {}: {told:?}", leg.id);
+    }
+}
+
 /// LEG-3, LEG-4, LEG-11: extended under a standing craft, the legs lift it
 /// off its bell, and let it down again.
 #[test]
@@ -174,6 +196,7 @@ fn legs_lift_a_standing_craft_and_let_it_down() {
     let (mut s, v) = on_the_pad("legs-lift");
     assert!(legs(&s, v).iter().all(|l| !l.out && !l.wants()));
     let low = position(&s, v).length();
+    let since = s.outs.len();
     set_legs(&mut s, v, true);
     let mut fastest = 0.0f64;
     for _ in 0..750 {
@@ -183,9 +206,12 @@ fn legs_lift_a_standing_craft_and_let_it_down() {
     let raised = position(&s, v).length() - low;
     println!("raised {raised:.3} m at {fastest:.2} m/s at most");
     assert!(raised > 0.1 && fastest < 0.25, "raised {raised} at {fastest}");
+    arrives_once(&s, v, since, 1.0);
     stands(&mut s, v);
+    let since = s.outs.len();
     set_legs(&mut s, v, false);
     run(&mut s, 15.0);
+    arrives_once(&s, v, since, 0.0);
     assert!(legs(&s, v).iter().all(|l| !l.out && !l.wants() && l.load_n == 0.0), "{:?}", legs(&s, v));
     assert!((position(&s, v).length() - low).abs() < 5e-3 && lean(&s, v) < 0.5);
 }
