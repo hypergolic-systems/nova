@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 41;
+  PROTOCOL_VERSION_CURRENT = 43;
 }
 
 // ---------------------------------------------------------------------------
