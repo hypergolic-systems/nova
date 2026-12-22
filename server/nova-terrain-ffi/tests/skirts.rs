@@ -337,3 +337,50 @@ fn what_the_depth_costs() {
         unsafe { nt_close(h) };
     }
 }
+
+/// A skirt hangs in rock: one long enough to come through a cave's roof or out
+/// of its wall would be seen from inside. That is of the two finest levels; the
+/// next is drawn from 1.7 of its sides (332 m) away, and has long skirts only
+/// beside the opening, which no place in the cave is as far from.
+#[test]
+fn no_skirt_hangs_in_a_cave() {
+    use nova_terrain::math::{add, direction, normalize, scale};
+    // As far as a volume's mesh may be off the rock at its walls.
+    const OFF_M: f64 = 1.0;
+    const STEP_M: f64 = 0.25;
+    let opening = Terrain::new(recipe::mun(), vec![]).volumes()[0].opening;
+    let crater = |dir, radius_m, depth_m| Edit { id: 1, dir, shape: EditShape::Crater { radius_m, depth_m } };
+    for edits in [vec![], vec![crater(opening, 30.0, 20.0)], vec![crater(direction(5.2475, 31.488), 30.0, 20.0)]] {
+        let t = Terrain::new(recipe::mun(), edits);
+        let v = &t.volumes()[0];
+        let finest = t.planet().max_level;
+        for level in [finest, finest - 1] {
+            // Twice the volume's half, a tenth of that apart.
+            let step = v.half_m / 10.0 / t.planet().radius_m;
+            let (east, north) = (normalize([-v.opening[1], v.opening[0], 0.0]), [0.0, 0.0, 1.0]);
+            let keys: std::collections::BTreeSet<PatchKey> = (0..41 * 41)
+                .map(|i| PatchKey::containing(normalize(add(v.opening, add(scale(east, (i % 41 - 20) as f64 * step), scale(north, (i / 41 - 20) as f64 * step)))), level))
+                // A coarser one over the opening is split wherever it can be seen from.
+                .filter(|k| !t.volumes_under(*k).is_empty() && (level == finest || !t.meets_opening(*k)))
+                .collect();
+            assert!(keys.len() > 10, "{} patches of level {level}", keys.len());
+            for k in keys {
+                let m = t.patch(k);
+                let edges: std::collections::HashSet<(u32, u32)> = m.triangles.iter().flat_map(|[a, b, c]| [(*a, *b), (*b, *c), (*c, *a), (*b, *a), (*c, *b), (*a, *c)]).collect();
+                let (drops, up) = (t.drops(k, &m), k.centre());
+                for (s, drops) in drops.iter().enumerate() {
+                    for i in 0..CELLS {
+                        let [a, b] = [i, i + 1].map(|i| { let (x, y) = side(s, i); y * N + x });
+                        if !edges.contains(&(a as u32, b as u32)) {
+                            continue;
+                        }
+                        let middle = add(m.centre, scale(add(m.positions[a].map(|c| c as f64), m.positions[b].map(|c| c as f64)), 0.5));
+                        let steps = (0.5 * (drops[i] + drops[i + 1]) as f64 / STEP_M) as usize;
+                        let bare = (0..=steps).filter(|z| t.is_in_volume(sub(middle, scale(up, *z as f64 * STEP_M)), -0.5)).count() as f64 * STEP_M;
+                        assert!(bare <= OFF_M, "{bare} m of the skirt of {k:?}, side {s}, cell {i}, is in the cave");
+                    }
+                }
+            }
+        }
+    }
+}
