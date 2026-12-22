@@ -37,43 +37,57 @@ fn keys(t: &Terrain) -> Vec<PatchKey> {
     out
 }
 
+/// `check` on every one of the keys of every planet, shared out over threads.
+fn everywhere(check: impl Fn(&Terrain, PatchKey) + Sync) {
+    let work: Vec<(Terrain, PatchKey)> = terrains().into_iter().flat_map(|t| keys(&t).into_iter().map(move |k| (t.clone(), k)).collect::<Vec<_>>()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get().min(12)) {
+            s.spawn(|| {
+                while let Some((t, k)) = work.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    check(t, *k);
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn shared_edges_are_the_same_points() {
-    for t in terrains() {
-        for k in keys(&t) {
-            let a = t.patch(k);
-            for side in Side::ALL {
-                let b = t.patch(k.neighbour(side));
-                // Both are stored in single precision about their centres.
-                let tolerance = 4.0 * f32::EPSILON as f64 * (a.bounds_m + b.bounds_m) as f64;
-                let rims: Vec<[f64; 3]> = Side::ALL.iter().flat_map(|s| edge(*s)).map(|i| world(&b, i)).collect();
-                for i in edge(side) {
-                    let p = world(&a, i);
-                    let nearest = rims.iter().map(|q| distance(p, *q)).fold(f64::MAX, f64::min);
-                    assert!(nearest <= tolerance, "{} {k:?} over {side:?}: {nearest} m apart", t.planet().name);
-                }
+    everywhere(|t, k| {
+        let a = t.patch(k);
+        for side in Side::ALL {
+            let b = t.patch(k.neighbour(side));
+            // Both are stored in single precision about their centres.
+            let tolerance = 4.0 * f32::EPSILON as f64 * (a.bounds_m + b.bounds_m) as f64;
+            let rims: Vec<[f64; 3]> = Side::ALL.iter().flat_map(|s| edge(*s)).map(|i| world(&b, i)).collect();
+            for i in edge(side) {
+                let p = world(&a, i);
+                let nearest = rims.iter().map(|q| distance(p, *q)).fold(f64::MAX, f64::min);
+                assert!(nearest <= tolerance, "{} {k:?} over {side:?}: {nearest} m apart", t.planet().name);
             }
         }
-    }
+    });
 }
 
 #[test]
 fn morph_lies_on_the_parent() {
-    for t in terrains() {
-        for k in keys(&t).into_iter().filter(|k| k.level > 0) {
-            let (child, parent) = (t.patch(k), t.patch(k.parent().unwrap()));
-            let (ox, oy) = ((k.x % 2) as usize * CELLS / 2, (k.y % 2) as usize * CELLS / 2);
-            let tolerance = 4.0 * f32::EPSILON as f64 * (child.bounds_m + parent.bounds_m) as f64;
-            for j in (0..N).step_by(2) {
-                for i in (0..N).step_by(2) {
-                    let m = child.morph[j * N + i];
-                    let at = std::array::from_fn(|c| child.centre[c] + m[c] as f64);
-                    let d = distance(at, world(&parent, (oy + j / 2) * N + ox + i / 2));
-                    assert!(d <= tolerance, "{k:?} ({i}, {j}): {d} m off its parent");
-                }
+    everywhere(|t, k| {
+        if k.level == 0 {
+            return;
+        }
+        let (child, parent) = (t.patch(k), t.patch(k.parent().unwrap()));
+        let (ox, oy) = ((k.x % 2) as usize * CELLS / 2, (k.y % 2) as usize * CELLS / 2);
+        let tolerance = 4.0 * f32::EPSILON as f64 * (child.bounds_m + parent.bounds_m) as f64;
+        for j in (0..N).step_by(2) {
+            for i in (0..N).step_by(2) {
+                let m = child.morph[j * N + i];
+                let at = std::array::from_fn(|c| child.centre[c] + m[c] as f64);
+                let d = distance(at, world(&parent, (oy + j / 2) * N + ox + i / 2));
+                assert!(d <= tolerance, "{k:?} ({i}, {j}): {d} m off its parent");
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -106,20 +120,18 @@ fn finest_vertices_are_the_height_query() {
 
 #[test]
 fn triangles_and_normals_face_the_sky() {
-    for t in terrains() {
-        for k in keys(&t) {
-            let m = t.patch(k);
-            for tri in &m.triangles {
-                let [a, b, c] = tri.map(|i| world(&m, i as usize));
-                let (u, v): ([f64; 3], [f64; 3]) = (std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
-                let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-                assert!((0..3).map(|i| n[i] * a[i]).sum::<f64>() > 0.0, "{k:?} has a triangle facing down");
-            }
-            for (i, n) in m.normals.iter().enumerate() {
-                let p = world(&m, i);
-                assert!((0..3).map(|c| n[c] as f64 * p[c]).sum::<f64>() > 0.0);
-                assert!((n.iter().map(|c| c * c).sum::<f32>() - 1.0).abs() < 1e-3);
-            }
+    everywhere(|t, k| {
+        let m = t.patch(k);
+        for tri in &m.triangles {
+            let [a, b, c] = tri.map(|i| world(&m, i as usize));
+            let (u, v): ([f64; 3], [f64; 3]) = (std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            assert!((0..3).map(|i| n[i] * a[i]).sum::<f64>() > 0.0, "{k:?} has a triangle facing down");
         }
-    }
+        for (i, n) in m.normals.iter().enumerate() {
+            let p = world(&m, i);
+            assert!((0..3).map(|c| n[c] as f64 * p[c]).sum::<f64>() > 0.0);
+            assert!((n.iter().map(|c| c * c).sum::<f32>() - 1.0).abs() < 1e-3);
+        }
+    });
 }

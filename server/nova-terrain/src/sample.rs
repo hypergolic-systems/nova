@@ -6,6 +6,9 @@ use crate::sphere::{PatchKey, CELLS};
 /// How many ground materials there are. What each is, is the recipe's.
 pub const MATERIALS: usize = 8;
 
+/// The material steep ground shows, on every planet.
+pub const ROCK: usize = 4;
+
 /// What a recipe says of a place.
 #[derive(Clone, Copy, Debug)]
 pub struct Surface {
@@ -28,6 +31,8 @@ pub struct Planet {
     /// No ground is farther from the radius than this.
     pub max_relief_m: f64,
     pub zones: &'static [&'static str],
+    /// Each material's colour, linear.
+    pub palette: [[f32; 3]; MATERIALS],
     pub surface: fn(&Planet, V, &mut Detail) -> Surface,
 }
 

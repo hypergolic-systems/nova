@@ -13,3 +13,6 @@ path = "src/lib.rs"
 [dependencies]
 # One implementation of sin, exp and the rest on every platform.
 libm = "0.2"
+
+[dev-dependencies]
+png = "0.18"

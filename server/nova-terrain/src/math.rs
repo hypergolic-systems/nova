@@ -131,6 +131,33 @@ impl Detail {
     pub fn ridged(&mut self, seed: u64, p: V, wavelength_m: f64, amplitude_m: f64, octaves: u32, gain: f64) -> f64 {
         self.octaves(seed, p, wavelength_m, amplitude_m, octaves, gain, |n| 1.0 - 2.0 * n.abs())
     }
+    /// Mountains: sharp crests whose spurs are rough and whose valleys are
+    /// smooth, each octave weighed by the one above it. From 0 to about
+    /// 2·`amplitude_m`. (An octave that has a finer one below it shown is
+    /// itself wholly shown, so the weights are the finest ground's.)
+    pub fn crests(&mut self, seed: u64, p: V, wavelength_m: f64, amplitude_m: f64, octaves: u32) -> f64 {
+        let (mut sum, mut l, mut a, mut weight) = (0.0, wavelength_m, amplitude_m, 1.0);
+        for i in 0..octaves {
+            let w = self.shown(l);
+            self.omitted_m += a * (1.0 - w);
+            if w > 0.0 {
+                let n = 1.0 - noise(seed.wrapping_add(i as u64 * 7919), scale(p, 1.0 / l)).abs();
+                let n = n * n * weight;
+                sum += a * w * n;
+                weight = (n * 1.8).min(1.0);
+            }
+            l *= 0.5;
+            a *= 0.5;
+        }
+        sum
+    }
+    /// `h` pressed into beds `step_m` thick, `hard` from 0 to 1 as steep
+    /// between them as `1 + hard` times what it was.
+    pub fn strata(&mut self, h: f64, step_m: f64, hard: f64) -> f64 {
+        self.omitted_m *= 1.0 + hard;
+        let t = std::f64::consts::TAU;
+        h - hard * step_m / t * libm::sin(h / step_m * t)
+    }
 }
 
 /// Noise at full detail whatever the spacing, from −1 to 1: for masks and
