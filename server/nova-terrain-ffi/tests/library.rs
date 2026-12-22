@@ -260,52 +260,81 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
     unsafe { nt_close(h) };
 }
 
-/// The gap between a patch and its neighbour of one level less is no deeper
-/// than the skirt: every skirt's foot is below the coarser ground.
+/// The gap between a patch and a neighbour one or two levels coarser is no
+/// deeper than the skirt: every skirt's foot is below the coarser ground.
+/// (Two is the most KSP's view has beside each other while patches build.)
 #[test]
 fn skirts_reach_below_a_coarser_neighbour() {
-    let h = open("Mun", 4);
-    for level in 2u8..=13 {
-        for n in 0..8 {
-            // Side by side about a crater's rim, and all over.
-            let a = n as f64;
-            let near = nova_terrain::math::direction(
-                10.0 + 0.012 * (a % 5.0),
-                95.0 + 0.012 * (a / 5.0).floor(),
-            );
-            let far = nova_terrain::math::direction((a * 53.0) % 170.0 - 85.0, a * 137.5);
-            for k in [near, far].map(|d| PatchKey::containing(d, level).into()) {
-                assert!(unsafe { nt_request(h, k, 0.0) });
-                let m = wait(h);
-                let v = vertices(&m);
-                let c = m.centre;
-                let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-                let up = [c[0] / l, c[2] / l, c[1] / l];
-                let height =
-                    |p: [f32; 3]| p[0] as f64 * up[0] + p[1] as f64 * up[1] + p[2] as f64 * up[2];
-                // The skirts' feet follow the surface, side by side; each is
-                // joined to the vertex above it by the first triangle's edge.
-                let surface = (CELLS + 1) * (CELLS + 1);
-                let mut hung = HashSet::new();
-                for t in indices(&m)[CELLS * CELLS * 6..].chunks(6) {
-                    for (top, foot) in [(t[0], t[2]), (t[1], t[4])] {
-                        assert!((top as usize) < surface && foot as usize >= surface);
-                        hung.insert(top);
-                        let (top, foot) = (&v[top as usize], &v[foot as usize]);
-                        assert!(height(foot.position) < height(top.position));
-                        let parents = std::array::from_fn(|c| top.position[c] + top.morph[c]);
-                        assert!(
-                            height(foot.position) < height(parents),
-                            "level {level}: the parent's surface shows under the skirt"
-                        );
+    const N: usize = CELLS + 1;
+    for planet in ["Mun", "Kerbin"] {
+        let h = open(planet, 4);
+        for level in 2u8..=13 {
+            for n in 0..8 {
+                // Side by side about a crater's rim, and all over.
+                let a = n as f64;
+                let near = nova_terrain::math::direction(
+                    10.0 + 0.012 * (a % 5.0),
+                    95.0 + 0.012 * (a / 5.0).floor(),
+                );
+                let far = nova_terrain::math::direction((a * 53.0) % 170.0 - 85.0, a * 137.5);
+                for k in [near, far].map(|d| NtKey::from(PatchKey::containing(d, level))) {
+                    assert!(unsafe { nt_request(h, k, 0.0) });
+                    let m = wait(h);
+                    let v = vertices(&m);
+                    let c = [m.centre[0], m.centre[2], m.centre[1]];
+                    let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                    let up = c.map(|c| c / l);
+                    // Along the patch's vertical, from its centre.
+                    let height = |p: [f64; 3]| p[0] * up[0] + p[1] * up[1] + p[2] * up[2];
+                    let own = |i: u16| height(v[i as usize].position.map(|c| c as f64));
+                    // The skirts' feet follow the surface, side by side; each is
+                    // joined to the vertex above it by the first triangle's edge.
+                    let mut feet = Vec::new();
+                    for t in indices(&m)[CELLS * CELLS * 6..].chunks(6) {
+                        for (top, foot) in [(t[0], t[2]), (t[1], t[4])] {
+                            assert!((top as usize) < N * N && foot as usize >= N * N);
+                            assert!(own(foot) < own(top));
+                            feet.push((top as usize, own(foot)));
+                        }
                     }
+                    let hung: HashSet<usize> = feet.iter().map(|f| f.0).collect();
+                    assert_eq!(hung.len(), CELLS * 4, "a skirt all round");
+                    for up_by in 1..=2.min(k.level) {
+                        let coarse = key(k.face, k.level - up_by, k.x >> up_by, k.y >> up_by);
+                        assert!(unsafe { nt_request(h, coarse, 0.0) });
+                        let w = wait(h);
+                        let cv = vertices(&w);
+                        let at = |x: usize, y: usize| {
+                            let p = cv[y * N + x].position;
+                            let c = [w.centre[0], w.centre[2], w.centre[1]];
+                            height(std::array::from_fn(|i| p[i] as f64 + c[i] - m.centre[[0, 2, 1][i]]))
+                        };
+                        for (top, foot) in &feet {
+                            // A side lies on a line of the coarser grid, so
+                            // the ground there is straight between two vertices.
+                            let cells = 1usize << up_by;
+                            let place = |mine: usize, patch: u32| {
+                                let fine = mine + CELLS * (patch as usize & (cells - 1));
+                                (fine / cells, (fine % cells) as f64 / cells as f64)
+                            };
+                            let ((x, fx), (y, fy)) = (place(top % N, k.x), place(top / N, k.y));
+                            assert!(fx == 0.0 || fy == 0.0);
+                            let next = at(x + (fx > 0.0) as usize, y + (fy > 0.0) as usize);
+                            let ground = at(x, y) + (next - at(x, y)) * fx.max(fy);
+                            assert!(
+                                *foot < ground,
+                                "{planet}, level {level}: ground {up_by} coarser is {} m under the skirt",
+                                foot - ground
+                            );
+                        }
+                        unsafe { nt_release(h, w.mesh_id) };
+                    }
+                    unsafe { nt_release(h, m.mesh_id) };
                 }
-                assert_eq!(hung.len(), CELLS * 4, "a skirt all round");
-                unsafe { nt_release(h, m.mesh_id) };
             }
         }
+        unsafe { nt_close(h) };
     }
-    unsafe { nt_close(h) };
 }
 
 /// Outward faces of the skirt are its fronts: seen from beyond the side.
