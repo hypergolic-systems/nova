@@ -710,7 +710,7 @@ pub struct Vessel {
     pub placed: bool,
     /// Where a launch was stood on its ground, before its launch, until its
     /// structure changes: a vessel still there has not moved since
-    /// ([`Vessel::stands_as_launched`]).
+    /// (`stands_as_launched` in physics.rs).
     pub stood: Option<Stood>,
 }
 
