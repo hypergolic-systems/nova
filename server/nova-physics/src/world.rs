@@ -8,7 +8,7 @@ use crate::vessel::{hull_shapes, Before, Part, Vessel};
 use crate::*;
 use rapier3d_f64::prelude::*;
 use rapier3d_f64::pipeline::SubstepBody;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 /// Restitution of every collider, as of the ground: none.
@@ -649,6 +649,7 @@ impl World {
             let e = impacts.entry((t.vessel, t.part)).or_insert(0.0);
             *e = e.max(speed);
         }
+        let given_way = self.crush(&impacts, &touches, spin);
         for v in self.vessels.values_mut() {
             v.leaning = false;
             for p in &mut v.parts {
@@ -762,10 +763,19 @@ impl World {
             for (&(vid, i), &speed) in impacts.range((id, 0)..=(id, usize::MAX)) {
                 debug_assert_eq!(vid, id);
                 let p = &mut v.parts[i];
-                if !p.crashed && speed > p.spec.crash_tolerance_m_s {
+                if p.crashes_at(speed) {
                     p.crashed = true;
                     crashed.push(i);
                     impact_speeds.push(speed);
+                }
+            }
+
+            // What stood under it gave way: whatever of it meets the ground
+            // or another vessel from here strikes at the speed it has left,
+            // though it was against it in this step.
+            if given_way.contains(&id) {
+                for p in &mut v.parts {
+                    p.pressed = false;
                 }
             }
 
@@ -791,6 +801,89 @@ impl World {
             });
         }
         report
+    }
+
+    /// A part destroyed by its impact stops its vessel only as far as it
+    /// could: by the energy its own mass has at its crash tolerance. The
+    /// step just taken has stopped the vessel whole (nothing in it gave
+    /// way); where parts are destroyed and that took more energy than they
+    /// had to give, every contact impulse of the step is cut down, all by
+    /// one share, to what they had. Vessels against each other are taken
+    /// together, so that what each gives the other stays equal.
+    ///
+    /// Between the motion with no contact and the one with all of it, the
+    /// energy falls all the way (the contacts only take it out), so there is
+    /// one such share, a crash never adds energy, and no point closes faster
+    /// than it would have with nothing in its way.
+    ///
+    /// Returns the vessels whose contacts were cut down.
+    fn crush(&mut self, impacts: &BTreeMap<(u32, usize), f64>, touches: &[Touch], spin: V3) -> BTreeSet<u32> {
+        let mut given: BTreeMap<u32, f64> = BTreeMap::new();
+        for (&(vessel, part), &speed) in impacts {
+            let p = &self.vessels[&vessel].parts[part];
+            if p.crashes_at(speed) {
+                *given.entry(vessel).or_default() += 0.5 * p.spec.mass_kg.max(0.0) * p.spec.crash_tolerance_m_s.max(0.0).powi(2);
+            }
+        }
+        let mut cut = BTreeSet::new();
+        while let Some((&first, _)) = given.first_key_value() {
+            let mut group = BTreeSet::from([first]);
+            loop {
+                let n = group.len();
+                for t in touches {
+                    if let Other::Vessel(o) = t.other {
+                        if group.contains(&t.vessel) || group.contains(&o) {
+                            group.extend([t.vessel, o]);
+                        }
+                    }
+                }
+                if group.len() == n {
+                    break;
+                }
+            }
+            let budget: f64 = group.iter().filter_map(|v| given.remove(v)).sum();
+            // Each vessel's motion had it met nothing, and what its contacts
+            // changed of it; and the energy they took, about the ground:
+            // `a` − `b` of all of them, `a`·s − `b`·s² of a share s.
+            let (mut a, mut b) = (0.0, 0.0);
+            let mut motions = Vec::with_capacity(group.len());
+            for &id in &group {
+                let v = &self.vessels[&id];
+                let body = &self.rapier.bodies[v.body];
+                let inertia = body.mass_properties().local_mprops.reconstruct_inertia_matrix();
+                let inverse = body.mass_properties().local_mprops.reconstruct_inverse_inertia_matrix();
+                let (was, now) = (v.before.pose.rotation, *body.rotation());
+                let about = |q: Q, m: &Matrix, w: V3| q * (*m * (q.inverse() * w));
+                let free = (
+                    v.before.linvel + v.before.dv,
+                    about(now, &inverse, about(was, &inertia, v.before.angvel + v.before.dw)),
+                );
+                let change = (body.linvel() - free.0, body.angvel() - free.1);
+                let over = (free.0 - spin.cross(body.center_of_mass()), free.1 - spin);
+                let turned = about(now, &inertia, change.1);
+                a -= body.mass() * over.0.dot(change.0) + over.1.dot(turned);
+                b += 0.5 * (body.mass() * change.0.length_squared() + change.1.dot(turned));
+                motions.push((id, free, change));
+            }
+            if !(a - b > budget) {
+                continue;
+            }
+            let share = 2.0 * budget / (a + (a * a - 4.0 * b * budget).max(0.0).sqrt());
+            if !share.is_finite() {
+                continue;
+            }
+            for (id, free, change) in motions {
+                let v = self.vessels.get_mut(&id).expect("in the group");
+                let body = &mut self.rapier.bodies[v.body];
+                body.set_linvel(free.0 + change.0 * share, true);
+                body.set_angvel(free.1 + change.1 * share, true);
+                for t in &mut v.ground.touched {
+                    t.impulse *= share;
+                }
+            }
+            cut.append(&mut group);
+        }
+        cut
     }
 
     /// Every contact point solved in the step, with the ground and between

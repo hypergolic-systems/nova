@@ -1473,8 +1473,14 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
         v,
         nova_server::world::Kinematics { position: add(k.position, scale(up, 2.0)), velocity: add(k.velocity, scale(up, -3.0 * tolerance)), situation: nova_server::world::Situation::Flying, ..k },
     );
+    let tank_kg = {
+        let w = rig.core.world();
+        w.vessels[&v].parts[0].mass(w.ut, w.kerbal_mass_kg).at(w.ut, f64::INFINITY)
+    };
     let mut crash = None;
+    let mut mass_kg = 0.0;
     for _ in 0..50 {
+        mass_kg = rig.core.world().vessel_mass(v);
         let out = rig.tick_out();
         if let Some(d) = destroys(&out).pop() {
             crash = Some((d, out));
@@ -1491,6 +1497,14 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
     for id in &new {
         assert!(*id > v && w.vessels.contains_key(id), "piece {id} is a new vessel");
         assert!(rig.core.physics().holds(*id), "piece {id} is in the server's physics");
+    }
+    // VES-3: the tank took no more than it is worth out of their fall.
+    let worth_j = 0.5 * tank_kg * tolerance * tolerance;
+    let least = ((3.0 * tolerance).powi(2) - 2.0 * worth_j / mass_kg).sqrt();
+    for id in &new {
+        // (Over the pad, which moves as the vessel standing on it did.)
+        let down = -dot(add(rig.kinematics(*id).velocity, scale(k.velocity, -1.0)), up);
+        assert!(down > least - 0.05, "piece {id} falls at {down} m/s, not {least}");
     }
     assert!(w.vessels[&new[0]].controllable(&w.roster) && !w.vessels[&new[1]].controllable(&w.roster));
     assert_eq!(w.active_vessel, new[0], "the player flies the piece with the probe core");
@@ -1522,6 +1536,45 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
     assert!(new.iter().all(|id| listed.contains(id)), "listed {listed:?}");
     assert!(removed.contains(&v), "removed {removed:?}");
     assert_eq!(absent, Some((tp::AbsentReason::Destroyed as i32, 0)));
+}
+
+/// VES-3: a crash, its pieces' falls and what they lose in their turn are
+/// the same bytes on any number of workers: all that is sent, and the world.
+#[test]
+fn a_crash_is_the_same_on_any_number_of_workers() {
+    use prost::Message;
+    let crash = |workers: usize| {
+        let mut rig = Rig::open(data_dir(&format!("crash-workers-{workers}")), stack_catalog());
+        rig.core.set_sim_workers(workers);
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "tee".into(), ..Default::default() }));
+        for _ in 0..60 {
+            rig.tick();
+        }
+        let k = rig.kinematics(v);
+        let up = scale(k.position, 1.0 / norm(k.position));
+        // Turning as it falls, so that it does not strike squarely.
+        let falling = nova_server::world::Kinematics {
+            position: add(k.position, scale(up, 4.0)),
+            velocity: add(k.velocity, scale(up, -30.0)),
+            angular_velocity: [0.3, 1.1, 0.7],
+            situation: nova_server::world::Situation::Flying,
+            ..k
+        };
+        rig.core.set_motion_for_test(v, falling);
+        let (mut sent, mut lost) = (Vec::new(), 0);
+        for _ in 0..100 {
+            let out = rig.tick_out();
+            lost += destroys(&out).iter().map(|d| d.parts.len()).sum::<usize>();
+            sent.extend(out.control.iter().map(|(_, m)| m.encode_to_vec()));
+            sent.extend(out.topics.iter().map(|(_, m)| m.encode_to_vec()));
+        }
+        assert!(lost > 1, "{lost} parts destroyed");
+        (sent, nova_server::save::encode(rig.core.world()))
+    };
+    let one = crash(1);
+    for workers in [3, 0] {
+        assert!(crash(workers) == one, "1 worker against {workers}");
+    }
 }
 
 // ---- The ground (architecture §5.10, D33; design §5.8) ----------------------

@@ -56,6 +56,11 @@ impl Part {
 }
 
 impl Part {
+    /// An impact at `speed`, m/s, destroys it (and has not already).
+    pub fn crashes_at(&self, speed: f64) -> bool {
+        !self.crashed && speed > self.spec.crash_tolerance_m_s
+    }
+
     /// Where the world pushed on it in the last step: its points touching,
     /// else every point the solver acted on.
     pub fn support(&self) -> &[Contact] {
