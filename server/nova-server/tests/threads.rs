@@ -242,8 +242,8 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
         )
         .vessel;
     rig.command("flight", cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
-    rig.command("sas", cp::command::Op::ToggleSas(cp::ToggleSas { vessel: flown }));
-    rig.command("rcs", cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: flown }));
+    rig.command("sas", cp::command::Op::SetSas(cp::SetSas { vessel: flown, on: true }));
+    rig.command("rcs", cp::command::Op::SetRcs(cp::SetRcs { vessel: flown, on: true }));
     let hydrazine = |rig: &Rig| -> f64 {
         let w = rig.core.world();
         w.vessels[&flown].parts.iter().flat_map(|p| &p.tanks).filter(|t| t.resource == "Hydrazine").map(|t| t.level.at(w.ut, t.capacity)).sum()

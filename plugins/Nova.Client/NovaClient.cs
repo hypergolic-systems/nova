@@ -272,6 +272,7 @@ namespace Nova.Client {
           UiHandoff.Publish(welcome);
           OpenRealtime(welcome);
           TerrainConnected();
+          switches.Clear();
           break;
         case P.ServerToClient.KindOneofCase.Reject:
           Fail("nova-server refused the connection: " + message.Reject.Message);
@@ -383,12 +384,44 @@ namespace Nova.Client {
 
     // The player's SAS and RCS switches (specs/design/control.md CTL-7,
     // CTL-11): the server's. KSP's lamps change when the server's answer
-    // says the switch changed (VesselOutput.control, MirrorControl).
-    public void ToggleSas(uint vessel) => Send("toggle_sas", new P.Command { ToggleSas = new P.ToggleSas { Vessel = vessel } });
-    public void ToggleRcs(uint vessel) => Send("toggle_rcs", new P.Command { ToggleRcs = new P.ToggleRcs { Vessel = vessel } });
-    // The player clicked the speed display (CTL-25): the same way round.
-    public void CycleReferenceFrame(uint vessel) =>
-      Send("cycle_reference_frame", new P.Command { CycleReferenceFrame = new P.CycleReferenceFrame { Vessel = vessel } });
+    // says the switch changed (VesselOutput.control, MirrorControl). What is
+    // asked for is a state, not a change (Switches.cs).
+    readonly Switches switches = new Switches();
+
+    // The state the player's switch is in, or will be once the server has
+    // done what it was asked; `lamp` is what KSP shows, for a vessel the
+    // server has said nothing of yet.
+    internal bool SwitchExpected(uint vessel, Switches.Which which, bool lamp) {
+      if (controlStates.TryGetValue(vessel, out P.VesselControlState served)) lamp = Served(served, which);
+      return switches.Expected(vessel, which, lamp);
+    }
+
+    static bool Served(P.VesselControlState s, Switches.Which which) =>
+      which == Switches.Which.Sas ? s.Sas : which == Switches.Which.Rcs ? s.Rcs : s.Frame == P.ReferenceFrame.ReferenceFrameOrbit;
+
+    internal void SetSwitch(uint vessel, Switches.Which which, bool on) {
+      P.ReferenceFrame frame = on ? P.ReferenceFrame.ReferenceFrameOrbit : P.ReferenceFrame.ReferenceFrameSurface;
+      string name;
+      P.Command command;
+      switch (which) {
+        case Switches.Which.Sas: name = "set_sas"; command = new P.Command { SetSas = new P.SetSas { Vessel = vessel, On = on } }; break;
+        case Switches.Which.Rcs: name = "set_rcs"; command = new P.Command { SetRcs = new P.SetRcs { Vessel = vessel, On = on } }; break;
+        default: name = "set_reference_frame"; command = new P.Command { SetReferenceFrame = new P.SetReferenceFrame { Vessel = vessel, Frame = frame } }; break;
+      }
+      uint id = 0;
+      id = Send(name, command, r => {
+        switches.Answered(vessel, which, id);
+        // Done: the server's state is this, though its PartUpdates that says
+        // so may be a moment behind the answer.
+        if (r.Status != P.Status.StatusOk || !controlStates.TryGetValue(vessel, out P.VesselControlState served)) return;
+        switch (which) {
+          case Switches.Which.Sas: served.Sas = on; break;
+          case Switches.Which.Rcs: served.Rcs = on; break;
+          default: served.Frame = frame; break;
+        }
+      });
+      if (id != 0) switches.Ask(vessel, which, on, id);
+    }
 
     public void Quicksave() =>
       Send("quicksave", new P.Command { Quicksave = new P.Quicksave() },

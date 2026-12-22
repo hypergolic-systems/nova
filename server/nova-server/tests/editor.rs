@@ -968,7 +968,7 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
         (vessel.id, vessel.part(id).unwrap().clone())
     };
     // The newest output the client has been sent for a part: what it applies.
-    let sent_thrust = |s: &Session, id: u32| {
+    let sent = |s: &Session, id: u32| {
         s.outs
             .iter()
             .flat_map(|o| &o.control)
@@ -979,7 +979,7 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
             .flat_map(|f| f.vessels.iter().flat_map(|v| &v.parts))
             .filter(|p| p.part == id)
             .last()
-            .map(|p| p.thrust)
+            .map(|p| (p.thrust, p.engine_state()))
             .expect("an output for the part")
     };
 
@@ -996,7 +996,7 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
     for id in &solids {
         let (_, part) = find(&s, *id);
         assert_eq!((part.thrust_fraction, part.thrust()), (1.0, full.max_thrust));
-        assert_eq!(sent_thrust(&s, *id), full.max_thrust);
+        assert_eq!(sent(&s, *id), (full.max_thrust, cp::EngineState::Burning));
     }
     // Half throttle changes the liquid engine and not the solids.
     frame_at(&mut s, 2.0, 0.5);
@@ -1012,7 +1012,7 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
         let (vessel, part) = find(&s, *id);
         assert_ne!(vessel, v, "the booster was dropped");
         assert_eq!(part.thrust_fraction, 1.0, "a dropped solid motor still burns");
-        assert_eq!(sent_thrust(&s, *id), full.max_thrust, "and the client is told to apply its thrust");
+        assert_eq!(sent(&s, *id), (full.max_thrust, cp::EngineState::Burning), "and the client is told of its thrust");
         assert!(part.tanks[0].level.rate < 0.0 && part.tanks[0].level.at(3.0, part.tanks[0].capacity) > 0.8 * part.tanks[0].capacity);
     }
     assert_eq!(find(&s, liquid).1.thrust(), 0.0, "the core's engine follows the throttle");
@@ -1033,7 +1033,8 @@ fn a_solid_motor_burns_from_staging_to_empty_whatever_the_throttle_and_after_it_
     for id in &solids {
         let (_, part) = find(&s, *id);
         assert_eq!((part.thrust(), part.tanks[0].level.at(0.04 + burn + 0.5, capacity)), (0.0, 0.0));
-        assert_eq!(sent_thrust(&s, *id), 0.0);
+        // Out of grain, it flamed out, with the throttle shut (ENG-23).
+        assert_eq!(sent(&s, *id), (0.0, cp::EngineState::FlamedOut));
     }
 }
 

@@ -6,7 +6,7 @@ using R = Nova.Protocol.Realtime;
 namespace Nova.Client {
 
   // What an engine's or a thruster's effects are drawn from, for
-  // Nova.Client.Waterfall (specs/architecture.md §5.12): the server's latest
+  // Nova.Client.Waterfall and Sounds.cs (specs/architecture.md §5.12): the server's latest
   // output for the part (PartOutput) and the newest snapshot of its vessel
   // (VesselMotion's air). Stock's engine, RCS and gimbal modules are gone
   // from every simulated part, and KSP's own air is not kept for a puppet,
@@ -17,9 +17,18 @@ namespace Nova.Client {
 
     // An engine's share of its full thrust, 0..1, as the server's physics
     // applies it.
-    public static float ThrustFraction(Part part) {
-      P.PartOutput o = part != null ? NovaClient.Output(part.persistentId) : null;
-      return o != null ? Unit(o.ThrustFraction) : 0f;
+    public static float ThrustFraction(Part part) =>
+      ThrustFraction(part != null ? NovaClient.Output(part.persistentId) : null);
+    public static float ThrustFraction(P.PartOutput o) => o != null ? Unit(o.ThrustFraction) : 0f;
+
+    // What an engine is doing (engines.md ENG-20).
+    public static P.EngineState State(P.PartOutput o) => o != null ? o.EngineState : P.EngineState.EngineStateUnspecified;
+
+    // The hardest any nozzle of an RCS part fires, 0..1.
+    public static float RcsPeak(P.PartOutput o) {
+      double peak = 0.0;
+      if (o != null && o.RcsThrottles != null) foreach (double t in o.RcsThrottles) peak = Math.Max(peak, t);
+      return Unit(peak);
     }
 
     // How many nozzles an RCS part has (Install.RcsNozzles, the one rule):

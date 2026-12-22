@@ -815,7 +815,7 @@ fn clock_advances_only_on_ticks() {
     now += 5.0;
     let f = frame(&c);
     c.handle(now, f);
-    c.handle(now + 5.0, command(30, cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v[0] })));
+    c.handle(now + 5.0, command(30, cp::command::Op::SetSas(cp::SetSas { vessel: v[0], on: true })));
     assert_eq!((c.ut(), c.tick()), (ut0, tick0), "only a tick moves the clock");
     // Each tick is one step of 0.02 s at real time: 1000 are 20 s, exactly.
     for _ in 0..1000 {

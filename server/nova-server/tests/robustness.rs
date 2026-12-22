@@ -81,6 +81,75 @@ fn control_channel_survives_garbage_and_protocol_violations() {
     assert_serving(&server);
 }
 
+/// A message in pieces of `bytes`, as the client's outbox sends a large one
+/// (nova_control.proto, Piece).
+fn pieces(lane: u32, msg: cp::client_to_server::Kind, bytes: usize) -> Vec<cp::client_to_server::Kind> {
+    let whole = cp::ClientToServer { kind: Some(msg) }.encode_to_vec();
+    let size = whole.len() as u32;
+    whole.chunks(bytes).enumerate().map(|(i, c)| cp::client_to_server::Kind::Piece(cp::Piece { lane, index: i as u32, size, data: c.to_vec() })).collect()
+}
+
+/// nova_control.proto, "What may overtake what": a large message comes in
+/// pieces, and commands between them are answered as they come, before it.
+/// Pieces out of place close the connection, and a connection that ends in
+/// the middle of a message takes nothing else with it: the next is served,
+/// and what it sends in the same lane starts afresh.
+#[test]
+fn a_command_goes_between_the_pieces_of_an_upload() {
+    let server = TestServer::start(&[]);
+    let a = server.process.announcement.clone();
+    let hello = || {
+        let mut conn = Connection::open(&a.control).unwrap();
+        conn.hello(cp::PROTOCOL, &a.token, "").unwrap().unwrap();
+        conn
+    };
+    let command = |id: u32, op: cp::command::Op| cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) });
+    // A command of several megabytes, which the server answers (there is no
+    // such site) once it has the whole.
+    let upload = || pieces(3, command(1, cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), facilities: "x".repeat(7_500_000), ..Default::default() })), 4096);
+
+    // Cut off in the middle.
+    let mut conn = hello();
+    for p in upload().into_iter().take(900) {
+        conn.send(p).unwrap();
+    }
+    drop(conn);
+
+    let mut conn = hello();
+    let all = upload();
+    let half = all.len() / 2;
+    for p in &all[..half] {
+        conn.send(p.clone()).unwrap();
+    }
+    conn.send(command(2, cp::command::Op::SetSas(cp::SetSas { vessel: 99, on: true }))).unwrap();
+    let r = expect_result(&mut conn);
+    assert_eq!((r.id, r.status), (2, cp::Status::UnknownTarget as i32), "answered in the middle of the upload: {}", r.message);
+    for p in &all[half..] {
+        conn.send(p.clone()).unwrap();
+    }
+    let r = expect_result(&mut conn);
+    assert_eq!((r.id, r.status), (1, cp::Status::UnknownTarget as i32), "{}", r.message);
+
+    // One missing, one twice, one in no lane, a message over the limit.
+    let small = || pieces(0, command(3, cp::command::Op::Scenery(cp::Scenery { site: "x".repeat(300), ..Default::default() })), 100);
+    let piece = |p: cp::Piece| cp::client_to_server::Kind::Piece(p);
+    let (missing, twice) = (vec![small()[0].clone(), small()[2].clone()], vec![small()[0].clone(), small()[0].clone()]);
+    let nowhere = vec![piece(cp::Piece { lane: 4, index: 0, size: 2, data: vec![0] })];
+    let huge = vec![piece(cp::Piece { lane: 0, index: 0, size: 16 * 1024 * 1024 + 1, data: vec![0] })];
+    drop(conn);
+    for (what, bad) in [("a piece missing", missing), ("a piece twice", twice), ("no such lane", nowhere), ("over 16 MiB", huge)] {
+        let mut conn = hello();
+        for p in bad {
+            conn.send(p).unwrap();
+        }
+        // What it said before the bad piece, then the end.
+        while let Some(m) = conn.recv_or_eof().unwrap_or_else(|e| panic!("{what}: the server did not hang up: {e}")) {
+            assert!(!matches!(m.kind, Some(cp::server_to_client::Kind::Result(_))), "{what}: obeyed");
+        }
+    }
+    assert_serving(&server);
+}
+
 #[test]
 fn a_second_control_client_is_refused_without_disturbing_the_first() {
     let server = TestServer::start(&[]);

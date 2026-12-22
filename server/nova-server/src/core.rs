@@ -491,7 +491,7 @@ fn kinematics_to_proto(k: &Kinematics) -> cp::Kinematics {
 /// crew's included (`kerbal_kg` each), its thrust, and what attitude
 /// control last asked of it (`setting`; `axes` the vessel's control axes,
 /// to turn a wheel's torque into the root's axes).
-fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSetting>, axes: &[[f64; 3]; 3]) -> cp::PartOutput {
+fn part_output(v: &Vessel, p: &world::Part, roster: &[Kerbal], ut: f64, kerbal_kg: f64, setting: Option<&PartSetting>, axes: &[[f64; 3]; 3]) -> cp::PartOutput {
     let mass = p.mass(ut, kerbal_kg);
     let (gimbal, rcs_throttles, wheel_torque) = match setting.map(|s| on_the_wire(s, axes)) {
         Some(s) => (cp::Vec3d { x: s.gimbal[0], y: s.gimbal[1], z: 0.0 }, s.rcs, cp::Vec3d { x: s.wheel[0], y: s.wheel[1], z: s.wheel[2] }),
@@ -521,6 +521,21 @@ fn part_output(p: &world::Part, ut: f64, kerbal_kg: f64, setting: Option<&PartSe
         } as i32,
         // Joint gauges are the caller's (`Core::send_part_updates`).
         gauge: None,
+        engine_state: engine_state(v, p, roster, ut) as i32,
+    }
+}
+
+/// What the client is told a part's engine is doing (engines.md ENG-20);
+/// unspecified for a part with none.
+fn engine_state(v: &Vessel, p: &world::Part, roster: &[Kerbal], ut: f64) -> cp::EngineState {
+    if p.def().is_none_or(|d| d.engine.is_none()) {
+        return cp::EngineState::Unspecified;
+    }
+    match world::engine_state(v, p, roster, ut) {
+        world::EngineState::Off => cp::EngineState::Off,
+        world::EngineState::Idle => cp::EngineState::Idle,
+        world::EngineState::Burning => cp::EngineState::Burning,
+        world::EngineState::FlamedOut => cp::EngineState::FlamedOut,
     }
 }
 
@@ -546,7 +561,7 @@ fn vessel_part_outputs(v: &Vessel, roster: &[Kerbal], ut: f64, kerbal_kg: f64, o
     v.parts
         .iter()
         .filter(|p| only.is_none_or(|o| o.contains(&p.id)))
-        .map(|p| part_output(p, ut, kerbal_kg, v.attitude.told.parts.get(&p.id), &axes))
+        .map(|p| part_output(v, p, roster, ut, kerbal_kg, v.attitude.told.parts.get(&p.id), &axes))
         .collect()
 }
 
@@ -769,6 +784,9 @@ pub struct Core {
     /// What each vessel's `VesselOutput.control` last said, so that it is
     /// sent when it changes.
     out_control: BTreeMap<VesselId, cp::VesselControlState>,
+    /// The state each engine was last told in (`PartOutput.engine_state`),
+    /// by vessel, so that it is sent when it changes; one not here is off.
+    out_engines: BTreeMap<VesselId, BTreeMap<PartId, cp::EngineState>>,
     /// The rigid-body physics of the vessels the server holds in it
     /// (architecture D30).
     physics: crate::physics::Physics,
@@ -989,6 +1007,7 @@ impl Core {
             out_full: BTreeSet::new(),
             out_parts: BTreeMap::new(),
             out_control: BTreeMap::new(),
+            out_engines: BTreeMap::new(),
             physics: crate::physics::Physics::default(),
             scenery: BTreeMap::new(),
             input: [0.0; 6],
@@ -2343,6 +2362,7 @@ impl Core {
         self.out_full.clear();
         self.out_parts.clear();
         self.out_control.clear();
+        self.out_engines.clear();
         // Bodies and answers of the timeline that is gone: each vessel
         // held is built again from the world's kinematics.
         self.physics.clear(&self.bodies, &self.scenery);
@@ -2906,6 +2926,7 @@ impl Core {
         self.out_full.remove(&vessel);
         self.out_parts.remove(&vessel);
         self.out_control.remove(&vessel);
+        self.out_engines.remove(&vessel);
         self.bubble.remove(&vessel);
         self.osculating.remove(&vessel);
     }
@@ -2979,6 +3000,8 @@ impl Core {
             // it on (net.rs). One that reaches the core changes nothing.
             // So are the answers to the debug channel's relays.
             Kind::KspLog(_) | Kind::DevEvalResult(_) | Kind::DevScreenshotResult(_) => {}
+            // The network layer puts pieces together (pieces.rs).
+            Kind::Piece(_) => {}
             Kind::Goodbye(_) => {
                 log::info!(target: "control", "control client said goodbye");
                 self.out.goodbye = true;
@@ -3167,6 +3190,26 @@ impl Core {
         }
     }
 
+    /// The engines whose state changed since it was last told (engines.md
+    /// ENG-20): a state may change with the thrust where it was, as when
+    /// an engine is staged with the throttle shut.
+    fn tell_engines(&mut self) {
+        let ut = self.world.ut;
+        for v in self.world.vessels.values() {
+            for p in &v.parts {
+                let state = engine_state(v, p, &self.world.roster, ut);
+                if state == cp::EngineState::Unspecified {
+                    continue;
+                }
+                let told = self.out_engines.get(&v.id).and_then(|t| t.get(&p.id)).copied().unwrap_or(cp::EngineState::Off);
+                if state != told {
+                    self.out_engines.entry(v.id).or_default().insert(p.id, state);
+                    self.out_parts.entry(v.id).or_default().insert(p.id);
+                }
+            }
+        }
+    }
+
     /// What changed in the parts' state since it was last sent, as one
     /// PartUpdates keyed by the tick (architecture §5.1); nothing if
     /// nothing did. Then each aerodynamic model built since it was last
@@ -3176,6 +3219,7 @@ impl Core {
         if self.control_unwelcomed.contains(&conn) {
             return;
         }
+        self.tell_engines();
         let ut = self.world.ut;
         let full = std::mem::take(&mut self.out_full);
         let parts = std::mem::take(&mut self.out_parts);
@@ -3969,18 +4013,12 @@ impl Core {
                 }
                 Outcome::ok()
             }
-            Op::ToggleSas(t) => match self.control_target(t.vessel).map(|v| v.attitude.sas) {
-                Some(on) => self.op_set_sas(self.control_target_id(t.vessel), !on),
-                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
-            },
-            Op::ToggleRcs(t) => match self.control_target(t.vessel).map(|v| v.attitude.rcs) {
-                Some(on) => self.op_set_rcs(self.control_target_id(t.vessel), !on),
-                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
-            },
-            Op::CycleReferenceFrame(c) => match self.control_target(c.vessel).map(|v| v.attitude.frame) {
-                Some(ReferenceFrame::Surface) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Orbit),
-                Some(ReferenceFrame::Orbit) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Surface),
-                None => Outcome::new(cp::Status::UnknownTarget, "there is no such vessel"),
+            Op::SetSas(c) => self.op_set_sas(self.control_target_id(c.vessel), c.on),
+            Op::SetRcs(c) => self.op_set_rcs(self.control_target_id(c.vessel), c.on),
+            Op::SetReferenceFrame(c) => match cp::ReferenceFrame::try_from(c.frame) {
+                Ok(cp::ReferenceFrame::Surface) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Surface),
+                Ok(cp::ReferenceFrame::Orbit) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Orbit),
+                Err(_) => Outcome::new(cp::Status::InvalidArgument, "there is no such reference frame"),
             },
             Op::ReportInstall(r) => self.op_report_install(r),
             Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
@@ -6488,10 +6526,6 @@ impl Core {
     /// The vessel a switch is for: `vessel`, or the active one for 0.
     fn control_target_id(&self, vessel: VesselId) -> VesselId {
         if vessel == 0 { self.world.active_vessel } else { vessel }
-    }
-
-    fn control_target(&self, vessel: VesselId) -> Option<&world::Vessel> {
-        self.world.vessels.get(&self.control_target_id(vessel))
     }
 
     /// Switch SAS on or off (control.md CTL-7). On, it holds the attitude

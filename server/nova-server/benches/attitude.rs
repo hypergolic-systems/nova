@@ -132,8 +132,8 @@ impl Rig {
         rig.command(cp::command::Op::ReportPartGeometry(geometry()));
         let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), ..Default::default() }));
         rig.fly(unpacked(v), None);
-        rig.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: v }));
-        rig.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
+        rig.command(cp::command::Op::SetRcs(cp::SetRcs { vessel: v, on: true }));
+        rig.command(cp::command::Op::SetSas(cp::SetSas { vessel: v, on: true }));
         (rig, v)
     }
 

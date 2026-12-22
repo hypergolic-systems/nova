@@ -12,16 +12,17 @@ namespace Nova.Client {
   // elsewhere), each message a 4-byte little-endian length and that many
   // bytes of protobuf.
   //
-  // The main thread never touches the socket. Send puts a message on a
-  // queue that a writer thread encodes and writes; a reader thread decodes
-  // what arrives onto another queue that the main thread drains. A message
-  // handed to Send must not be changed afterwards.
+  // The main thread never touches the socket. Send puts a message in the
+  // outbox (Outbox.cs: which goes first, and large ones in pieces), from
+  // which a writer thread encodes and writes; a reader thread decodes what
+  // arrives onto a queue that the main thread drains. A message handed to
+  // Send must not be changed afterwards.
   sealed class Connection {
     readonly TcpClient tcp;
     readonly Stream stream;
     readonly ConcurrentQueue<ServerToClient> inbox = new ConcurrentQueue<ServerToClient>();
     // Unbounded: log batches (LogForwarder) add to it while a remote link stalls.
-    readonly BlockingCollection<ClientToServer> outbox = new BlockingCollection<ClientToServer>(new ConcurrentQueue<ClientToServer>());
+    readonly Outbox outbox = new Outbox();
     readonly Thread reader;
     readonly Thread writer;
     volatile bool closing;
@@ -32,6 +33,15 @@ namespace Nova.Client {
     public long BytesSent;
     public long BytesReceived;
 
+    // The socket's send buffer, bytes: what is in it nothing can overtake,
+    // so on a slow link it is what a command waits for (0.1 s at 0.3 MB/s).
+    // It holds what is on its way too, so it bounds an upload to this much a
+    // round trip: 0.4 MB/s at 80 ms, which uploads can afford and commands
+    // cannot.
+    const int SendBufferBytes = 32 * 1024;
+    // The most encoded and handed to the socket at once, bytes.
+    const int WriteBytes = 4 * 1024;
+
     static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
 
     public Connection(string address) {
@@ -39,6 +49,7 @@ namespace Nova.Client {
       if (colon < 0) throw new FormatException("control address '" + address + "' is not host:port");
       tcp = new TcpClient();
       tcp.NoDelay = true;
+      tcp.SendBufferSize = SendBufferBytes;
       // A server on another machine may be unreachable rather than
       // refusing: give up after a while instead of holding the game.
       IAsyncResult connecting = tcp.BeginConnect(address.Substring(0, colon), int.Parse(address.Substring(colon + 1)), null, null);
@@ -60,7 +71,7 @@ namespace Nova.Client {
 
     public void Send(ClientToServer message) {
       if (failure != null || closing) return;
-      try { outbox.Add(message); } catch (InvalidOperationException) { }
+      outbox.Add(message);
     }
 
     public bool TryReceive(out ServerToClient message) => inbox.TryDequeue(out message);
@@ -89,23 +100,26 @@ namespace Nova.Client {
     void WriteLoop() {
       try {
         var buffer = new MemoryStream(4096);
-        foreach (var message in outbox.GetConsumingEnumerable()) {
-          buffer.SetLength(0);
-          Serializer.SerializeWithLengthPrefix(buffer, message, PrefixStyle.Fixed32);
-          // Whatever else is already queued goes out in the same write.
-          while (outbox.TryTake(out var more)) Serializer.SerializeWithLengthPrefix(buffer, more, PrefixStyle.Fixed32);
+        while (true) {
+          // What goes next is chosen once the socket has room for it, not
+          // before: a message chosen and waiting is one more ahead of a
+          // command.
+          while (!closing && !tcp.Client.Poll(1000000, SelectMode.SelectWrite)) { }
+          if (!outbox.Take(buffer, WriteBytes)) break;
           stream.Write(buffer.GetBuffer(), 0, (int)buffer.Length);
           Interlocked.Add(ref BytesSent, buffer.Length);
+          buffer.SetLength(0);
         }
       } catch (Exception e) {
         Fail("writing to nova-server failed: " + e.Message);
       }
     }
 
-    // Sends what is queued (a Goodbye, typically) and closes.
+    // Sends what is queued, up to a Goodbye (which goes ahead of uploads), for
+    // at most a second, and closes.
     public void Close() {
       if (closing) return;
-      outbox.CompleteAdding();
+      outbox.Close();
       writer.Join(1000);
       closing = true;
       try { tcp.Close(); } catch (Exception) { }

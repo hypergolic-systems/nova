@@ -40,6 +40,9 @@ namespace Nova.Client {
 
     public static P.PartOutput Output(uint part) => outputs.TryGetValue(part, out var o) ? o : null;
 
+    // The timeline those outputs are of (`epoch`): 0 with no client.
+    public static uint Timeline => Instance != null ? Instance.epoch : 0;
+
     // The last SAS and RCS switches, control point and reference frame the
     // server sent for each vessel (VesselOutput.control), mirrored into KSP by MirrorControl.
     readonly Dictionary<uint, P.VesselControlState> controlStates = new Dictionary<uint, P.VesselControlState>();
@@ -66,6 +69,7 @@ namespace Nova.Client {
       pendingDirectives.RemoveAll(p => p.Epoch != newEpoch);
       outputs.Clear();
       controlStates.Clear();
+      switches.Clear();
       ViewerTimeline(newEpoch);
     }
 

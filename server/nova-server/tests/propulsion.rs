@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use nova_proto::control as cp;
@@ -32,6 +33,8 @@ struct Rig {
     throttle: f64,
     propulsion: Vec<(f64, tp::VesselPropulsion)>,
     staging: Vec<(f64, tp::VesselStaging)>,
+    /// What KSP holds of each part, as it keeps it: the last output sent.
+    outputs: BTreeMap<u32, cp::PartOutput>,
 }
 
 impl Rig {
@@ -85,7 +88,7 @@ impl Rig {
             Catalog::builtin().clone(),
         );
         let mut rig =
-            Rig { core, data_dir, now: 0.0, ut: 0.0, next: 1, vessel: 0, throttle: 0.0, propulsion: vec![], staging: vec![] };
+            Rig { core, data_dir, now: 0.0, ut: 0.0, next: 1, vessel: 0, throttle: 0.0, propulsion: vec![], staging: vec![], outputs: BTreeMap::new() };
         rig.feed(Input::ControlOpened(KSP));
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, token: "t".into(), ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
@@ -106,6 +109,14 @@ impl Rig {
     fn feed(&mut self, input: Input) -> Output {
         self.now += 0.001;
         let out = self.core.handle(self.now, input);
+        for (_, m) in &out.control {
+            let sent: Vec<&cp::PartOutput> = match &m.kind {
+                Some(cp::server_to_client::Kind::Reconcile(r)) => r.vessels.iter().flat_map(|v| &v.outputs).collect(),
+                Some(cp::server_to_client::Kind::PartUpdates(u)) => u.vessels.iter().flat_map(|v| &v.parts).collect(),
+                _ => continue,
+            };
+            self.outputs.extend(sent.into_iter().map(|o| (o.part, o.clone())));
+        }
         for (_, m) in &out.topics {
             for e in &m.events {
                 if let Some(Ev::Data(d)) = &e.kind {
@@ -190,6 +201,21 @@ impl Rig {
 
     fn states(&self) -> Vec<EngineState> {
         self.engines().iter().map(|e| e.state()).collect()
+    }
+
+    /// KSP, which draws an engine and plays its sounds from what it was
+    /// last sent (ENG-23), knows each engine's state and thrust as the UI
+    /// does; and no part without an engine has a state.
+    fn check_ksp(&self) {
+        let engines = self.engines();
+        for e in &engines {
+            let o = self.outputs.get(&e.part).expect("KSP was sent every engine");
+            assert_eq!(o.engine_state as i32, e.state as i32, "KSP's state of the engine is the UI's: {e:?}");
+            assert_eq!(o.thrust, e.thrust, "and its thrust: {e:?}");
+        }
+        for (part, o) in &self.outputs {
+            assert_eq!(o.engine_state() == cp::EngineState::Unspecified, engines.iter().all(|e| e.part != *part), "{o:?}");
+        }
     }
 
     fn last_staging(&self) -> tp::VesselStaging {
@@ -342,6 +368,54 @@ fn eng_11_an_ignited_engine_is_shut_down_and_started_again_from_the_ui() {
         assert_eq!(rig.set_running(booster.part, false).0, tp::CommandStatus::Ok as i32);
         assert_eq!(rig.set_running(booster.part, true).0, tp::CommandStatus::Ok as i32);
     }
+}
+
+#[test]
+fn eng_23_ksp_is_told_each_change_of_an_engines_state_and_nothing_between() {
+    let mut rig = Rig::new("told");
+    rig.check_ksp();
+    // Staged with the throttle shut: the thrust does not change, the state does.
+    rig.stage();
+    rig.check_ksp();
+    let booster = rig.engines().iter().find(|e| e.state() == EngineState::Idle).expect("the booster lit").part;
+    let seen = |rig: &Rig| rig.outputs[&booster].engine_state();
+    rig.throttle = 1.0;
+    rig.frame(0.02);
+    rig.check_ksp();
+    assert_eq!(seen(&rig), cp::EngineState::Burning);
+    // Shut down with the throttle up: off, not flamed out (ENG-11).
+    rig.set_running(booster, false);
+    rig.frame(0.02);
+    rig.check_ksp();
+    assert_eq!(seen(&rig), cp::EngineState::Off);
+    rig.set_running(booster, true);
+    rig.frame(0.02);
+    rig.check_ksp();
+    // Run dry with the throttle up: flamed out, once (ENG-16).
+    let mut changes = Vec::new();
+    for _ in 0..200 {
+        let before = seen(&rig);
+        rig.frame(1.0);
+        rig.check_ksp();
+        if seen(&rig) != before {
+            changes.push(seen(&rig));
+        }
+    }
+    assert_eq!(changes, vec![cp::EngineState::FlamedOut]);
+    // The throttle shut: the mark clears, with no thrust before or after.
+    rig.throttle = 0.0;
+    rig.frame(0.02);
+    rig.check_ksp();
+    assert_eq!(seen(&rig), cp::EngineState::Idle);
+    // Nothing changes: nothing more is said of the engine.
+    let said = |out: &Output| {
+        out.control.iter().any(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::PartUpdates(u)) => u.vessels.iter().flat_map(|v| &v.parts).any(|o| o.part == booster),
+            _ => false,
+        })
+    };
+    let quiet = rig.frame(1.0);
+    assert!(!said(&quiet), "an engine at rest is not told again");
 }
 
 #[test]

@@ -326,13 +326,17 @@ fn ctl_switches_reach_topic_and_ksp() {
     rig.frame(2.1);
     assert_eq!(rig.told_ksp(v), None, "and only once");
 
-    // KSP's key: vessel 0 is the active vessel.
-    rig.command(cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel: 0 }));
-    assert!(rig.control[&v].rcs && rig.control[&v].sas);
+    // KSP's key: vessel 0 is the active vessel. It asks for a state, so
+    // one that comes twice, or after the UI has set the same, is nothing.
+    for _ in 0..2 {
+        rig.command(cp::command::Op::SetRcs(cp::SetRcs { vessel: 0, on: true }));
+        rig.command(cp::command::Op::SetSas(cp::SetSas { vessel: 0, on: true }));
+        assert!(rig.control[&v].rcs && rig.control[&v].sas);
+    }
     rig.frame(2.8);
     let told = rig.told_ksp(v).expect("told");
     assert!(told.sas && told.rcs);
-    rig.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
+    rig.command(cp::command::Op::SetSas(cp::SetSas { vessel: v, on: false }));
     assert!(!rig.control[&v].sas && rig.control[&v].rcs);
     rig.ui_command(tp::command::Op::SetRcs(tp::SetRcs { vessel: v, on: false }));
     assert!(!rig.control[&v].rcs);
@@ -409,7 +413,7 @@ fn set_sas_unknown_vessel_refused() {
     assert_eq!(r.status, tp::CommandStatus::UnknownTarget as i32);
     let r = rig.ui_try(tp::command::Op::SetRcs(tp::SetRcs { vessel: 999, on: true }));
     assert_eq!(r.status, tp::CommandStatus::UnknownTarget as i32);
-    let r = rig.try_command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: 999 }));
+    let r = rig.try_command(cp::command::Op::SetSas(cp::SetSas { vessel: 999, on: true }));
     assert_eq!(r.status, cp::Status::UnknownTarget as i32);
 }
 

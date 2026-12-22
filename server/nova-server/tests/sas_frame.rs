@@ -200,7 +200,13 @@ impl Rig {
     }
 
     fn sas(&mut self, v: u32) {
-        self.command(cp::command::Op::ToggleSas(cp::ToggleSas { vessel: v }));
+        let on = !self.vessel(v).attitude.sas;
+        self.command(cp::command::Op::SetSas(cp::SetSas { vessel: v, on }));
+    }
+
+    /// A click on KSP's speed display.
+    fn click(&mut self, v: u32, frame: cp::ReferenceFrame) {
+        self.command(cp::command::Op::SetReferenceFrame(cp::SetReferenceFrame { vessel: v, frame: frame as i32 }));
     }
 
     fn tick(&mut self) {
@@ -457,7 +463,7 @@ fn ctl_25_a_choice_stands_until_the_next_crossing() {
     assert_eq!(rig.frame(v), ReferenceFrame::Surface);
     // Low, KSP's display is clicked: orbit, up to the upper limit.
     let from = rig.told_so_far();
-    rig.command(cp::command::Op::CycleReferenceFrame(cp::CycleReferenceFrame { vessel: 0 }));
+    rig.click(0, cp::ReferenceFrame::Orbit);
     for altitude in [20_000.0, 32_000.0, 35_900.0, 30_000.0] {
         rig.lift(v, altitude, 0.0);
         rig.run(0.2);
@@ -468,16 +474,20 @@ fn ctl_25_a_choice_stands_until_the_next_crossing() {
     rig.lift(v, 30_000.0, 0.0);
     assert_eq!(rig.frame(v), ReferenceFrame::Surface);
     assert_eq!(rig.frames_shown(from), [ReferenceFrame::Orbit, ReferenceFrame::Surface]);
-    // Clicked twice it is back where it was.
-    for expected in [ReferenceFrame::Orbit, ReferenceFrame::Surface] {
-        rig.command(cp::command::Op::CycleReferenceFrame(cp::CycleReferenceFrame { vessel: v }));
-        assert_eq!(rig.frame(v), expected);
+    // A click asks for a state: come twice, it is that state still.
+    for (asked, expected) in [(cp::ReferenceFrame::Orbit, ReferenceFrame::Orbit), (cp::ReferenceFrame::Surface, ReferenceFrame::Surface)] {
+        for _ in 0..2 {
+            rig.click(v, asked);
+            assert_eq!(rig.frame(v), expected);
+        }
     }
     // No such vessel, no such frame.
     let set = |vessel, frame| tp::command::Op::SetReferenceFrame(tp::SetReferenceFrame { vessel, frame });
     assert_eq!(rig.ui(set(999, 1)).status, tp::CommandStatus::UnknownTarget as i32);
     assert_eq!(rig.ui(set(v, 7)).status, tp::CommandStatus::InvalidArgument as i32);
-    assert_eq!(rig.try_command(cp::command::Op::CycleReferenceFrame(cp::CycleReferenceFrame { vessel: 999 })).status, cp::Status::UnknownTarget as i32);
+    let click = |vessel, frame| cp::command::Op::SetReferenceFrame(cp::SetReferenceFrame { vessel, frame });
+    assert_eq!(rig.try_command(click(999, 1)).status, cp::Status::UnknownTarget as i32);
+    assert_eq!(rig.try_command(click(v, 7)).status, cp::Status::InvalidArgument as i32);
 }
 
 /// CTL-25, CTL-9: a save has the frame, the side the vessel is on and the
@@ -497,7 +507,7 @@ fn ctl_25_saved_with_the_vessel() {
         let stars = rig.kinematics(v).rotation;
         // Another state, then back.
         rig.sas(v);
-        rig.command(cp::command::Op::CycleReferenceFrame(cp::CycleReferenceFrame { vessel: v }));
+        rig.click(v, if chosen == tp::ReferenceFrame::Surface { cp::ReferenceFrame::Orbit } else { cp::ReferenceFrame::Surface });
         rig.run(1.0);
         rig.command(cp::command::Op::Quickload(cp::Quickload {}));
         assert_eq!(rig.vessel(v).attitude.saved(), saved);

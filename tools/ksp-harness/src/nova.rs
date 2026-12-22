@@ -49,6 +49,11 @@ pub const ALL: &[Scenario] = &[
         ..Scenario::ksp(Needs::PRUNED, burn)
     },
     Scenario {
+        name: "flight/sound",
+        about: "an engine's sounds from the server's state (ENG-23): silent until lit, ignition once, a loop that follows the thrust and the player's volume, still through a pause; shutdown and flameout told apart; no false ignition and no stuck loop after a quickload, a revert or leaving the scene",
+        ..Scenario::ksp(Needs::PRUNED, sound)
+    },
+    Scenario {
         name: "flight/stage",
         about: "stage: the server splits its world and sends Separate with the result; KSP carries it out and takes the ids; a quicksave in the window; parts and mass conserved",
         ..Scenario::ksp(Needs::PRUNED, stage)
@@ -1011,6 +1016,229 @@ fn burn(ctx: &mut Ctx) -> Result<()> {
     ctx.check(f(&v["thrust"]) == 0.0 && f(&v["drawn_thrust"]) == 0.0, "after burn-out thrust is zero on both sides")?;
     check_mass(ctx, &v, wet_mass() - BOOSTER_PROPELLANT_KG, "after burn-out")?;
     finish(ctx, log_from, warnings)
+}
+
+// ---- An engine's sounds -----------------------------------------------------
+
+/// A part's AudioSources in one role (plugins/Nova.Client/Sounds.cs):
+/// whether any plays, the loudest volume and its pitch, and how often one
+/// was started.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Heard {
+    pub playing: bool,
+    pub volume: f64,
+    pub pitch: f64,
+    pub at_full: f64,
+    pub starts: f64,
+}
+
+/// The sound of `role` on part `id`, wherever the part is now.
+pub(crate) fn heard(ctx: &mut Ctx, id: u32, role: &str) -> Result<Heard> {
+    let vessels = nova(ctx, "vessels", json!({}))?;
+    heard_in(&vessels, id, role)
+}
+
+pub(crate) fn heard_in(vessels: &Value, id: u32, role: &str) -> Result<Heard> {
+    let part = vessels["vessels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["parts"].as_array())
+        .flatten()
+        .find(|p| f(&p["id"]) as u32 == id)
+        .ok_or_else(|| anyhow!("no part {id} in KSP"))?;
+    let voices: Vec<&Value> = part["sounds"].as_array().into_iter().flatten().filter(|s| s["role"] == role).collect();
+    if voices.is_empty() {
+        bail!("{} has no {role} sound: {}", part["name"], part["sounds"]);
+    }
+    let mut h = Heard::default();
+    for s in voices {
+        h.playing |= s["playing"] == true;
+        h.starts += f(&s["starts"]);
+        h.at_full = h.at_full.max(f(&s["volume_at_full"]).min(1.0));
+        if s["playing"] == true && f(&s["volume"]) >= h.volume {
+            (h.volume, h.pitch) = (f(&s["volume"]), f(&s["pitch"]));
+        }
+    }
+    Ok(h)
+}
+
+/// Wait until the sound of `role` on part `id` satisfies `done`.
+fn wait_heard(ctx: &mut Ctx, id: u32, role: &str, what: &str, mut done: impl FnMut(&Heard) -> bool) -> Result<Heard> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let h = heard(ctx, id, role)?;
+        if done(&h) {
+            return Ok(h);
+        }
+        if Instant::now() > deadline {
+            bail!("timed out waiting for {what}: {role} is {h:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// How often `part` has been heard igniting, shutting down, flaming out;
+/// 0 for one its config has no sound for (ReStock's LV-909 has none for a
+/// shutdown).
+fn events(ctx: &mut Ctx, part: u32) -> Result<[f64; 3]> {
+    let v = nova(ctx, "vessels", json!({}))?;
+    Ok(["ignition", "shutdown", "flameout"].map(|role| heard_in(&v, part, role).map_or(0.0, |h| h.starts)))
+}
+
+fn set_running(ctx: &mut Ctx, part: u32, running: bool) -> Result<()> {
+    let (result, _) = probe(ctx)?.command(tp::command::Op::SetEngineRunning(tp::SetEngineRunning { part, running }))?;
+    ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("SetEngineRunning {running}: {}", result.message))
+}
+
+fn sound(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let id = to_pad(ctx)?;
+    let before = nova(ctx, "vessels", json!({}))?;
+    let ids = part_ids(vessel(&before, id)?);
+    let (engine, upper) = (ids[6], ids[3]);
+    for part in vessel(&before, id)?["parts"].as_array().into_iter().flatten().filter(|p| p["sounds"].is_array()) {
+        let clips: Vec<String> = part["sounds"].as_array().into_iter().flatten().map(|s| format!("{} {}", s["role"].as_str().unwrap_or("?"), s["clip"].as_str().unwrap_or("?"))).collect();
+        println!("    {}: {}", part["name"].as_str().unwrap_or("?"), clips.join(", "));
+    }
+
+    ctx.step("on the pad: silent");
+    let quiet = heard(ctx, engine, "thrust")?;
+    let ok = !quiet.playing && quiet.starts == 0.0 && events(ctx, engine)? == [0.0; 3];
+    ctx.check(ok, format!("no sound before the stage fires ({quiet:?})"))?;
+
+    ctx.step("staged with the throttle shut: it ignites (ENG-9) and gives no thrust");
+    switch(ctx, id, "SAS", true)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    let lit = wait_heard(ctx, engine, "ignition", "the ignition sound", |h| h.starts > 0.0)?;
+    ctx.check(lit.playing && lit.volume > 0.0, format!("the ignition sound plays ({lit:?})"))?;
+    let ok = !heard(ctx, engine, "thrust")?.playing;
+    ctx.check(ok, "and no running sound, the engine giving nothing")?;
+    let ok = events(ctx, upper)? == [0.0; 3];
+    ctx.check(ok, "the upper engine, not staged, is silent")?;
+
+    ctx.step("the running sound follows the thrust");
+    set_throttle(ctx, 0.3)?;
+    let low = wait_heard(ctx, engine, "thrust", "the running sound at 30 %", |h| h.playing && h.volume > 0.0)?;
+    set_throttle(ctx, 1.0)?;
+    let full = wait_heard(ctx, engine, "thrust", "the running sound at full thrust", |h| (h.volume - h.at_full).abs() < 1e-3)?;
+    ctx.check(low.volume < full.volume && low.pitch < full.pitch, format!("quieter and lower at 30 % than at full thrust ({low:?}, {full:?})"))?;
+    let ok = events(ctx, engine)? == [1.0, 0.0, 0.0];
+    ctx.check(ok, "opening the throttle is not another ignition")?;
+
+    ctx.step("the player's volume setting applies, at once");
+    let set = eval_numbers(ctx, "var was = GameSettings.SHIP_VOLUME; GameSettings.SHIP_VOLUME = was * 0.1f; new double[] { was }")?;
+    let was = set.first().copied().ok_or_else(|| anyhow!("no SHIP_VOLUME"))?;
+    let hushed = wait_heard(ctx, engine, "thrust", "the running sound at a tenth of the volume", |h| h.volume < 0.2 * full.volume)?;
+    ctx.check(hushed.playing && hushed.volume > 0.0, format!("a tenth of the ship volume ({hushed:?})"))?;
+    eval_numbers(ctx, &format!("GameSettings.SHIP_VOLUME = {was}f; new double[] {{ 0 }}"))?;
+
+    ctx.step("a quicksave as it burns; a pause holds the sound and lets it go on");
+    command_ok(ctx, "quicksave", "quicksave", json!({}))?;
+    ctx.call("pause", json!({"on": true}))?;
+    wait_heard(ctx, engine, "thrust", "silence in the pause", |h| !h.playing)?;
+    ctx.call("pause", json!({"on": false}))?;
+    let resumed = wait_heard(ctx, engine, "thrust", "the running sound after the pause", |h| h.playing)?;
+    ctx.check(resumed.starts == full.starts, format!("it goes on where it was, not from its start ({resumed:?})"))?;
+
+    ctx.step("shut down with the throttle up (ENG-11): a shutdown, not a flameout");
+    set_running(ctx, engine, false)?;
+    wait_heard(ctx, engine, "shutdown", "the shutdown sound", |h| h.starts > 0.0)?;
+    wait_heard(ctx, engine, "thrust", "the running sound to stop", |h| !h.playing)?;
+    let ok = events(ctx, engine)? == [1.0, 1.0, 0.0];
+    ctx.check(ok, "one ignition, one shutdown, no flameout")?;
+
+    ctx.step("quickload to the burn: the running sound is back, and nothing is heard igniting");
+    let epoch = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "quickload", "quickload", json!({}))?;
+    wait_status(ctx, "the quicksave's timeline", 60, |s| f(&s["epoch"]) > epoch && s["desired_applied"] == true)?;
+    set_throttle(ctx, 1.0)?;
+    wait_heard(ctx, engine, "thrust", "the running sound after the quickload", |h| h.playing && h.volume > 0.0)?;
+    let after = events(ctx, engine)?;
+    ctx.check(after[0] <= 1.0 && after[1] <= 1.0 && after[2] == 0.0, format!("no ignition, shutdown or flameout sound from the jump ({after:?})"))?;
+
+    ctx.step("to burn-out: it flames out, once (ENG-16)");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while heard(ctx, engine, "flameout")?.starts == 0.0 {
+        if Instant::now() > deadline {
+            bail!("no flameout sound: {:?}", events(ctx, engine)?);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let burnt = heard(ctx, engine, "thrust")?;
+    ctx.check(!burnt.playing, format!("the running sound has stopped ({burnt:?})"))?;
+    set_throttle(ctx, 0.0)?;
+    std::thread::sleep(Duration::from_millis(500));
+    let end = events(ctx, engine)?;
+    ctx.check(end == [after[0], after[1], 1.0], format!("one flameout, and shutting the throttle adds nothing ({end:?})"))?;
+
+    ctx.step("the upper engine lights in its turn");
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    set_throttle(ctx, 1.0)?;
+    wait_status(ctx, "the booster gone", 20, |s| f(&s["separations_executed"]) >= 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_heard(ctx, upper, "thrust", "the upper engine's running sound", |h| h.playing && h.volume > 0.0)?;
+    let ok = heard(ctx, upper, "ignition")?.starts == 1.0;
+    ctx.check(ok, "with one ignition")?;
+
+    ctx.step("revert as it burns: silence on the pad");
+    let epoch = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "revert", "revert_to_launch", json!({}))?;
+    wait_status(ctx, "the launch's timeline", 60, |s| f(&s["epoch"]) > epoch && s["desired_applied"] == true)?;
+    ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 120)?;
+    std::thread::sleep(Duration::from_millis(500));
+    let ok = sounding(ctx)? == 0;
+    ctx.check(ok, "no engine is heard")?;
+
+    ctx.step("another vessel is flown: the engine left burning is heard until it goes on rails");
+    let placed = command_ok(ctx, "dev_place", "dev_place", json!({"craft": "slice", "name": "Bystander", "lat": -0.0486, "lon": -74.7244, "alt": 69.0}))?;
+    let bystander = f(&placed["vessel"]) as u32;
+    wait_vessels(ctx, "the bystander in KSP", 30, |v| vessel(v, bystander).is_ok_and(|x| x["exists"] == true && x["placed"] == true))?;
+    switch(ctx, id, "SAS", true)?;
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_heard(ctx, engine, "thrust", "the running sound", |h| h.playing && h.volume > 0.0)?;
+    command_ok(ctx, "switch_to", "switch_to", json!({"vessel": bystander}))?;
+    wait_status(ctx, "KSP to fly the bystander", 20, |s| f(&s["server_active"]) as u32 == bystander)?;
+    let left = heard(ctx, engine, "thrust")?;
+    ctx.check(left.playing && left.starts == 1.0, format!("its running sound goes on through the switch ({left:?})"))?;
+    command_ok(ctx, "dev_set_motion", "dev_set_motion", json!({"vessel": id, "px": 800_000.0, "vy": 2_000.0, "translation_only": "true"}))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sounding(ctx)? > 0 {
+        if Instant::now() > deadline {
+            bail!("an engine is still heard with its vessel out of range: {}", nova(ctx, "vessels", json!({}))?);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let gone = heard(ctx, engine, "thrust").is_err();
+    ctx.check(gone, "out of physics range the vessel is a ghost with no parts, and its sound went with them")?;
+
+    ctx.step("leave the scene with the engine burning: no loop is left behind");
+    let epoch = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "revert", "revert_to_launch", json!({}))?;
+    wait_status(ctx, "the launch's timeline", 60, |s| f(&s["epoch"]) > epoch && s["desired_applied"] == true)?;
+    ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 120)?;
+    set_throttle(ctx, 1.0)?;
+    command_ok(ctx, "stage", "stage", json!({}))?;
+    wait_heard(ctx, engine, "thrust", "the running sound", |h| h.playing && h.volume > 0.0)?;
+    let ok = sounding(ctx)? > 0;
+    ctx.check(ok, "the engine is heard in the scene")?;
+    command_ok(ctx, "request_scene", "request_scene", json!({"scene": "SPACECENTER"}))?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    let ok = sounding(ctx)? == 0;
+    ctx.check(ok, "and not at the space centre")?;
+    finish(ctx, log_from, warnings)
+}
+
+/// How many AudioSources anywhere in KSP play a clip of an engine's or a
+/// thruster's.
+fn sounding(ctx: &mut Ctx) -> Result<usize> {
+    let code = "var sets = (System.Collections.IDictionary)typeof(Nova.Client.Sounds).GetField(\"sets\", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null); \
+        var clips = new HashSet<string>(); foreach (Nova.Client.Sounds.Set s in sets.Values) foreach (var c in s.Thrust.Concat(s.Rcs)) clips.Add(c.Audio.name); \
+        new double[] { UnityEngine.Object.FindObjectsOfType<AudioSource>().Count(a => a.isPlaying && a.volume > 0f && a.clip != null && clips.Contains(a.clip.name)) }";
+    Ok(eval_numbers(ctx, code)?.first().copied().ok_or_else(|| anyhow!("KSP did not count its AudioSources"))? as usize)
 }
 
 // ---- (e): staging -----------------------------------------------------------
@@ -2139,6 +2367,11 @@ fn frame(ctx: &mut Ctx) -> Result<()> {
     click_speed_display(ctx)?;
     shows_frame(ctx, &mut ui, id, Surface, "after another")?;
 
+    // Before the server can have answered the first: Orbit, then Surface.
+    eval_text(ctx, &format!("KSP.UI.Screens.Flight.SpeedDisplay.Instance.button.onClick.Invoke(); KSP.UI.Screens.Flight.SpeedDisplay.Instance.button.onClick.Invoke(); {SHOWN}"))?;
+    std::thread::sleep(Duration::from_millis(500));
+    shows_frame(ctx, &mut ui, id, Surface, "after two in one frame")?;
+
     ctx.step("nothing in KSP changes it by itself: a mode set behind the server's back is put right");
     eval_text(ctx, &format!("FlightGlobals.SetSpeedMode(FlightGlobals.SpeedDisplayModes.Target); {SHOWN}"))?;
     shows_frame(ctx, &mut ui, id, Surface, "a mode the server did not choose")?;
@@ -2411,7 +2644,7 @@ fn angular_acceleration(a: &Motion, b: &Motion) -> [f64; 3] {
 }
 
 /// Switch SAS or RCS as the player does, through stock's action group
-/// (the client turns it into ToggleSas / ToggleRcs), and wait for the
+/// (the client turns it into SetSas / SetRcs), and wait for the
 /// server to say so on VESSEL_CONTROL and KSP to mirror it.
 pub(crate) fn switch(ctx: &mut Ctx, id: u32, group: &str, on: bool) -> Result<tp::VesselControl> {
     ctx.call("action_group", json!({"group": group, "on": on}))?;
@@ -2583,6 +2816,9 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     let dv = vessel(&during, id)?;
     let thrusts: Vec<f64> = blocks.iter().filter_map(|b| part(dv, *b).ok()).flat_map(|p| numbers(&p["rcs_thrust"])).collect();
     ctx.check(thrusts.iter().any(|t| *t > 0.0) && thrusts.iter().all(|t| (0.0..=RCS_NOZZLE + 1e-6).contains(t)), format!("nozzles fire, none past its {RCS_NOZZLE} N: {thrusts:?}"))?;
+    let firing: Vec<(u32, bool)> = blocks.iter().filter_map(|b| part(dv, *b).ok().map(|p| (*b, numbers(&p["rcs_throttles"]).iter().any(|t| *t > 0.5)))).collect();
+    let loud: Vec<bool> = firing.iter().map(|(b, _)| heard_in(&during, *b, "rcs").map(|h| h.playing && h.volume > 0.0)).collect::<Result<_>>()?;
+    ctx.check(firing.iter().any(|b| b.1) && firing.iter().zip(&loud).all(|(b, l)| !b.1 || *l), format!("a block whose nozzle fires hard is heard ({loud:?})"))?;
     let wheel = numbers(&part(dv, core)?["wheel_torque"]);
     ctx.check((wheel[0] - OKTO_WHEEL).abs() < 1e-3, format!("the wheel still gives all its pitch ({wheel:?} N m)"))?;
     let rcs_alpha = angular_acceleration(&a, &b);
@@ -2598,6 +2834,9 @@ fn attitude(ctx: &mut Ctx) -> Result<()> {
     let ut = f(&ctx.driver.status()?["ut"]);
     let spent = full_tank - ui.amount(id, "Hydrazine", ut);
     ctx.metric("hydrazine_for_one_second_of_pitch_l", format!("{spent:.4}"));
+    let silent = nova(ctx, "vessels", json!({}))?;
+    let silent = blocks.iter().map(|b| heard_in(&silent, *b, "rcs")).collect::<Result<Vec<_>>>()?.iter().all(|h| !h.playing);
+    ctx.check(silent, "the blocks are silent once the nozzles stop")?;
     ctx.check(spent > 0.0, format!("VESSEL_TANKS: the Stratus-V's hydrazine fell by {spent:.4} L since UT {ut0:.2} (ENG-19)"))?;
     ctx.check(ui.amount(id, "Hydrazine", ut + 10.0) == ui.amount(id, "Hydrazine", ut), "and stops falling when the nozzles stop")?;
     switch(ctx, id, "SAS", true)?;

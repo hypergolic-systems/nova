@@ -122,9 +122,10 @@ impl Link for Lockstep {
 
     fn toggle(&mut self, what: Helper) -> Result<()> {
         let vessel = self.client.active_vessel;
+        let (sas, rcs) = self.helpers()?;
         let op = match what {
-            Helper::Sas => cp::command::Op::ToggleSas(cp::ToggleSas { vessel }),
-            Helper::Rcs => cp::command::Op::ToggleRcs(cp::ToggleRcs { vessel }),
+            Helper::Sas => cp::command::Op::SetSas(cp::SetSas { vessel, on: !sas }),
+            Helper::Rcs => cp::command::Op::SetRcs(cp::SetRcs { vessel, on: !rcs }),
         };
         self.client.command_ok(op).map(drop)
     }
