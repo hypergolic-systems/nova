@@ -147,13 +147,13 @@ Texel texel (float layer, float3 scale, float soft, float2 moved, float2 p, floa
   dx = times(k, dx * (soft / PERIOD));
   dy = times(k, dy * (soft / PERIOD));
   Texel t;
-#ifdef NOVA_COUNT
-  samples += 2;
-#endif
   t.colour = _Albedo.SampleGrad(sampler_Albedo, uv, dx, dy);
   float2 n = _Normal.SampleGrad(sampler_Normal, uv, dx, dy).xy * 2 - 1;
   // Back from the texture's turn to the ground's axes.
   t.slope = times(float2(k.x, -k.y) / scale.z, n);
+#ifdef NOVA_COUNT
+  samples += 2;
+#endif
   return t;
 }
 
@@ -224,6 +224,8 @@ Ground ground (v2f i) {
   NEXT(w0.y, 1) NEXT(w0.z, 2) NEXT(w0.w, 3) NEXT(w1.x, 4) NEXT(w1.y, 5) NEXT(w1.z, 6) NEXT(w1.w, 7)
 #undef NEXT
   float2 pair = max(float2(first, second) - max(third, 0), 0) + float2(1e-4, 0);
+  float apart = 0.15 * (pair.x - pair.y);
+  pair = max(pair + float2(apart, -apart), 0);
   float both = pair.x + pair.y;
   pair /= both;
   float layer_a = _LayerOf[a], layer_b = _LayerOf[b];
@@ -233,7 +235,10 @@ Ground ground (v2f i) {
   p.dx = ddx(p.at);
   p.dy = ddy(p.at);
   p.offset = _TexOffset.xyz;
-  p.planes = max(abs(n) - 0.35, 0);
+  // Where two directions of texture, two materials or two tiles blend, a
+  // pixel costs twice as much: the blends here are no wider than they must be
+  // for no edge to show. Above 0.577 some ground would have no direction.
+  p.planes = max(abs(n) - 0.5, 0);
   p.planes *= p.planes;
   p.planes /= p.planes.x + p.planes.y + p.planes.z;
 
@@ -242,7 +247,7 @@ Ground ground (v2f i) {
   float x = clamp(log2(max(away, 0.1) / 8) / log2(5.0), -1, 5);
   float fine = FINEST - 1 - x;
   int level = min((int)floor(fine), FINEST);
-  float finer = smoothstep(0.25, 0.75, fine - level);
+  float finer = smoothstep(0.38, 0.62, fine - level);
   float3 coarse = scale(level), close = scale(level + 1);
   // Four candidates, two scales with two shifts each: the share of each, the
   // number of its shift, and which scale. The two that count most are drawn,
@@ -254,13 +259,13 @@ Ground ground (v2f i) {
   else if (tap.x > next.x) { rest = next.x; next = tap; } \
   else rest = max(rest, tap.x);
   [branch] if (finer < 1) {
-    float v = field(level, coarse.z, p.at, p.offset), low = floor(v), high = smoothstep(0.25, 0.75, v - low);
+    float v = field(level, coarse.z, p.at, p.offset), low = floor(v), high = smoothstep(0.38, 0.62, v - low);
     patchy += (1 - finer) * (v / 9 - 0.5);
     float3 one = float3((1 - finer) * (1 - high), low, 0), two = float3((1 - finer) * high, low + 1, 0);
     TAP(one) TAP(two)
   }
   [branch] if (finer > 0) {
-    float v = field(level + 1, close.z, p.at, p.offset), low = floor(v), high = smoothstep(0.25, 0.75, v - low);
+    float v = field(level + 1, close.z, p.at, p.offset), low = floor(v), high = smoothstep(0.38, 0.62, v - low);
     patchy += finer * (v / 9 - 0.5);
     float3 one = float3(finer * (1 - high), low, 1), two = float3(finer * high, low + 1, 1);
     TAP(one) TAP(two)
