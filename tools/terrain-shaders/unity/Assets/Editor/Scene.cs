@@ -1,0 +1,113 @@
+using System;
+using System.IO;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+// A scene made in code, with what it is drawn with taken from this system's
+// bundle, as KSP takes it.
+public class Scene : IDisposable {
+  static AssetBundle bundle;
+  public static readonly float[] Kerbin = { 0, 1, 2, 3, 4, 5, 6, 7 }, Mun = { 8, 9, 8, 9, 4, 8, 8, 8 }, Duna = { 10, 9, 3, 10, 4, 5, 4, 7 };
+
+  public readonly GameObject root = new GameObject("scene");
+  public readonly Material ground;
+  public readonly Camera camera;
+  public readonly Light sun;
+
+  public Scene(float[] layers, Vector4[] palette) {
+    if (bundle == null) bundle = AssetBundle.LoadFromFile("Bundles/linux/nova-terrain");
+    var shader = bundle.LoadAsset<Shader>("Terrain");
+    if (!shader.isSupported) throw new Exception("the shader is not supported on " + SystemInfo.graphicsDeviceVersion);
+    ground = new Material(shader);
+    ground.SetTexture("_Albedo", bundle.LoadAsset<Texture2DArray>("Albedo"));
+    ground.SetTexture("_Normal", bundle.LoadAsset<Texture2DArray>("Normal"));
+    ground.SetFloatArray("_LayerOf", layers);
+    ground.SetVectorArray("_Palette", palette);
+    camera = Child("camera").AddComponent<Camera>();
+    camera.enabled = false;
+    camera.renderingPath = RenderingPath.Forward;
+    camera.clearFlags = CameraClearFlags.SolidColor;
+    camera.backgroundColor = Color.black;
+    camera.allowHDR = false;
+    sun = Child("sun").AddComponent<Light>();
+    sun.type = LightType.Directional;
+    sun.shadows = LightShadows.Soft;
+    sun.intensity = 1;
+    RenderSettings.ambientMode = AmbientMode.Flat;
+    RenderSettings.skybox = null;
+    Ambient(0.1f);
+    QualitySettings.SetQualityLevel(QualitySettings.names.Length - 1);
+    QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+    QualitySettings.shadowCascades = 4;
+    QualitySettings.shadowDistance = 2000;
+    QualitySettings.pixelLightCount = 8;
+  }
+
+  public void Ambient(float grey) {
+    RenderSettings.ambientLight = new Color(grey, grey, grey);
+    // What Unity derives from it when a scene is lit normally.
+    var sh = new SphericalHarmonicsL2();
+    sh.AddAmbientLight(RenderSettings.ambientLight);
+    RenderSettings.ambientProbe = sh;
+  }
+
+  public GameObject Child(string name) {
+    var g = new GameObject(name);
+    g.transform.SetParent(root.transform, false);
+    return g;
+  }
+
+  public Renderer Patch(Mesh mesh, Vector3 at, Vector3 offset, Vector4 up, float morph) {
+    var g = Child("patch");
+    g.transform.localPosition = at;
+    g.AddComponent<MeshFilter>().sharedMesh = mesh;
+    var r = g.AddComponent<MeshRenderer>();
+    r.sharedMaterial = ground;
+    r.shadowCastingMode = ShadowCastingMode.TwoSided;
+    var p = new MaterialPropertyBlock();
+    p.SetVector("_TexOffset", offset);
+    p.SetVector("_Up", up);
+    p.SetFloat("_Morph", morph);
+    r.SetPropertyBlock(p);
+    return r;
+  }
+
+  // Texture samples a pixel of ground: the mean, and the most.
+  public float[] Samples(int w, int h) {
+    // A change of shader loses the material's arrays.
+    var real = ground.shader;
+    var layers = ground.GetFloatArray("_LayerOf");
+    var palette = ground.GetVectorArray("_Palette");
+    var behind = camera.backgroundColor;
+    ground.shader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Editor/Count.shader");
+    ground.SetFloatArray("_LayerOf", layers);
+    ground.SetVectorArray("_Palette", palette);
+    camera.backgroundColor = Color.blue;
+    var seen = System.Linq.Enumerable.Where(Shoot(w, h).GetPixels(), c => c.b < 0.5f);
+    var n = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(seen, c => c.r * 32));
+    ground.shader = real;
+    ground.SetFloatArray("_LayerOf", layers);
+    ground.SetVectorArray("_Palette", palette);
+    camera.backgroundColor = behind;
+    return new[] { System.Linq.Enumerable.Average(n), System.Linq.Enumerable.Max(n) };
+  }
+
+  public Texture2D Shoot(int w, int h, int samples = 1) {
+    var rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) { antiAliasing = samples };
+    camera.targetTexture = rt;
+    camera.Render();
+    RenderTexture.active = rt;
+    var t = new Texture2D(w, h, TextureFormat.RGB24, false);
+    t.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+    t.Apply();
+    RenderTexture.active = null;
+    camera.targetTexture = null;
+    UnityEngine.Object.DestroyImmediate(rt);
+    return t;
+  }
+
+  public void Dispose() {
+    UnityEngine.Object.DestroyImmediate(root);
+    UnityEngine.Object.DestroyImmediate(ground);
+  }
+}

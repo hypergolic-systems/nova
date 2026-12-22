@@ -1,7 +1,8 @@
 [workspace]
 members = ["server/*", "tools/*"]
 # Forks of crates.io crates, used through [patch.crates-io] below.
-exclude = ["server/vendor"]
+# And the shaders, which are not a crate; their exporter is on its own.
+exclude = ["server/vendor", "tools/terrain-shaders"]
 resolver = "2"
 
 [workspace.package]
