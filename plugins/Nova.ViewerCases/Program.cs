@@ -71,6 +71,7 @@ namespace Nova.ViewerCases {
       Run("the sea: its clock stops in a pause and does not race in warp", SeaCases.Clock);
       Run("lava: the client reads the library's structs where they are", LavaCases.Layouts);
       Run("lava: its ribbon is each stream's width, whole, and ends at the sea", LavaCases.Ribbon);
+      Run("lava: a craft is lit from the lava nearest to it", LavaCases.Nearest);
       Run("lava: its time wraps without a jump and stops in a pause", LavaCases.Time);
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);

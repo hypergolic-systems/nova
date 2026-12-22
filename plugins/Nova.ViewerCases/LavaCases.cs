@@ -93,6 +93,29 @@ namespace Nova.ViewerCases {
       return null;
     }
 
+    // What lights a craft is the lava nearest to it: no node of a stream is
+    // nearer, it is within the stream, and right under what is over a
+    // stream, to a decimetre: the edge between two nodes is a line.
+    public static string Nearest() {
+      LavaRibbon r = LavaRibbon.Of(Made(), R);
+      int over = 0;
+      for (int i = 0; i + 2 < r.Points.Count; i += 2) {
+        LavaRibbon.Point p = r.Points[i];
+        if (p.InLake > 0 || p.HalfM <= 0) continue;
+        var up = r.Middle + new Vec3(p.X, p.Y, p.Z);
+        up *= 1 / up.Length;
+        foreach (double aside in new[] { -90.0, -0.8 * p.HalfM, 0, 0.8 * p.HalfM, 90 }) foreach (double high in new[] { 1.0, 40 }) {
+          var at = new Vec3(p.X, p.Y, p.Z) + new Vec3(p.RightX, p.RightY, p.RightZ) * aside + up * high;
+          if (!r.Nearest(at.X, at.Y, at.Z, 130, out LavaRibbon.Point n)) return "no lava " + aside + " m beside a stream";
+          double off = (new Vec3(n.X, n.Y, n.Z) - at).Length;
+          if (off > Math.Sqrt(Math.Pow(Math.Max(Math.Abs(aside) - p.HalfM, 0), 2) + high * high) + 0.1) return Program.F("lava is found {0:F1} m off a place {1:F1} m aside and {2} m over a stream {3:F1} m to its edge", off, aside, high, p.HalfM);
+          if (Math.Abs(aside) < p.HalfM && ++over > 0 && off > high + 0.1) return "over a stream the nearest is not under it";
+        }
+      }
+      if (over == 0) return "nothing was checked";
+      return r.Nearest(-9000, 0, 0, 130, out _) ? "lava is found 9 km away" : null;
+    }
+
     // What the shaders are given is small, stops in a pause, and goes on
     // smoothly past where it wraps.
     public static string Time() {

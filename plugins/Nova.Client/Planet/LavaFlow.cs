@@ -119,6 +119,33 @@ namespace Nova.Client.Planet {
         foreach (int i in new[] { k, k + 2, k + 1, k + 1, k + 2, k + 3 }) Triangles.Add((ushort)i);
     }
 
+    // The lava of the streams nearest to a place about the middle, m: a point
+    // on it within the stream's width, with what it is like there. False if
+    // none is within `reach`. Makes no garbage.
+    public bool Nearest(double x, double y, double z, double reach, out Point nearest) {
+      nearest = default(Point);
+      double least = reach * reach;
+      for (int k = 0; k < Triangles.Count; k += 6) {
+        Point a = Points[Triangles[k]], b = Points[Triangles[k + 1]];
+        if (a.InLake > 0f) continue;
+        double wx = b.X - a.X, wy = b.Y - a.Y, wz = b.Z - a.Z, long2 = Math.Max(wx * wx + wy * wy + wz * wz, 1e-6);
+        double t = Math.Max(0.0, Math.Min(1.0, ((x - a.X) * wx + (y - a.Y) * wy + (z - a.Z) * wz) / long2)), half = a.HalfM + t * (b.HalfM - a.HalfM);
+        if (half <= 0.0) continue;
+        double px = a.X + t * wx, py = a.Y + t * wy, pz = a.Z + t * wz;
+        double rx = a.RightX + t * (b.RightX - a.RightX), ry = a.RightY + t * (b.RightY - a.RightY), rz = a.RightZ + t * (b.RightZ - a.RightZ);
+        double aside = Math.Max(-half, Math.Min(half, (x - px) * rx + (y - py) * ry + (z - pz) * rz));
+        px += aside * rx; py += aside * ry; pz += aside * rz;
+        double d = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
+        if (d >= least) continue;
+        least = d;
+        nearest = a;
+        nearest.X = (float)px; nearest.Y = (float)py; nearest.Z = (float)pz;
+        nearest.HalfM = (float)half;
+        nearest.Crust = (float)(a.Crust + t * (b.Crust - a.Crust));
+      }
+      return least < reach * reach;
+    }
+
     void Two(Vec3 at, Vec3 way, Vec3 right, float beyond, NtLavaNode o, bool lake) {
       ReachM = Math.Max(ReachM, at.Length + 3.0 * o.HalfWidthM);
       for (int side = -1; side <= 1; side += 2)

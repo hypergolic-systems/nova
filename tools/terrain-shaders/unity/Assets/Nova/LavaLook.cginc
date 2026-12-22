@@ -44,7 +44,7 @@ float2 shift (float n, float k) {
 
 // The share of lava under plates, by the library's crust: even new, fast lava
 // is mostly dark.
-float cover_of (float crust) { float bare = 1 - saturate(crust); return 1 - 0.75 * bare * bare * bare; }
+float cover_of (float crust) { float bare = 1 - saturate(crust); return 1 - 0.60 * bare * bare * bare; }
 
 // One laying of the skin. `crust`: the share of it that is under plates.
 Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
@@ -122,7 +122,7 @@ float3 glow (float heat, float night) {
 }
 // The mean light of a skin too far to see its plates (LavaTests holds it to
 // theirs), and the share of it that is bare.
-float bare_of (float crust) { return 0.22 + 1 - cover_of(crust); }
+float bare_of (float crust) { return 0.21 + 1 - cover_of(crust); }
 float3 far_glow (float crust, float night) { return lerp(glow(0.12, night), glow(0.70, night), bare_of(crust)); }
 
 // The Sun's way (object). KSP puts it out at night, and there is none then.

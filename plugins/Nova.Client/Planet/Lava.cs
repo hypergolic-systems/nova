@@ -257,22 +257,15 @@ namespace Nova.Client.Planet {
         b.Lake.transform.position = (Vector3)lake + up * 60f;
         b.Lake.intensity = Mathf.Lerp(0.5f, 2.4f, night);
       }
-      int nearest = -1;
-      double least = FlowLights * FlowLights;
-      if (vessel != null) {
-        Vector3 from = Quaternion.Inverse(turned) * (Vector3)((Vector3d)vessel.transform.position - lake);
-        List<LavaRibbon.Point> all = b.Shape.Points;
-        for (int i = 0; i < all.Count; i += 2) {
-          LavaRibbon.Point p = all[i];
-          double x = p.X - from.x, y = p.Y - from.y, z = p.Z - from.z, d = x * x + y * y + z * z;
-          if (d < least && p.HalfM > 0f && p.InLake == 0f) { least = d; nearest = i; }
-        }
-      }
-      b.Flow.enabled = nearest >= 0;
-      if (nearest < 0) return;
-      LavaRibbon.Point n = b.Shape.Points[nearest];
-      b.Flow.transform.position = (Vector3)lake + turned * new Vector3(n.X, n.Y, n.Z) + up * 4f;
-      b.Flow.intensity = Mathf.Lerp(0.6f, 3f, night) * (1f - n.Crust) * Mathf.Clamp01(n.HalfM / 15f);
+      // From under the lava nearest to it: a craft on or beside a flow is lit
+      // from below and from that side.
+      b.Flow.enabled = false;
+      if (vessel == null) return;
+      Vector3 from = Quaternion.Inverse(turned) * (Vector3)((Vector3d)vessel.transform.position - lake);
+      if (!b.Shape.Nearest(from.x, from.y, from.z, FlowLights, out LavaRibbon.Point n)) return;
+      b.Flow.enabled = true;
+      b.Flow.transform.position = (Vector3)lake + turned * new Vector3(n.X, n.Y, n.Z) - up * 6f;
+      b.Flow.intensity = Mathf.Lerp(0.5f, 3f, night) * (1f - n.Crust) * Mathf.Clamp01(n.HalfM / 15f);
     }
 
     // ---- Patches (PatchPool)
