@@ -541,14 +541,30 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
     put plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/Nova.Client.Waterfall.dll"
-    # Nova's own planets, for a KSP started with NOVA_TERRAIN=nova: only where
-    # both have been built (terrain-mac-build; tools/terrain-shaders/build.sh).
+    # Nova's own planets, for a KSP started with NOVA_TERRAIN=nova: the
+    # library and the two bundles belong to this mod and to each other, so
+    # where any is not built, or is older than its sources, none is installed
+    # and earlier ones go.
     library=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
     bundle=target/terrain-shaders/bundles/macos/nova-terrain
-    if [ -f "$library" ] && [ -f "$bundle" ] && [ -f "$(dirname "$bundle")/nova-sea" ]; then
+    sea=target/terrain-shaders/bundles/macos/nova-sea
+    terrain_missing=""
+    built() { # file, how to build it, its sources...
+        local file=$1 how=$2; shift 2
+        if [ ! -f "$file" ]; then terrain_missing+="  $file is not built: $how"$'\n'
+        elif [ -n "$(find "$@" -type f -newer "$file" -print -quit)" ]; then terrain_missing+="  $file is older than its sources: $how"$'\n'; fi
+    }
+    built "$library" "just terrain-mac-build" server/nova-terrain/src server/nova-terrain-ffi/src
+    built "$bundle" "tools/terrain-shaders/build.sh" tools/terrain-shaders/unity tools/terrain-shaders/make_textures.py
+    built "$sea" "tools/terrain-shaders/build.sh sea" tools/terrain-shaders/unity/Assets/Nova/{Sea.shader,Sea.cginc,SeaWaves.shader}
+    if [ -z "$terrain_missing" ]; then
         put "$library" "$nova/libNovaTerrain.dylib"
         put "$bundle" "$nova/nova-terrain"
-        put "$(dirname "$bundle")/nova-sea" "$nova/nova-sea"
+        put "$sea" "$nova/nova-sea"
+    else
+        for f in libNovaTerrain.dylib nova-terrain nova-sea; do
+            [ ! -e "$nova/$f" ] || { rm -f "$nova/$f"; echo "  removed $nova/$f (an earlier build's)"; }
+        done
     fi
     [ -d "$gd/Waterfall" ] || echo "warning: Waterfall is not installed on the laptop: Nova will refuse to start. Install WaterfallRestock with CKAN (it brings Waterfall)." >&2
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
@@ -585,6 +601,9 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
         echo "  $nova/attach.txt"
     fi
     echo "Nova for the laptop → $nova (attaches to $ip:47600; run just laptop-server)"
+    if [ -n "$terrain_missing" ]; then
+        printf '\nWARNING: NOVA'"'"'S OWN PLANETS ARE NOT INSTALLED. A KSP started with NOVA_TERRAIN=nova will refuse to run.\n%s' "$terrain_missing" >&2
+    fi
 
 # nova-server for the laptop's KSP (tools/laptop-server.sh), in the
 # foreground: this box's tailnet address, control 47600, topics 47601, the

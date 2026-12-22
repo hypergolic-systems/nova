@@ -8,7 +8,7 @@ using UnityEngine.Rendering;
 
 // What build.sh runs in the editor. A failure of any kind ends it with 1.
 public static class Build {
-  public const string ShaderPath = "Assets/Nova/Terrain.shader";
+  public const string ShaderPath = "Assets/Nova/Terrain.shader", DepthPath = "Assets/Nova/TerrainDepth.shader";
   const string AlbedoPath = "Assets/Nova/Albedo.asset", NormalPath = "Assets/Nova/Normal.asset";
   const string BundleName = "nova-terrain";
 
@@ -84,13 +84,13 @@ public static class Build {
     Directory.CreateDirectory(output);
     var one = new AssetBundleBuild {
       assetBundleName = BundleName,
-      assetNames = new[] { ShaderPath, AlbedoPath, NormalPath },
-      addressableNames = new[] { "Terrain", "Albedo", "Normal" }
+      assetNames = new[] { ShaderPath, DepthPath, AlbedoPath, NormalPath },
+      addressableNames = new[] { "Terrain", "TerrainDepth", "Albedo", "Normal" }
     };
     var done = BuildPipeline.BuildAssetBundles(output, new[] { one },
       BuildAssetBundleOptions.ForceRebuildAssetBundle | BuildAssetBundleOptions.StrictMode | BuildAssetBundleOptions.ChunkBasedCompression, target);
     if (done == null) throw new Exception("no bundle for " + target);
-    foreach (var m in ShaderUtil.GetShaderMessages(AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath))) {
+    foreach (var path in new[] { ShaderPath, DepthPath }) foreach (var m in ShaderUtil.GetShaderMessages(AssetDatabase.LoadAssetAtPath<Shader>(path))) {
       Debug.Log("NOVA message [" + m.platform + "] " + m.severity + ": " + m.message + " (" + m.file + ":" + m.line + ")");
       if (m.severity == ShaderCompilerMessageSeverity.Error) throw new Exception("the shader does not compile");
     }

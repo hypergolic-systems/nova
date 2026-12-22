@@ -124,6 +124,8 @@ namespace Nova.Client.Planet {
 
     // Whether a sphere is a sea of stock's that Nova draws instead.
     public static bool Replaces(PQS sphere) => hidden.Count > 0 && hidden.Contains(sphere);
+    // Whether a body's sea is Nova's.
+    public static bool Replaces(CelestialBody body) => bodies.Exists(b => b.Ground.Body == body && b.Stock != null);
 
     // ---- The waves' textures
 
