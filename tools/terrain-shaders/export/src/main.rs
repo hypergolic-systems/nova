@@ -81,6 +81,9 @@ fn main() {
         }
         p.triangles.iter().flat_map(|t| [t[0], t[2], t[1]]).for_each(|i| out.extend((i as i32).to_le_bytes()));
     }
+    // For the sea: each centre above its level, which the sum of its three
+    // coordinates is too coarse to give in single precision.
+    patches.iter().for_each(|(_, p)| out.extend(((length(p.centre) - planet.radius_m) as f32).to_le_bytes()));
     std::fs::write(text("-o").expect("-o"), out).unwrap();
     println!("{} patches, levels {} to {}", patches.len(), patches.iter().map(|p| p.0.level).min().unwrap(), patches.iter().map(|p| p.0.level).max().unwrap());
 }
