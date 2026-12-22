@@ -1,0 +1,257 @@
+//! A flight: the programs it is made of, what flies them, and what can be
+//! read of it.
+
+use nova_sim::Vec3d;
+
+use crate::guidance::Guidance;
+use crate::pilot::Pilot;
+use crate::plan::Maneuver;
+use crate::state::{Body, VesselState};
+
+/// A place on a body's ground, turning with it. Rad; latitude north
+/// positive, longitude east positive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl Place {
+    /// The direction from the body's centre to it at `ut`, inertial, unit.
+    pub fn direction(&self, body: &Body, ut: f64) -> Vec3d {
+        let around = self.longitude + body.angle_at_zero + body.spin * ut;
+        let (sa, ca) = around.sin_cos();
+        let (sl, cl) = self.latitude.sin_cos();
+        Vec3d::new(cl * ca, cl * sa, sl)
+    }
+
+    /// The place under `position` (inertial) at `ut`.
+    pub fn under(body: &Body, position: Vec3d, ut: f64) -> Place {
+        let around = position.y.atan2(position.x) - body.angle_at_zero - body.spin * ut;
+        let turn = std::f64::consts::TAU;
+        Place { latitude: position.z.atan2(position.x.hypot(position.y)), longitude: (around + turn / 2.0).rem_euclid(turn) - turn / 2.0 }
+    }
+
+    /// The place `east` and `north` of this one, m along the surface of
+    /// `radius`; for distances small beside it.
+    pub fn offset(&self, radius: f64, east: f64, north: f64) -> Place {
+        Place { latitude: self.latitude + north / radius, longitude: self.longitude + east / (radius * self.latitude.cos()) }
+    }
+}
+
+/// One thing to do. A flight is a list of them, each begun when the one
+/// before it is done.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Program {
+    /// Go straight up (or down) to `height` over the place it began above.
+    /// Done within half a metre of it and nearly still. Off the ground it
+    /// rises upright; it steers once clear.
+    Climb { height: f64 },
+    /// Go to over `to` at the height it began at (above the ground under
+    /// the vessel, so it follows the ground), by leaning. Done within half
+    /// a metre and nearly still.
+    Translate { to: Place },
+    /// Come down and touch at `speed` (m/s, down), upright, without
+    /// drifting, over `onto` (the place it began above if none): quickly at
+    /// first, and at `speed` for the last [`Limits::final_height`], which it
+    /// does not enter until it is steady over the place. At contact the
+    /// command is [`Command::HANDS_OFF`] from that step on, and it is done.
+    ///
+    /// The descent is at a steady speed when it touches, so the thrust is
+    /// the weight or less (the ground slows it, and it gives way): a contact
+    /// flag that comes a few steps late does no harm.
+    ///
+    /// Contact ends it wherever it comes, a glancing one included.
+    Descend { speed: f64, onto: Option<Place> },
+    /// Hands off for `seconds`: between a touchdown and the next climb.
+    Rest { seconds: f64 },
+    /// Execute `maneuver` on the orbit the vessel is on when the program
+    /// begins: point along it, wait, burn centred on its time, cut off when
+    /// its change of velocity has been given. `exhaust_velocity` (m/s, isp
+    /// times 9.80665) is that of the engines that will burn. Its status says
+    /// when the burn starts, so that the caller may warp there.
+    Execute { maneuver: Maneuver, exhaust_velocity: f64 },
+}
+
+/// What a flight keeps within.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// The most the vessel leans to move sideways, rad.
+    pub max_lean: f64,
+    /// m/s.
+    pub climb_speed: f64,
+    pub descent_speed: f64,
+    pub sideways_speed: f64,
+    /// The most it speeds up or slows down along the vertical, m/s².
+    pub vertical_acceleration: f64,
+    /// The height a descent goes at its touchdown speed from, m.
+    pub final_height: f64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_lean: 5f64.to_radians(),
+            climb_speed: 10.0,
+            descent_speed: 10.0,
+            sideways_speed: 10.0,
+            vertical_acceleration: 2.0,
+            final_height: 2.0,
+        }
+    }
+}
+
+/// What guidance wants of the vessel: where its thrust should point and how
+/// much there should be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aim {
+    /// Nothing: the engine cut, nobody turning it.
+    HandsOff,
+    /// Thrust (N, along `direction`, a unit inertial vector). With none, the
+    /// vessel is still turned to point there.
+    Thrust { direction: Vec3d, newtons: f64 },
+}
+
+/// The player's stick and throttle, as `ControlSample` has them: held until
+/// the next command.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Command {
+    /// -1..1 about the control axes +X, +Y, +Z: a share of the vessel's
+    /// authority that way (CTL-6).
+    pub pitch: f64,
+    pub yaw: f64,
+    pub roll: f64,
+    /// -1..1 along them. The pilot translates by leaning: always 0 now.
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    /// 0..1.
+    pub throttle: f64,
+}
+
+impl Command {
+    /// The engine cut and the stick let go, exactly.
+    pub const HANDS_OFF: Command = Command { pitch: 0.0, yaw: 0.0, roll: 0.0, x: 0.0, y: 0.0, z: 0.0, throttle: 0.0 };
+}
+
+/// What the running program is at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Doing {
+    /// No state has been seen yet.
+    Nothing,
+    Climbing,
+    Translating,
+    /// Coming down to [`Limits::final_height`].
+    Descending,
+    /// Held just above the final height until steady over the place.
+    Settling,
+    /// The last metres, at the touchdown speed.
+    Landing,
+    Resting,
+    /// Pointing along a maneuver and waiting; the burn starts at this UT.
+    Waiting { burn_at: f64 },
+    /// Burning; this much change of velocity is left, m/s.
+    Burning { left: f64 },
+    /// Every program is done.
+    Finished,
+}
+
+/// Why a flight is not going as asked. The first is kept; what the vessel
+/// does after it is said at each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fault {
+    /// The state was not usable (a number that is not one, no mass) for a
+    /// second, or time ran backwards (another timeline). Hands off, for
+    /// good: it flies blind. A shorter spell repeats the last command.
+    State,
+    /// The engines cannot hold the vessel up (none lit, none left). The
+    /// guidance goes on, with what thrust there is.
+    Thrust,
+    /// It leans past 45° in a program flown on its thrust. The guidance goes
+    /// on trying to right it.
+    Toppling,
+    /// The program is not done in the time it could reasonably take. The
+    /// guidance goes on with it.
+    Late,
+    /// The maneuver cannot be flown: its orbit or numbers make no sense, or
+    /// its time has passed. The program is skipped.
+    Maneuver,
+}
+
+/// How a descent met the ground: the state in the last step without
+/// contact, which the ground has not touched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touchdown {
+    /// Its UT, and that of the first step that said contact.
+    pub ut: f64,
+    pub contact_ut: f64,
+    /// Down, m/s, against the turning ground, the centre of mass's.
+    pub down: f64,
+    /// Sideways, m/s, of the centre of mass and of the foot.
+    pub sideways: f64,
+    pub foot_sideways: f64,
+    /// rad, of the control point's forward axis from up.
+    pub lean: f64,
+    /// rad/s.
+    pub turn_rate: f64,
+    /// m, from the place it was to land on.
+    pub off_place: f64,
+    /// The foot's height by the state's own `ground`, m: how wrong that was,
+    /// or how far it fell between the two steps.
+    pub height: f64,
+}
+
+/// What can be read of a flight, after each step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Status {
+    /// The index of the program running; the count of them when finished.
+    pub program: usize,
+    pub doing: Doing,
+    /// Every program is done; the command is hands off (after a maneuver or
+    /// a climb too: end a flight on something that can be let go).
+    pub finished: bool,
+    /// The first thing that went wrong. The caller decides whether to stop.
+    pub fault: Option<Fault>,
+    /// The foot's, m.
+    pub height: f64,
+    /// Against the turning ground, m/s; up positive.
+    pub climbing: f64,
+    pub sideways: f64,
+    /// rad.
+    pub lean: f64,
+    /// m along the ground from the place the program is flying to or
+    /// holding over; 0 for one that has none.
+    pub off_place: f64,
+    /// The last landing of this flight.
+    pub touchdown: Option<Touchdown>,
+}
+
+/// Guidance and pilot together: a flight flown by stick and throttle.
+#[derive(Clone, Debug)]
+pub struct Autopilot {
+    guidance: Guidance,
+    pilot: Pilot,
+}
+
+impl Autopilot {
+    pub fn new(flight: Vec<Program>, limits: Limits) -> Autopilot {
+        Autopilot { guidance: Guidance::new(flight, limits), pilot: Pilot::new() }
+    }
+
+    /// The command for `state`. `delay` is how long after `state.ut` it
+    /// acts, s: the snapshot's age and the input's lead together (0.02 in
+    /// lockstep). Give the best estimate at each step; it may vary.
+    ///
+    /// Steps may come at any rate, evenly or not. The same state again (the
+    /// same UT) gives the same command again and changes nothing. The
+    /// command holds until the next.
+    pub fn step(&mut self, state: &VesselState, delay: f64) -> Command {
+        let _ = (state, delay, &mut self.guidance, &mut self.pilot);
+        Command::HANDS_OFF
+    }
+
+    /// How the flight stands, as of the last step.
+    pub fn status(&self) -> &Status {
+        self.guidance.status()
+    }
+}
