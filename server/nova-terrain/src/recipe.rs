@@ -65,7 +65,7 @@ pub fn kerbin() -> Planet {
         max_relief_m: 11_000.0,
         zones: &["Ocean", "Archipelago", "Coast", "Plains", "Steppe", "Desert", "Highlands", "Mountains", "River Valley", "Volcanic Field", "Ice"],
         palette: [
-            [0.13, 0.22, 0.06],
+            [0.145, 0.17, 0.035],
             [0.05, 0.12, 0.04],
             [0.36, 0.31, 0.14],
             [0.55, 0.38, 0.20],
@@ -299,6 +299,8 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let rock = smoothstep(line - 900.0, line - 150.0, up).max(smoothstep(0.42, 0.75, steep));
     let thin = smoothstep(line - 2_000.0, line - 1_100.0, up);
     let woods = smoothstep(0.05, 0.3, mask(s + 15, p, 24_000.0, 5) + 0.8 * wet) * smoothstep(line - 1_500.0, line - 2_100.0, up);
+    // Grass about the space centre, whose own lawns are.
+    let woods = woods * smoothstep(9_000.0, 26_000.0, site.v);
     let m = Cover::of(0).lay(1, woods).lay(2, steppe).lay(3, desert).lay(2, thin).lay(4, rock).lay(7, lava).lay(6, smoothstep(9.0, 3.0, h)).lay(5, icy.max(snow)).weights();
 
     let zone = if h < 0.0 {
