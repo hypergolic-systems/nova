@@ -63,6 +63,39 @@ fn hops_and_lands_whatever_the_delay() {
     }
 }
 
+/// Other vessels and other flights than the first scenario's: light and
+/// heavy, slender and squat, with little thrust to spare and with far too
+/// much, near and far, standing taller. Nothing in the autopilot is about
+/// one craft.
+#[test]
+fn any_vessel_that_can_hover_lands() {
+    for mass in [900.0, 4100.0, 40_000.0] {
+        for spare in [1.4, 3.0, 9.0] {
+            for girth in [0.5, 2.0] {
+                for (east, north, height) in [(0.0, 0.0, 10.0), (-15.0, 5.0, 20.0), (500.0, -300.0, 60.0)] {
+                    let mut m = Model::on_the_pad(0.015);
+                    let ut = m.ut;
+                    m.mass = mass;
+                    m.dry = mass * 0.4;
+                    m.full_thrust = spare * mass * 9.81;
+                    m.wheel = 0.05 * mass * girth;
+                    m.inertia_per_kg = m.inertia_per_kg * girth;
+                    let taller = girth;
+                    m.foot.z -= taller;
+                    m.at += m.at.normalize() * taller;
+                    let to = PAD.offset(KERBIN.radius, east, north);
+                    let mut a = Autopilot::new(hop(to, height, 1.0), Limits::default());
+                    let mut most = 0.0f64;
+                    fly(&mut m, &mut a, 400.0, 2, 5, |m, _, _| most = most.max(m.lean()));
+                    println!("{mass} kg, thrust {spare} weights, girth {girth}, {east} {north}: {:.0} s, {:.2}°, {:?}", m.ut - ut, most.to_degrees(), a.status().touchdown);
+                    fair(&a, 1.0);
+                    assert!(most <= Limits::default().max_lean, "leaned {}°", most.to_degrees());
+                }
+            }
+        }
+    }
+}
+
 /// A delay that is not what the caller says it is, by 60 ms either way.
 #[test]
 fn a_wrong_delay_is_survived() {
