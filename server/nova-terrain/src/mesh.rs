@@ -1,5 +1,6 @@
 //! A patch of the surface as triangles.
 
+use crate::edit;
 use crate::math::{add, cross, dot, length, scale, sub, V};
 use crate::sample::{Sample, Terrain, MATERIALS};
 use crate::sphere::{PatchKey, CELLS};
@@ -53,6 +54,10 @@ impl Terrain {
                     error = error.max(s.omitted_m);
                 }
             }
+        }
+        // An edit too small to show may lie between the vertices.
+        for e in self.edits().iter().filter(|e| e.shown(spacing) < 1.0 && edit::reaches(e, key, r)) {
+            error = error.max(self.sample(e.dir, spacing).omitted_m);
         }
         let at = |i: usize, j: usize| ring[(j + 1) * M + i + 1];
         let mut positions = Vec::with_capacity(N * N);

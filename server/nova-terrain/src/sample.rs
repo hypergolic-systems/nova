@@ -1,5 +1,8 @@
 //! What the ground is at a place.
 
+use std::sync::Arc;
+
+use crate::edit::{self, Edit, Edits};
 use crate::math::{Detail, V};
 use crate::sphere::{PatchKey, CELLS};
 
@@ -49,11 +52,42 @@ pub struct Sample {
 #[derive(Clone, Debug)]
 pub struct Terrain {
     planet: Planet,
+    edits: Arc<Edits>,
 }
 
 impl Terrain {
-    pub fn new(planet: Planet, _edits: Vec<()>) -> Terrain {
-        Terrain { planet }
+    /// The planet's ground with `edits` applied in id order. One that is not
+    /// valid is left out; of two with one id the later stands.
+    pub fn new(planet: Planet, edits: Vec<Edit>) -> Terrain {
+        Terrain { edits: Arc::new(Edits::new(edits, planet.radius_m)), planet }
+    }
+    /// In id order.
+    pub fn edits(&self) -> &[Edit] {
+        self.edits.list()
+    }
+    /// This ground with one more edit, or with the edit of its id replaced,
+    /// and the finest patches that changed. An edit that is not valid changes
+    /// nothing.
+    pub fn with_edit(&self, edit: Edit) -> (Terrain, Vec<PatchKey>) {
+        if !edit.is_valid() {
+            return (self.clone(), Vec::new());
+        }
+        let level = self.planet.max_level;
+        let was = self.edits().iter().find(|e| e.id == edit.id);
+        let mut changed: Vec<PatchKey> = Vec::new();
+        for e in was.into_iter().chain([&edit]).filter(|e| e.shown(self.spacing(level)) > 0.0) {
+            changed.extend(edit::touching(e, level, self.planet.radius_m));
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        let edits = self.edits().iter().copied().chain([edit]).collect();
+        (Terrain::new(self.planet.clone(), edits), changed)
+    }
+    /// Whether an edit changes what is drawn of a patch, of any level: not
+    /// if it is too small to show there. (Its patch's `error_m` then grows
+    /// all the same.) To replace an edit, ask of the old and the new.
+    pub fn edit_touches(&self, edit: &Edit, key: PatchKey) -> bool {
+        edit.is_valid() && edit.shown(self.spacing(key.level.min(self.planet.max_level))) > 0.0 && edit::reaches(edit, key, self.planet.radius_m)
     }
     pub fn planet(&self) -> &Planet {
         &self.planet
@@ -68,8 +102,9 @@ impl Terrain {
         let mut detail = Detail::new(spacing_m.max(self.spacing(self.planet.max_level)));
         let s = (self.planet.surface)(&self.planet, dir, &mut detail);
         let sum: f32 = s.material.iter().sum();
-        let material = if sum > 0.0 { s.material.map(|w| w / sum) } else { std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }) };
-        Sample { height_m: s.height_m, material, zone: s.zone, omitted_m: detail.omitted_m }
+        let mut material = if sum > 0.0 { s.material.map(|w| w / sum) } else { std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }) };
+        let height_m = self.edits.apply(dir, self.planet.radius_m, self.planet.max_relief_m, s.height_m, &mut material, &mut detail);
+        Sample { height_m, material, zone: s.zone, omitted_m: detail.omitted_m }
     }
     /// The finest ground's height above the radius, m.
     pub fn height(&self, dir: V) -> f64 {

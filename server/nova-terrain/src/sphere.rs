@@ -1,7 +1,7 @@
 //! The cube-sphere: six faces, each a quadtree of patches. The faces and
 //! their axes are `nova_sim::QuadLattice::cube`'s.
 
-use crate::math::{add, dot, normalize, scale, V};
+use crate::math::{add, cross, dot, length, normalize, scale, sub, V};
 
 /// Cells along a patch's side.
 pub const CELLS: usize = 32;
@@ -83,6 +83,27 @@ impl PatchKey {
         let n = 1u64 << level;
         let cell = |t: f64| ((((t / depth) + 1.0) * 0.5 * n as f64).floor().max(0.0) as u64).min(n - 1) as u32;
         PatchKey { face, level, x: cell(dot(dir, x)), y: cell(dot(dir, y)) }
+    }
+    /// How far `dir` is from the patch widened by `margin` cells all round,
+    /// along the chord of a unit sphere; 0 inside it.
+    pub fn distance(&self, dir: V, margin: i64) -> f64 {
+        let (a, b) = (-margin, CELLS as i64 + margin);
+        // Clockwise seen from the sky.
+        let corners = [(a, a), (b, a), (b, b), (a, b)].map(|(i, j)| self.direction(i, j));
+        let sides: [(V, V); 4] = std::array::from_fn(|i| (corners[i], corners[(i + 1) % 4]));
+        if sides.iter().all(|(a, b)| dot(cross(*a, *b), dir) <= 0.0) {
+            return 0.0;
+        }
+        let mut nearest = f64::MAX;
+        for (a, b) in sides {
+            let n = normalize(cross(a, b));
+            let on = normalize(sub(dir, scale(n, dot(dir, n))));
+            let between = dot(cross(a, on), n) >= 0.0 && dot(cross(on, b), n) >= 0.0;
+            for p in [a, b].into_iter().chain(between.then_some(on)) {
+                nearest = nearest.min(length(sub(dir, p)));
+            }
+        }
+        nearest
     }
     /// The patch of the same level across a side.
     pub fn neighbour(&self, side: Side) -> PatchKey {
