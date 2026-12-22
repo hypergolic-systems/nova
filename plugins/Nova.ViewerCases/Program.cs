@@ -63,6 +63,12 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);
       Run("Nova's ground: a patch and its children have one shape where they are swapped", PatchCases.Unseen);
       Run("Nova's ground: textures meet across patches", PatchCases.Wrap);
+      Run("the sea: waves of the order of a metre, dying down toward the shore", SeaCases.Bounds);
+      Run("the sea: no wave folds over, and slopes are the height's own", SeaCases.Slopes);
+      Run("the sea: its tiles repeat with the period places are wrapped to", SeaCases.Repeats);
+      Run("the sea: whole across the planet and through time", SeaCases.Whole);
+      Run("the sea: phases stay small and true in a long game", SeaCases.Wrap);
+      Run("the sea: its clock stops in a pause and does not race in warp", SeaCases.Clock);
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);
