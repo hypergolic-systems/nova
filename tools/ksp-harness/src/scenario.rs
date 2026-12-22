@@ -53,7 +53,7 @@ pub enum Install {
     /// Stock KSP without the expansions and with the Jumping Flea's parts
     /// only; no Nova.Client.
     Stock,
-    /// The parts of the slice and attitude-stock crafts, and Nova.Client
+    /// The parts of the slice, attitude-stock and pod-hopper crafts, and Nova.Client
     /// with the definitions of those.
     Pruned,
     /// The same, with stock's Mk16 parachute and a stand-in definition.

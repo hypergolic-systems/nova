@@ -78,7 +78,7 @@ impl Link for Lockstep {
     fn to_pad(&mut self, craft: &str) -> Result<u32> {
         let c = &mut self.client;
         c.new_game()?;
-        if c.kept.as_ref().is_none_or(|k| k.geometry.is_none()) && craft == nova_server::crafts::ATTITUDE_STOCK {
+        if c.kept.as_ref().is_none_or(|k| k.geometry.is_none()) && [nova_server::crafts::ATTITUDE_STOCK, nova_server::crafts::POD_HOPPER].contains(&craft) {
             c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
         }
         let v = c.launch(craft)?;

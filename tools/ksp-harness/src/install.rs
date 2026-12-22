@@ -9,13 +9,13 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The stock parts of the slice and attitude-stock crafts: what a pruned
+/// The stock parts of the slice, attitude-stock and pod-hopper crafts: what a pruned
 /// install keeps, and so the only parts it is given definitions for. Nova
 /// defines many more (data/Parts); a definition for a part KSP did not load
 /// is a warning, and the scenarios check that there are none.
 const NOVA_PARTS: &[&str] = &[
     "probeCoreOcto.v2", "batteryBankMini", "fuelTankSmallFlat", "fuelTank", "liquidEngine3.v2", "liquidEngine2.v2", "Decoupler.1",
-    "RCSblock.01.small", "radialRCSTank",
+    "RCSblock.01.small", "radialRCSTank", "mk1pod.v2",
 ];
 /// Kept for its model only: Nova's own parts load it as their stand-in
 /// (parts/), and it has no definition.

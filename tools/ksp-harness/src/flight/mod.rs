@@ -18,6 +18,7 @@ use anyhow::{bail, Context, Result};
 use nova_autopilot::{Autopilot, Body, Command, Inertia, Limits, Place, Program, Status, Vec3d, VesselState};
 use nova_proto::{control as cp, realtime as rp};
 use nova_scripted_client::autopilot::{standing_foot, vessel_state, Site};
+use nova_scripted_client::client::DT;
 use nova_scripted_client::kept::KeptGround;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -105,6 +106,10 @@ pub struct Flight<'a> {
     drawn_at_rest: Option<[f64; 3]>,
     /// Each later reading less that: when, and how far, m.
     drawn: Vec<(f64, f64)>,
+    /// SAS is switched on the next time the vessel is lower than this, m.
+    sas_below: Option<f64>,
+    /// How long the throttle stays as it was after a landing, s.
+    cut_after: f64,
 }
 
 /// A leg of a flight: its programs, and the ground it is flown over.
@@ -117,7 +122,7 @@ pub enum Below {
 
 impl<'a> Flight<'a> {
     fn new(report: &'a mut Report, link: Box<dyn Link + 'a>) -> Flight<'a> {
-        Flight { report, link, vessel: 0, site: None, surface: None, drawn_at_rest: None, drawn: Vec::new() }
+        Flight { report, link, vessel: 0, site: None, surface: None, drawn_at_rest: None, drawn: Vec::new(), sas_below: None, cut_after: 0.0 }
     }
 
     fn site(&self) -> Result<Site> {
@@ -283,7 +288,7 @@ impl<'a> Flight<'a> {
     fn steered(&mut self, programs: Vec<Program>, limits: Limits, over: Below, there: impl Fn(&VesselState) -> bool) -> Result<(Status, Command)> {
         let mut autopilot = Autopilot::new(programs, limits);
         let mut site = self.site()?;
-        let (started, mut said, mut n) = (self.ut()?, 0.0, 0usize);
+        let (started, mut said, mut n, mut throttle) = (self.ut()?, 0.0, 0usize, 0.0);
         loop {
             let (s, delay) = self.link.snapshot()?;
             let at = s.vessels.iter().find(|m| m.vessel == self.vessel).and_then(|m| m.position.as_ref()).map(|p| Vec3d::new(p.x, p.y, p.z)).context("the vessel is gone")?;
@@ -305,16 +310,24 @@ impl<'a> Flight<'a> {
             if let Some(fault) = status.fault {
                 bail!("the autopilot is in trouble, {fault:?}: {status:?}");
             }
+            if self.sas_below.is_some_and(|h| state.height() < h) {
+                self.sas_below = None;
+                self.toggle(Helper::Sas)?;
+            }
             if there(&state) {
                 return Ok((status, command));
             }
             if status.finished {
                 if status.touchdown.is_some() {
+                    for _ in 0..(self.cut_after / DT).round() as usize {
+                        self.link.give(&Command { throttle, ..Command::HANDS_OFF })?;
+                    }
                     self.link.give(&command)?;
                 }
                 return Ok((status, command));
             }
             self.link.give(&command)?;
+            throttle = command.throttle;
             n += 1;
             if n % 10 == 0 {
                 self.watch_drawing(s.ut)?;
@@ -355,6 +368,10 @@ impl<'a> Flight<'a> {
 
     pub fn helpers(&mut self) -> Result<(bool, bool)> {
         self.link.helpers()
+    }
+
+    fn toggle(&mut self, what: Helper) -> Result<()> {
+        self.link.toggle(what)
     }
 
     pub fn parts(&mut self) -> Result<usize> {

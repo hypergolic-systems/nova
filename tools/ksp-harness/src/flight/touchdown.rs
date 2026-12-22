@@ -87,8 +87,10 @@ impl Step {
         self.push.norm() > 0.0
     }
 
-    fn acted_on(&self) -> bool {
-        self.thrust.norm() > 0.0 || self.thrust_moment.norm() > 0.0
+    /// Whether anything of the vessel's own acts; `sas` is let its wheels,
+    /// which turn it and do not push.
+    fn acted_on(&self, sas: bool) -> bool {
+        self.thrust.norm() > 0.0 || !sas && self.thrust_moment.norm() > 0.0
     }
 }
 
@@ -312,7 +314,8 @@ pub fn tipping(down: f64, lever: f64, height: f64, lean: f64, gyration: f64, gra
 }
 
 impl Landing<'_> {
-    pub fn figures(&self, inertia: &Inertia, ground: &Ground) -> Result<Figures> {
+    /// `sas`: it is on, and its wheels act throughout.
+    pub fn figures(&self, inertia: &Inertia, ground: &Ground, sas: bool) -> Result<Figures> {
         let up = ground.normal;
         let axis = |s: &Step| rotate(s.rotation, Vec3d::new(0.0, 0.0, 1.0));
         let [b0, b1] = [&self.before[0], &self.before[1]];
@@ -326,7 +329,7 @@ impl Landing<'_> {
         let across = |v: Vec3d, n: Vec3d| (v - n * v.dot(n)).norm();
         let v = speed(b0, b1);
 
-        let cut = self.after.iter().position(|s| !s.acted_on()).context("the engine was never cut: the ground cannot be judged")?;
+        let cut = self.after.iter().position(|s| !s.acted_on(sas)).context("the engine was never cut: the ground cannot be judged")?;
         let free = &self.after[cut..];
         let all: Vec<&Step> = std::iter::once(b1).chain(self.after).collect();
 
@@ -407,9 +410,10 @@ impl Figures {
         (self.down - asked).abs() < FAIR_VERTICAL_M_S && self.sideways < FAIR_SIDEWAYS_M_S && self.lean < FAIR_LEAN_DEG
     }
 
-    /// Nothing but the ground, the air and gravity acts after the cut-off.
-    pub fn let_go(&self) -> bool {
-        self.thrust_after == 0.0 && self.moment_after == 0.0
+    /// Nothing but the ground, the air and gravity acts after the cut-off;
+    /// and with `sas` its wheels.
+    pub fn let_go(&self, sas: bool) -> bool {
+        self.thrust_after == 0.0 && (sas || self.moment_after == 0.0)
     }
 
     /// Checks 3 to 6: whether each holds, and what it found.
@@ -496,7 +500,7 @@ mod tests {
     }
 
     fn figures(then: impl Fn(f64) -> (f64, f64, f64)) -> Figures {
-        flown(then, 0.0).touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground()).unwrap()
+        flown(then, 0.0).touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground(), false).unwrap()
     }
 
     /// Which of checks 3 to 6 fail.
@@ -508,7 +512,7 @@ mod tests {
     fn a_craft_that_comes_down_and_stands_passes_everything() {
         let f = figures(|_| (0.0, 0.0, 0.0));
         assert!((f.down - 1.0).abs() < 1e-6 && f.sideways < 1e-6 && f.lean < 1e-6, "{f:?}");
-        assert!(f.fair(1.0) && !f.fair(0.5) && f.let_go(), "{f:?}");
+        assert!(f.fair(1.0) && !f.fair(0.5) && f.let_go(false), "{f:?}");
         assert_eq!(failing(&f), Vec::<usize>::new(), "{f:?}");
         // The ground turns at 175 m/s under it and it is seen to stand still.
         assert!(f.rocking < 1e-6 && f.creep < 1e-6, "{f:?}");
@@ -561,14 +565,16 @@ mod tests {
         let lean = 0.01f64;
         let t = flown(|t| (0.0, 0.0, lean * (t / 0.5).min(1.0)), 0.0);
         let g = Ground { normal: Vec3d::new(lean.cos(), lean.sin(), 0.0), ..ground() };
-        let f = t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &g).unwrap();
+        let f = t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &g, false).unwrap();
         assert!(f.off_square < 0.001 && f.lean < 0.001, "{f:?}");
     }
 
     #[test]
     fn a_craft_still_held_by_its_engine_cannot_be_judged() {
         let t = flown(|_| (0.0, 0.0, 0.0), 10.0);
-        assert!(t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground()).is_err());
+        for sas in [false, true] {
+            assert!(t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground(), sas).is_err());
+        }
     }
 
     #[test]
@@ -583,7 +589,7 @@ mod tests {
     #[test]
     fn a_loss_ends_what_is_judged() {
         let mut t = flown(|t| (if t > 20.0 { 5.0 } else { 0.0 }, 0.0, 0.0), 0.0);
-        let f = |t: &Traced| t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground()).unwrap();
+        let f = |t: &Traced| t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground(), false).unwrap();
         assert!(f(&t).energy_above > 1e6);
         t.losses.push((22.0, "a part".into()));
         let cut = f(&t);
