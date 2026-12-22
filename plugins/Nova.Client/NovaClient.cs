@@ -386,6 +386,9 @@ namespace Nova.Client {
     // says the switch changed (VesselOutput.control, MirrorControl).
     public void ToggleSas(uint vessel) => Send("toggle_sas", new P.Command { ToggleSas = new P.ToggleSas { Vessel = vessel } });
     public void ToggleRcs(uint vessel) => Send("toggle_rcs", new P.Command { ToggleRcs = new P.ToggleRcs { Vessel = vessel } });
+    // The player clicked the speed display (CTL-25): the same way round.
+    public void CycleReferenceFrame(uint vessel) =>
+      Send("cycle_reference_frame", new P.Command { CycleReferenceFrame = new P.CycleReferenceFrame { Vessel = vessel } });
 
     public void Quicksave() =>
       Send("quicksave", new P.Command { Quicksave = new P.Quicksave() },

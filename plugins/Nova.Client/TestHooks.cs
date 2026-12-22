@@ -1037,6 +1037,9 @@ namespace Nova.Client {
           entry["sas"] = v.ActionGroups[KSPActionGroup.SAS];
           entry["rcs"] = v.ActionGroups[KSPActionGroup.RCS];
           entry["control_point"] = controlStates.TryGetValue(lv.Id, out P.VesselControlState control) ? control.ControlPoint : 0;
+          // The frame the server named, and stock's speed display (CTL-25).
+          entry["frame"] = control != null ? control.Frame.ToString() : null;
+          if (v == FlightGlobals.ActiveVessel) entry["speed_mode"] = FlightGlobals.speedDisplayMode.ToString();
           Part reference = v.GetReferenceTransformPart();
           entry["reference_part"] = reference != null ? reference.persistentId : 0;
           double kspMass = 0, serverMass = 0, thrust = 0;
