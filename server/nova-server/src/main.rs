@@ -50,6 +50,7 @@ use clap::Parser;
 use nova_server::catalog::Catalog;
 use nova_server::core::{Config, Core};
 use nova_server::net::{self, Listeners, Options, TOPICS_PATH};
+use nova_server::rules::Rules;
 
 const DEV_CONTROL_PORT: u16 = 47600;
 const DEV_TOPICS_PORT: u16 = 47601;
@@ -88,6 +89,12 @@ struct Args {
     /// NOVA_DEV_COMMANDS=1 in the environment, and always on with --dev.
     #[arg(long)]
     dev_commands: bool,
+    /// Relax the game's rules for test flights: a kerbal lost in a crash
+    /// is available again instead of dead, and the dead of a game that is
+    /// loaded live again. Changes the rules only: it does not switch on
+    /// --dev-commands, nor they it.
+    #[arg(long)]
+    debug: bool,
     /// Run the clock's ticks as fast as the core takes them, not at the
     /// wall clock's pace (tests and the harness).
     #[arg(long)]
@@ -283,6 +290,10 @@ fn main() -> ExitCode {
             args.data_dir.display(),
             args.dev
         );
+        let rules = if args.debug { Rules::debug() } else { Rules::default() };
+        if !rules.relaxed().is_empty() {
+            log::warn!(target: "server", "--debug: the game's rules are relaxed: {}", rules.relaxed().join(", "));
+        }
         // Before the announcement on stdout: whoever reads that may look
         // for the file at once.
         let server_json = args.data_dir.join(SERVER_JSON);
@@ -360,6 +371,7 @@ fn main() -> ExitCode {
                 topics_url,
                 log_path: log_path.display().to_string(),
                 journal,
+                rules,
             },
             catalog,
         );

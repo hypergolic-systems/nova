@@ -212,6 +212,7 @@ impl Core {
         if let Some(bytes) = &c.world {
             let mut world = save::decode_with(&self.catalog, bytes).map_err(|e| format!("the world carried: {e}"))?;
             world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
+            world.play_by(self.cfg.rules);
             self.world = world;
         }
         self.world.terrain = terrain_from_proto(&c.terrain)?;

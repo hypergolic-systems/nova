@@ -115,6 +115,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
+            rules: Default::default(),
         });
         core.set_sim_workers(workers);
         let mut rig = Rig { core, now: 0.0, asked: 1.0, next_command: 1, next_sub: 1, record: Record::default() };

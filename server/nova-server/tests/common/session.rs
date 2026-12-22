@@ -9,6 +9,7 @@ use nova_scripted_client::editor::{Editor, Key};
 use nova_server::catalog::Catalog;
 use nova_server::core::{Config, Core, Input, Output};
 use nova_server::journal::{MemorySink, Recorder};
+use nova_server::rules::Rules;
 use tp::command::Op;
 use tp::server_event::Kind as Ev;
 use tp::TopicKind;
@@ -60,6 +61,8 @@ pub fn tick_to(core: &mut Core, now: &mut f64, ut: f64) -> Output {
 
 pub struct Session {
     pub core: Core,
+    /// The core's data directory.
+    pub dir: PathBuf,
     pub now: f64,
     pub next: u32,
     pub outs: Vec<Output>,
@@ -91,13 +94,21 @@ fn config(name: &str, journal: bool) -> Config {
         topics_url: "ws://x/topics".into(),
         log_path: String::new(),
         journal,
+        rules: Default::default(),
     }
 }
 
 impl Session {
     pub fn new(name: &str, catalog: Catalog) -> Session {
-        let core = Core::with_catalog(config(name, false), catalog);
-        let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new(), recorder: None, recorded: Vec::new() };
+        Session::new_by(name, catalog, Rules::default())
+    }
+
+    /// [`Session::new`] with the game's rules relaxed as `rules` says.
+    pub fn new_by(name: &str, catalog: Catalog, rules: Rules) -> Session {
+        let cfg = Config { rules, ..config(name, false) };
+        let dir = cfg.data_dir.clone();
+        let core = Core::with_catalog(cfg, catalog);
+        let mut s = Session { core, dir, now: 0.0, next: 1, outs: Vec::new(), recorder: None, recorded: Vec::new() };
         s.hello();
         s.command(cp::command::Op::NewGame(cp::NewGame::default()));
         s
@@ -108,10 +119,18 @@ impl Session {
     /// with what it answered. The UI subscribes to `VESSEL_TANKS` of the
     /// first vessel and to `CLOCK`; nothing is loaded yet.
     pub fn new_journaled(name: &str, catalog: Catalog, workers: usize) -> Session {
-        let mut core = Core::with_catalog(config(name, true), catalog);
+        Session::new_journaled_by(name, catalog, workers, Rules::default())
+    }
+
+    /// [`Session::new_journaled`] with the game's rules relaxed as `rules`
+    /// says.
+    pub fn new_journaled_by(name: &str, catalog: Catalog, workers: usize, rules: Rules) -> Session {
+        let cfg = Config { rules, ..config(name, true) };
+        let dir = cfg.data_dir.clone();
+        let mut core = Core::with_catalog(cfg, catalog);
         core.set_sim_workers(workers);
         let recorder = Some(Recorder::new(MemorySink::default(), Vec::new(), String::new()));
-        let mut s = Session { core, now: 0.0, next: 1, outs: Vec::new(), recorder, recorded: Vec::new() };
+        let mut s = Session { core, dir, now: 0.0, next: 1, outs: Vec::new(), recorder, recorded: Vec::new() };
         s.hello();
         for (sub, kind, id) in [(901, TopicKind::VesselTanks, 1), (902, TopicKind::Clock, 0)] {
             s.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub, topic: Some(tp::TopicRef { kind: kind as i32, id }) }));
@@ -469,4 +488,9 @@ pub fn build_dart(s: &mut Session) {
     let panel = e.add("solarPanel", tank);
     e.place(panel, [0.442, -2.4, 0.442], None);
     s.report(&mut e);
+}
+
+/// Where the session's core keeps its saves.
+pub fn saves_dir(s: &Session) -> PathBuf {
+    s.dir.join("saves")
 }

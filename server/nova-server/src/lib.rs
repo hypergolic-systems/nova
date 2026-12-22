@@ -52,6 +52,7 @@ pub mod physics;
 pub mod pool;
 pub mod preview;
 pub mod resources;
+pub mod rules;
 pub mod save;
 pub mod scenery_cache;
 pub mod science;
