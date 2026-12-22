@@ -3,7 +3,7 @@
 
 use nova_terrain::lava::{Age, Node, Stream};
 use nova_terrain::math::{dot, length, noise, Detail, V};
-use nova_terrain::{recipe, Lava, PatchKey, PatchMesh, Side, Terrain, CELLS};
+use nova_terrain::{recipe, Lava, Planet, PatchKey, PatchMesh, Side, Terrain, CELLS};
 
 const N: usize = CELLS + 1;
 
@@ -61,6 +61,102 @@ fn lava_never_climbs_and_reaches_the_sea() {
         assert!(s.to_sea || joins(end), "a stream ends nowhere");
     }
     assert!(live(l).any(|s| s.to_sea));
+    // Where one does the sea was already: a delta is built out from the
+    // shore, not dug inland.
+    for s in live(l).filter(|s| s.to_sea) {
+        let from = s.nodes[0].at;
+        let far = |d: &Stream| length([d.nodes[0].at[0] - from[0], d.nodes[0].at[1] - from[1], 0.0]);
+        let delta = l.streams().iter().filter(|d| d.age == Age::Delta).min_by(|a, b| far(a).total_cmp(&far(b))).expect("a delta");
+        let sea = before(&t, l.direction(delta.nodes[1].at), 0.0);
+        assert!(sea < 0.0, "a delta on ground {sea} m high");
+        let sea = before(&t, l.direction(s.nodes.last().unwrap().at), 0.0);
+        assert!(sea < 0.0, "a stream into the sea ends on ground {sea} m high");
+    }
+}
+
+/// Everywhere on it the lava's surface falls the way it flows, and is all but
+/// level across.
+#[test]
+fn lava_is_level_across_and_falls_along() {
+    let t = kerbin();
+    let l = t.lava().unwrap();
+    let (mut n, mut tilted, mut worst) = (0, 0, (0f64, [0.0; 2]));
+    for p in across(l, 1, 6.0, 0.0).into_iter().flatten() {
+        let dir = l.direction(p);
+        let Some(m) = l.at(dir, 0.0).filter(|m| m.edge_m > 2.0) else { continue };
+        let beside: V = nova_terrain::math::cross(dir, m.flow);
+        let slope = |way: V| {
+            let on = |k: f64| l.at(nova_terrain::math::normalize(std::array::from_fn(|c| dir[c] + k * way[c] / t.planet().radius_m)), 0.0);
+            Some((on(1.0)?.surface_m - on(-1.0)?.surface_m) * 0.5)
+        };
+        let (Some(down), Some(over)) = (slope(m.flow), slope(beside)) else { continue };
+        assert!(down < 0.12, "it climbs {down} along its flow at {p:?}");
+        n += 1;
+        tilted += (over.abs() > 0.2) as usize;
+        if over.abs() > worst.0 {
+            worst = (over.abs(), p);
+        }
+    }
+    assert!(worst.0 < 1.2, "tilted {} across its flow at {:?}", worst.0, worst.1);
+    assert!(tilted * 50 < n, "tilted at {tilted} of {n} places");
+}
+
+/// A patch's error speaks of the lava where there is some, at least by what
+/// the lava does there, and nowhere else.
+#[test]
+fn a_patch_is_charged_only_for_lava_that_reaches_it() {
+    let t = &kerbin();
+    // The same planet by another name has none.
+    let bare = &Terrain::new(Planet { name: "Bare", ..recipe::kerbin() }, Vec::new());
+    let l = t.lava().unwrap();
+    assert!(bare.lava().is_none());
+    let r = t.planet().radius_m;
+    for level in [8, 9, 10, 11] {
+        let spacing = t.spacing(level);
+        // How much the lava changes the ground by, at most, in each patch it
+        // is known to be in.
+        let mut most = std::collections::BTreeMap::new();
+        for p in across(l, 3, 11.0, 180.0).into_iter().flatten() {
+            let dir = l.direction(p);
+            let by = (t.height(dir) - before(t, dir, 0.0)).abs();
+            let m = most.entry(PatchKey::containing(dir, level)).or_insert(0f64);
+            *m = m.max(by);
+        }
+        let mut keys: Vec<PatchKey> = Vec::new();
+        let far = (l.reach_m() / (0.4 * spacing * CELLS as f64)) as i32 + 1;
+        for (i, j) in (-far..=far).flat_map(|i| (-far..=far).map(move |j| (i, j))) {
+            keys.push(PatchKey::containing(l.direction([i as f64, j as f64].map(|k| k * 0.4 * spacing * CELLS as f64)), level));
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let made = std::sync::Mutex::new(Vec::new());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    while let Some(&k) = keys.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let (a, b) = (t.patch(k), bare.patch(k));
+                        made.lock().unwrap().push((k, a.positions == b.positions, a.error_m as f64, b.error_m as f64));
+                    }
+                });
+            }
+        });
+        let made = made.into_inner().unwrap();
+        let shown = Detail::new(spacing).shown(90.0);
+        let (mut same, mut with, mut without) = (0, 0.0, 0.0);
+        for (k, unchanged, error, was) in made {
+            // Farther from every stream than any of it reaches.
+            let clear = l.streams().iter().flat_map(|s| &s.nodes).all(|n| k.distance(l.direction(n.at), 0) * r > 2.0 * n.sheet_m.max(n.wide_m) + 250.0);
+            assert!(!clear || error == was, "{k:?}: no lava near, and its error went from {was} to {error} m");
+            if let Some(by) = most.get(&k) {
+                assert!(error + 0.01 >= (1.0 - shown) * by, "{k:?}: lava moves the ground {by} m, its error says {error}");
+            }
+            if unchanged {
+                (same, with, without) = (same + 1, with + error, without + was);
+            }
+        }
+        println!("level {level}: {same} patches unchanged, mean error {:.1} m, {:.1} without lava", with / same as f64, without / same as f64);
+    }
 }
 
 /// Above the ground that was there, lava stands only where it had to rise to
@@ -74,7 +170,11 @@ fn lava_stands_no_higher_than_the_lip_that_holds_it() {
         for n in s.nodes.iter().rev() {
             // The lava's own thickness, and a step of the course either way.
             lip = lip.max(before(&t, l.direction(n.at), 0.0));
-            assert!(n.level_m < lip.max(0.0) + 12.0, "{} m, over a lip of {lip} m, {} m along", n.level_m, n.along_m);
+            // One that leaves another keeps its level till it is clear of it,
+            // and comes down from there.
+            let start = &s.nodes[0];
+            let comes_down = start.level_m - 0.2 * (n.along_m - start.along_m - 90.0).max(0.0);
+            assert!(n.level_m < (lip.max(0.0) + 12.0).max(comes_down), "{} m, over a lip of {lip} m, {} m along", n.level_m, n.along_m);
         }
     }
 }
@@ -115,6 +215,11 @@ fn lava_flows_down_its_channel() {
             assert!(mid.edge_m > 0.0 && mid.depth_m > 0.0 && mid.speed_m_s > 0.0);
             assert!((0.0..=1.0).contains(&mid.crust) && (length(mid.flow) - 1.0).abs() < 1e-9);
             assert!(dot(mid.flow, l.direction(m)).abs() < 1e-9, "it flows into the ground");
+            // Down its stream, and so down.
+            let far = length([w[1].at[0] - w[0].at[0], w[1].at[1] - w[0].at[1], 0.0]) * 0.4;
+            let on = |t: f64| l.direction(between(&w[0], &w[1], t));
+            let way: V = std::array::from_fn(|c| (on(0.7)[c] - on(0.3)[c]) * t.planet().radius_m / far);
+            assert!(dot(mid.flow, way) > 0.5, "it flows {:?} where its stream goes {way:?}, {} m along", mid.flow, mid.along_m);
             for side in [-1.0, 1.0] {
                 // Out to its edge, wherever that is.
                 let at = |x: f64| l.at(l.direction(std::array::from_fn(|c| m[c] + side * r[c] * x)), 0.0);
@@ -140,6 +245,13 @@ fn nothing_about_the_flow_is_torn() {
     for s in l.streams().iter().filter(|s| s.age != Age::Live) {
         for off in [-0.8, 0.1, 0.9] {
             walks.push(s.nodes.windows(2).flat_map(|w| (0..30).map(|k| { let (m, r) = (between(&w[0], &w[1], k as f64 / 30.0), right(&w[0], &w[1])); std::array::from_fn(|c| m[c] + off * w[0].sheet_m * r[c]) }).collect::<Vec<_>>()).collect());
+        }
+    }
+    // Beside the middle line of every one, live and dead, where its channel
+    // and its banks are; and a little past its end.
+    for s in l.streams() {
+        for off in [-14.0, -9.0, -5.0, -3.0, 0.0, 3.0, 5.0, 9.0, 14.0] {
+            walks.push(s.nodes.windows(2).flat_map(|w| (0..40).map(|k| { let (m, r) = (between(&w[0], &w[1], k as f64 / 30.0), right(&w[0], &w[1])); std::array::from_fn(|c| m[c] + off * r[c]) }).collect::<Vec<_>>()).collect());
         }
     }
     let ground = |p: [f64; 2]| Some(t.height(l.direction(p)));

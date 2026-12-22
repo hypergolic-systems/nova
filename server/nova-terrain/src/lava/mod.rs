@@ -25,6 +25,7 @@ use std::sync::{Arc, LazyLock};
 use crate::math::{add, cross, direction, dot, lerp, noise, normalize, scale, smoothstep, turn, Detail, V};
 use crate::recipe;
 use crate::sample::{Planet, MATERIALS, ROCK};
+use crate::sphere::PatchKey;
 use route::{away, smooth, Ground, P, STEP_M};
 
 /// What flows at a place.
@@ -100,6 +101,8 @@ struct Piece {
     b: Node,
     /// How far from it it changes anything, m.
     reach_m: f64,
+    /// About the most the ground is changed by beside it, m.
+    most_m: f64,
 }
 
 /// A volcano's lava, live and cooled.
@@ -119,8 +122,6 @@ pub struct Lava {
     live: [P; 2],
     /// No place farther from the middle than this is changed, m.
     reach_m: f64,
-    /// The most it changes the ground by, about, m.
-    most_m: f64,
 }
 
 const SQUARE_M: f64 = 80.0;
@@ -128,6 +129,8 @@ const SQUARE_M: f64 = 80.0;
 const BANKS_M: f64 = 170.0;
 /// The sheets of cooled lava are as thick as this, about, m.
 const SHEET_M: f64 = 5.0;
+/// Two of them, one on the other, and what is rough on them, m.
+const SHEETS_M: f64 = 25.0;
 /// A feature of this size is the finest that has to be seen for the lava's
 /// ground to be shown.
 const FINE_M: f64 = 90.0;
@@ -210,7 +213,6 @@ impl Lava {
             (planet.surface)(&planet, dir, &mut Detail::new(finest)).height_m
         };
         let streams = streams(&mut Ground::new(&bare));
-        let mut most_m = 0f64;
         let mut pieces = Vec::new();
         for s in &streams {
             for w in s.nodes.windows(2) {
@@ -221,10 +223,7 @@ impl Lava {
                     Age::Delta => sheet + 150.0,
                     _ => sheet,
                 };
-                pieces.push(Piece { age: s.age, a: w[0], b: w[1], reach_m });
-            }
-            for n in s.nodes.iter().filter(|_| matches!(s.age, Age::Live | Age::Delta)) {
-                most_m = most_m.max((n.level_m - bare(n.at)).abs());
+                pieces.push(Piece { age: s.age, a: w[0], b: w[1], reach_m, most_m: 0.0 });
             }
         }
         let bound = |f: &dyn Fn(f64, f64) -> f64, k: usize, by: f64, from: f64| pieces.iter().flat_map(|q| [q.a.at[k] + by * q.reach_m, q.b.at[k] + by * q.reach_m]).fold(from, f);
@@ -239,12 +238,31 @@ impl Lava {
         let reach_m = pieces.iter().map(|q| away(q.a.at, [0.0; 2]).max(away(q.b.at, [0.0; 2])) + q.reach_m).fold(0.0, f64::max);
         let mut live = [[f64::MAX; 2], [f64::MIN; 2]];
         for n in streams.iter().filter(|s| s.age == Age::Live).flat_map(|s| &s.nodes) {
+            #[allow(clippy::needless_range_loop)]
             for k in 0..2 {
                 live[0][k] = live[0][k].min(n.at[k] - 1.2 * n.wide_m);
                 live[1][k] = live[1][k].max(n.at[k] + 1.2 * n.wide_m);
             }
         }
-        Lava { centre, east, north, radius_m, streams, pieces, near, corner, side, live, reach_m, most_m: most_m + 2.0 * SHEET_M }
+        let mut lava = Lava { centre, east, north, radius_m, streams, pieces, near, corner, side, live, reach_m };
+        // By trying it: on the lava, at the top of its banks and up the walls
+        // they are cut from, all round where it is broad.
+        let most: Vec<f64> = lava.pieces.iter().map(|q| {
+            if matches!(q.age, Age::Cooled | Age::Old) {
+                return SHEETS_M;
+            }
+            let wide = q.a.wide_m.max(q.b.wide_m).max(if q.age == Age::Delta { 0.6 * q.a.sheet_m } else { 0.0 });
+            let ways = if wide > 100.0 { 32 } else { 4 };
+            let middle = std::array::from_fn(|k| 0.5 * (q.a.at[k] + q.b.at[k]));
+            let by = |p: P| {
+                let was = bare(p);
+                (lava.shape(lava.direction(p), was, &mut [0.0; MATERIALS], &mut Detail::new(finest)).0 - was).abs()
+            };
+            let round = (0..ways).flat_map(|k| [8.0, 60.0].map(|out| step(middle, turned([1.0, 0.0], k as f64 / ways as f64), wide + out)));
+            round.map(by).fold(by(middle), f64::max) + 2.0 * SHEET_M
+        }).collect();
+        lava.pieces.iter_mut().zip(most).for_each(|(q, m)| q.most_m = m);
+        lava
     }
 
     pub fn streams(&self) -> &[Stream] {
@@ -281,10 +299,23 @@ impl Lava {
         }
         &self.near[y as usize * self.side[0] + x as usize]
     }
-    /// How much of the most it changes the ground by is not drawn by a patch
-    /// of vertices `spacing_m` apart, and may lie between them, m.
-    pub(crate) fn left_out(&self, spacing_m: f64) -> f64 {
-        (1.0 - Detail::new(spacing_m).shown(FINE_M)) * self.most_m
+    /// How much of what it changes on a patch of vertices `spacing_m` apart is
+    /// not drawn, and may lie between them, m: 0 where none of it reaches.
+    pub(crate) fn left_out(&self, key: PatchKey, spacing_m: f64) -> f64 {
+        let hidden = 1.0 - Detail::new(spacing_m).shown(FINE_M);
+        if hidden <= 0.0 || key.distance(self.centre, 0) * self.radius_m > self.reach_m {
+            return 0.0;
+        }
+        hidden * self.pieces.iter().fold(0.0, |most, q| {
+            if q.most_m <= most {
+                return most;
+            }
+            let middle = std::array::from_fn(|k| 0.5 * (q.a.at[k] + q.b.at[k]));
+            let off = key.distance(self.direction(middle), 0) * self.radius_m - 0.5 * away(q.a.at, q.b.at);
+            // Farther off than its banks there are only sheets.
+            let banks = if q.age == Age::Live { 1.2 * q.a.wide_m.max(q.b.wide_m) + BANKS_M } else { q.reach_m };
+            most.max(if off < banks { q.most_m } else if off < q.reach_m { q.most_m.min(SHEETS_M) } else { 0.0 })
+        })
     }
 
     /// The ground the lava has made of ground `h` high, and what it is made
@@ -342,8 +373,8 @@ impl Lava {
                     mix.add(s, d, t, 0.0, wide, BANKS_M);
                 }
                 Age::Delta => {}
-                _ if wide > 0.0 => empty = empty.min(d - wide),
-                _ => {}
+                // Filled up where it is narrow, and gone where it has no width.
+                _ => empty = empty.min(d - wide + 15.0 * smoothstep(4.0, 0.0, wide)),
             }
         }
         // Islands of older ground the sheet went round, not beside the lava.
@@ -582,6 +613,7 @@ fn streams(ground: &mut Ground) -> Vec<Stream> {
 
     let main = smooth(ground.descend(LAKE, &|_| false), 12, STEP_M);
     let mut live = flowing(ground, &main, None);
+    let trunk = live.clone();
     // Where the ground beside it falls away another way, it divides.
     let mut taken = vec![main.clone()];
     let (mut arms, mut forks) = (Vec::new(), Vec::new());
@@ -620,17 +652,17 @@ fn streams(ground: &mut Ground) -> Vec<Stream> {
     out.push(Stream { age: Age::Cooled, nodes: vec![Node { at: [0.0; 2], wide_m: 0.0, ..lake }, Node { wide_m: 0.0, ..floor }], to_sea: false });
     out.push(Stream { age: Age::Live, nodes: vec![Node { sheet_m: 0.0, ..lake }, Node { at: step(LAKE, heading(&main, 0), 60.0), sheet_m: 0.0, ..lake }], to_sea: false });
     braid(&mut out, &mut live, &forks);
-    to_the_sea(&mut out, main, live, &[-0.13, 0.015, 0.12], 235.0);
+    to_the_sea(ground, &mut out, main, live, &[-0.13, 0.015, 0.12], 235.0);
     for (course, from) in arms {
-        let nodes = flowing(ground, &course, Some(from));
-        to_the_sea(&mut out, course, nodes, &[-0.03, 0.10], 130.0);
+        let nodes = flowing(ground, &course, Some((from, &trunk)));
+        to_the_sea(ground, &mut out, course, nodes, &[-0.03, 0.10], 130.0);
     }
     out
 }
 
-/// The lava down a course: out of the lake, or out of another stream at
-/// `from`.
-fn flowing(ground: &Ground, course: &[P], from: Option<Node>) -> Vec<Node> {
+/// The lava down a course: out of the lake, or out of another stream at a
+/// point of it.
+fn flowing(ground: &Ground, course: &[P], from: Option<(Node, &[Node])>) -> Vec<Node> {
     let n = course.len();
     // It fills every hollow to its lip and stands a little proud of the
     // ground.
@@ -642,9 +674,22 @@ fn flowing(ground: &Ground, course: &[P], from: Option<Node>) -> Vec<Node> {
         next = if away(course[k], [0.0; 2]) < BREACH_M { stands.min(lake) } else { stands }.max(next);
         level[k] = next;
     }
-    if let Some(f) = from {
-        level.iter_mut().for_each(|z| *z = z.min(f.level_m));
+    if let Some((f, other)) = from {
+        // One surface with the other's until it is clear of it, and then down
+        // to its own no more steeply than lava falls.
+        let mut was = f.level_m;
+        for (z, p) in level.iter_mut().zip(course) {
+            let beside = |w: &[Node]| {
+                let (d, t, _) = Piece { age: Age::Live, a: w[0], b: w[1], reach_m: 0.0, most_m: 0.0 }.from(*p);
+                (d - w[0].wide_m, lerp(w[0].level_m, w[1].level_m, t))
+            };
+            let (off, held) = other.windows(2).map(beside).fold((f64::MAX, 0.0), |a, b| if b.0 < a.0 { b } else { a });
+            let least = lerp(held, was - 0.3 * STEP_M, smoothstep(20.0, 70.0, off));
+            *z = z.max(least).min(was);
+            was = *z;
+        }
     }
+    let from = from.map(|(f, _)| f);
     even(&mut level, 6);
     let slope: Vec<f64> = (0..n).map(|k| (level[k.saturating_sub(2)] - level[(k + 2).min(n - 1)]) / (STEP_M * 4.0)).collect();
     let part = if from.is_some() { 0.62 } else { 1.0 };
@@ -715,19 +760,31 @@ fn braid(out: &mut Vec<Stream>, nodes: &mut [Node], forks: &[usize]) {
 
 /// Lays down a live stream whose course ends at the shore: the delta it has
 /// built there, and the toes it goes over its brink by, each turned from the
-/// stream's way by so many turns.
-fn to_the_sea(out: &mut Vec<Stream>, course: Vec<P>, mut nodes: Vec<Node>, toes: &[f64], wide_m: f64) {
+/// stream's way by so many turns. One that ends anywhere else just ends.
+fn to_the_sea(ground: &Ground, out: &mut Vec<Stream>, course: Vec<P>, mut nodes: Vec<Node>, toes: &[f64], wide_m: f64) {
     let last = course.len() - 1;
     let way = heading(&course, last);
     let shore = course[last];
     let end = nodes[last];
+    let sea = |p: P| ground.height(p) < 0.0;
+    if !sea(step(shore, way, 0.75 * wide_m)) {
+        out.push(Stream { age: Age::Live, nodes, to_sea: false });
+        return;
+    }
     let base = Node { sheet_m: wide_m, wide_m: 0.0, level_m: DELTA_M, bank_m: 0.0, depth_m: 0.0, ..end };
-    // It fans out.
-    let delta = [(-0.6, 0.6), (0.75, 1.1)].map(|(k, w)| Node { at: step(shore, way, k * wide_m), sheet_m: w * wide_m, ..base });
+    // It fans out, and at each toe farther: some have run longer than others.
+    let lobe = |way: P, ends: [(f64, f64); 2]| ends.map(|(k, w)| Node { at: step(shore, way, k * wide_m), sheet_m: w * wide_m, ..base });
+    let mut delta = vec![lobe(way, [(-0.6, 0.6), (0.55, 0.85)])];
+    delta.extend(toes.iter().map(|turns| {
+        let uneven = |seed: u64| noise(seed, [turns * 37.0, 0.3, 0.5]);
+        lobe(turned(way, 1.4 * turns), [(0.4, 0.5), (1.15 + 0.6 * uneven(534), 0.36 + 0.2 * uneven(535))])
+    }));
     let brink = |p: P| {
-        let piece = Piece { age: Age::Delta, a: delta[0], b: delta[1], reach_m: 0.0 };
-        let (d, t, _) = piece.from(p);
-        lerp(delta[0].sheet_m, delta[1].sheet_m, t) * (1.0 + lobes(p)) - d
+        let from = |d: &[Node; 2]| {
+            let (off, t, _) = Piece { age: Age::Delta, a: d[0], b: d[1], reach_m: 0.0, most_m: 0.0 }.from(p);
+            lerp(d[0].sheet_m, d[1].sheet_m, t) * (1.0 + lobes(p)) - off
+        };
+        delta.iter().map(from).fold(f64::MIN, f64::max)
     };
     // The toes leave it where the delta begins.
     let fork = last.saturating_sub((0.5 * wide_m / STEP_M) as usize + 1);
@@ -738,9 +795,20 @@ fn to_the_sea(out: &mut Vec<Stream>, course: Vec<P>, mut nodes: Vec<Node>, toes:
     let from = nodes[fork];
     for turns in toes {
         let mut toe = vec![from];
-        for k in 1..60 {
+        let own = |seed: u64, x: f64| noise(seed, [x, turns * 90.0, 0.5]);
+        // How wide it is where it goes over, and how far it feels its way.
+        let narrow = 10.0 + 5.0 * own(536, 0.3);
+        for k in 1..70 {
             let was = toe[k - 1];
-            let bend = turns * (k as f64 / 7.0).min(1.0) + 0.05 * noise(533, [k as f64 / 5.0, turns * 90.0, 0.5]);
+            let x = k as f64;
+            let mut bend = turns * (x / 7.0).min(1.0) + (x / 9.0).min(1.0) * (0.17 * own(533, x / 9.0) + 0.06 * own(537, x / 3.7));
+            // Not along the beach.
+            for _ in 0..6 {
+                if x < 8.0 || sea(step(was.at, turned(way, bend), 60.0)) {
+                    break;
+                }
+                bend *= 0.6;
+            }
             let at = step(was.at, turned(way, bend), 0.5 * STEP_M);
             let e = brink(at);
             let far = 0.5 * STEP_M;
@@ -748,7 +816,7 @@ fn to_the_sea(out: &mut Vec<Stream>, course: Vec<P>, mut nodes: Vec<Node>, toes:
             toe.push(Node {
                 at,
                 level_m: was.level_m.min(delta_ground(e) + 0.8 + (from.level_m - least) * smoothstep(8.0, 0.0, k as f64)),
-                wide_m: lerp(was.wide_m, 9.0, 0.22),
+                wide_m: lerp(was.wide_m, narrow * (1.0 + 0.7 * own(538, x / 5.0)), 0.22),
                 bank_m: 1.6,
                 sheet_m: 0.0,
                 speed_m_s,
@@ -766,7 +834,7 @@ fn to_the_sea(out: &mut Vec<Stream>, course: Vec<P>, mut nodes: Vec<Node>, toes:
     }
     nodes.truncate(fork + 1);
     out.push(Stream { age: Age::Live, nodes, to_sea: false });
-    out.push(Stream { age: Age::Delta, nodes: delta.to_vec(), to_sea: false });
+    out.extend(delta.iter().map(|d| Stream { age: Age::Delta, nodes: d.to_vec(), to_sea: false }));
 }
 
 #[cfg(test)]
