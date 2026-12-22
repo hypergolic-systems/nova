@@ -334,9 +334,10 @@ impl Detail {
                 let across = scale(cross(up, slope), 1.0 / steep);
                 let (c, s) = stripes(seed.wrapping_add(i as u64 * 7919), scale(p, 1.0 / l), across);
                 // Sharp crests between round gullies, half and half with a
-                // plain wave.
-                let crest = 1.0 - 2.0 * ((1.0 - c) * 0.5).max(0.002).sqrt();
-                let fall = -((1.0 + c) * 0.5).max(0.0).sqrt() * if s < 0.0 { -1.0 } else { 1.0 };
+                // plain wave. A crest is rounded a little: what is cut next
+                // follows the slope, which must not leap across it.
+                let half = ((1.0 - c).max(0.0) * 0.5 + 0.004).sqrt();
+                let (crest, fall) = (1.0 - 2.0 * half, -0.5 * s / half);
                 sum += w * amplitude * 0.5 * (c + crest);
                 slope = add(slope, scale(across, amplitude * std::f64::consts::TAU / l * 0.5 * (fall - s)));
             }
@@ -355,6 +356,18 @@ impl Detail {
         self.omitted_m *= 1.0 + hard;
         let t = std::f64::consts::TAU;
         h - hard * step_m / t * libm::sin(h / step_m * t)
+    }
+    /// Beds of unequal thickness, about `step_m`, that need not lie level:
+    /// `lie_m` is how far up they are here from where they would be if they
+    /// did. As steep between them as `1 + hard` times what it was, where
+    /// they lie level. Returns the height, and how many times as steep it is
+    /// here: little on a ledge, more on the riser.
+    pub fn beds(&mut self, h: f64, lie_m: f64, step_m: f64, hard: f64) -> (f64, f64) {
+        self.omitted_m *= 1.0 + hard;
+        let t = std::f64::consts::TAU;
+        let at = (h - lie_m) / step_m * t;
+        let ((s, c), (s2, c2)) = (libm::sincos(at), libm::sincos(at / 0.381 + 1.3));
+        (h - hard * step_m / t * (0.62 * s + 0.38 * 0.381 * s2), 1.0 - hard * (0.62 * c + 0.38 * c2))
     }
 }
 

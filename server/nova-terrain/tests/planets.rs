@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use nova_terrain::landform::CraterLaw;
-use nova_terrain::math::{add, cross, direction, length, noise, normalize, scale, sub, V};
+use nova_terrain::math::{Detail, add, cross, direction, length, noise, normalize, scale, sub, V};
 use nova_terrain::{recipe, Terrain};
 
 fn terrain(name: &str) -> Terrain {
@@ -167,6 +167,22 @@ fn ground_has_no_jumps() {
             let rise = (t.height(near) - t.height(d)).abs();
             let across = length(sub(near, d)) * r;
             assert!(rise < 40.0 * across, "{}: {rise} m up in {across} m at {d:?}", t.planet().name);
+        }
+    }
+}
+
+/// The game's shader takes the weights as shares of the ground; a sum other
+/// than 1 would be drawn brighter or darker by anything that does not
+/// rescale them.
+#[test]
+fn material_shares_come_to_one() {
+    for name in ["Kerbin", "Mun", "Duna"] {
+        let t = terrain(name);
+        for d in spread(40_000) {
+            // What the recipe says, before `sample` makes any sum come to 1.
+            let m = (t.planet().surface)(t.planet(), d, &mut Detail::new(5.0)).material;
+            let sum: f32 = m.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-5 && m.iter().all(|&m| m >= 0.0), "{name} at {d:?}: {m:?} come to {sum}");
         }
     }
 }
