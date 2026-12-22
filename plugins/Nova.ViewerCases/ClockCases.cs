@@ -116,10 +116,14 @@ namespace Nova.ViewerCases {
     void Tell(Action act) { if (!Mute && !Dead) toClient.Add(new KeyValuePair<double, Action>(Math.Max(Wall, busyUntil) + OneWay + TcpLate, act)); }
     public void Command(Action act) => toServer.Add(new KeyValuePair<double, Action>(Wall + OneWay, act));
 
+    // A joint breaks in flight: as a decoupler parts the vessel, but nobody
+    // has pressed anything.
+    public void Break() => Stage(true, false);
+
     // The player's stage: a decoupler, or an engine lit.
-    public void Stage(bool decouple = true) {
+    public void Stage(bool decouple = true, bool pressed = true) {
       uint id = nextCommand++;
-      Playout.Stage(id);
+      if (pressed) Playout.Stage(id);
       Command(() => {
         if (Refuse) { Tell(() => Playout.Hold.Answered(id)); return; }
         Body f = bodies[Flown];
@@ -445,6 +449,30 @@ namespace Nova.ViewerCases {
         run(1);
         if (random.NextDouble() < 0.5) w.Stand(random.NextDouble());
         run(2);
+        string failure = w.Smooth(Unforeseen);
+        if (failure != null) return Say(oneWay, w, F("seed {0}: ", seed) + failure);
+        if (worst == null || w.WorstJump > worst.WorstJump) worst = w;
+      }
+      return Say(oneWay, worst, null);
+    });
+
+    // A joint breaks and the pieces press on each other: the prediction, a
+    // lead ahead of the stream, gives way, comes back when they part for a
+    // tick and gives way again. The flown vessel goes on forward from where
+    // it was drawn, and only what could not be foreseen is eased away.
+    public static string Break() => Each(oneWay => {
+      World worst = null;
+      for (int seed = 0; seed < 200; seed++) {
+        var random = new Random(seed);
+        var w = new World(oneWay);
+        double frame() => random.NextDouble() < 0.03 ? 0.05 + 0.1 * random.NextDouble() : 0.006 + 0.006 * random.NextDouble();
+        w.Late = () => random.NextDouble() < 0.05 ? 0.1 * random.NextDouble() : 0.002 * random.NextDouble();
+        w.Run(4);
+        w.Watch();
+        w.Stall = seed % 2 == 0 ? 0.3 * random.NextDouble() : 0;
+        w.Knocks = 1.5 * random.NextDouble();
+        w.Break();
+        for (double end = w.Wall + 2; w.Wall < end;) { w.Contact = random.NextDouble() < 0.9; w.Step(frame()); }
         string failure = w.Smooth(Unforeseen);
         if (failure != null) return Say(oneWay, w, F("seed {0}: ", seed) + failure);
         if (worst == null || w.WorstJump > worst.WorstJump) worst = w;
