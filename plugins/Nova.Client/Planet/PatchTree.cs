@@ -154,6 +154,9 @@ namespace Nova.Client.Planet {
     // Nothing that can be seen is missing; nothing is coarser than it should
     // be.
     public bool Whole, Settled;
+    // All the ground nearer than this to the point under the eye, radians at
+    // the planet's centre, is in Drawn: what is beyond the horizon is not.
+    public double Known;
 
     List<PatchNode> level = new List<PatchNode>(), next = new List<PatchNode>();
     Vec3 eye, forward;
@@ -191,13 +194,14 @@ namespace Nova.Client.Planet {
       Drawn.Clear();
       Wanted.Clear();
       Whole = Settled = true;
+      Known = Math.PI;
       double d = eye.Length, lowest = Radius - MaxRelief, highest = Radius + MaxRelief;
       horizon = Math.Sqrt(Math.Max(0.0, d * d - lowest * lowest)) + Math.Sqrt(highest * highest - lowest * lowest);
       next.Clear();
       foreach (PatchNode n in Roots) {
         n.WantedAt = now;
         n.ReachedIn = frame;
-        if (Hidden(n)) n.HiddenIn = frame;
+        if (Hidden(n)) Leave(n);
         else if (n.Built) { n.Morph = 0f; next.Add(n); }
         else { Whole = Settled = false; if (!n.Failed) Want(n, 1e9f); }
       }
@@ -213,6 +217,12 @@ namespace Nova.Client.Planet {
     bool Hidden(PatchNode n) {
       double reach = n.Side * 0.75 + (n.Built ? 0.0 : MaxRelief) + (n.Key.Level < 8 ? 2000.0 : n.Side * 0.5);
       return (eye - n.Middle).Length - reach > horizon;
+    }
+
+    void Leave(PatchNode n) {
+      n.HiddenIn = frame;
+      double cosine = eye.Dot(n.Middle) / (eye.Length * n.Middle.Length);
+      Known = Math.Min(Known, Math.Acos(Math.Max(-1.0, Math.Min(1.0, cosine))) - n.Side * 0.75 / Radius);
     }
 
     void Want(PatchNode n, float urgency) {
@@ -235,7 +245,7 @@ namespace Nova.Client.Planet {
       float morph = n.Key.Level < Curved ? MorphOf(d / n.Side - 0.5, SplitAt) : MorphOf(d, n.Reach);
       foreach (PatchNode c in n.Children) {
         c.ReachedIn = frame;
-        if (c.HiddenIn == frame) continue;
+        if (c.HiddenIn == frame) { Leave(c); continue; }
         c.Morph = morph;
         next.Add(c);
       }

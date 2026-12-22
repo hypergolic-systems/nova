@@ -12,7 +12,7 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 4;
+    public const uint Version = 5;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Info {
@@ -34,6 +34,8 @@ namespace Nova.Client.Planet {
       public double CentreX, CentreY, CentreZ;
       public Vertex* Vertices;
       public ushort* Indices;
+      // OutlineBytes of them, to keep for Hidden.
+      public byte* Outline;
       public uint VertexCount, IndexCount;
       public UnityEngine.Vector3 BoundsMin, BoundsMax;
       public float ErrorM, BuildMs;
@@ -47,6 +49,9 @@ namespace Nova.Client.Planet {
       public UnityEngine.Vector3 Morph;
       public uint Lean;
     }
+
+    // nova_terrain_ffi::Outline.
+    public const int OutlineBytes = 4 * 4 * 24;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Stats {
@@ -64,6 +69,7 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_release(IntPtr h, ulong mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_stats(IntPtr h, out Stats stats);
     [DllImport(Lib)] static extern double nt_height(IntPtr h, double* dir);
+    [DllImport(Lib)] static extern uint nt_hidden(IntPtr h, double* eye, double known, float top, IntPtr[] outlines, uint count, byte[] hidden);
 
     // Why the library cannot be used, or null.
     public static string Problem() {
@@ -85,6 +91,14 @@ namespace Nova.Client.Planet {
       double* dir = stackalloc double[3];
       dir[0] = x; dir[1] = y; dir[2] = z;
       return nt_height(h, dir);
+    }
+
+    // Which of the first `count` patches are hidden behind the others from an
+    // eye above the ground (body-fixed, m), and how many.
+    public static int Hidden(IntPtr h, double x, double y, double z, double known, float top, IntPtr[] outlines, int count, byte[] hidden) {
+      double* eye = stackalloc double[3];
+      eye[0] = x; eye[1] = y; eye[2] = z;
+      return (int)nt_hidden(h, eye, known, top, outlines, (uint)count, hidden);
     }
   }
 }

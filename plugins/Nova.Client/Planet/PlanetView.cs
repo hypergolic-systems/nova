@@ -81,6 +81,8 @@ namespace Nova.Client.Planet {
     // For the test hooks.
     internal sealed class Figures {
       public int Frames, Uploads, Built, Released, Failed;
+      public int Judged;
+      public double HideMs;
       public double Ms, WorstMs, UploadMs, WorstUploadMs, SelectMs, BuildMs, WorstBuildMs;
       public long Garbage;
       public readonly float[] Samples = new float[4096];
@@ -91,6 +93,16 @@ namespace Nova.Client.Planet {
     }
     internal Figures figures = new Figures();
     readonly Stopwatch clock = new Stopwatch();
+
+    // Of tree.Drawn, in its order: which are behind nearer ground, for the eye
+    // they were judged from.
+    readonly List<PatchNode> judged = new List<PatchNode>();
+    IntPtr[] outlines = new IntPtr[0];
+    byte[] hidden = new byte[0];
+    Vector3d judgedFrom;
+    int hiddenCount;
+    // For the test hooks.
+    internal static bool DrawHidden;
 
     public static void Install(GameObject on) {
       if (NovaTerrain.On && instance == null) instance = on.AddComponent<PlanetView>();
@@ -322,8 +334,11 @@ namespace Nova.Client.Planet {
       shown.Clear();
       PatchTree tree = globe.Tree;
       tree.Select(V(eye), V((Vector3d)(Quaternion.Inverse(ground.Body.bodyTransform.rotation) * camera.transform.forward)), now);
+      Judge(tree);
       // Shown before the old are hidden: a frame never has neither.
-      foreach (PatchNode n in tree.Drawn) {
+      for (int i = 0; i < tree.Drawn.Count; i++) {
+        PatchNode n = tree.Drawn[i];
+        if (hidden[i] != 0) continue;
         Patch p = ((Node)n).Patch;
         PatchPool.SetMorph(p, n.Morph);
         PatchPool.Draw(p, opacity > 0f ? globe.Drawing : globe.Hiding);
@@ -343,6 +358,32 @@ namespace Nova.Client.Planet {
         if (kv.Key.Level > 0 && !tree.IsWanted(kv.Value) && Native.nt_cancel(ground.Handle, kv.Key)) stale.Add(kv.Key);
       foreach (PatchKey k in stale) { globe.Asked[k].Asked = false; globe.Asked.Remove(k); }
       if (frame % 30 == 0) foreach (PatchNode n in roots) Sweep(n);
+    }
+
+    // Behind hills there is as much ground as before them, and the GPU would
+    // work through its triangles all the same. The library tells only of
+    // patches no line of sight reaches, in whatever shape they are.
+    void Judge(PatchTree tree) {
+      int count = tree.Drawn.Count;
+      if (eye == judgedFrom && count == judged.Count && hidden.Length >= count) {
+        int i = 0;
+        while (i < count && judged[i] == tree.Drawn[i]) i++;
+        if (i == count) return;
+      }
+      double start = clock.Elapsed.TotalMilliseconds;
+      if (outlines.Length < count) { outlines = new IntPtr[count * 3 / 2]; hidden = new byte[count * 3 / 2]; }
+      Array.Clear(hidden, 0, count);
+      hiddenCount = 0;
+      judged.Clear();
+      judged.AddRange(tree.Drawn);
+      judgedFrom = eye;
+      // From under the ground, in a cave, all of it would be behind ground.
+      if (DrawHidden || !tree.Whole || eye.magnitude < ground.Radius(eye.normalized) + 0.5) return;
+      for (int i = 0; i < count; i++) outlines[i] = ((Node)tree.Drawn[i]).Patch.Outline;
+      // The library's axes; and the sea stands on the patches beneath it.
+      hiddenCount = Native.Hidden(ground.Handle, eye.x, eye.z, eye.y, tree.Known, ground.Body.ocean ? 0f : float.NegativeInfinity, outlines, count, hidden);
+      figures.HideMs += clock.Elapsed.TotalMilliseconds - start;
+      figures.Judged++;
     }
 
     static void Request(Globe g, Node n, float priority) {
@@ -445,6 +486,8 @@ namespace Nova.Client.Planet {
       };
     }
 
+    internal static void JudgeAgain() { if (instance != null) instance.judged.Clear(); }
+
     static double Share(Figures f, double share) {
       int n = Math.Min(f.Frames, f.Samples.Length);
       if (n == 0) return 0.0;
@@ -480,7 +523,7 @@ namespace Nova.Client.Planet {
       var answer = new Dictionary<string, object> {
         ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["waiting_for"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
-        ["drawn"] = v.shown.Count, ["held"] = held - kept, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
+        ["drawn"] = v.shown.Count, ["hidden"] = v.hiddenCount, ["hide_ms"] = f.HideMs / Math.Max(1, f.Judged), ["held"] = held - kept, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
         ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,
         ["levels"] = string.Join(" ", Array.ConvertAll(levels, l => l.ToString())),
         ["seconds"] = seconds, ["frames"] = f.Frames, ["ms_a_frame"] = f.Ms / frames, ["worst_ms"] = f.WorstMs,

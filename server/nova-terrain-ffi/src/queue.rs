@@ -77,6 +77,7 @@ impl Queue {
             centre: b.centre,
             vertices: b.vertices.as_ptr(),
             indices: b.indices.as_ptr(),
+            outline: &b.outline,
             vertex_count: b.vertices.len() as u32,
             index_count: b.indices.len() as u32,
             bounds_min: b.bounds[0],
