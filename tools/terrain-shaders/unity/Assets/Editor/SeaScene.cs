@@ -88,7 +88,7 @@ public class SeaScene : IDisposable {
     scene.camera.backgroundColor = Color.blue;
     scene.ground.SetFloat("_Opacity", 0);
     var n = new List<float>();
-    foreach (var c in scene.Shoot(w, h).GetPixels()) if (c.b < 0.5f && c.r > 0) n.Add(c.r * 32);
+    foreach (var c in scene.Shoot(w, h).GetPixels()) if (c.b < 0.5f) n.Add(c.r * 32);
     ocean.shader = real;
     Wear(ocean);
     scene.ground.SetFloat("_Opacity", 1);

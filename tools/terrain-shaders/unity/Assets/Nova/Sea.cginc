@@ -8,9 +8,9 @@
 sampler2D _Swell, _Chop, _Ripple, _Lace;
 float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
-float4 _Sun, _Rough, _TexOffset, _Up, _HazeColour;
+float4 _Sun, _Reach, _Rough, _TexOffset, _Up, _HazeColour;
 float3 _Deep, _Shallow, _Clear, _Sky, _Below;
-float _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
+float _Slant, _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 #define PERIOD 12500.0
 
@@ -54,7 +54,7 @@ float3 up_at (float3 at) { return normalize(_Up.xyz * _Up.w + at); }
 
 // SeaWaves.Planes, SeaWaves.Share.
 float3 planes_of (float3 up) {
-  float3 p = max(abs(up) - 0.35, 0);
+  float3 p = max(abs(up) - 0.5, 0);
   p *= p;
   return p / length(p);
 }
@@ -225,8 +225,14 @@ float4 frag (v2f i) : SV_Target {
 
   Place p;
   p.at = i.flat.xyz;
-  p.dx = ddx(p.at);
-  p.dy = ddy(p.at);
+  // What of the level a pixel covers: so wide across, longer away from the
+  // eye. KSP forces every texture to nine samples along a slant; here it is
+  // told of a pixel no longer than _Slant of its widths, but broader.
+  float wide_m = away * 2 / (abs(UNITY_MATRIX_P._m11) * _ScreenParams.y), long_m = wide_m / max(abs(dot(to, up)), 0.004);
+  float3 aside = cross(up, abs(dot(to, up)) < 0.9999 ? to : up.yzx);
+  aside /= length(aside);
+  p.dx = aside * max(wide_m, long_m / _Slant);
+  p.dy = cross(up, aside) * long_m;
   p.planes = planes_of(up);
   // Of the shore's own waves, a turn a wave.
   float shore = depth / clamp(i.bed.y, 0.015, 1.5), turns = shore / 13;
@@ -254,12 +260,12 @@ float4 frag (v2f i) : SV_Target {
 
   float3 share = shares(-i.bed.x);
   Waves w = (Waves)0;
-  add(_Swell, _Lay[0], share.x, p, w);
-  // The finer ones only where a pixel is not wider than their tiles.
-  float near = smoothstep(9000, 6000, away), close = smoothstep(700, 450, away);
+  // Each only where a pixel is not much wider than its waves.
+  float far = smoothstep(_Reach.x, _Reach.x * 0.7, away), near = smoothstep(_Reach.y, _Reach.y * 0.67, away), close = smoothstep(_Reach.z, _Reach.z * 0.64, away);
+  [branch] if (far > 0) add(_Swell, _Lay[0], share.x * far, p, w);
   [branch] if (near > 0) add(_Chop, _Lay[1], share.y * near, p, w);
   [branch] if (close > 0) add(_Ripple, _Lay[2], share.z * close, p, w);
-  w.finer += _Rough.y * share.y * share.y * (1 - near * near) + _Rough.z * share.z * share.z * (1 - close * close);
+  w.finer += _Rough.x * share.x * share.x * (1 - far * far) + _Rough.y * share.y * share.y * (1 - near * near) + _Rough.z * share.z * share.z * (1 - close * close);
   // Up to here vertices are within 200 m of each other. The rest of the gusts
   // repeats, and is gone before enough of it is in sight to tell.
   float gust = i.top.w;
@@ -267,7 +273,7 @@ float4 frag (v2f i) : SV_Target {
   float fair = smoothstep(9000, 4000, away), nigh = smoothstep(2500, 1000, away);
   [branch] if (fair > 0) gust += 0.35 * fair * (lace(float2(3, -2), p).y - 0.5);
   // Read once for this and for the shore.
-  bool at_foam = away < 30000 && shore < 80;
+  bool at_foam = away < _Reach.w && shore < 80;
   float broad = 0.5;
   [branch] if (nigh > 0 || at_foam) broad = lace(float2(17, 11), p).y;
   gust += 0.25 * nigh * (broad - 0.5);
@@ -327,7 +333,7 @@ float4 frag (v2f i) : SV_Target {
 
   // ---- Foam
   float2 fine = 0.5;
-  float foamy = smoothstep(30000, 4000, away);
+  float foamy = smoothstep(_Reach.w, _Reach.w * 0.13, away);
   float at_shore = exp(-shore / 16) * saturate(1.6 - i.bed.y * 0.5);
   [branch] if (foamy > 0 && (at_shore > 0.01 || away < 3000)) {
     fine = lace(float2(-527, -336), p);

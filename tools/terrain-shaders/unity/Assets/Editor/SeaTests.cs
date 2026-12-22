@@ -563,7 +563,7 @@ public static class SeaTests {
         most = Mathf.Max(most, n[1]);
         all += (shore ? "a shore from " : "open sea from ") + high + " m: mean " + n[0].ToString("0.0") + ", most " + n[1] + "; ";
       }
-      Check("at most " + 11 * planes + " texture samples a pixel where " + planes + " planes count", most > 0 && most <= 11 * planes, all);
+      Check("at most " + 10 * planes + " texture samples a pixel where " + planes + " planes count", most > 0 && most < 10 * planes + 0.5f, all);
     }
     Stand();
   }

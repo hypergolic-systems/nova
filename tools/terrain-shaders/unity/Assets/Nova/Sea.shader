@@ -21,6 +21,9 @@
 //   _Lace       static: r foam, g slow noise.
 //   _Rough      vector  the mean square slope of each tile, and of what is
 //               finer than all of them.
+//   _Reach      vector  how far, m, the swell, the chop, the ripples and foam
+//               are drawn; farther off the waves are roughness.
+//   _Slant      float  the most samples of a texture along a slant.
 //   _Surf       float  0 to 1: how far the waves at the shore have come.
 //   _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight, _HazeColour
 //               as the ground's.
@@ -44,7 +47,9 @@
 // client draws it before the ground instead, whose bed it then hides, so that
 // only the globe shows through. It writes depth. It takes no shadow and
 // no light but the Sun's and the ambient. Texture samples a pixel: at most
-// 11 where one plane counts (nearly everywhere), 22 where two do.
+// 10 where the waves are laid on one plane, 20 on two, 30 on three (SeaTests
+// counts them): 53 %, 45 % and 3 % of the sphere (Sea.cginc, planes_of). Half
+// as many from 3 km up, hardly any from 20.
 Shader "Nova/Sea" {
   Properties {
     _Swell ("Swell", 2D) = "black" {}
@@ -52,6 +57,8 @@ Shader "Nova/Sea" {
     _Ripple ("Ripples", 2D) = "black" {}
     _Lace ("Foam, noise", 2D) = "gray" {}
     _Rough ("Mean square slopes", Vector) = (0.001,0.003,0.01,0.006)
+    _Reach ("Swell, chop, ripples, foam: how far each is seen", Vector) = (25000,9000,700,30000)
+    _Slant ("Most texture samples along a slant", Float) = 2
     _Surf ("Waves at the shore", Range(0,1)) = 0
     _Morph ("Morph to parent", Range(0,1)) = 0
     _TexOffset ("Centre from the planet's, wrapped", Vector) = (0,0,0,0)

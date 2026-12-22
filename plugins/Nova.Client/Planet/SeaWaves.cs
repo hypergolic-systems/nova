@@ -118,7 +118,7 @@ namespace Nova.Client.Planet {
     // How much each plane has, by which way is up: their squares sum to 1,
     // so that the waves are as high wherever two of them meet.
     public static void Planes(double x, double y, double z, out double px, out double py, out double pz) {
-      px = Math.Max(Math.Abs(x) - 0.35, 0.0); py = Math.Max(Math.Abs(y) - 0.35, 0.0); pz = Math.Max(Math.Abs(z) - 0.35, 0.0);
+      px = Math.Max(Math.Abs(x) - 0.5, 0.0); py = Math.Max(Math.Abs(y) - 0.5, 0.0); pz = Math.Max(Math.Abs(z) - 0.5, 0.0);
       px *= px; py *= py; pz *= pz;
       double n = Math.Sqrt(px * px + py * py + pz * pz);
       px /= n; py /= n; pz /= n;
