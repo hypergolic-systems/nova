@@ -61,7 +61,9 @@ pub enum Program {
     /// the weight or less (the ground slows it, and it gives way): a contact
     /// flag that comes a few steps late does no harm.
     ///
-    /// Contact ends it wherever it comes, a glancing one included.
+    /// Contact ends it wherever it comes, a glancing one included. In the
+    /// last metres it also ends when the vessel loses half its speed at
+    /// once: a touch that came and went between two steps.
     Descend { speed: f64, onto: Option<Place> },
     /// Hands off for `seconds`: between a touchdown and the next climb.
     Rest { seconds: f64 },
@@ -231,11 +233,13 @@ pub struct Status {
 pub struct Autopilot {
     guidance: Guidance,
     pilot: Pilot,
+    /// The last state's UT and the command it got.
+    last: Option<(f64, Command)>,
 }
 
 impl Autopilot {
     pub fn new(flight: Vec<Program>, limits: Limits) -> Autopilot {
-        Autopilot { guidance: Guidance::new(flight, limits), pilot: Pilot::new() }
+        Autopilot { guidance: Guidance::new(flight, limits), pilot: Pilot::new(), last: None }
     }
 
     /// The command for `state`. `delay` is how long after `state.ut` it
@@ -246,8 +250,23 @@ impl Autopilot {
     /// same UT) gives the same command again and changes nothing. The
     /// command holds until the next.
     pub fn step(&mut self, state: &VesselState, delay: f64) -> Command {
-        let _ = (state, delay, &mut self.guidance, &mut self.pilot);
-        Command::HANDS_OFF
+        if self.last.is_some_and(|(ut, _)| ut == state.ut) {
+            return self.last.map_or(Command::HANDS_OFF, |(_, c)| c);
+        }
+        let command = if state.usable() {
+            let acting = self.pilot.ahead(state, delay);
+            let aim = self.guidance.step(state, &acting);
+            self.pilot.fly(&acting, &aim)
+        } else {
+            // Nothing to steer by: the last command, until it has been too
+            // long.
+            match self.guidance.step(state, state) {
+                Aim::HandsOff => Command::HANDS_OFF,
+                Aim::Thrust { .. } => self.last.map_or(Command::HANDS_OFF, |(_, c)| c),
+            }
+        };
+        self.last = Some((state.ut, command));
+        command
     }
 
     /// How the flight stands, as of the last step.
