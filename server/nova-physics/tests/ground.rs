@@ -177,11 +177,14 @@ fn rest_on_quads(offset: (f64, f64), seconds: f64, spin: bool, seam_m: f64) -> R
 /// centimetre apart: it neither creeps (within the 1 mm/s and 0.01° that
 /// `rest.rs` holds the pad to, and 1 cm of wander over the minute), nor
 /// bounces (never rising faster than 1 mm/s), and the ground carries its
-/// weight within half a percent, as on the pad.
+/// weight within half a percent, as on the pad. Where the four meet its
+/// centre of mass is a few centimetres to one side, its base over all four:
+/// exactly over the corner it is not at rest but balanced
+/// (`balances_on_a_ridge`).
 #[test]
 fn rests_on_quads() {
     let mut failed = Vec::new();
-    let places = [((0.0, 0.0), "where four quads meet"), ((0.0, 37.0), "across a seam"), ((-150.3, 150.2), "near a vertex"), ((-40.0, 61.0), "within a triangle")];
+    let places = [((0.04, 0.03), "where four quads meet, to the north-east"), ((-0.05, 0.02), "where four quads meet, to the west"), ((0.0, 37.0), "across a seam"), ((-150.3, 150.2), "near a vertex"), ((-40.0, 61.0), "within a triangle")];
     for (offset, place) in places {
         for spin in [false, true] {
             for seam in [0.0, 0.01] {
@@ -208,7 +211,7 @@ fn rests_on_quads() {
 #[test]
 fn balances_on_a_ridge() {
     let mut failed = Vec::new();
-    for (offset, place) in [((-150.0, 150.0), "a vertex"), ((-149.5, 150.0), "an edge")] {
+    for (offset, place) in [((-150.0, 150.0), "a vertex"), ((0.0, 0.0), "the corner of four quads"), ((-149.5, 150.0), "an edge")] {
         for spin in [false, true] {
             let r = rest_on_quads(offset, 60.0, spin, 0.0);
             println!("on {place} ({}): {r:?}", if spin { "turning" } else { "still" });
@@ -218,6 +221,58 @@ fn balances_on_a_ridge() {
         }
     }
     assert!(failed.is_empty(), "not at rest: {failed:?}");
+}
+
+/// What a balance on a corner is: with its centre of mass a tenth of a
+/// millimetre to one side of a vertex (inside a quad, or the corner of
+/// four), the stack leans over that way onto one of the facets that meet
+/// there, slowly and once: no further than flush, never back past where it
+/// began, and there it stays.
+#[test]
+fn a_balance_ends_flush_on_a_facet() {
+    let at = |e: f64, n: f64| (V3::X * R + V3::Y * e + V3::Z * n).normalize() * R;
+    // The triangles round a vertex, as `stock_triangles` cuts the cells.
+    let round = [(1.0, 0.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, -1.0)];
+    for corner in [(0.0, 0.0), (-150.0, 150.0)] {
+        let c = at(corner.0, corner.1);
+        let vertex = |k: usize| at(corner.0 + round[k % 6].0 * SPACING_M, corner.1 + round[k % 6].1 * SPACING_M);
+        let facets: Vec<V3> = (0..6).map(|k| (vertex(k) - c).cross(vertex(k + 1) - c).normalize()).collect();
+        for heading in [0.4f64, 2.0, 4.5] {
+            let mut world = World::new(params());
+            add_quads(&mut world, 2, &|_, _| 0.0, 0.0);
+            let (parts, mut state) = stack_on_pad(0.0);
+            let up = c.normalize();
+            let lift = Q::from_rotation_arc(V3::X, up);
+            state.position = lift * (state.position - V3::X * R) + c + (V3::Y * heading.cos() + V3::Z * heading.sin()) * 1e-4;
+            state.rotation = lift * state.rotation;
+            state.velocity = V3::ZERO;
+            state.angular_velocity = V3::ZERO;
+            let v = world.add_vessel(parts, state, true);
+            let degrees = |a: V3, b: V3| a.cross(b).length().atan2(a.dot(b)).to_degrees();
+            let axis = |world: &World| world.state(v).rotation * V3::Y;
+            let mut leans = Vec::new();
+            let mut settled = V3::ZERO;
+            for k in 0..3000 {
+                let com = world.centre_of_mass(v);
+                world.step(&[VesselInput { handle: v, loads: Vec::new(), gravity: gravity(com) }]);
+                leans.push(degrees(axis(&world), up));
+                if k == 1500 {
+                    settled = axis(&world);
+                }
+            }
+            let end = axis(&world);
+            let (off, facet) = facets.iter().map(|&f| (degrees(end, f), degrees(f, up))).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            let most = leans.iter().copied().fold(0.0, f64::max);
+            // The most it came back from a lean it had reached.
+            let mut reached = 0.0f64;
+            let back = leans.iter().map(|&l| { reached = reached.max(l); reached - l }).fold(0.0, f64::max);
+            println!("at {corner:?} toward {heading}: {off:.2e}° from a facet of {facet:.5}°, leaned at most {most:.5}°, came back {back:.2e}°, turned {:.2e}° from 30 s to 60 s", degrees(settled, end));
+            assert!(off < 1e-4, "ends {off}° from flush");
+            assert!(most < facet + 1e-4, "leaned {most}°, past flush on {facet}°");
+            assert!(back < 1e-3, "swung back by {back}°");
+            assert!(degrees(settled, end) < 1e-5, "still turning after 30 s");
+        }
+    }
 }
 
 /// A 2 m cube sliding east over the ground, pushed by a force that keeps it
