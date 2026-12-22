@@ -131,6 +131,7 @@ impl World {
             on_ground,
             fresh: true,
             touching: vec![false; n],
+            grounded: false,
             before: Before::default(),
             loads: Vec::new(),
             gravity: V3::ZERO,
@@ -725,7 +726,13 @@ impl World {
                 p.solved.clear();
             }
         }
+        for v in self.vessels.values_mut() {
+            v.grounded = false;
+        }
         for t in touches {
+            if let Some(v) = self.vessels.get_mut(&t.vessel) {
+                v.grounded |= t.touching && matches!(t.other, Other::Body(_));
+            }
             if let Some(p) = self
                 .vessels
                 .get_mut(&t.vessel)
@@ -847,6 +854,7 @@ impl World {
                     .filter(|(_, &t)| t)
                     .map(|(i, _)| i)
                     .collect(),
+                on_ground: v.grounded,
                 cut,
                 joints: gauges,
                 broken,

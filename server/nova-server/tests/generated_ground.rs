@@ -246,7 +246,7 @@ fn no_terrain_is_asked_of_ksp() {
     rig.set_flying(v, 0.0, 1.0, 400.0, [80.0, 0.0, -30.0]);
     for _ in 0..100 {
         rig.tick();
-        assert!(rig.core.physics().holds(v), "it flies on: the ground is made ahead of it");
+        assert!(rig.core.physics().holds(v), "it flies on, waiting for no ground");
     }
     assert!(rig.core.world().terrain.is_empty(), "made ground is not the world's to save");
     rig.command(cp::command::Op::BelowTerrain(cp::BelowTerrain { vessel: v }));
@@ -495,19 +495,94 @@ fn a_vessel_left_under_raised_ground_does_not_fall_for_ever() {
     }
 }
 
+/// Somewhere near a place that slopes by `wanted` degrees, or up to ten
+/// more.
+fn sloping(t: &Terrain, lat: f64, lon: f64, wanted: f64) -> (f64, f64) {
+    let r = t.planet().radius_m;
+    let at = |lat: f64, lon: f64| t.height([lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]);
+    let slope = |a: f64, o: f64| ((at(a + 5.0 / r, o) - at(a - 5.0 / r, o)) / 10.0).hypot((at(a, o + 5.0 / r) - at(a, o - 5.0 / r)) / 10.0).atan().to_degrees();
+    (0..20_000)
+        .map(|i| (lat + (i / 141) as f64 * 200.0 / r, lon + (i % 141) as f64 * 200.0 / r))
+        .find(|&(a, o)| (wanted..wanted + 10.0).contains(&slope(a, o)))
+        .unwrap_or_else(|| panic!("no slope of {wanted} degrees"))
+}
+
+/// `other` beside `v` in the physics, `apart` m away along the ground (or
+/// up, `on_top`), at the same motion and attitude.
+fn set_beside(rig: &mut Rig, other: u32, v: u32, apart: f64, on_top: bool) {
+    let k = rig.kinematics(v);
+    let at = V3::from_array(k.position);
+    let along = if on_top { at.normalize() } else { V3::Z.cross(at).normalize() };
+    rig.core.set_motion_for_test(other, Kinematics { position: (at + along * apart).to_array(), ..k });
+}
+
+/// Two that touch each other are held by nothing: they do not go through
+/// the ground together, as two pieces of a break-up might.
+#[test]
+fn two_thin_parts_touching_do_not_fall_through_together() {
+    let mut rig = Rig::new("thin-pair", 0);
+    let mun = rig.body("Mun").id.0;
+    let (lat, lon) = level(&rig.terrain(mun), 0.3, 0.7);
+    let mut through = Vec::new();
+    for speed in [40.0, 45.0, 49.0] {
+        for apart in [0.60, 0.62] {
+            for i in 0..6 {
+                let v = rig.landed("probe", mun, lat, lon);
+                let other = rig.landed("probe", mun, lat, lon + 1e-4);
+                rig.tick();
+                rig.set_flying(v, lat, lon, 3.0 + speed * 0.02 * i as f64 / 6.0, [0.0, 0.0, -speed]);
+                set_beside(&mut rig, other, v, apart, false);
+                for _ in 0..300 {
+                    rig.tick();
+                }
+                for id in rig.core.world().vessels.keys() {
+                    let h = height(&rig, *id);
+                    if h < -1.0 {
+                        through.push((speed, apart, i, h));
+                    }
+                }
+                rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+            }
+        }
+    }
+    assert!(through.is_empty(), "fell through (speed, apart, start, height at the end): {through:?}");
+}
+
+/// A vessel that stands on another and not on the ground is on neither side
+/// of it by that: both stay, on the level and on a slope.
+#[test]
+fn a_vessel_resting_on_another_stays() {
+    let mut rig = Rig::new("stacked", 0);
+    let mun = rig.body("Mun").id.0;
+    let planet = rig.terrain(mun).planet().clone();
+    // Even ground, on which one stands on the other: a slope of 8 degrees
+    // at the equator, going up to the north.
+    const SLOPE: fn(&Planet, [f64; 3], &mut nova_terrain::math::Detail) -> Surface =
+        |p, d, _| Surface { height_m: 500.0 + 200.0 * (d[2] * p.radius_m * 0.14 / 200.0).sin(), material: [1.0; nova_terrain::MATERIALS], zone: 0 };
+    let (lat, lon) = (0.0, 0.3);
+    for (what, surface) in [("level", LEVEL), ("slope", SLOPE)] {
+        rig.core.set_terrain(mun, Arc::new(Terrain::new(Planet { max_relief_m: 1_000.0, surface, ..planet.clone() }, Vec::new())), None);
+        let v = rig.landed("probe", mun, lat, lon);
+        let other = rig.landed("probe", mun, lat, lon + 1e-4);
+        rig.tick();
+        rig.set_flying(v, lat, lon, 0.3, [0.0, 0.0, 0.0]);
+        set_beside(&mut rig, other, v, 0.42, true);
+        let mut on_top = 0;
+        for _ in 0..1000 {
+            rig.tick();
+            assert_eq!(rig.core.world().vessels.len(), 2, "{what}: both stay");
+            on_top += (height(&rig, other) - height(&rig, v) > 0.35) as u32;
+        }
+        println!("{what}: one on the other for {on_top} ticks of 1000");
+        assert!(on_top > 900, "{what}: it rested on the other ({on_top} ticks)");
+        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+    }
+}
+
 /// What is on the ground, however it lies, is never taken for something
 /// under it: stood up, tipped over, on a steep slope, on the sea.
 #[test]
 fn a_vessel_on_the_ground_is_not_taken_for_one_under_it() {
-    let steep = |t: &Terrain, lat: f64, lon: f64, wanted: f64| {
-        let r = t.planet().radius_m;
-        let at = |lat: f64, lon: f64| t.height([lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]);
-        let slope = |a: f64, o: f64| ((at(a + 5.0 / r, o) - at(a - 5.0 / r, o)) / 10.0).hypot((at(a, o + 5.0 / r) - at(a, o - 5.0 / r)) / 10.0).atan().to_degrees();
-        (0..20_000)
-            .map(|i| (lat + (i / 141) as f64 * 200.0 / r, lon + (i % 141) as f64 * 200.0 / r))
-            .find(|&(a, o)| (wanted..wanted + 10.0).contains(&slope(a, o)))
-            .unwrap_or_else(|| panic!("no slope of {wanted} degrees"))
-    };
     let mut rig = Rig::new("not-under", 0);
     let (mun, kerbin) = (rig.body("Mun").id.0, rig.body("Kerbin").id.0);
     let t = rig.terrain(mun);
@@ -521,8 +596,8 @@ fn a_vessel_on_the_ground_is_not_taken_for_one_under_it() {
         ("stood", "dart", mun, flat_at, false),
         ("tipped", "dart", mun, flat_at, true),
         ("thin", "probe", mun, flat_at, true),
-        ("slope", "dart", mun, steep(&t, 0.3, 0.7, 25.0), true),
-        ("slope, thin", "probe", mun, steep(&t, 0.3, 0.7, 25.0), false),
+        ("slope", "dart", mun, sloping(&t, 0.3, 0.7, 25.0), true),
+        ("slope, thin", "probe", mun, sloping(&t, 0.3, 0.7, 25.0), false),
         ("sea", "dart", kerbin, sea, true),
         ("sea, thin", "probe", kerbin, sea, false),
     ] {

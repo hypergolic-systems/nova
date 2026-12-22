@@ -492,6 +492,8 @@ pub fn meets_ground(terrain: &Terrain, b: &Body, el: &OrbitalElements, from: f64
                 }
                 return Some(hi);
             }
+            // Never less than an even share of what is left: a smaller one
+            // looks closer at first, and passes over the last of it.
             Some(h) => (h / ((1.0 + RISE) * speed.max(1.0))).max(1e-3).max(low_for(t) / left.max(1) as f64),
         };
         if last {

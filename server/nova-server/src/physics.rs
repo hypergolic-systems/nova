@@ -51,7 +51,7 @@ const SCENERY_PENETRATION_M: f64 = 0.005;
 
 /// A centre of mass that goes through the ground moving farther than this
 /// over it in a step (50 m/s), m, struck it, whatever its colliders did.
-/// Slower, it did if it is under the ground now and touches nothing: a
+/// Slower, it did if it is under the ground now and does not touch it: a
 /// vessel standing astride a rock that reaches past its centre of mass
 /// touches it.
 const THROUGH_M: f64 = 1.0;
@@ -75,6 +75,9 @@ struct Held {
     /// Steps in a row it has touched nothing: a vessel on the ground
     /// leaves it only after [`LEAVE_GROUND_STEPS`] of them.
     untouched: u32,
+    /// Steps in a row it has touched neither ground nor scenery: another
+    /// vessel holds nothing up by itself.
+    off_ground: u32,
 }
 
 /// How many steps in a row a vessel on the ground must touch nothing to be
@@ -596,7 +599,7 @@ impl Physics {
             let poses = parts.iter().map(|p| p.pose).collect();
             let handle = w.add_vessel(parts, state, false);
             made.push((id, handle));
-            self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new(), untouched: 0 });
+            self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new(), untouched: 0, off_ground: 0 });
         }
         // Where the pieces' hulls overlap, as they did in the whole, they do
         // not collide yet; and where a piece still overlaps what the whole
@@ -1175,7 +1178,7 @@ impl Physics {
             }
             v.placed = false;
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
-            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings, untouched: 0 });
+            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings, untouched: 0, off_ground: 0 });
         }
         self.evict(world, bodies, keep, regions);
         if std::mem::take(&mut self.restore_apart) {
@@ -1541,19 +1544,21 @@ impl Physics {
             // there (ground raised over it).
             let after = planet(b, ut + STEP_S).0.inverse();
             let terrain = self.made.get(&body).map(|m| m.terrain().clone());
+            // Two that touch only each other can go through together.
+            let on_ground: BTreeSet<VesselHandle> = report.vessels.iter().filter(|r| r.on_ground).map(|r| r.handle).collect();
             for (id, from) in before {
                 let Some(h) = self.held.get(&id) else { continue };
                 let Some(terrain) = &terrain else { continue };
                 let com = after * w.centre_of_mass(h.handle);
                 let moved = com - from;
                 let far = moved.length();
-                let touches = self.touching.contains(&id);
+                let grounded = on_ground.contains(&h.handle);
                 let through = far > 0.0
                     && w.cast_ground(from, moved / far, far).is_some()
-                    && (far > THROUGH_M || (!touches && depth_under(terrain, b, com) > 0.0));
+                    && (far > THROUGH_M || (!grounded && depth_under(terrain, b, com) > 0.0));
                 let lost = || {
                     let reach = self.shapes.get(&id).and_then(|s| s.bound_m).unwrap_or(0.0);
-                    !touches && h.untouched >= LEAVE_GROUND_STEPS && depth_under(terrain, b, com) > reach + UNDER_M
+                    !grounded && h.off_ground >= LEAVE_GROUND_STEPS && depth_under(terrain, b, com) > reach + UNDER_M
                 };
                 if !(through || lost()) {
                     continue;
@@ -1582,6 +1587,7 @@ impl Physics {
                 let s = w.state(h.handle);
                 let touched = touching.get(&h.handle).copied().unwrap_or(false);
                 h.untouched = if touched { 0 } else { h.untouched.saturating_add(1) };
+                h.off_ground = if on_ground.contains(&h.handle) { 0 } else { h.off_ground.saturating_add(1) };
                 let on_ground = still_on_ground(v.landed(), touched, h.untouched);
                 let k = Kinematics {
                     body,
