@@ -28,8 +28,7 @@ pub struct Step {
     /// What the engines, RCS and wheels did: force, N, and moment, N m.
     pub thrust: Vec3d,
     pub thrust_moment: Vec3d,
-    /// What the ground did, N, and the points it was touched at. (The
-    /// points' own impulses are always zero in the trace.)
+    /// What the ground did, N, and the points it was touched at.
     pub push: Vec3d,
     pub contacts: Vec<Vec3d>,
 }
@@ -241,6 +240,10 @@ pub const STANDS_S: f64 = 60.0;
 pub const CREEP_M: f64 = 1e-3;
 /// Rounding in an energy of 1e10 J an engine's worth of figures long.
 const ENERGY_NOISE_J: f64 = 1e-3;
+/// What it may be seen to gain back after losing it. The air only takes, and
+/// rounding is as above; but in the minute it is watched some 10 g of its
+/// oxygen boils off low down, and its centre of mass is micrometres higher.
+const REGAINED_J: f64 = 0.1;
 
 /// A touchdown's figures, SI and degrees.
 #[derive(Clone, Copy, Debug)]
@@ -257,7 +260,8 @@ pub struct Figures {
     pub moment_after: f64,
     // Check 3, J: the energy of its motion against the ground, height
     // included, from cut-off, above that at contact; how much it had to
-    // lose; the most it gained back after having had less.
+    // lose; the most it gained back after having had less, beyond what a
+    // step's mean motion hides of it.
     pub energy_above: f64,
     pub energy_at_contact: f64,
     pub energy_regained: f64,
@@ -286,14 +290,37 @@ fn potential(c: Vec3d, ground: &Ground) -> f64 {
 /// ground's own turning counted as the frame's. For a vessel of `mass`
 /// throughout: what boils off takes its share along, and is no loss of motion.
 fn energy(a: &Step, b: &Step, mass: f64, inertia: &Inertia, ground: &Ground) -> f64 {
+    let (v, w) = motion(a, b, inertia);
+    of_motion(v, w, mass, inertia) + mass * 0.5 * (potential(a.com, ground) + potential(b.com, ground))
+}
+
+/// How a step moved it: its centre of mass's velocity, and its spin in the
+/// inertia's principal axes.
+fn motion(a: &Step, b: &Step, inertia: &Inertia) -> (Vec3d, Vec3d) {
     let dt = b.ut - a.ut;
-    let v = (b.com - a.com) / dt;
-    // In root axes, then in the inertia's principal ones.
+    // The turn it made, as its velocity is the way it went: the spin the
+    // step ended with is half a step later, and in a swing by then some of
+    // the height has become spin (a few joules, back and forth).
     let conj = |q: [f64; 4]| [-q[0], -q[1], -q[2], q[3]];
-    // The spin a step moved it with is the one it ended with.
-    let w = rotate(conj(inertia.axes), rotate(conj(b.rotation), b.spin));
+    let [x, y, z, turned] = after(b.rotation, conj(a.rotation));
+    let (axis, sin) = (Vec3d::new(x, y, z) * turned.signum(), Vec3d::new(x, y, z).norm());
+    let spin = axis * (2.0 / dt * if sin > 1e-9 { sin.asin() / sin } else { 1.0 });
+    // In root axes, then in the inertia's principal ones.
+    ((b.com - a.com) / dt, rotate(conj(inertia.axes), rotate(conj(b.rotation), spin)))
+}
+
+fn of_motion(v: Vec3d, w: Vec3d, mass: f64, inertia: &Inertia) -> f64 {
     let i = inertia.principal;
-    0.5 * mass * v.dot(v) + 0.5 * (i.x * w.x * w.x + i.y * w.y * w.y + i.z * w.z * w.z) + mass * 0.5 * (potential(a.com, ground) + potential(b.com, ground))
+    0.5 * mass * v.dot(v) + 0.5 * (i.x * w.x * w.x + i.y * w.y * w.y + i.z * w.z * w.z)
+}
+
+/// How much of a step's energy its mean motion can hide: when the push goes
+/// from one edge of the foot to the other the velocity turns about within the
+/// step, and the mean of two velocities has less energy than the two have on
+/// average, by a quarter of that of their difference. `was` and `then` are
+/// the motions of the steps on either side.
+fn hidden(was: (Vec3d, Vec3d), then: (Vec3d, Vec3d), mass: f64, inertia: &Inertia) -> f64 {
+    0.25 * of_motion(then.0 - was.0, then.1 - was.1, mass, inertia)
 }
 
 fn degrees_between(a: Vec3d, b: Vec3d) -> f64 {
@@ -338,11 +365,13 @@ impl Landing<'_> {
         let fallen = potential(b1.com, ground) - 0.5 * (potential(b0.com, ground) + potential(b1.com, ground));
         let at_contact = energy(b0, b1, b1.mass, inertia, ground) + b1.mass * fallen;
         let (mut above, mut least, mut regained) = (f64::MIN, f64::MAX, 0.0f64);
-        for w in all[cut..].windows(2) {
+        let moves: Vec<_> = all.windows(2).map(|w| motion(w[0], w[1], inertia)).collect();
+        for (i, w) in all.windows(2).enumerate().skip(cut) {
             let e = energy(w[0], w[1], b1.mass, inertia, ground);
             above = above.max(e - at_contact);
-            least = least.min(e);
             regained = regained.max(e - least);
+            let on_either_side = (moves[i.saturating_sub(1)], moves[(i + 1).min(moves.len() - 1)]);
+            least = least.min(e + hidden(on_either_side.0, on_either_side.1, b1.mass, inertia));
         }
         if above == f64::MIN {
             bail!("nothing recorded after the cut-off");
@@ -421,8 +450,8 @@ impl Figures {
         let rest = self.rest_after.map_or(format!("not at rest for a second at any time in {:.0} s", REST_WITHIN_S + self.watched), |t| format!("at rest after {t:.2} s"));
         vec![
             (
-                self.energy_above <= ENERGY_NOISE_J,
-                format!("3. from cut-off its energy never rises above what it had at contact ({:+.3} J at most; it had {:.1} J to lose, and gained back at most {:.3} J)", self.energy_above, self.energy_at_contact, self.energy_regained),
+                self.energy_above <= ENERGY_NOISE_J && self.energy_regained <= REGAINED_J,
+                format!("3. from cut-off its energy never rises above what it had at contact, nor by more than {REGAINED_J} J from what it had got down to ({:+.3} J at most; it had {:.1} J to lose, and gained back at most {:.3} J)", self.energy_above, self.energy_at_contact, self.energy_regained),
             ),
             (
                 self.sideways_after <= self.sideways + self.tipping,
@@ -543,6 +572,22 @@ mod tests {
         assert!(failing(&f).contains(&3), "{f:?}");
         // At the same speed it came down with, it has only bounced.
         let f = figures(|t| (0.0, if t < 1.9 / g { 0.95 * t - 0.5 * g * t * t } else { 0.0 }, 0.0));
+        assert!(!failing(&f).contains(&3), "{f:?}");
+    }
+
+    #[test]
+    fn a_craft_that_moves_again_by_itself_has_gained_energy() {
+        // Far less than it came down with; but it had come to rest.
+        let f = figures(|t| (if t > 1.0 && t < 1.7 { 0.01 * ((t - 1.0) * 9.0).sin() } else { 0.0 }, 0.0, 0.0));
+        assert!(f.energy_above < 0.0 && f.energy_regained > 5.0, "{f:?}");
+        assert!(failing(&f).contains(&3), "{f:?}");
+        // One that goes to and fro at one speed has the same energy all the
+        // time, wherever in a step it turns about.
+        let f = figures(|t| {
+            let there = t % 0.731;
+            (0.05 * there.min(0.731 - there), 0.0, 0.0)
+        });
+        assert!(f.energy_regained < 1e-3, "{f:?}");
         assert!(!failing(&f).contains(&3), "{f:?}");
     }
 
