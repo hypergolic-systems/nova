@@ -11,8 +11,10 @@
 
 pub mod math;
 pub mod recipe;
+mod mesh;
 mod sample;
 mod sphere;
 
+pub use mesh::PatchMesh;
 pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS};
 pub use sphere::{PatchKey, Side, CELLS};
