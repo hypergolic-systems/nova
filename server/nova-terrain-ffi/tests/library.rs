@@ -220,7 +220,9 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
         let surface = (CELLS + 1) * (CELLS + 1);
         for (p, v) in world[..surface].iter().zip(v) {
             for c in 0..3 {
-                assert!(m.bounds_min[c] <= v.position[c] && v.position[c] <= m.bounds_max[c]);
+                for at in [v.position[c], v.position[c] + v.morph[c]] {
+                    assert!(m.bounds_min[c] <= at && at <= m.bounds_max[c]);
+                }
             }
             let weights: i32 = v.material.iter().map(|w| *w as i32).sum();
             assert!((weights - 255).abs() <= 4, "weights add up to {weights}");

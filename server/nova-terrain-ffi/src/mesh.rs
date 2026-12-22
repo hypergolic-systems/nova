@@ -76,8 +76,10 @@ pub fn build(terrain: &Terrain, key: PatchKey) -> Built {
     let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
     for v in &vertices {
         for c in 0..3 {
-            bounds[0][c] = bounds[0][c].min(v.position[c]);
-            bounds[1][c] = bounds[1][c].max(v.position[c]);
+            // In its parent's shape, too.
+            let (own, parents) = (v.position[c], v.position[c] + v.morph[c]);
+            bounds[0][c] = bounds[0][c].min(own.min(parents));
+            bounds[1][c] = bounds[1][c].max(own.max(parents));
         }
     }
     Built { key, centre: mesh.centre, vertices, indices, bounds, error_m: mesh.error_m, build_ms: 0.0 }

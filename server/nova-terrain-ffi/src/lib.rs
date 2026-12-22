@@ -65,7 +65,8 @@ pub struct MeshView {
     pub indices: *const u16,
     pub vertex_count: u32,
     pub index_count: u32,
-    /// Around the vertices, Unity's axes, m.
+    /// Around the vertices, their places on the parent patch too, Unity's
+    /// axes, m.
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub error_m: f32,
