@@ -37,6 +37,28 @@ namespace Nova.ViewerCases {
       return null;
     }
 
+    // The same of a patch that is deep only since an edit whose mesh waits to
+    // be drawn: a second edit, that raises an island out of the new water, has
+    // it made once more.
+    public static string DeepSoon() {
+      var tree = new PatchTree(Radius, 7e3, Finest, () => new Node());
+      // The first edit shows on the patch, the second is too small to.
+      var changes = new GroundChanges(tree, (e, k) => k.Face != 0 ? 0u : e[0] == 1 ? 2u : 1);
+      foreach (PatchNode n in tree.Roots) n.Built = true;
+      KeyValuePair<byte[], ulong> Edit(byte id, ulong tick) => new KeyValuePair<byte[], ulong>(new[] { id }, tick);
+      var nodes = new List<PatchNode>();
+      changes.Set(new[] { Edit(1, 9) }, nodes);
+      Check(nodes.Count == 1 && GroundChanges.Arrived(tree.Roots[0], true), "the first edit's mesh is not awaited");
+      changes.Set(new[] { Edit(1, 9), Edit(2, 12) }, nodes);
+      Check(nodes.Count == 1 && nodes[0] == tree.Roots[0], "the island is missed");
+      changes.Swap(12, nodes);
+      Check(nodes.Count == 0, "drawn without the island");
+      GroundChanges.Arrived(tree.Roots[0], false);
+      changes.Swap(12, nodes);
+      Check(nodes.Count == 1 && changes.Waiting == 0, "not drawn when it was ready and due");
+      return null;
+    }
+
     // An edit: a disc of ground.
     sealed class Disc {
       public byte[] Bytes;
@@ -106,7 +128,7 @@ namespace Nova.ViewerCases {
           due.Remove(n);
           if (n.Change != null) {
             n.Next = Make(n);
-            n.Fresh = true;
+            GroundChanges.Arrived(n, false);
             if (n == Tree.Cave) Tree.SetOpenings(open, nextOpen = Openings(List));
           } else {
             n.Held = Make(n);

@@ -90,6 +90,16 @@ namespace Nova.Client.Planet {
       outdated.Add(n);
     }
 
+    // A mesh of `n` has come, of the newest list; `deep`, as PatchNode.Deep.
+    // Whether it waits for a change, or is to be drawn at once.
+    public static bool Arrived(PatchNode n, bool deep) {
+      // Before it is drawn, too: another edit may come while it waits.
+      n.Deep |= deep;
+      if (n.Change == null) return false;
+      n.Fresh = true;
+      return true;
+    }
+
     uint Touches(GroundChange c, PatchKey key) {
       uint most = 0;
       foreach (string e in c.Edits) {

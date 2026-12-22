@@ -348,8 +348,7 @@ namespace Nova.Client.Planet {
           }
           node.Next = made;
           node.NextErrorM = Sea.ErrorOf(made, view.ErrorM);
-          if (node.Change != null) node.Fresh = true;
-          else Take(of, node);
+          if (!GroundChanges.Arrived(node, Sea.IsDeep(made))) Take(of, node);
           figures.Uploads++;
         }
       }
