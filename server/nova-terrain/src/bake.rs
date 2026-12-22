@@ -14,9 +14,12 @@ use crate::sample::{Planet, Terrain, MATERIALS, ROCK};
 /// Changes with any change to the code that makes the ground or its globe:
 /// what a kept bake has to have been made by.
 pub const FINGERPRINT: u64 = {
-    const SOURCES: [&[u8]; 6] = [
+    const SOURCES: [&[u8]; 9] = [
         include_bytes!("bake.rs"),
         include_bytes!("landform.rs"),
+        include_bytes!("lava/drawn.rs"),
+        include_bytes!("lava/mod.rs"),
+        include_bytes!("lava/route.rs"),
         include_bytes!("math.rs"),
         include_bytes!("recipe.rs"),
         include_bytes!("sample.rs"),

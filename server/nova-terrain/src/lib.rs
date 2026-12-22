@@ -12,6 +12,7 @@
 pub mod bake;
 mod edit;
 pub mod landform;
+pub mod lava;
 pub mod math;
 pub mod recipe;
 mod mesh;
@@ -21,6 +22,7 @@ mod volume;
 
 pub use bake::GlobeMaps;
 pub use edit::{Edit, EditError, EditShape};
+pub use lava::{Lava, LavaVertex, Molten};
 pub use mesh::PatchMesh;
 pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS, ROCK};
 pub use sphere::{PatchKey, Side, CELLS};

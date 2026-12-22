@@ -88,6 +88,10 @@ impl Terrain {
                 error = error.max(recipe + left_out);
             }
         }
+        // Nor need a vertex be on a flow of lava that crosses the patch.
+        if let Some(l) = self.lava().filter(|l| key.distance(l.centre(), 1) * r <= l.reach_m()) {
+            error = error.max(recipe + l.left_out(spacing));
+        }
         for v in self.volumes.iter().filter(|v| !finest && v.is_under(key)) {
             error = error.max(self.sample(v.opening, spacing).omitted_m);
         }
