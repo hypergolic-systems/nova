@@ -266,11 +266,9 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
     unsafe { nt_close(h) };
 }
 
-/// The gap between a patch and a neighbour one or two levels coarser is no
-/// deeper than the skirt: every skirt's foot is below the coarser ground.
-/// Two is the most KSP's view ever has beside each other
-/// (`PatchTree.cs`, held by `PatchCases.Neighbours`); at three Kerbin has
-/// gaps of metres.
+/// Every patch has a skirt all round, whose feet are below the ground one and
+/// two levels coarser. Everywhere, and so mostly on gentle ground: the cliffs
+/// are in `skirts.rs`.
 #[test]
 fn skirts_reach_below_a_coarser_neighbour() {
     const N: usize = CELLS + 1;

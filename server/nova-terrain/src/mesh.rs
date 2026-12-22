@@ -150,6 +150,75 @@ impl Terrain {
         PatchMesh { centre, morph, morph_normals, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
     }
 
+    /// How far below each vertex of a patch's four sides (`y` along x = 0 and
+    /// x = 1, then `x` along y = 0 and y = 1) a skirt has to hang, so that no
+    /// opening shows to what may be drawn beside it: a patch at most two
+    /// levels coarser or finer, and any of them in its own shape, its
+    /// parent's, or between.
+    pub fn drops(&self, key: PatchKey, mesh: &PatchMesh) -> [[f32; CELLS + 1]; 4] {
+        let up = key.centre();
+        let r = self.planet().radius_m;
+        let spacing = self.spacing(key.level);
+        let height = |p: V| dot(p, up);
+        let ground = |dir: V, level: u8| {
+            let s = self.sample(dir, self.spacing(level));
+            (height(sub(scale(dir, r + s.height_m), mesh.centre)), s.omitted_m)
+        };
+        std::array::from_fn(|side| {
+            let across = if side % 2 == 0 { 0 } else { CELLS };
+            let (at, beside) = if side < 2 { (key.y, key.x) } else { (key.x, key.y) };
+            let place = |k: &PatchKey, along: i64, cells: i64| if side < 2 { k.direction(across as i64 * cells, along) } else { k.direction(along, across as i64 * cells) };
+            let vertex = |k: usize| if side < 2 { k * N + across } else { across * N + k };
+            let own: [f64; N] = std::array::from_fn(|k| height(mesh.positions[vertex(k)].map(|c| c as f64)));
+            let parents: [f64; N] = std::array::from_fn(|k| height(mesh.morph[vertex(k)].map(|c| c as f64)));
+            let top: [f64; N] = std::array::from_fn(|k| own[k].max(parents[k]));
+            let mut low: [f64; N] = std::array::from_fn(|k| own[k].min(parents[k]));
+            // A coarser patch is over a side only where that is its own
+            // side too; it has its shape or its parent's.
+            let borders = |by: u8| key.level >= by && (beside + (side % 2) as u32) % (1 << by) == 0;
+            for by in 2..=3u8.min(key.level) {
+                if !(borders(by) && by == 2 || borders(by - 1)) {
+                    continue;
+                }
+                let cells = 1usize << by;
+                let along = (at as usize % cells) * CELLS;
+                // Straight between its vertices, which are ours but for
+                // some beyond our corners.
+                let mut last = (usize::MAX, 0.0);
+                let mut its = |fine: usize| {
+                    if last.0 != fine {
+                        last = (fine, ground(place(&key, fine as i64 - along as i64, 1), key.level - by).0);
+                    }
+                    last.1
+                };
+                let mut k = 0;
+                while k < N {
+                    let from = (along + k) / cells * cells;
+                    let (a, b) = (its(from), if from + cells <= along + CELLS || (along + k) % cells != 0 { its(from + cells) } else { 0.0 });
+                    while k < N && along + k < from + cells {
+                        let part = (along + k - from) as f64 / cells as f64;
+                        low[k] = low[k].min(if part > 0.0 { a * (1.0 - part) + b * part } else { a });
+                        k += 1;
+                    }
+                }
+            }
+            // What a finer patch adds is what this one leaves out, about.
+            let mut left_out = mesh.error_m as f64;
+            let mut hang: [f64; N] = std::array::from_fn(|k| top[k] - low[k]);
+            if key.level < self.planet().max_level {
+                let finer = PatchKey { face: key.face, level: key.level + 1, x: key.x * 2, y: key.y * 2 };
+                for k in 0..CELLS {
+                    let (its, omitted) = ground(place(&finer, 2 * k as i64 + 1, 2), finer.level);
+                    left_out = left_out.max(omitted);
+                    let under = (top[k] + top[k + 1]) * 0.5 - its;
+                    hang[k] = hang[k].max(under);
+                    hang[k + 1] = hang[k + 1].max(under);
+                }
+            }
+            hang.map(|d| (spacing + 3.0 * left_out).max(d + 0.25 * spacing) as f32)
+        })
+    }
+
     fn morph(&self, key: PatchKey, centre: V, positions: &[[f32; 3]], normals: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
         if key.level == 0 {
             return (positions.to_vec(), normals.to_vec());
