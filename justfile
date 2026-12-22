@@ -384,7 +384,7 @@ client-build config="Release": client-proto
 # one needs a running server in wall time; `just viewer-stream` records a new
 # one (after a change to proto/nova_realtime.proto or the server's motion).
 viewer-cases stream="plugins/Nova.ViewerCases/stream.bin": client-proto
-    dotnet run --project plugins/Nova.ViewerCases -- {{stream}}
+    dotnet run -c Release --project plugins/Nova.ViewerCases -- {{stream}}
 
 # Record the stream viewer-cases replays: the 200 ms run of
 # tools/scripted-client/tests/prediction.rs writes tmp/viewer-cases/stream.bin.
