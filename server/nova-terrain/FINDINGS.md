@@ -97,9 +97,10 @@ All the tears we know of are mended. What the tests cover:
   finds on the Mun and Duna, 300 small ones on each, and volcanoes, basins and
   poles. The spread walks never cross a point, which is how these were missed.
 - Walks of 6 km across the shores of the Mun's maria and the edges of Duna's
-  lowlands and ice, and over the ends of its canyon. A tear planted in each was
-  found; the first version of the Duna walks missed theirs, being all near one
-  pole.
+  lowlands and ice, and over the ends of its canyon. Tears planted at
+  the Mun's shores and Duna's lowlands were found, the second only once the
+  walks were spread from pole to pole. None was planted at the ice or the
+  canyon's ends.
 - The slope at the middle of each kind of crater and volcano, by itself.
 
 They sample; they do not prove there is no tear elsewhere. This class of fault
