@@ -272,7 +272,7 @@ Ground ground (v2f i) {
   // Rock's grain is even, and from afar only mottles what the shape shows.
   // What grows is one tone from a height: its blades are not to be seen, nor
   // patches wider than a wood.
-  float grown = 1 - saturate(shown.x * (_LayerOf[a] <= 2) + shown.y * (_LayerOf[b] <= 2)) * smoothstep(2, 4.5, x) * 0.8;
+  float grown = 1 - saturate(shown.x * (_LayerOf[a] <= 2) + shown.y * (_LayerOf[b] <= 2)) * smoothstep(0.8, 3.2, x) * 0.85;
   detail = 1 + (detail * 2 - 1) * (grown * _Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
   // Lighter and darker by the patch, half a tile wide: one even grey has no
   // scale. In a face, by its beds.

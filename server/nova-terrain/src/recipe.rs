@@ -127,9 +127,11 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         let (east, north) = (along(scale(east, 1.0 / l)), along(north));
         // Straight past the pads, ragged farther off.
         let reach = site.step(9_000.0, 90_000.0) * 190_000.0 + 3_000.0;
-        let coast = (east * -1.0 + 6_000.0 + mask_field(s + 21, p, 130_000.0, 7, 0.55) * reach) * (1.0 / 330_000.0);
+        // Coves and points all along it.
+        let coves = mask_field(s + 85, p, 5_200.0, 5, 0.62) * 2_600.0;
+        let coast = (east * -1.0 + 6_000.0 + coves + mask_field(s + 21, p, 130_000.0, 7, 0.55) * reach) * (1.0 / 330_000.0);
         // A sound behind the cape the space centre is on, north of it.
-        let bent = north + east * 0.18 + mask_field(s + 81, p, 14_000.0, 4, 0.5) * 4_500.0 + -12_000.0;
+        let bent = north + east * 0.18 + mask_field(s + 81, p, 14_000.0, 4, 0.5) * 4_500.0 + -10_500.0;
         let sound = (bent.rounded(300.0) + east * -0.09 + -3_000.0).over(east * -1.0 + -16_000.0, 3_000.0) * (2.5 / 330_000.0);
         let coast = coast.under(sound, 2_500.0 / 330_000.0);
         c = c.towards(coast, site.step(330_000.0, 60_000.0));
@@ -141,6 +143,11 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let shore = c.distance(1.2e-6);
     let inland = smoothstep(0.015, 0.11, c.v);
     let mut h = if c.v < 0.0 { c.step(0.0, -0.01) * -40.0 + c.step(-0.015, -0.42) * -3_600.0 } else { c.step(0.0, 0.02) * 45.0 + c.step(0.02, 0.6) * 700.0 };
+
+    // Its shore by the space centre is a bank, not a flat.
+    if site.v < 60_000.0 {
+        h = h + c.step(0.0, 0.0013) * site.step(60_000.0, 30_000.0) * 24.0;
+    }
 
     // Dry belts either side of the equator, as sinking air makes them.
     let lat = dir[2].abs();
@@ -219,9 +226,9 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         if run.v < wide {
             let bed = run.step(420.0, wide) * 26.0 + belt * (lake.step(0.7, 0.0) * 600.0) + 8.0;
             let down = run.step(wide, 520.0) * c.step(0.0, 0.004);
-            quiet = smoothstep(900.0, 350.0, run.v) * (1.0 - belt.v) * smoothstep(0.0, 0.004, c.v);
+            quiet = smoothstep(1_500.0, 350.0, run.v) * (1.0 - belt.v * (1.0 - lake.v)) * smoothstep(0.0, 0.004, c.v);
             // Only down, and without a crease where the two meet.
-            let cut = (h - bed).step(0.0, 30.0);
+            let cut = (h - bed).step(0.0, lerp(30.0, 200.0, belt.v));
             h = h.towards(bed, down * cut);
             // The channel's own banks are too small to start gullies.
             h.v -= 60.0 * cut.v * down.v * smoothstep(420.0, 230.0, run.v);
@@ -330,7 +337,8 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     // The space centre's ground.
     let flat = smoothstep(13_000.0, 5_500.0, site.v);
     if flat > 0.0 {
-        let apron = smoothstep(-900.0, 2_300.0, c.v * 330_000.0);
+        let inland_m = c.v * 330_000.0;
+        let apron = 0.30 * smoothstep(-160.0, 330.0, inland_m) + 0.70 * smoothstep(60.0, 2_300.0, inland_m);
         h = lerp(h, lerp(h.min(-6.0), KSC_HEIGHT_M, apron), flat);
     }
 
@@ -359,12 +367,12 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         // It does not lie on a face, and wind strips it from the ribs
         // between gullies.
         let rib = smoothstep(0.0, 60.0, h - shape.v);
-        let lies = smoothstep(0.95, 0.55, lerp(face, face.max(length(shape.g)), rib) + 0.35 * rib);
+        let lies = smoothstep(0.85, 0.52, lerp(face, face.max(length(shape.g)), rib) + 0.35 * rib);
         let much = smoothstep(snows - 200.0, snows + 2_300.0, deep - 350.0 * rib);
         // It thins out in drifts with rock between them, not in one sheet
         // growing paler.
         if much > 0.0 {
-            snow = 0.95 * smoothstep(0.38, 0.56, much + 0.40 * mask(s + 101, p, 1_700.0, 5)) * lies;
+            snow = 0.95 * smoothstep(0.38, 0.56, much + 0.75 * mask(s + 101, p, 1_100.0, 5)) * lies;
         }
     }
     let rock = smoothstep(line - 700.0, line + 300.0, up).max(smoothstep(0.42, 0.75, face));
@@ -378,7 +386,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         dark = faced * smoothstep(0.02, 0.24, mask(s + 90, add(scale(p, 1.0 / 2_900.0), [0.3 * sheet, 0.5 * sheet, 0.8 * sheet]), 1.0, 5));
     }
     // Grass about the space centre, whose own lawns are.
-    let woods = woods * smoothstep(9_000.0, 26_000.0, site.v);
+    let woods = woods * smoothstep(5_500.0, 15_000.0, site.v);
     // Deserts are gravel and pale dust as much as sand, steppes greener in
     // some places than in others.
     let bare = if steppe.max(desert) > 0.0 { mask(s + 29, p, 60_000.0, 6) } else { 0.0 };

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
-use nova_terrain::math::{Detail, add, cross, direction, length, normalize, scale, V};
+use nova_terrain::math::{Detail, add, cross, direction, length, lerp, normalize, scale, V};
 use nova_terrain::{recipe, Terrain};
 
 fn terrain(name: &str) -> Terrain {
@@ -72,6 +72,29 @@ fn the_space_centre_is_between_mountains_and_the_sea() {
     assert!(west.iter().filter(|a| **a > 0.6).count() * 2 > west.len(), "no range, only a peak or two: {west:.1?}");
     let sound = (0..=30).any(|k| (60..200).any(|f| round(280.0 + 2.0 * k as f64, f as f64 * 100.0) < 0.0));
     assert!(sound, "no water within 20 km in the north-west");
+}
+
+/// The shore the space centre looks out on has coves and points, and a bank
+/// at the water rather than a flat.
+#[test]
+fn the_space_centres_shore_is_not_a_line() {
+    let t = terrain("Kerbin");
+    let height = |east: f64, north: f64| t.height(from_ksc(&t, east, north));
+    let shore: Vec<f64> = (-40..=20)
+        .map(|k| k as f64 * 200.0)
+        .map(|north| {
+            let e = (100..1_200).map(|i| i as f64 * 10.0).find(|e| height(*e, north) < 0.0).expect("a shore in the east");
+            let bank = height(e - 500.0, north);
+            assert!(bank > 6.0, "only {bank} m high 500 m from the water, {north} m north");
+            e
+        })
+        .collect();
+    // How far it strays from a line drawn along any 4 km of it.
+    for part in shore.windows(21).step_by(10) {
+        let line = |k: usize| lerp(part[0], part[20], k as f64 / 20.0);
+        let strays = (0..=20).map(|k| (part[k] - line(k)).abs()).fold(0.0, f64::max);
+        assert!(strays > 100.0, "4 km of it stray {strays} m from a line: {part:.0?}");
+    }
 }
 
 /// Mountains stand well above their valleys, and here and there the valleys
