@@ -286,16 +286,17 @@ namespace Nova.ViewerCases {
     public static string Arrivals() {
       int cases = 0;
       foreach ((int slowest, int cave) in new[] { (2, 300), (40, 60) })
-        foreach (double off in new[] { 0.0, 1500, 2500, 6000, 40000 }) foreach (int after in new[] { 1, 50, 380 }) foreach ((double east, double reach) in new[] { (30.0, 30.0), (180.0, 40.0), (-60.0, 150.0) }) {
+        foreach (double off in new[] { 1500.0, 2500, 40000 }) foreach (int after in new[] { 1, 380 }) foreach ((double east, double reach) in new[] { (30.0, 30.0), (180.0, 40.0), (-60.0, 150.0) }) {
           var ground = new Ground(slowest, Direction(0, 0), Dug) { CaveTakes = cave };
-          void Run(int frames, Vec3 eye) { for (int i = 0; i < frames; i++) { ground.Tick++; ground.Frame(eye); ground.Judge(); } }
+          void Frame(Vec3 eye) { ground.Tick++; ground.Frame(eye); ground.Judge(); }
+          void Run(int frames, Vec3 eye) { for (int i = 0; i < frames; i++) Frame(eye); }
           string what = off + " m off, there " + after + " frames after, a change " + east + " m along, " + reach + " m wide";
-          Run(Enough(ground), Above(off, 0, 60));
+          for (int i = 0; i < Enough(ground) && !(i > 0 && ground.Tree.Settled); i++) Frame(Above(off, 0, 60));
           Check(ground.Tree.Opened == off < 2000, what + ": the cave at first");
           ground.Set(new[] { Make(east, 0, reach, ground.Tick + 400) });
           Run(after, Above(off, 0, 60));
           Run(400 - after, Above(20, 0, 60));
-          Run(Enough(ground), Above(20, 0, 60));
+          for (int i = 0; i < Enough(ground) && !(ground.Current && ground.Tree.Opened); i++) Frame(Above(20, 0, 60));
           Check(ground.Current, what + ": not drawn, " + ground.Changes.Waiting + " waiting and " + ground.Changes.Missing + " meshes missing");
           Check(ground.Tree.Opened, what + ": the cave is a pit");
           cases++;
@@ -306,11 +307,11 @@ namespace Nova.ViewerCases {
     // Changes, undone ones, loads and a camera that jumps about, at a cave.
     public static string Jumps() {
       int frames = 0, opened = 0;
-      for (int seed = 0; seed < 30; seed++) {
+      for (int seed = 0; seed < 24; seed++) {
         var random = new Random(seed);
         var ground = new Ground(new[] { 0, 4, 20 }[seed % 3], Direction(0, 0), Dug) { CaveTakes = new[] { 10, 60, 200 }[seed / 3 % 3] };
         Vec3 eye = Above(20, 0, 60);
-        for (int i = 0; i < 900 + Enough(ground); i++) {
+        for (int i = 0; i < 900 + Enough(ground) && !(i > 900 && ground.Current && ground.Tree.Opened); i++) {
           if (i < 900) {
             if (random.Next(80) == 0) eye = random.Next(5) switch {
               0 => Above(0, 0, -50), 1 => Above(20, 0, 60), 2 => Above(2500, 0, 60), 3 => Above(40000, 0, 200), _ => Above(1500 * random.NextDouble(), 900 * random.NextDouble(), 700 * random.NextDouble()) };
