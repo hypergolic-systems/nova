@@ -36,6 +36,7 @@ namespace Nova.TestDriver {
         ["vsync"] = QualitySettings.vSyncCount,
         ["target_fps"] = Application.targetFrameRate,
         ["anti_aliasing"] = QualitySettings.antiAliasing,
+        ["anisotropic"] = QualitySettings.anisotropicFiltering.ToString(),
         ["texture_limit"] = QualitySettings.masterTextureLimit,
         ["shadow_cascades"] = QualitySettings.shadowCascades,
         ["shadow_distance"] = QualitySettings.shadowDistance,
@@ -51,6 +52,12 @@ namespace Nova.TestDriver {
     static object SetScreen(Args a) {
       Screen.SetResolution(a.Int("width", 1600), a.Int("height", 900), FullScreenMode.Windowed);
       return true;
+    }
+
+    [Command("bench_anisotropic", "Filtering of textures seen at a slant. Args: mode (ForceEnable, as KSP sets it; Enable: as each texture asks; Disable). Not kept.")]
+    static object Anisotropic(Args a) {
+      QualitySettings.anisotropicFiltering = (AnisotropicFiltering)Enum.Parse(typeof(AnisotropicFiltering), a.RequireStr("mode"));
+      return QualitySettings.anisotropicFiltering.ToString();
     }
 
     [Command("bench_ui", "Show or hide KSP's flight UI, as F2 does. Args: on.")]
