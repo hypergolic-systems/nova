@@ -13,7 +13,7 @@
 //! (data/Parts/Stock), so that a wrong value there, or a mistake in reading
 //! it, shows up as a failed check.
 
-use crate::nova_viewer::drawn_motion;
+use crate::nova_viewer::{drawn_motion, Tracked};
 use crate::scenario::{Before, Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Context, Result};
 use nova_proto::control as cp;
@@ -471,12 +471,14 @@ pub(crate) fn surface_distance(a: &Value, b: &Value) -> f64 {
     (dn * dn + de * de + du * du).sqrt()
 }
 
-/// What `op=track` recorded, kept with the run as `drawn-<what>.json`.
-pub(crate) fn tracked(ctx: &mut Ctx, what: &str) -> Result<Value> {
-    let frames = nova(ctx, "tracked", json!({}))?;
+/// What `op=track` recorded, kept with the run as `drawn-<what>.json` and
+/// `frames-<what>.json`.
+pub(crate) fn tracked(ctx: &mut Ctx, what: &str) -> Result<Tracked> {
+    let t = Tracked { poses: nova(ctx, "tracked", json!({}))?, frames: nova(ctx, "frames", json!({}))? };
     std::fs::create_dir_all(&ctx.report.dir)?;
-    std::fs::write(ctx.report.dir.join(format!("drawn-{what}.json")), frames.to_string())?;
-    Ok(frames)
+    std::fs::write(ctx.report.dir.join(format!("drawn-{what}.json")), t.poses.to_string())?;
+    std::fs::write(ctx.report.dir.join(format!("frames-{what}.json")), t.frames.to_string())?;
+    Ok(t)
 }
 
 /// The largest change of acceleration the splits of `flight/stage` and
@@ -488,14 +490,14 @@ const UNFORESEEN_M_S2: f64 = 70.0;
 /// Neither piece of a split may jump as KSP draws it, from `from_ut` on
 /// (`op=track`'s frames). Both are drawn at the flown one's instant, ahead
 /// of the stream, and what that had wrong is eased away.
-fn pieces_drawn_smoothly(ctx: &mut Ctx, what: &str, tracked: &Value, flown: u32, other: u32, from_ut: f64) -> Result<()> {
+fn pieces_drawn_smoothly(ctx: &mut Ctx, what: &str, tracked: &Tracked, flown: u32, other: u32, from_ut: f64) -> Result<()> {
     let pieces = [("flown", flown), ("other", other)].map(|(name, vessel)| (name, drawn_motion(tracked, vessel, from_ut)));
     for (name, m) in &pieces {
         ctx.metric(&format!("{what}_{name}_piece_worst_jump_m"), format!("{:.4}", m.path_m));
         ctx.metric(&format!("{what}_{name}_piece_ahead_s"), format!("{:.3}", m.ahead_s));
     }
     for (name, m) in &pieces {
-        ctx.check(m.frames > 30 && m.back_s < 1e-6, format!("the {name} piece is drawn every frame, its time never going back ({} frames, {:.1e} s)", m.frames, m.back_s))?;
+        ctx.check(m.every_frame() && m.back_s < 1e-6, format!("the {name} piece is drawn in every frame KSP draws, its time never going back ({} frames, {} missed, {:.1e} s)", m.frames, m.missed, m.back_s))?;
         ctx.check(
             m.path_m < m.may_be_off(UNFORESEEN_M_S2),
             format!("the {name} piece is on a smooth path from the {what} on: no frame more than {:.4} m off the path of the one before (limit {:.3} m, the picture up to {:.3} s past the stream)", m.path_m, m.may_be_off(UNFORESEEN_M_S2), m.ahead_s),
@@ -539,6 +541,31 @@ fn check_mass(ctx: &mut Ctx, v: &Value, expected: f64, what: &str) -> Result<()>
     ctx.check((ksp - server).abs() < 0.5 + rate * 3.0 * DT, format!("{what}: KSP's mass is the server's ({ksp:.2} kg, {server:.2} kg)"))?;
     ctx.check((server - expected).abs() < 0.5, format!("{what}: the mass is {expected:.1} kg ({server:.2})"))?;
     Ok(())
+}
+
+/// The mass of a vessel whose engines have stopped, once KSP has it from the
+/// server. The thrust drawn is gone a frame or two before stock has the mass
+/// of the burn's end: until no part's mass runs any more (a cryogen's
+/// boil-off is far below 0.01 kg/s), KSP's is the server's ramp's, and that
+/// the mass the server's physics moves.
+fn mass_at_rest(ctx: &mut Ctx, id: u32) -> Result<f64> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        ctx.ksp.check_alive()?;
+        let v = nova(ctx, "vessels", json!({}))?;
+        let v = vessel(&v, id)?;
+        let snap = nova(ctx, "snapshot", json!({}))?;
+        let r = &snap["response"];
+        let (ksp, ramp, physics) = (f(&v["mass"]), f(&v["server_mass"]), f(&r["mass"]));
+        let rate: f64 = v["parts"].as_array().map_or(f64::NAN, |a| a.iter().map(|p| f(&p["server_mass_rate"]).abs()).sum());
+        if rate < 0.01 && (ksp - ramp).abs() < 0.05 && f(&r["vessel"]) as u32 == id && (ramp - physics).abs() < 0.05 {
+            return Ok(ksp);
+        }
+        if Instant::now() > deadline {
+            bail!("vessel {id}'s mass did not settle after its burn: KSP {ksp:.2} kg, the server's ramp {ramp:.2} kg at {rate:.3} kg/s, its physics {physics:.2} kg");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 /// Stock behaviour is off: one Nova module per part, no stock resources.
@@ -1271,8 +1298,7 @@ fn stage(ctx: &mut Ctx) -> Result<()> {
     ctx.check(f(&s["altitude"]) > 100.0, format!("the vessel has left the pad ({:.0} m up)", f(&s["altitude"])))?;
     set_throttle(ctx, 0.0)?;
     wait_vessels(ctx, "the engine to stop with the throttle", 10, |v| vessel(v, id).is_ok_and(|x| f(&x["drawn_thrust"]) == 0.0))?;
-    let coasting = nova(ctx, "vessels", json!({}))?;
-    let mass_before = f(&vessel(&coasting, id)?["mass"]);
+    let mass_before = mass_at_rest(ctx, id)?;
 
     ctx.step("second stage, the game paused: the decoupler; the server splits its world and sends Separate with the result (D19, §5.5)");
     nova(ctx, "track", json!({"on": true}))?;

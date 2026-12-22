@@ -375,6 +375,8 @@ namespace Nova.Client {
     internal void ViewerLate() {
       if (!Active || !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) return;
       Observe();
+      if (tracking && frames.Count < 20000)
+        frames.Add(new Dictionary<string, object> { ["frame"] = Time.frameCount, ["stands"] = viewerPaused || playout.Hold.Holding });
       foreach (LiveVessel lv in live.Values) {
         Vessel v = lv.Vessel;
         if (v == null || v.state == Vessel.State.DEAD || v.rootPart == null || !lastPlaced.TryGetValue(lv.Id, out Placed p)) continue;
@@ -410,14 +412,17 @@ namespace Nova.Client {
       }
     }
 
-    // TEST HOOKS ONLY (op=track, op=tracked, op=heard): every pose a puppet
+    // TEST HOOKS ONLY (op=track, op=tracked, op=heard, op=frames): every pose a puppet
     // was placed at, frame by frame, in the server's inertial frame at its
     // UT, with the attitude its root part's transform has and the correction
-    // still in it (Drawn.Correction); and every snapshot that arrived
-    // meanwhile.
+    // still in it (Drawn.Correction); every snapshot that arrived
+    // meanwhile; and every frame KSP drew, puppets or none, with whether the
+    // picture stood in it (paused, or held from a stage), when a puppet
+    // left alone is where it belongs.
     bool tracking;
     readonly List<object> tracked = new List<object>();
     readonly List<object> heard = new List<object>();
+    readonly List<object> frames = new List<object>();
 
     // The attitude KSP draws `v` at, read off its root part's transform and
     // taken back to the server's inertial frame at the UT it was placed for
@@ -435,8 +440,15 @@ namespace Nova.Client {
       if (tracking) {
         tracked.Clear();
         heard.Clear();
+        frames.Clear();
       }
       return tracking;
+    }
+
+    object HookFrames() {
+      var list = new List<object>(frames);
+      frames.Clear();
+      return list;
     }
 
     object HookHeard() {
