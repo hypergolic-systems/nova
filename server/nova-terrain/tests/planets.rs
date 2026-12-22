@@ -280,14 +280,16 @@ fn river_mouths_are_not_torn() {
     }
     no_tears("Kerbin", &walks);
 }
-/// Along and across the great canyon, over the insides of its bends.
+/// Over the bends of the great canyon's troughs, where they join and where
+/// they end, over the maze at its head and the fallen ground at its mouth.
 #[test]
 fn canyon_bends_are_not_torn() {
     let mut walks = Vec::new();
-    for (lat, lon) in [(-8.0, -80.0), (-11.94, -80.88), (-12.0, -66.0), (-10.0, -50.0), (-6.0, -50.0)] {
+    for (lat, lon) in [(-7.4, -86.0), (-7.8, -73.0), (-10.8, -60.0), (-12.0, -38.0), (-2.4, -69.0), (-7.6, -65.0), (3.0, -70.0), (-6.4, -56.0), (3.5, -28.0), (-15.0, -59.0), (-5.4, -101.0), (-8.0, -33.0)] {
         for k in 0..12 {
-            walks.push((direction(lat + k as f64 * 0.31 - 1.7, lon), 90.0, 10.0, 3_000));
-            walks.push((direction(lat, lon + k as f64 * 0.31 - 1.7), 0.0, 10.0, 5_000));
+            let aside = k as f64 * 0.9 - 5.0;
+            walks.push((direction(lat + aside, lon), 90.0, 10.0, 6_000));
+            walks.push((direction(lat, lon + aside), 0.0, 10.0, 6_000));
         }
     }
     no_tears("Duna", &walks);
@@ -321,16 +323,38 @@ fn shores_of_the_maria_are_not_torn() {
     no_tears("Mun", &across_the_edge("Mun", "Mare", 300));
 }
 /// The scarp between Duna's highlands and lowlands, wall and slope and where
-/// one turns into the other; the canyon's ends; the edges of its ice.
+/// one turns into the other.
 #[test]
-fn dunas_edges_are_not_torn() {
-    let mut walks = across_the_edge("Duna", "Northern Lowlands", 300);
-    walks.extend(across_the_edge("Duna", "Polar Cap", 100));
-    for (lat, lon) in [(-6.0, -97.0), (0.0, -36.0)] {
-        for k in 0..8 {
-            walks.push((direction(lat, lon), k as f64 * 22.5, 10.0, 6_000));
+fn dunas_scarp_is_not_torn() {
+    no_tears("Duna", &across_the_edge("Duna", "Northern Lowlands", 300));
+}
+/// From bare ground onto each of Duna's ice sheets. The sheet's own edge, not
+/// the frost's round it, which is only a colour: a polar cap by its zone
+/// begins at the frost.
+#[test]
+fn edges_of_dunas_ice_are_not_torn() {
+    let (from, to) = (0.90f64.asin().to_degrees(), 0.98f64.asin().to_degrees());
+    let long = (to - from).to_radians() * terrain("Duna").planet().radius_m;
+    let step = 5.0;
+    let walks: Vec<_> = (0..240).map(|k| (direction(if k % 2 == 0 { 0.5 } else { -0.5 } * (from + to), k as f64 * 1.5), 0.0, step, (long / step) as usize)).collect();
+    no_tears("Duna", &walks);
+}
+
+/// Out from the middle of the great canyon to where nothing of it is left:
+/// over its brink, and over every line past which the recipe stops asking
+/// how far away it is.
+#[test]
+fn ground_round_the_great_canyon_is_not_torn() {
+    let t = terrain("Duna");
+    let r = t.planet().radius_m;
+    let mut walks = Vec::new();
+    for (i, d) in spread(12_000).enumerate() {
+        let (lat, lon) = (d[2].asin().to_degrees(), d[1].atan2(d[0]).to_degrees());
+        if (-36.0..22.0).contains(&lat) && (-125.0..-8.0).contains(&lon) {
+            walks.push((d, i as f64 * 77.0, 8.0, 1_500));
         }
     }
+    assert!(walks.len() as f64 * 12_000.0 > r);
     no_tears("Duna", &walks);
 }
 

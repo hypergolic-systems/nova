@@ -58,6 +58,10 @@ pub fn scattered(seed: u64, dir: V, radius_m: f64, cell_m: f64, mut f: impl FnMu
                 let c = [base[0] + x as f64 - 1.0, base[1] + y as f64 - 1.0, base[2] + z as f64 - 1.0];
                 let h = hash(seed, c[0] as i64, c[1] as i64, c[2] as i64);
                 let at: V = std::array::from_fn(|i| c[i] + (h >> (21 * i) & 0x1f_ffff) as f64 / 2_097_152.0);
+                let off = sub(at, p);
+                if dot(off, off) > REACH2 {
+                    continue;
+                }
                 // One shell a cell thick, so one to about each cell's area.
                 let d2 = dot(at, at);
                 if d2 > near2 && d2 < far2 {
