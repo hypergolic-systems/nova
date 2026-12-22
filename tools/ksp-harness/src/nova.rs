@@ -391,6 +391,12 @@ pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
     wait_vessels(ctx, "the server's mass for every part", 30, |v| {
         v["vessels"].as_array().is_some_and(|a| a.len() == 1 && a[0]["server_mass"].is_number() && in_physics(&a[0]))
     })?;
+    stands_on_scenery(ctx)?;
+    Ok(id)
+}
+
+/// Wait until KSP has sent the launch site's scenery.
+pub(crate) fn stands_on_scenery(ctx: &mut Ctx) -> Result<()> {
     // The pad's own scenery reaches the server a few seconds into the first
     // flight of a KSP (two looks a second apart must agree: Terrain.cs);
     // until then the vessel stands on the server's stand-in pad, and it
@@ -402,7 +408,7 @@ pub(crate) fn to_pad(ctx: &mut Ctx) -> Result<u32> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(id)
+    Ok(())
 }
 
 /// A vessel of `op=vessels` drawn as the server has it: placed from the

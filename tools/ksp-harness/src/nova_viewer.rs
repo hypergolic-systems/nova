@@ -392,13 +392,13 @@ fn placement(ctx: &mut Ctx) -> Result<()> {
 }
 
 /// A vessel's row of `op=placement`.
-fn placement_of(p: &Value, id: u32) -> Option<Value> {
+pub(crate) fn placement_of(p: &Value, id: u32) -> Option<Value> {
     p["vessels"].as_array().and_then(|a| a.iter().find(|r| f(&r["vessel"]) as u32 == id)).cloned()
 }
 
 /// Stock's read-back of a puppet's root less where the server's pose it
 /// was placed from is: north, east and up, m.
-fn read_back_error(r: &Value) -> [f64; 3] {
+pub(crate) fn read_back_error(r: &Value) -> [f64; 3] {
     let radius = 600_000.0 + f(&r["altitude"]);
     let lat = f(&r["latitude"]).to_radians();
     let mut dlon = f(&r["longitude"]) - f(&r["server_longitude"]);

@@ -1,0 +1,542 @@
+//! What a touchdown did, judged from the server's own physics: the step
+//! records of a replay (`nova-server replay --trace physics`), in the
+//! ground's frame. Pure: steps in, figures out.
+//! (docs/superpowers/specs/2026-12-21-flight-scenarios-design.md §3)
+//!
+//! Speeds are displacements over a step, never the trace's velocities: the
+//! physics keeps those half a step off its positions, which on ground
+//! turning at 175 m/s is half a millimetre a second at rest.
+
+use anyhow::{bail, Context, Result};
+use nova_autopilot::{Body, Inertia};
+use nova_sim::Vec3d;
+use serde_json::Value;
+
+/// A physics step of the vessel, body-fixed axes (they turn with the
+/// ground): its motion at the step's end, and what acted in it.
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub ut: f64,
+    /// The root part's origin and the vessel's centre of mass.
+    pub root: Vec3d,
+    pub com: Vec3d,
+    /// Root axes into the body's.
+    pub rotation: [f64; 4],
+    /// Against the ground, rad/s.
+    pub spin: Vec3d,
+    pub mass: f64,
+    /// What the engines, RCS and wheels did: force, N, and moment, N m.
+    pub thrust: Vec3d,
+    pub thrust_moment: Vec3d,
+    /// What the ground did, N, and the points it was touched at. (The
+    /// points' own impulses are always zero in the trace.)
+    pub push: f64,
+    pub contacts: Vec<Vec3d>,
+}
+
+fn vec(v: &Value) -> Result<Vec3d> {
+    let a = |i: usize| v[i].as_f64().context("not a vector");
+    Ok(Vec3d::new(a(0)?, a(1)?, a(2)?))
+}
+
+fn turned(v: Vec3d, angle: f64) -> Vec3d {
+    let (s, c) = angle.sin_cos();
+    Vec3d::new(c * v.x - s * v.y, s * v.x + c * v.y, v.z)
+}
+
+pub fn rotate(q: [f64; 4], v: Vec3d) -> Vec3d {
+    let u = Vec3d::new(q[0], q[1], q[2]);
+    let t = u.cross(v) * 2.0;
+    v + t * q[3] + u.cross(t)
+}
+
+/// The quaternion product: `a` after `b`.
+fn after(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
+    [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]
+}
+
+/// The physics lists points that are only about to touch, too.
+const TOUCHING_M: f64 = 0.005;
+
+impl Step {
+    /// One of the trace's `step` records.
+    pub fn read(r: &Value, body: &Body) -> Result<Step> {
+        let ut = r["ut"].as_f64().context("a step with no UT")?;
+        let back = -(body.angle_at_zero + body.spin * ut);
+        let q = &r["rotation"];
+        let q = [0, 1, 2, 3].map(|i| q[i].as_f64().unwrap_or(f64::NAN));
+        let (s, c) = (back / 2.0).sin_cos();
+        let force = &r["forces"]["thrust"];
+        let contacts = r["contacts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        Ok(Step {
+            ut,
+            root: turned(vec(&r["position"])?, back),
+            com: turned(vec(&r["com"])?, back),
+            rotation: after([0.0, 0.0, s, c], q),
+            spin: turned(vec(&r["spin"])?, back) - Vec3d::new(0.0, 0.0, body.spin),
+            mass: r["mass_kg"].as_f64().context("a step with no mass")?,
+            thrust: turned(vec(&force["force"])?, back),
+            thrust_moment: turned(vec(&force["moment"])?, back),
+            push: vec(&r["forces"]["contact"]["force"])?.norm(),
+            contacts: contacts.iter().filter(|c| c["depth_m"].as_f64().unwrap_or(f64::MIN) > -TOUCHING_M).map(|c| Ok(turned(vec(&c["point"])?, back))).collect::<Result<_>>()?,
+        })
+    }
+
+    fn touches(&self) -> bool {
+        self.push > 0.0
+    }
+
+    fn acted_on(&self) -> bool {
+        self.thrust.norm() > 0.0 || self.thrust_moment.norm() > 0.0
+    }
+}
+
+/// What a flight's trace says of its vessel.
+#[derive(Default)]
+pub struct Traced {
+    pub steps: Vec<Step>,
+    /// Joints that broke and parts that crashed: when, and the record.
+    pub losses: Vec<(f64, String)>,
+}
+
+impl Traced {
+    pub fn read(text: impl std::io::BufRead, body: &Body, vessel: u32) -> Result<Traced> {
+        let mut out = Traced::default();
+        for line in text.lines() {
+            let r: Value = serde_json::from_str(&line?).context("a trace line that is not JSON")?;
+            match r["kind"].as_str() {
+                Some("step") if r["vessel"] == vessel => out.steps.push(Step::read(&r, body)?),
+                Some("break" | "crash") => out.losses.push((r["ut"].as_f64().unwrap_or(f64::NAN), r.to_string())),
+                _ => {}
+            }
+        }
+        if out.steps.is_empty() {
+            bail!("the trace has no step of vessel {vessel}");
+        }
+        Ok(out)
+    }
+
+    /// The touchdown after `from`: the first contact after a second in the
+    /// air, with what came before it and up to `to`, or to the step before
+    /// it first lost something: what is left is another body, whose centre
+    /// of mass is elsewhere, and says nothing of the motion of this one.
+    pub fn touchdown(&self, from: f64, to: f64) -> Result<Landing<'_>> {
+        let start = self.steps.partition_point(|s| s.ut < from);
+        let whole = self.losses.iter().map(|(ut, _)| *ut).filter(|ut| *ut >= from).fold(f64::INFINITY, f64::min);
+        let end = self.steps.partition_point(|s| s.ut <= to && s.ut < whole);
+        let (mut last, mut found) = (from, None);
+        for (i, s) in self.steps[start..end].iter().enumerate() {
+            if s.touches() {
+                if s.ut - last > 1.0 {
+                    found = Some(start + i);
+                    break;
+                }
+                last = s.ut;
+            }
+        }
+        let contact = found.with_context(|| format!("no touchdown between UT {from:.2} and {to:.2}"))?;
+        if contact < 2 {
+            bail!("the trace begins at the touchdown");
+        }
+        Ok(Landing { before: &self.steps[contact - 2..contact], after: &self.steps[contact..end] })
+    }
+}
+
+/// A touchdown: the two steps before the ground first pushed, and
+/// everything from the step it did.
+pub struct Landing<'a> {
+    before: &'a [Step],
+    after: &'a [Step],
+}
+
+/// What it came down on.
+#[derive(Clone, Copy, Debug)]
+pub struct Ground {
+    pub mu: f64,
+    /// rad/s.
+    pub spin: f64,
+    /// Unit, body-fixed.
+    pub normal: Vec3d,
+}
+
+/// The design's limits. They are what a rigid craft on flat ground must do;
+/// none comes from what the physics does.
+pub const FAIR_VERTICAL_M_S: f64 = 0.2;
+pub const FAIR_SIDEWAYS_M_S: f64 = 0.1;
+pub const FAIR_LEAN_DEG: f64 = 1.0;
+pub const REST_WITHIN_S: f64 = 5.0;
+pub const REST_M_S: f64 = 1e-3;
+pub const SQUARE_DEG: f64 = 0.2;
+pub const STANDS_S: f64 = 60.0;
+pub const CREEP_M: f64 = 1e-3;
+/// Rounding in an energy of 1e10 J an engine's worth of figures long.
+const ENERGY_NOISE_J: f64 = 1e-3;
+
+/// A touchdown's figures, SI and degrees.
+#[derive(Clone, Copy, Debug)]
+pub struct Figures {
+    pub contact_ut: f64,
+    // Check 1, over the last step before the ground pushed.
+    pub down: f64,
+    pub sideways: f64,
+    pub lean: f64,
+    /// From contact to the first step nothing but the ground, the air and
+    /// gravity acted in; and the most that acted after it.
+    pub cut_off_after: f64,
+    pub thrust_after: f64,
+    pub moment_after: f64,
+    // Check 3, J: the energy of its motion against the ground, height
+    // included, from cut-off, above that at contact; how much it had to
+    // lose; the most it gained back after having had less.
+    pub energy_above: f64,
+    pub energy_at_contact: f64,
+    pub energy_regained: f64,
+    // Check 4.
+    pub sideways_after: f64,
+    pub tipping: f64,
+    // Check 5. The time from contact until it stayed at rest for a second.
+    pub rest_after: Option<f64>,
+    pub off_square: f64,
+    // Check 6, from REST_WITHIN_S on.
+    pub creep: f64,
+    pub rocking: f64,
+    /// Its root's mean speed there: a rocking that is there all the time.
+    pub rocking_mean: f64,
+    /// How long it was watched from there, s.
+    pub watched: f64,
+}
+
+/// Per kg, in the frame that turns with the ground.
+fn potential(c: Vec3d, ground: &Ground) -> f64 {
+    -ground.mu / c.norm() - 0.5 * ground.spin * ground.spin * (c.x * c.x + c.y * c.y)
+}
+
+/// The energy of a step's motion against the turning ground (midway in the
+/// step): that of its centre of mass, its turning and its height, the
+/// ground's own turning counted as the frame's. For a vessel of `mass`
+/// throughout: what boils off takes its share along, and is no loss of motion.
+fn energy(a: &Step, b: &Step, mass: f64, inertia: &Inertia, ground: &Ground) -> f64 {
+    let dt = b.ut - a.ut;
+    let v = (b.com - a.com) / dt;
+    // In root axes, then in the inertia's principal ones.
+    let conj = |q: [f64; 4]| [-q[0], -q[1], -q[2], q[3]];
+    // The spin a step moved it with is the one it ended with.
+    let w = rotate(conj(inertia.axes), rotate(conj(b.rotation), b.spin));
+    let i = inertia.principal;
+    0.5 * mass * v.dot(v) + 0.5 * (i.x * w.x * w.x + i.y * w.y * w.y + i.z * w.z * w.z) + mass * 0.5 * (potential(a.com, ground) + potential(b.com, ground))
+}
+
+fn degrees_between(a: Vec3d, b: Vec3d) -> f64 {
+    a.cross(b).norm().atan2(a.dot(b)).to_degrees()
+}
+
+/// How fast tipping flat may move the centre of mass sideways, m/s: the
+/// vessel comes down at `down` on one edge of its foot, `lever` m from under
+/// its centre of mass and `height` below it, turns about that edge (the fall
+/// becomes a turn: the angular momentum about the edge is kept), and gains
+/// what its weight does while it turns through `lean` radians to flat.
+/// `gyration` is its radius of gyration about the axis it tips on.
+pub fn tipping(down: f64, lever: f64, height: f64, lean: f64, gyration: f64, gravity: f64) -> f64 {
+    let about_edge = gyration * gyration + lever * lever + height * height;
+    let struck = down * lever / about_edge;
+    let fallen = lever * lean.sin() + height * (1.0 - lean.cos());
+    (struck * struck + 2.0 * gravity * fallen / about_edge).sqrt() * height
+}
+
+impl Landing<'_> {
+    pub fn figures(&self, inertia: &Inertia, ground: &Ground) -> Result<Figures> {
+        let up = ground.normal;
+        let axis = |s: &Step| rotate(s.rotation, Vec3d::new(0.0, 0.0, 1.0));
+        let [b0, b1] = [&self.before[0], &self.before[1]];
+        let first = self.after.first().context("no contact")?;
+        // The points it stood on once it had them: the first push may be
+        // from points still a few millimetres off.
+        let points = |s: &Step| s.contacts.iter().map(|p| (s.com - *p).dot(up)).fold(0.0, f64::max);
+        let contact_ut = b1.ut;
+        let vertical = b1.com.normalize();
+        let speed = |a: &Step, b: &Step| (b.com - a.com) / (b.ut - a.ut);
+        let across = |v: Vec3d, n: Vec3d| (v - n * v.dot(n)).norm();
+        let v = speed(b0, b1);
+
+        let cut = self.after.iter().position(|s| !s.acted_on()).context("the engine was never cut: the ground cannot be judged")?;
+        let free = &self.after[cut..];
+        let all: Vec<&Step> = std::iter::once(b1).chain(self.after).collect();
+
+        // The speed of the last step, which is steady under thrust, and the
+        // height at its end: no half step of falling is added to it.
+        let fallen = potential(b1.com, ground) - 0.5 * (potential(b0.com, ground) + potential(b1.com, ground));
+        let at_contact = energy(b0, b1, b1.mass, inertia, ground) + b1.mass * fallen;
+        let (mut above, mut least, mut regained) = (f64::MIN, f64::MAX, 0.0f64);
+        for w in all[cut..].windows(2) {
+            let e = energy(w[0], w[1], b1.mass, inertia, ground);
+            above = above.max(e - at_contact);
+            least = least.min(e);
+            regained = regained.max(e - least);
+        }
+        if above == f64::MIN {
+            bail!("nothing recorded after the cut-off");
+        }
+        // Down to where it lies at last, at rest: what there was to lose.
+        let to_lose = at_contact - energy(all[all.len() - 2], all[all.len() - 1], b1.mass, inertia, ground);
+
+        // The foot it can tip on: the farthest point that ever pushed in the
+        // time it has to come to rest, from under the centre of mass.
+        let lever = all
+            .iter()
+            .take_while(|s| s.ut <= contact_ut + REST_WITHIN_S)
+            .flat_map(|s| s.contacts.iter().map(move |p| across(*p - s.com, up)))
+            .fold(0.0, f64::max);
+        let height = self.after.iter().map(points).find(|h| *h > 0.0).context("it was pushed, and touched nowhere")?;
+        let gravity = ground.mu / b1.com.dot(b1.com);
+        // About the axis it turns on most easily across its stack: the most.
+        let least_across = inertia.principal.x.min(inertia.principal.y);
+        let lean = degrees_between(axis(b1), up);
+        let tip = tipping(-v.dot(up), lever, height, lean.to_radians(), (least_across / b1.mass).sqrt(), gravity);
+        let sideways_after = all.windows(2).map(|w| across(speed(w[0], w[1]), up)).fold(0.0, f64::max);
+
+        let moved = |w: &[&Step]| (w[1].root - w[0].root).norm() / (w[1].ut - w[0].ut);
+        // At rest from the first moment it then keeps still a second.
+        let mut rest_after = None;
+        let mut still_from = contact_ut;
+        for w in all.windows(2) {
+            if moved(w) >= REST_M_S {
+                still_from = w[1].ut;
+            } else if w[1].ut - still_from >= 1.0 {
+                rest_after = Some(still_from - contact_ut);
+                break;
+            }
+        }
+        let settled = all.partition_point(|s| s.ut < contact_ut + REST_WITHIN_S);
+        let stood: Vec<&Step> = all[settled..].iter().copied().take_while(|s| s.ut <= contact_ut + REST_WITHIN_S + STANDS_S).collect();
+        let (Some(from), Some(to)) = (stood.first(), stood.last()) else { bail!("it was not watched for {REST_WITHIN_S} s") };
+        let speeds: Vec<f64> = stood.windows(2).map(moved).collect();
+        Ok(Figures {
+            contact_ut,
+            down: -v.dot(vertical),
+            sideways: across(v, vertical),
+            lean: degrees_between(axis(b1), vertical),
+            cut_off_after: self.after[cut].ut - first.ut,
+            thrust_after: free.iter().map(|s| s.thrust.norm()).fold(0.0, f64::max),
+            moment_after: free.iter().map(|s| s.thrust_moment.norm()).fold(0.0, f64::max),
+            energy_above: above,
+            energy_at_contact: to_lose,
+            energy_regained: regained,
+            sideways_after,
+            tipping: tip,
+            rest_after,
+            off_square: degrees_between(axis(from), up),
+            creep: stood.iter().map(|s| (s.root - from.root).norm()).fold(0.0, f64::max),
+            rocking: speeds.iter().copied().fold(0.0, f64::max),
+            rocking_mean: speeds.iter().sum::<f64>() / speeds.len().max(1) as f64,
+            watched: to.ut - from.ut,
+        })
+    }
+}
+
+impl Figures {
+    /// Check 1: whether the pilot brought it down as asked.
+    pub fn fair(&self, asked: f64) -> bool {
+        (self.down - asked).abs() < FAIR_VERTICAL_M_S && self.sideways < FAIR_SIDEWAYS_M_S && self.lean < FAIR_LEAN_DEG
+    }
+
+    /// Nothing but the ground, the air and gravity acts after the cut-off.
+    pub fn let_go(&self) -> bool {
+        self.thrust_after == 0.0 && self.moment_after == 0.0
+    }
+
+    /// Checks 3 to 6: whether each holds, and what it found.
+    pub fn judged(&self) -> Vec<(bool, String)> {
+        let rest = self.rest_after.map_or(format!("not at rest for a second at any time in {:.0} s", REST_WITHIN_S + self.watched), |t| format!("at rest after {t:.2} s"));
+        vec![
+            (
+                self.energy_above <= ENERGY_NOISE_J,
+                format!("3. from cut-off its energy never rises above what it had at contact ({:+.3} J at most; it had {:.1} J to lose, and gained back at most {:.3} J)", self.energy_above, self.energy_at_contact, self.energy_regained),
+            ),
+            (
+                self.sideways_after <= self.sideways + self.tipping,
+                format!("4. its centre of mass goes sideways no faster than at contact and tipping flat account for ({:.4} m/s; {:.4} and {:.4})", self.sideways_after, self.sideways, self.tipping),
+            ),
+            (
+                self.rest_after.is_some_and(|t| t <= REST_WITHIN_S) && self.off_square < SQUARE_DEG,
+                format!("5. within {REST_WITHIN_S} s it is at rest and square to the ground within {SQUARE_DEG} degrees ({rest}; {:.3} degrees)", self.off_square),
+            ),
+            (
+                self.creep < CREEP_M && self.rocking < REST_M_S && self.watched > STANDS_S - 0.1,
+                format!("6. for the next {STANDS_S} s it creeps under 1 mm and moves under 1 mm/s ({:.3} mm; {:.3} mm/s at most, {:.3} on average, over {:.1} s)", self.creep * 1e3, self.rocking * 1e3, self.rocking_mean * 1e3, self.watched),
+            ),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f64 = 0.02;
+    const RADIUS: f64 = 600_000.0;
+    const MASS: f64 = 3000.0;
+    const FOOT: f64 = 2.0;
+    const HALF_BASE: f64 = 0.3;
+
+    fn body() -> Body {
+        let kerbin = nova_sim::fixtures::kerbol_bodies().into_iter().find(|b| b.id.0 == 1).unwrap();
+        Body::of(&kerbin)
+    }
+
+    fn inertia() -> Inertia {
+        Inertia { principal: Vec3d::new(3000.0, 3000.0, 400.0), axes: [0.0, 0.0, 0.0, 1.0] }
+    }
+
+    fn ground() -> Ground {
+        Ground { mu: body().mu, spin: body().spin, normal: Vec3d::new(1.0, 0.0, 0.0) }
+    }
+
+    /// A made-up landing on level ground at the equator, as the trace has
+    /// it: 2 s down at 1 m/s, touching at `ut` 2, then what `then` gives
+    /// for each second after: (east m, up m, lean rad).
+    fn flown(then: impl Fn(f64) -> (f64, f64, f64), thrust_after: f64) -> Traced {
+        let b = body();
+        let mut lines = String::new();
+        let mut last = 0.0;
+        for tick in 0..=(70.0 / DT) as u64 {
+            let ut = tick as f64 * DT;
+            let t = ut - 2.0;
+            let (east, up, lean) = if t < 0.0 { (0.0, -t, 0.0) } else { then(t) };
+            let about = b.angle_at_zero + b.spin * ut;
+            let at = turned(Vec3d::new(RADIUS + FOOT + up, east, 0.0), about);
+            // Root +Z along the local up (body-fixed +X), leaned east.
+            let half = (std::f64::consts::FRAC_PI_2) / 2.0;
+            let (sz, cz) = ((about + lean) / 2.0).sin_cos();
+            let q = after([0.0, 0.0, sz, cz], [0.0, half.sin(), 0.0, half.cos()]);
+            let spin = b.spin + (lean - last) / DT;
+            last = lean;
+            let contacts: Vec<Value> = if t < 1e-9 {
+                vec![]
+            } else {
+                [-HALF_BASE, HALF_BASE].iter().map(|e| { let p = turned(Vec3d::new(RADIUS, east + e, 0.0), about); serde_json::json!({"part": 1, "point": [p.x, p.y, p.z], "normal": [0, 0, 0], "depth_m": 0, "impulse_n_s": 0.0}) }).collect()
+            };
+            let thrust = if t < 0.03 { 29_000.0 } else { thrust_after };
+            let f = turned(Vec3d::new(thrust, 0.0, 0.0), about);
+            lines += &serde_json::json!({
+                "tick": tick, "ut": ut, "vessel": 7, "kind": "step", "position": [at.x, at.y, at.z], "com": [at.x, at.y, at.z], "rotation": q,
+                "spin": [0.0, 0.0, spin], "mass_kg": MASS, "contacts": contacts,
+                "forces": {"thrust": {"force": [f.x, f.y, f.z], "moment": [0.0, 0.0, 0.0]}, "contact": {"force": [if t < 1e-9 { 0.0 } else { 29_000.0 }, 0.0, 0.0]}},
+            }).to_string();
+            lines.push('\n');
+        }
+        Traced::read(lines.as_bytes(), &b, 7).unwrap()
+    }
+
+    fn figures(then: impl Fn(f64) -> (f64, f64, f64)) -> Figures {
+        flown(then, 0.0).touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground()).unwrap()
+    }
+
+    /// Which of checks 3 to 6 fail.
+    fn failing(f: &Figures) -> Vec<usize> {
+        f.judged().iter().enumerate().filter(|(_, (ok, _))| !ok).map(|(i, _)| i + 3).collect()
+    }
+
+    #[test]
+    fn a_craft_that_comes_down_and_stands_passes_everything() {
+        let f = figures(|_| (0.0, 0.0, 0.0));
+        assert!((f.down - 1.0).abs() < 1e-6 && f.sideways < 1e-6 && f.lean < 1e-6, "{f:?}");
+        assert!(f.fair(1.0) && !f.fair(0.5) && f.let_go(), "{f:?}");
+        assert_eq!(failing(&f), Vec::<usize>::new(), "{f:?}");
+        // The ground turns at 175 m/s under it and it is seen to stand still.
+        assert!(f.rocking < 1e-6 && f.creep < 1e-6, "{f:?}");
+        // What it had to lose is its fall's.
+        assert!((f.energy_at_contact - 0.5 * MASS).abs() < 0.05 * MASS, "{f:?}");
+    }
+
+    #[test]
+    fn a_craft_that_rocks_forever_is_never_at_rest() {
+        let f = figures(|t| (0.0004 * (t * 9.0).sin(), 0.0, 0.0));
+        assert_eq!(f.rest_after, None);
+        assert_eq!(failing(&f), vec![5, 6], "{f:?}");
+    }
+
+    #[test]
+    fn a_craft_that_creeps_slowly_is_caught_by_how_far_it_went() {
+        let f = figures(|t| (0.00005 * t, 0.0, 0.0));
+        assert!(f.rocking < REST_M_S && (f.creep - 0.003).abs() < 1e-4, "{f:?}");
+        assert_eq!(failing(&f), vec![6], "{f:?}");
+    }
+
+    #[test]
+    fn a_craft_thrown_up_by_the_ground_has_gained_energy() {
+        // Off the ground at 1.5 m/s, having come down at 1.
+        let g = 9.8;
+        let f = figures(|t| (0.0, if t < 3.0 / g { 1.5 * t - 0.5 * g * t * t } else { 0.0 }, 0.0));
+        assert!(f.energy_above > 0.5 * MASS, "{f:?}");
+        assert!(failing(&f).contains(&3), "{f:?}");
+        // At the same speed it came down with, it has only bounced.
+        let f = figures(|t| (0.0, if t < 1.9 / g { 0.95 * t - 0.5 * g * t * t } else { 0.0 }, 0.0));
+        assert!(!failing(&f).contains(&3), "{f:?}");
+    }
+
+    #[test]
+    fn a_craft_kicked_sideways_moves_faster_than_tipping_explains() {
+        let f = figures(|t| (0.5 * t.min(0.5), 0.0, 0.0));
+        assert!((f.sideways_after - 0.5).abs() < 1e-6 && f.tipping < 0.4, "{f:?}");
+        assert!(failing(&f).contains(&4), "{f:?}");
+    }
+
+    #[test]
+    fn a_craft_left_leaning_is_not_square() {
+        let f = figures(|t| (0.0, 0.0, 0.01 * (t / 0.5).min(1.0)));
+        assert!((f.off_square - 0.573).abs() < 0.01, "{f:?}");
+        assert_eq!(failing(&f), vec![5], "{f:?}");
+    }
+
+    #[test]
+    fn a_ground_that_leans_wants_a_craft_that_leans_with_it() {
+        let lean = 0.01f64;
+        let t = flown(|t| (0.0, 0.0, lean * (t / 0.5).min(1.0)), 0.0);
+        let g = Ground { normal: Vec3d::new(lean.cos(), lean.sin(), 0.0), ..ground() };
+        let f = t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &g).unwrap();
+        assert!(f.off_square < 0.001 && f.lean < 0.001, "{f:?}");
+    }
+
+    #[test]
+    fn a_craft_still_held_by_its_engine_cannot_be_judged() {
+        let t = flown(|_| (0.0, 0.0, 0.0), 10.0);
+        assert!(t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground()).is_err());
+    }
+
+    #[test]
+    fn a_trace_with_no_landing_has_none() {
+        let t = flown(|_| (0.0, 0.0, 0.0), 0.0);
+        assert!(t.touchdown(0.0, 1.5).is_err());
+        assert!(t.touchdown(10.0, 60.0).is_err(), "it stands: that is no touchdown");
+    }
+
+    /// What a craft that broke does is judged while it is whole: the jump
+    /// of its centre of mass as parts go is no motion.
+    #[test]
+    fn a_loss_ends_what_is_judged() {
+        let mut t = flown(|t| (if t > 20.0 { 5.0 } else { 0.0 }, 0.0, 0.0), 0.0);
+        let f = |t: &Traced| t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground()).unwrap();
+        assert!(f(&t).energy_above > 1e6);
+        t.losses.push((22.0, "a part".into()));
+        let cut = f(&t);
+        assert!(cut.energy_above < 0.0 && cut.sideways_after < 1e-6, "{cut:?}");
+        assert!(failing(&cut).contains(&6), "it did not stand for the time asked: {cut:?}");
+    }
+
+    /// Tipping can give no more than the fall and the drop to flat hold.
+    #[test]
+    fn tipping_gives_no_more_than_there_was() {
+        for down in [0.0, 0.5, 2.0] {
+            for lever in [0.0, 0.3, 1.0] {
+                for lean in [0.0f64, 0.01, 0.1] {
+                    let (height, gravity) = (2.0, 9.8);
+                    let v = tipping(down, lever, height, lean, 1.0, gravity);
+                    let had = 0.5 * down * down + gravity * (lever * lean.sin() + height * (1.0 - lean.cos()));
+                    assert!(0.5 * v * v <= had + 1e-12, "{down} {lever} {lean}: {v}");
+                }
+            }
+        }
+        assert_eq!(tipping(2.0, 0.0, 2.0, 0.0, 1.0, 9.8), 0.0, "square onto a point under it, nothing tips");
+    }
+}

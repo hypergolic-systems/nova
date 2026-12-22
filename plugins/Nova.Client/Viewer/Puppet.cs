@@ -442,6 +442,16 @@ namespace Nova.Client {
 
     static List<object> Triple(double x, double y, double z) => new List<object> { x, y, z };
 
+    // What a pilot outside KSP flies on (TestHooks, `fly`).
+    object HookPilotView() {
+      R.Snapshot s = playout.Newest;
+      int sent = realtime != null ? realtime.Sent.Count : 0;
+      return new Dictionary<string, object> {
+        ["snapshot"] = s != null ? Encoded(s) : null,
+        ["tag"] = sent > 0 ? realtime.Sent.Keys[sent - 1] : 0ul,
+      };
+    }
+
     object HookSnapshot() {
       R.Snapshot s = playout.Newest;
       if (s == null) return null;
