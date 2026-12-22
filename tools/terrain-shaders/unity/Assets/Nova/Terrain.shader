@@ -33,6 +33,7 @@
 //
 // PER PLANET (Material)
 //   _Albedo, _Normal   Texture2DArray, from the bundle: "Albedo", "Normal".
+//   _Noise      Texture3D, from the bundle: "Noise".
 //   _Palette    vector[8] (SetVectorArray)  recipe.rs `palette`, as it is
 //               there (linear). It is the mean colour of the ground.
 //   _LayerOf    float[8] (SetFloatArray)  the texture layer of each material:
@@ -69,6 +70,7 @@ Shader "Nova/Terrain" {
   Properties {
     _Albedo ("Albedo, height in alpha", 2DArray) = "" {}
     _Normal ("Normals", 2DArray) = "" {}
+    _Noise ("Random numbers", 3D) = "" {}
     _Morph ("Morph to parent", Range(0,1)) = 0
     _TexOffset ("Centre from the planet's, wrapped", Vector) = (0,0,0,0)
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)

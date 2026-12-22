@@ -8,6 +8,7 @@
 
 UNITY_DECLARE_TEX2DARRAY(_Albedo);
 UNITY_DECLARE_TEX2DARRAY(_Normal);
+sampler3D _Noise;
 float4 _Palette[8];
 float _LayerOf[8];
 float4 _TexOffset, _Up, _RockSlope, _RockShade, _HazeColour;
@@ -23,12 +24,15 @@ struct appdata {
 };
 struct v2f {
   float4 pos : SV_POSITION;
+  // Shares, which sum to 1.
   float4 w0 : TEXCOORD0;
   float4 w1 : TEXCOORD1;
   float3 at : TEXCOORD2;
   float3 normal : TEXCOORD3;
   float3 world : TEXCOORD4;
   UNITY_LIGHTING_COORDS(5, 6)
+  // The mean colour of all but material 4, linear, times their share.
+  float3 tint : TEXCOORD7;
 };
 
 v2f vert (appdata v) {
@@ -38,8 +42,11 @@ v2f vert (appdata v) {
   // neighbour.
   v.vertex.xyz += v.morph * _Morph;
   o.pos = UnityObjectToClipPos(v.vertex);
-  o.w0 = v.w0;
-  o.w1 = v.w1;
+  float sum = dot(v.w0, 1) + dot(v.w1, 1) + 1e-5;
+  o.w0 = v.w0 / sum;
+  o.w1 = v.w1 / sum;
+  o.tint = o.w0.x * _Palette[0].rgb + o.w0.y * _Palette[1].rgb + o.w0.z * _Palette[2].rgb + o.w0.w * _Palette[3].rgb
+    + o.w1.y * _Palette[5].rgb + o.w1.z * _Palette[6].rgb + o.w1.w * _Palette[7].rgb;
   o.at = v.vertex.xyz;
   o.normal = v.normal + v.lean * (2 * _Morph);
   o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
@@ -55,11 +62,18 @@ v2f vert (appdata v) {
 // them all.
 #define PERIOD 12500.0
 #define FINEST 6
-static const float2 TURN[7] = {
-  float2(1, 0), float2(3, 4), float2(-7, 24), float2(-117, 44),
-  float2(-527, -336), float2(-237, -3116), float2(11753, -10296)
-};
-static const float PER[7] = { 1, 5, 25, 125, 625, 3125, 15625 };
+// Its real and imaginary part, and how many times smaller.
+float3 scale (int level) {
+  // Not an array: some drivers copy one for every pixel.
+  float3 s = float3(1, 0, 1);
+  if (level == 1) s = float3(3, 4, 5);
+  if (level == 2) s = float3(-7, 24, 25);
+  if (level == 3) s = float3(-117, 44, 125);
+  if (level == 4) s = float3(-527, -336, 625);
+  if (level == 5) s = float3(-237, -3116, 3125);
+  if (level >= 6) s = float3(11753, -10296, 15625);
+  return s;
+}
 
 float2 times(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 
@@ -79,41 +93,32 @@ uint hash (uint3 v) {
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
   return v.x ^ v.z;
 }
-float field (int level, float3 at, float3 offset) {
-  float cells = 2 * PER[level];
+// The field is random numbers at whole places, blended smoothly between them:
+// _Noise holds NOISE of them along each axis, one a texel, and repeats. All
+// but the widest cells are a multiple of that in PERIOD.
+#define NOISE 50.0
+float field (int level, float per, float3 at, float3 offset) {
+  float cells = 2 * per / PERIOD;
   // Wide cells are found from the planet's centre, where a few centimetres do
-  // not count, and never repeat. Fine ones need the wrapped offset.
-  bool wide = level <= 2;
-  if (wide) offset = _Up.xyz * _Up.w;
-  float3 q = offset * (cells / PERIOD), whole = floor(q);
-  float3 x = at * (cells / PERIOD) + (q - whole);
+  // not count: they do not repeat with PERIOD. Fine ones need the wrapped
+  // offset.
+  if (level <= 2) offset = _Up.xyz * _Up.w;
+  float3 q = offset * cells;
+  float3 x = at * cells + (q - NOISE * floor(q / NOISE)) + 17 * level;
   float3 i = floor(x), f = x - i;
-  f = f * f * (3 - 2 * f);
-  i += whole;
-  float v = 0;
-  for (int k = 0; k < 8; k++) {
-    float3 c = float3(k & 1, (k >> 1) & 1, k >> 2), n = i + c;
-    // The half: a GPU's division may come out just under a whole number, and
-    // the two sides of a wrap would then differ.
-    n = wide ? n + 4194304.0 : n - cells * floor((n + 0.5) / cells);
-    float3 w = lerp(1 - f, f, c);
-    v += w.x * w.y * w.z * ((hash(uint3(n) + uint3(0, 0, 65536u * (uint)level)) & 65535u) / 65535.0);
-  }
-  return v * 9;
+  return tex3Dlod(_Noise, float4((i + f * f * (3 - 2 * f) + 0.5) / NOISE, 0)).r * 9;
 }
 float2 shift (float number) {
   uint h = hash(uint3((uint)number, 77u, 5u));
   return float2(h & 1023u, (h >> 10u) & 1023u) / 1024.0;
 }
 
-Texel texel (float layer, int level, float2 moved, float2 p, float2 offset, float2 dx, float2 dy) {
-  float2 k = TURN[level];
+// `soft` is by how much the texture is blurred.
+Texel texel (float layer, float3 scale, float soft, float2 moved, float2 p, float2 offset, float2 dx, float2 dy) {
+  float2 k = scale.xy;
   float3 uv = float3(times(k, p / PERIOD) + frac(times(k, offset / PERIOD)) + moved, layer);
-  // Blades of grass tens of metres long, seen from a height, are wrong:
-  // what grows is blurred into patches where its tiles are enlarged.
-  float soft = layer <= 2 ? PERIOD * exp2(-4 * saturate((5 - level) * 0.8)) : PERIOD;
-  dx = times(k, dx / soft);
-  dy = times(k, dy / soft);
+  dx = times(k, dx * (soft / PERIOD));
+  dy = times(k, dy * (soft / PERIOD));
   Texel t;
 #ifdef NOVA_COUNT
   samples += 2;
@@ -121,7 +126,7 @@ Texel texel (float layer, int level, float2 moved, float2 p, float2 offset, floa
   t.colour = _Albedo.SampleGrad(sampler_Albedo, uv, dx, dy);
   float2 n = _Normal.SampleGrad(sampler_Normal, uv, dx, dy).xy * 2 - 1;
   // Back from the texture's turn to the ground's axes.
-  t.slope = times(float2(k.x, -k.y) / PER[level], n);
+  t.slope = times(float2(k.x, -k.y) / scale.z, n);
   return t;
 }
 
@@ -143,20 +148,23 @@ struct Position { float3 at, dx, dy, planes, offset; };
 
 // One layer at one scale: colour with height in alpha, and the lean of its
 // normal in object space.
-void layer_at (float layer, int level, float2 moved, Position p, float share, inout float4 colour, inout float3 lean) {
+void layer_at (float layer, int level, float3 scale, float2 moved, Position p, float share, inout float4 colour, inout float3 lean) {
   Texel t;
+  // Blades of grass tens of metres long, seen from a height, are wrong:
+  // what grows is blurred into patches where its tiles are enlarged.
+  float soft = layer <= 2 ? exp2(4 * saturate((5 - level) * 0.8)) : 1;
   [branch] if (p.planes.x > 0) {
-    t = texel(layer, level, moved, p.at.yz, p.offset.yz, p.dx.yz, p.dy.yz);
+    t = texel(layer, scale, soft, moved, p.at.yz, p.offset.yz, p.dx.yz, p.dy.yz);
     colour += t.colour * (share * p.planes.x);
     lean.yz += t.slope * (share * p.planes.x);
   }
   [branch] if (p.planes.y > 0) {
-    t = texel(layer, level, moved, p.at.zx, p.offset.zx, p.dx.zx, p.dy.zx);
+    t = texel(layer, scale, soft, moved, p.at.zx, p.offset.zx, p.dx.zx, p.dy.zx);
     colour += t.colour * (share * p.planes.y);
     lean.zx += t.slope * (share * p.planes.y);
   }
   [branch] if (p.planes.z > 0) {
-    t = texel(layer, level, moved, p.at.xy, p.offset.xy, p.dx.xy, p.dy.xy);
+    t = texel(layer, scale, soft, moved, p.at.xy, p.offset.xy, p.dx.xy, p.dy.xy);
     colour += t.colour * (share * p.planes.z);
     lean.xy += t.slope * (share * p.planes.z);
   }
@@ -169,34 +177,29 @@ Ground ground (v2f i) {
   float3 n = normalize(i.normal);
   g.up = normalize(_Up.xyz * max(_Up.w, 1) + i.at);
 
-  // What it is made of. Steep ground is rock.
-  float w[8] = { i.w0.x, i.w0.y, i.w0.z, i.w0.w, i.w1.x, i.w1.y, i.w1.z, i.w1.w };
-  float sum = 1e-5;
-  int j;
-  for (j = 0; j < 8; j++) sum += w[j];
+  // What it is made of. Steep ground is rock, and the steeper the darker
+  // (nova_terrain::bake, for the globe too).
   float upright = dot(n, g.up);
   float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright);
-  float3 colours[8];
-  for (j = 0; j < 8; j++) colours[j] = _Palette[j].rgb;
-  // The steeper rock is, the darker (nova_terrain::bake, for the globe too).
-  colours[4] *= lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
-  for (j = 0; j < 8; j++) w[j] = w[j] / sum * (1 - rock);
-  w[4] += rock;
+  float shade = lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
+  float4 w0 = i.w0 * (1 - rock), w1 = i.w1 * (1 - rock);
+  w1.x += rock;
+  float3 tint = i.tint * (1 - rock) + _Palette[4].rgb * (shade * w1.x);
 
   // The two that count most are textured, less the third's share, so that
   // nothing jumps where one takes another's place.
-  float3 tint = 0;
-  float first = -1, second = -1, third = 0;
+  float first = w0.x, second = -1, third = 0;
   int a = 0, b = 0;
-  for (j = 0; j < 8; j++) {
-    tint += w[j] * colours[j];
-    if (w[j] > first) { third = second; second = first; b = a; first = w[j]; a = j; }
-    else if (w[j] > second) { third = second; second = w[j]; b = j; }
-    else third = max(third, w[j]);
-  }
+#define NEXT(share, j) \
+  if (share > first) { third = second; second = first; b = a; first = share; a = j; } \
+  else if (share > second) { third = second; second = share; b = j; } \
+  else third = max(third, share);
+  NEXT(w0.y, 1) NEXT(w0.z, 2) NEXT(w0.w, 3) NEXT(w1.x, 4) NEXT(w1.y, 5) NEXT(w1.z, 6) NEXT(w1.w, 7)
+#undef NEXT
   float2 pair = max(float2(first, second) - max(third, 0), 0) + float2(1e-4, 0);
   float both = pair.x + pair.y;
   pair /= both;
+  float layer_a = _LayerOf[a], layer_b = _LayerOf[b];
 
   Position p;
   p.at = i.at;
@@ -213,29 +216,30 @@ Ground ground (v2f i) {
   float fine = FINEST - 1 - x;
   int level = min((int)floor(fine), FINEST);
   float finer = smoothstep(0.25, 0.75, fine - level);
-  // Four candidates, two scales with two shifts each. The two that count most
-  // are drawn, less the third's share.
-  float4 share = 0, number = 0;
-  float patchy = 0;
-  int s;
-  for (s = 0; s < 2; s++) {
-    float part = s == 0 ? 1 - finer : finer;
-    [branch] if (part > 0) {
-      float v = field(level + s, p.at, p.offset), low = floor(v);
-      float high = smoothstep(0.25, 0.75, v - low);
-      patchy += part * (v / 9 - 0.5);
-      if (s == 0) { share.xy = part * float2(1 - high, high); number.xy = float2(low, low + 1); }
-      else { share.zw = part * float2(1 - high, high); number.zw = float2(low, low + 1); }
-    }
+  float3 coarse = scale(level), close = scale(level + 1);
+  // Four candidates, two scales with two shifts each: the share of each, the
+  // number of its shift, and which scale. The two that count most are drawn,
+  // less the third's share.
+  float3 top = 0, next = 0;
+  float rest = 0, patchy = 0;
+#define TAP(tap) \
+  if (tap.x > top.x) { rest = next.x; next = top; top = tap; } \
+  else if (tap.x > next.x) { rest = next.x; next = tap; } \
+  else rest = max(rest, tap.x);
+  [branch] if (finer < 1) {
+    float v = field(level, coarse.z, p.at, p.offset), low = floor(v), high = smoothstep(0.25, 0.75, v - low);
+    patchy += (1 - finer) * (v / 9 - 0.5);
+    float3 one = float3((1 - finer) * (1 - high), low, 0), two = float3((1 - finer) * high, low + 1, 0);
+    TAP(one) TAP(two)
   }
-  float top = -1, next = -1, rest = 0;
-  int ta = 0, tb = 0;
-  for (s = 0; s < 4; s++) {
-    if (share[s] > top) { rest = next; next = top; tb = ta; top = share[s]; ta = s; }
-    else if (share[s] > next) { rest = next; next = share[s]; tb = s; }
-    else rest = max(rest, share[s]);
+  [branch] if (finer > 0) {
+    float v = field(level + 1, close.z, p.at, p.offset), low = floor(v), high = smoothstep(0.25, 0.75, v - low);
+    patchy += finer * (v / 9 - 0.5);
+    float3 one = float3(finer * (1 - high), low, 1), two = float3(finer * high, low + 1, 1);
+    TAP(one) TAP(two)
   }
-  float2 taps = max(float2(top, next) - max(rest, 0), 0) + float2(1e-4, 0);
+#undef TAP
+  float2 taps = max(float2(top.x, next.x) - rest, 0) + float2(1e-4, 0);
   taps /= taps.x + taps.y;
 #ifdef NOVA_ONE_TAP
   taps = float2(1, 0);
@@ -244,18 +248,19 @@ Ground ground (v2f i) {
   float4 ca = 0, cb = 0;
   float3 la = 0, lb = 0;
   // Two materials may share a texture.
-  bool same = _LayerOf[a] == _LayerOf[b];
-  for (s = 0; s < 2; s++) {
-    int t = s == 0 ? ta : tb;
-    float part = s == 0 ? taps.x : taps.y;
-    [branch] if (part > 0) {
-      int l = level + (t >> 1);
-      float2 moved = shift(number[t]);
-      layer_at(_LayerOf[a], l, moved, p, part, ca, la);
-      [branch] if (pair.y > 0 && !same) layer_at(_LayerOf[b], l, moved, p, part, cb, lb);
-    }
+  bool same = layer_a == layer_b;
+#define DRAW(tap, part) { \
+    int l = level + (int)tap.z; \
+    float3 k = tap.z > 0 ? close : coarse; \
+    float2 moved = shift(tap.y); \
+    layer_at(layer_a, l, k, moved, p, part, ca, la); \
+    [branch] if (pair.y > 0 && !same) layer_at(layer_b, l, k, moved, p, part, cb, lb); \
   }
-
+  DRAW(top, taps.x)
+#ifndef NOVA_ONE_TAP
+  [branch] if (taps.y > 0) DRAW(next, taps.y)
+#endif
+#undef DRAW
   if (same) { cb = ca; lb = la; }
 
   // The higher of the two shows through: grass between stones.
@@ -264,11 +269,11 @@ Ground ground (v2f i) {
   shown /= shown.x + shown.y;
   // Blended edges only near; far away their mean is what is seen.
   shown = lerp(pair, shown, saturate(1.5 - x * 0.5));
-  tint = max(tint + (shown.x - pair.x) * both * (colours[a] - colours[b]), 0);
+  tint = max(tint + (shown.x - pair.x) * both * (_Palette[a].rgb * (a == 4 ? shade : 1) - _Palette[b].rgb * (b == 4 ? shade : 1)), 0);
 
   float fades = smoothstep(200000, 30000, away);
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;
-  float rocky = saturate(shown.x * (_LayerOf[a] == 4) + shown.y * (_LayerOf[b] == 4));
+  float rocky = saturate(shown.x * (layer_a == 4) + shown.y * (layer_b == 4));
   // Rock's grain is even, and from afar only mottles what the shape shows.
   detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
   // Lighter and darker by the patch, half a tile wide: one even grey has no
@@ -280,7 +285,7 @@ Ground ground (v2f i) {
     float height = _Up.w - _PlanetRadius + rise + (dot(i.at, i.at) - rise * rise) / (2 * _PlanetRadius);
     float pixel = max(abs(dot(p.dx, _Up.xyz)), abs(dot(p.dy, _Up.xyz)));
     // They lie a little aslant.
-    detail *= exp2(0.75 * beds(height + 28 * field(0, p.at, p.offset), pixel) * faced * _Detail * fades);
+    detail *= exp2(0.75 * beds(height + 28 * field(0, 1, p.at, p.offset), pixel) * faced * _Detail * fades);
   }
   g.albedo = LinearToGammaSpace(tint) * max(detail, 0);
   float3 lean = (la * shown.x + lb * shown.y) * (lerp(0.85, 1.4, rocky) * _NormalStrength * fades / (1 + lerp(0.35, 0.15, rocky) * max(x, 0)));

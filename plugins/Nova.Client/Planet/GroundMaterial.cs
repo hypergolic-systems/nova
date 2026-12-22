@@ -15,6 +15,7 @@ namespace Nova.Client.Planet {
 
     static Shader shader, depth;
     static Texture2DArray albedo, normal;
+    static Texture3D noise;
 
     // What the recipe's eight materials (nova-terrain's recipe.rs) look like:
     // layers of the bundle's textures.
@@ -47,8 +48,9 @@ namespace Nova.Client.Planet {
       depth = bundle.LoadAsset<Shader>("TerrainDepth");
       albedo = bundle.LoadAsset<Texture2DArray>("Albedo");
       normal = bundle.LoadAsset<Texture2DArray>("Normal");
+      noise = bundle.LoadAsset<Texture3D>("Noise");
       bundle.Unload(false);
-      if (shader == null || depth == null || albedo == null || normal == null) return "Nova's terrain shader (" + File + ") is not whole.";
+      if (shader == null || depth == null || albedo == null || normal == null || noise == null) return "Nova's terrain shader (" + File + ") is not whole.";
       if (!shader.isSupported) return "Nova's terrain shader (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
       foreach (Texture2DArray t in new[] { albedo, normal })
         if (!SystemInfo.SupportsTextureFormat(t.format)) return "Nova's terrain textures (" + File + ") are of a kind the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot draw: " + t.format + ".";
@@ -66,6 +68,7 @@ namespace Nova.Client.Planet {
       var m = new Material(shader) { name = "Nova ground of " + name };
       m.SetTexture("_Albedo", albedo);
       m.SetTexture("_Normal", normal);
+      m.SetTexture("_Noise", noise);
       var palette = new Vector4[8];
       Native.Info info = ground.Info;
       for (int i = 0; i < 8; i++) palette[i] = new Vector4(info.Palette[3 * i], info.Palette[3 * i + 1], info.Palette[3 * i + 2], 1f);

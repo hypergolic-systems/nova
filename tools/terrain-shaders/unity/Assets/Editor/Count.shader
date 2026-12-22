@@ -4,6 +4,7 @@ Shader "Hidden/Nova/Count" {
   Properties {
     _Albedo ("Albedo, height in alpha", 2DArray) = "" {}
     _Normal ("Normals", 2DArray) = "" {}
+    _Noise ("Random numbers", 3D) = "" {}
     _Morph ("Morph to parent", Range(0,1)) = 0
     _TexOffset ("Centre from the planet's, wrapped", Vector) = (0,0,0,0)
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)

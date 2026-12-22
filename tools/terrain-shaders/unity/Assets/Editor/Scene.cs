@@ -22,6 +22,7 @@ public class Scene : IDisposable {
     depth = new Material(bundle.LoadAsset<Shader>("TerrainDepth"));
     ground.SetTexture("_Albedo", bundle.LoadAsset<Texture2DArray>("Albedo"));
     ground.SetTexture("_Normal", bundle.LoadAsset<Texture2DArray>("Normal"));
+    ground.SetTexture("_Noise", bundle.LoadAsset<Texture3D>("Noise"));
     ground.SetFloatArray("_LayerOf", layers);
     ground.SetVectorArray("_Palette", palette);
     camera = Child("camera").AddComponent<Camera>();
