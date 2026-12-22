@@ -67,7 +67,7 @@ namespace Nova.ViewerCases {
     public static string Neighbours() {
       int frames = 0, most = 0, building = 0;
       // Split much farther off than we do, too: the limit is then met often.
-      foreach (double finest in new[] { PatchTree.RoughAt, 40 }) foreach (int slowest in new[] { 0, 3, 40 }) {
+      foreach (double finest in new[] { PatchTree.RoughOf(0), PatchTree.RoughOf(1), PatchTree.RoughAt, 40 }) foreach (int slowest in new[] { 0, 3, 40 }) {
         var ground = new Ground(0.2, slowest, 0, finest);
         foreach (Vec3 eye in Trips()) {
           ground.Frame(eye, eye * (-1 / eye.Length));
@@ -112,7 +112,7 @@ namespace Nova.ViewerCases {
       int drawn = 0;
       var eyes = new List<Vec3> { Above(20, 33, 2), Above(35.264, 45, 300), Above(-60, -120, 20000), Above(3, 100, 5000) };
       for (int i = 0; i < 30; i++) eyes.Add(Above(i * 5 - 75, i * 77, 20 + i * 100));
-      foreach (double finest in new[] { PatchTree.RoughAt, 40 }) foreach (Vec3 eye in eyes) {
+      foreach (double finest in new[] { PatchTree.RoughOf(0), PatchTree.RoughOf(1), PatchTree.RoughAt, 40 }) foreach (Vec3 eye in eyes) {
         var ground = new Ground(0.2, 2, 0, finest);
         int frames = 0;
         do { ground.Frame(eye, eye * -1); Check(++frames < 400, "never settles"); } while (!ground.Tree.Settled);

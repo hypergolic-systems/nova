@@ -71,6 +71,8 @@ namespace Nova.Client.Planet {
     List<Patch> shown = new List<Patch>(), before = new List<Patch>();
     bool covered;
     float opacity;
+    // KSP's settings, as they were last followed.
+    int detail = -1, shaders = -1;
 
     Vector3d eye;
     float now;
@@ -144,6 +146,7 @@ namespace Nova.Client.Planet {
       now = Time.realtimeSinceStartup;
       frame++;
       GroundMaterial.SetOpacity(globe.Material, opacity);
+      Follow();
       Place();
       Collect(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
@@ -157,6 +160,18 @@ namespace Nova.Client.Planet {
       figures.WorstMs = Math.Max(figures.WorstMs, ms);
       long more = GC.GetTotalMemory(false) - memory;
       if (more > 0) figures.Garbage += more;
+    }
+
+    // The player's settings, which may change in flight.
+    void Follow() {
+      int wanted = PQSCache.PresetList != null ? PQSCache.PresetList.presetIndex : int.MaxValue;
+      if (wanted == detail && GameSettings.TERRAIN_SHADER_QUALITY == shaders) return;
+      detail = wanted;
+      shaders = GameSettings.TERRAIN_SHADER_QUALITY;
+      foreach (Globe g in globes) {
+        g.Tree.Finest = PatchTree.RoughOf(detail);
+        GroundMaterial.SetQuality(g.Material, shaders);
+      }
     }
 
     void OnApplicationQuit() {

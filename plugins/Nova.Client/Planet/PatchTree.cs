@@ -110,6 +110,10 @@ namespace Nova.Client.Planet {
     // share of the distance (at 60 degrees over 1080 lines about 11 pixels:
     // it is a bound, and the ground seldom near it).
     public const double RoughAt = 3.0, Rough = 0.012;
+    // RoughAt for each of KSP's terrain details, low to high: the ground's
+    // shape is lost with it, first far off.
+    static readonly double[] RoughFor = { SplitAt, 2.3, RoughAt };
+    public static double RoughOf(int detail) => RoughFor[Math.Max(0, Math.Min(RoughFor.Length - 1, detail))];
     // The first levels have sides that are not small beside the planet: their
     // middles are farther than their nearest ground.
     const uint Curved = 7;

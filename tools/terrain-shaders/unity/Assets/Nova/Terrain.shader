@@ -65,8 +65,12 @@
 //   _HazeScaleHeight  float, metres.
 //   _HazeColour       colour as seen (gamma), lit by the Sun.
 //
-// Texture samples a pixel: at most 24 in the base pass and 12 for each
-// further light; 2 where one material, one direction and one tile count.
+//   NOVA_PLAIN  keyword: for weak graphics cards. Textures have no relief and
+//               do not blend from one material to the next; colours do.
+//
+// Texture samples a pixel, besides at most three of _Noise: at most 24 in the
+// base pass (6 with NOVA_PLAIN and one tile) and 12 for each further light;
+// 2 where one material, one direction and one tile count.
 Shader "Nova/Terrain" {
   Properties {
     _Albedo ("Albedo, height in alpha", 2DArray) = "" {}
@@ -99,6 +103,7 @@ Shader "Nova/Terrain" {
       #pragma vertex vert
       #pragma fragment base
       #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap
+      #pragma multi_compile_local __ NOVA_PLAIN
       #include "NovaTerrain.cginc"
       ENDCG
     }

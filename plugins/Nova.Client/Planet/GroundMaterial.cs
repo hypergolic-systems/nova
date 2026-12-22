@@ -93,6 +93,11 @@ namespace Nova.Client.Planet {
       return m;
     }
 
+    // KSP's setting "Terrain shaders": its lower two for weak graphics cards.
+    public static void SetQuality(Material m, int quality) {
+      if (quality < 2) m.EnableKeyword("NOVA_PLAIN"); else m.DisableKeyword("NOVA_PLAIN");
+    }
+
     public static void SetOpacity(Material m, float opacity) => m.SetFloat(OpacityId, opacity);
   }
 }

@@ -148,9 +148,13 @@ Texel texel (float layer, float3 scale, float soft, float2 moved, float2 p, floa
   dy = times(k, dy * (soft / PERIOD));
   Texel t;
   t.colour = _Albedo.SampleGrad(sampler_Albedo, uv, dx, dy);
+#ifdef NOVA_PLAIN
+  t.slope = 0;
+#else
   float2 n = _Normal.SampleGrad(sampler_Normal, uv, dx, dy).xy * 2 - 1;
   // Back from the texture's turn to the ground's axes.
   t.slope = times(float2(k.x, -k.y) / scale.z, n);
+#endif
 #ifdef NOVA_COUNT
   samples += 2;
 #endif
@@ -228,6 +232,10 @@ Ground ground (v2f i) {
   pair = max(pair + float2(apart, -apart), 0);
   float both = pair.x + pair.y;
   pair /= both;
+#ifdef NOVA_PLAIN
+  // The blend stays in the colour.
+  pair = float2(1, 0);
+#endif
   float layer_a = _LayerOf[a], layer_b = _LayerOf[b];
 
   Position p;
