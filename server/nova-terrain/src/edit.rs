@@ -158,6 +158,14 @@ impl Edit {
     }
 }
 
+/// How wide a patch, or part of one, is on the unit sphere for what it is on
+/// the cube, square to its sides and at least. The lines at `u` and `u + d` of
+/// a face are great circles; a place `v` along the one is `d / (sqrt(1 + u^2)
+/// sqrt(1 + (u + d)^2 + v^2))` or more from the other. That is least at the
+/// cube's corners: `d / sqrt(6)`, 0.408 of `d`. (Along a side it is
+/// `sqrt(2) / 3`, 0.471.)
+const NARROWEST: f64 = 0.408;
+
 /// The levels of the quadtree edits are kept at.
 const LEVELS: [u8; 6] = [0, 3, 6, 9, 12, 15];
 
@@ -176,9 +184,7 @@ impl Edits {
         let list: Vec<Edit> = by_id.into_values().collect();
         let mut out = Edits::default();
         for (i, e) in list.iter().enumerate() {
-            // A patch's side is at least half as long on the sphere as on
-            // the cube.
-            let slot = LEVELS.iter().rposition(|l| PatchKey::side(*l) * radius_m * 0.5 >= 2.0 * e.reach_m()).unwrap_or(0);
+            let slot = LEVELS.iter().rposition(|l| PatchKey::side(*l) * radius_m * NARROWEST >= 2.0 * e.reach_m()).unwrap_or(0);
             for k in touching(e, LEVELS[slot], radius_m) {
                 out.under[slot].entry(k).or_default().push(i as u32);
             }
@@ -256,8 +262,7 @@ pub(crate) fn reaches_within(e: &Edit, key: PatchKey, radius_m: f64, cells: i64)
 
 /// Whether an edit that reaches a patch may reach one of its sides.
 pub(crate) fn reaches_a_side(e: &Edit, key: PatchKey, radius_m: f64) -> bool {
-    // A cell is at least half as wide on the sphere as on the cube.
-    let cells = (e.reach_m() / (PatchKey::side(key.level) * radius_m / CELLS as f64 * 0.5)).ceil();
+    let cells = (e.reach_m() / (PatchKey::side(key.level) * radius_m / CELLS as f64 * NARROWEST)).ceil();
     cells * 2.0 >= CELLS as f64 || key.distance(e.dir, -(cells as i64)) > 0.0
 }
 
@@ -268,4 +273,43 @@ pub(crate) fn touching(e: &Edit, level: u8, radius_m: f64) -> Vec<PatchKey> {
         found = found.iter().flat_map(|k| k.children()).filter(|k| reaches(e, *k, radius_m)).collect();
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{hash, unit};
+
+    /// Edits near the corners of patches at the cube's corners, where cells
+    /// are narrowest, and near every other kind of place.
+    #[test]
+    fn an_edit_said_to_keep_off_a_patchs_sides_does() {
+        let radius_m = 200_000.0;
+        let (mut kept_off, mut close) = (0, 0);
+        for i in 0..60_000i64 {
+            let h = hash(7, i, 0, 0);
+            let r = |k: u64| unit(h, k);
+            let level = 1 + (r(0) * 12.0) as u8;
+            let last = (1u32 << level) - 1;
+            let at = |r: f64| if i % 3 == 0 { (r * last as f64) as u32 } else if r < 0.5 { 0 } else { last };
+            let key = PatchKey { face: (r(1) * 6.0) as u8, level, x: at(r(2)), y: at(r(3)) };
+            let side = |s: usize, k: i64| match s {
+                0 => key.direction(0, k),
+                1 => key.direction(CELLS as i64, k),
+                2 => key.direction(k, 0),
+                _ => key.direction(k, CELLS as i64),
+            };
+            let dir = key.direction((r(4) * 33.0) as i64, (r(5) * 33.0) as i64);
+            let off = (0..4).flat_map(|s| (0..=CELLS as i64).map(move |k| (s, k))).map(|(s, k)| length(sub(side(s, k), dir)) * radius_m).fold(f64::MAX, f64::min);
+            // Reaches from well short of the nearest side to well over it.
+            let e = Edit { id: 1, dir, shape: EditShape::Flatten { radius_m: (off * (0.6 + 0.8 * r(6))).max(1.0), height_m: 0.0 } };
+            if !reaches_a_side(&e, key, radius_m) {
+                assert!(off >= e.reach_m(), "{key:?}: {:.1} m of reach, a side {off:.1} m away", e.reach_m());
+                kept_off += 1;
+                close += (off < 1.5 * e.reach_m()) as i32;
+            }
+        }
+        // It is not enough to say of every edit that it may.
+        assert!(kept_off > 1000 && close > 100, "{kept_off} {close}");
+    }
 }
