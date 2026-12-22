@@ -333,6 +333,9 @@ fn mun_crust(seed: u64, dir: V, r: f64) -> (Field, f64, f64) {
     let standing = mask_field(seed + 41, p, 55_000.0, 3, 0.5).step(-0.3, 0.25);
     let (mut low, mut rings, mut rim) = (Field::flat(0.0), Field::flat(0.0), 0.0f64);
     for b in MUN_BASINS.iter() {
+        if dot(dir, b.centre) < 1.0 - 2.0 * (b.radius_m / r) * (b.radius_m / r) {
+            continue;
+        }
         let away = away_from(p, b.centre, r) * (1.0 / b.radius_m);
         if away.v > 2.0 {
             continue;
@@ -354,13 +357,19 @@ fn mun_crust(seed: u64, dir: V, r: f64) -> (Field, f64, f64) {
     (crust, rim, lava)
 }
 /// The share of the craters made since the lava that a place still shows:
-/// the plains are younger than what they buried.
+/// the plains are younger than what they buried. Where the plains are is
+/// worked out roughly here, for speed.
 fn mun_kept(seed: u64, dir: V, r: f64) -> f64 {
-    let (crust, _, lava) = mun_crust(seed, dir, r);
-    if crust.v < lava - 60.0 { 0.14 } else { 0.8 }
+    let p = scale(dir, r);
+    let ragged = mask(seed + 40, p, 60_000.0, 2);
+    let low = MUN_BASINS.iter().map(|b| length(sub(dir, b.centre)) * r / b.radius_m + 0.2 * ragged).fold(f64::MAX, f64::min);
+    let low = (-2_300.0 * smoothstep(1.04, 0.70, low)).min(-1_500.0 * smoothstep(185_000.0, 95_000.0, length(sub(dir, *MUN_SAG)) * r + 70_000.0 * ragged));
+    let crust = 420.0 - 620.0 * dir[0] + low + 1_050.0 * mask(seed + 1, p, 85_000.0, 2);
+    if crust < -1_480.0 - 2_600.0 * smoothstep(0.15, -0.55, dir[0]) { MUN_KEPT.0 } else { MUN_KEPT.1 }
 }
+const MUN_KEPT: (f64, f64) = (0.14, 0.8);
 fn mun_since(planet: &Planet) -> Craters {
-    Craters { seed: planet.seed + 10, law: MUN_LAW, largest_m: 22_000.0, smallest_m: 1_300.0 }
+    Craters { seed: planet.seed + 10, law: MUN_LAW, largest_m: 22_000.0, smallest_m: 1_300.0, kept: MUN_KEPT }
 }
 /// Every crater made since the lava whose rim is round `dir`, down to about
 /// a kilometre across; and whether the ground there is a lava plain.
@@ -385,7 +394,7 @@ fn mun_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         shape = shape + ranges(s + 2, p, 13_000.0, 3) * (900.0 * rim);
     }
     // The oldest craters came before the lava, which buried what lay low.
-    let (old, _) = Craters { seed: s + 3, law: MUN_LAW, largest_m: 52_000.0, smallest_m: 11_000.0 }.at(dir, r, detail, |_, _| 0.85);
+    let (old, _) = Craters { seed: s + 3, law: MUN_LAW, largest_m: 52_000.0, smallest_m: 11_000.0, kept: (0.85, 0.85) }.at(dir, r, detail, |_, _| 0.85);
     shape = shape + old;
     let hills = detail.fbm(s + 15, p, 10_500.0, 95.0, 5, 0.5);
     // Lava fills to a level, wrinkled where it settled.
@@ -420,6 +429,9 @@ fn mun_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     h += young.v;
     let mut rayed = 0.0f64;
     for &(centre, radius, seed) in MUN_RAYED.iter() {
+        if dot(dir, centre) < 1.0 - 98.0 * (radius / r) * (radius / r) {
+            continue;
+        }
         let away = scale(sub(dir, centre), r);
         let d = length(away);
         if d > radius * 14.0 {
@@ -530,10 +542,11 @@ fn duna_course(p: V, r: f64) -> (Field, f64) {
 
 /// Above 0 in the young northern lowlands, below in the old highlands. The
 /// line between them is tilted across the planet, as Mars's is.
-fn duna_north(seed: u64, p: V, r: f64) -> Field {
+/// `octaves` of it: fewer is rougher and quicker.
+fn duna_north(seed: u64, p: V, r: f64, octaves: u32) -> Field {
     let axis: V = *DUNA_NORTH;
-    let w = warp_field(seed + 1, p, 300_000.0, 90_000.0, 3);
-    Field { v: dot(p, axis) / r - 0.04, g: scale(axis, 1.0 / r) } + w.back(mask_field(seed + 2, w.at, 330_000.0, 6, 0.5)) * 0.62
+    let w = warp_field(seed + 1, p, 300_000.0, 90_000.0, octaves.div_ceil(2));
+    Field { v: dot(p, axis) / r - 0.04, g: scale(axis, 1.0 / r) } + w.back(mask_field(seed + 2, w.at, 330_000.0, octaves, 0.5)) * 0.62
 }
 static DUNA_NORTH: LazyLock<V> = LazyLock::new(|| direction(62.0, 25.0));
 
@@ -561,7 +574,7 @@ fn dunes(seed: u64, p: V, length_m: f64, tall_m: f64, detail: &mut Detail) -> f6
 fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let edge = duna_north(s, p, r);
+    let edge = duna_north(s, p, r, 6);
     let north = smoothstep(-0.02, 0.06, edge.v);
     let bulge = away_from(p, *DUNA_BULGE, r).step(190_000.0, 20_000.0);
     let lat = dir[2].abs();
@@ -578,8 +591,9 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     }
 
     // The great canyon: walls in steps, side canyons, a cluttered floor.
-    let wild = add_warp(s + 7, p);
-    let (away, along) = duna_course(wild, r);
+    // It is found roughly first: it wanders less than 30 km, and is no wider.
+    let (away, along) = duna_course(p, r);
+    let (away, along) = if away.v < 62_000.0 { duna_course(add_warp(s + 7, p), r) } else { (away, along) };
     let width = 24_000.0 * smoothstep(-0.05, 0.3, along) * smoothstep(1.15, 0.7, along) + 5_000.0;
     let mut canyon = 0.0;
     if away.v < width * 1.05 {
@@ -601,16 +615,13 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     }
 
     // Dune seas, and the ring of sand round the northern ice.
-    let ring = smoothstep(0.875, 0.895, dir[2]) * smoothstep(0.955, 0.94, dir[2]) * smoothstep(-0.35, -0.1, mask(s + 20, p, 90_000.0, 3));
-    let seas = smoothstep(0.12, 0.19, mask(s + 10, warp(s + 21, p, 60_000.0, 22_000.0, 3), 190_000.0, 6)) * smoothstep(0.93, 0.85, lat);
+    let ring = if (0.875..0.955).contains(&dir[2]) { smoothstep(0.875, 0.895, dir[2]) * smoothstep(0.955, 0.94, dir[2]) * smoothstep(-0.35, -0.1, mask(s + 20, p, 90_000.0, 3)) } else { 0.0 };
+    let seas = smoothstep(0.12, 0.19, mask(s + 10, warp(s + 21, p, 60_000.0, 22_000.0, 2), 190_000.0, 5)) * smoothstep(0.93, 0.85, lat);
     let drift = (1.0 - lava) * (1.0 - bulge.v) * (1.0 - canyon) * ring.max(seas);
 
-    let small = |c: V, d: f64| {
-        let young = duna_north(s, scale(c, r), r).v > 0.03;
-        let old = if young { 0.10 } else { 0.62 };
-        old * if d < 1_500.0 { 0.35 } else { 1.0 }
-    };
-    let (large, _) = Craters { seed: s + 4, law: DUNA_LAW, largest_m: 46_000.0, smallest_m: 1_400.0 }.at(dir, r, detail, small);
+    // The young plains have had less time to be hit.
+    let old = |c: V, d: f64| (if duna_north(s, scale(c, r), r, 2).v > 0.03 { 0.10 } else { 0.62 }) * if d < 1_500.0 { 0.35 } else { 1.0 };
+    let (large, _) = Craters { seed: s + 4, law: DUNA_LAW, largest_m: 46_000.0, smallest_m: 1_400.0, kept: (0.035, 0.62) }.at(dir, r, detail, old);
     let kept = (1.0 - 0.85 * bulge.v) * (1.0 - lava);
     // Sand fills all but the greatest.
     shape = shape + large * (kept * (1.0 - 0.9 * drift));
@@ -656,7 +667,7 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     }
 
     // Polar caps: ice in layers, cut by troughs that spiral in.
-    let cap = smoothstep(0.955, 0.972, lat + 0.012 * mask(s + 16, p, 40_000.0, 4));
+    let cap = if lat > 0.94 { smoothstep(0.955, 0.972, lat + 0.012 * mask(s + 16, p, 40_000.0, 4)) } else { 0.0 };
     if cap > 0.0 {
         let out = libm::sqrt(dir[0] * dir[0] + dir[1] * dir[1]);
         let turn = libm::atan2(dir[1], dir[0]) / std::f64::consts::TAU;
@@ -668,12 +679,12 @@ fn duna_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     }
     let rough = (1.0 - 0.9 * sand) * (1.0 - 0.6 * cap);
     h += rough * detail.fbm(s + 18, p, 900.0, 7.0, 9, 0.52);
-    let (pits, _) = craters(s + 42, dir, r, DUNA_LAW, 700.0, 40.0, detail, |c, d| 0.25 * small(c, d) / 0.35);
+    let (pits, _) = craters(s + 42, dir, r, DUNA_LAW, 700.0, 40.0, detail, |_, _| 0.12);
     h += pits * rough * kept * (1.0 - drift);
 
-    let dark = smoothstep(0.02, 0.24, mask(s + 19, warp(s + 22, p, 50_000.0, 20_000.0, 3), 240_000.0, 7)) * (1.0 - sand);
+    let dark = smoothstep(0.02, 0.24, mask(s + 19, warp(s + 22, p, 50_000.0, 20_000.0, 2), 240_000.0, 6)) * (1.0 - sand);
     // Dust lies thick here and thin there, whatever the ground.
-    let dust = smoothstep(-0.3, 0.35, mask(s + 23, warp(s + 24, p, 20_000.0, 9_000.0, 2), 48_000.0, 7));
+    let dust = smoothstep(-0.3, 0.35, mask(s + 23, warp(s + 24, p, 20_000.0, 9_000.0, 1), 48_000.0, 6));
     let laid = smoothstep(0.0, 0.5, canyon);
     let bare = (1.0 - cap) * (1.0 - lava) * (1.0 - laid);
     let mut m = [0.0f32; 8];

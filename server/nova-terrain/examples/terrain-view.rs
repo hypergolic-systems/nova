@@ -400,15 +400,24 @@ fn bench(t: &Terrain) {
             })
             .collect()
     };
+    // A yardstick: how fast this machine is just now.
+    let s = Instant::now();
+    let n: f64 = (0..2_000_000).map(|i| noise(1, [i as f64 * 0.37, i as f64 * 0.11, 0.5])).sum();
+    std::hint::black_box(n);
+    println!("noise takes {:.1} ns", s.elapsed().as_secs_f64() * 1e9 / 2e6);
     println!("{}: one thread, milliseconds a patch (mean, worst)", p.name);
     let mut worst_mean = 0f64;
     for level in (0..=p.max_level).step_by(2).chain([p.max_level]) {
         let mut times: Vec<f64> = keys(level, 60)
             .into_iter()
             .map(|k| {
-                let s = Instant::now();
-                std::hint::black_box(t.patch(k));
-                s.elapsed().as_secs_f64() * 1e3
+                // The best of three: others use this machine too.
+                let once = || {
+                    let s = Instant::now();
+                    std::hint::black_box(t.patch(k));
+                    s.elapsed().as_secs_f64() * 1e3
+                };
+                once().min(once()).min(once())
             })
             .collect();
         times.sort_by(f64::total_cmp);

@@ -1,7 +1,7 @@
 //! Landforms that stand at a place: cliffs, craters and volcanoes, scattered
 //! over the sphere or set down by hand.
 
-use crate::math::{dot, hash, length, noise, noise_field, scale, smoothstep, sub, unit, Detail, Field, V};
+use crate::math::{dot, floor, hash, length, noise, noise_field, scale, smoothstep, sub, unit, Detail, Field, V};
 
 /// How far `p` is from the place in direction `centre`, m.
 pub fn away_from(p: V, centre: V, radius_m: f64) -> Field {
@@ -29,34 +29,39 @@ pub fn cliff(d: Field, wall_m: f64, talus_m: f64) -> Field {
 pub fn scattered(seed: u64, dir: V, radius_m: f64, cell_m: f64, mut f: impl FnMut(V, u64)) {
     let shell = radius_m / cell_m;
     let p = scale(dir, shell);
-    let base = p.map(f64::floor);
+    let base = p.map(|v| floor(v) as f64);
     // A centre is moved up to half a cell onto the sphere, and reaches half
     // a cell along it: so it began within this of `p`.
     const REACH2: f64 = 0.5 + 1e-6;
-    // How far `p` is from the cell before, its own, and the one after.
+    // Along each axis, for the cell before, `p`'s own, and the one after:
+    // how far `p` is from it, and how far up its middle is.
     let gap: [[f64; 3]; 3] = std::array::from_fn(|k| {
         let t = p[k] - base[k];
         [t * t, 0.0, (1.0 - t) * (1.0 - t)]
     });
+    let up: [[f64; 3]; 3] = std::array::from_fn(|k| [-0.5, 0.5, 1.5].map(|m| (base[k] + m - p[k]) * dir[k]));
+    // A cell is out of the shell if it is wholly above or below it. The
+    // sphere falls away from the plane this is judged by.
+    let thick = 0.5 + 0.5 * (dir[0].abs() + dir[1].abs() + dir[2].abs()) + 1.6 / shell + 1e-9;
+    let (near, far) = ((shell - 0.5).max(0.0), shell + 0.5);
+    let (near2, far2) = (near * near, far * far);
     for z in 0..3 {
         for y in 0..3 {
+            let (g, u) = (gap[1][y] + gap[2][z], up[1][y] + up[2][z]);
+            if g > REACH2 {
+                continue;
+            }
             for x in 0..3 {
-                if gap[0][x] + gap[1][y] + gap[2][z] > REACH2 {
+                if (g + gap[0][x] > REACH2) | ((u + up[0][x]).abs() > thick) {
                     continue;
                 }
                 let c = [base[0] + x as f64 - 1.0, base[1] + y as f64 - 1.0, base[2] + z as f64 - 1.0];
-                // No point of the cell is in the shell: nothing to hash.
-                let middle = dot(c.map(|v| v + 0.5), c.map(|v| v + 0.5));
-                let (near, far) = ((shell - 1.37).max(0.0), shell + 1.37);
-                if middle > far * far || middle < near * near {
-                    continue;
-                }
                 let h = hash(seed, c[0] as i64, c[1] as i64, c[2] as i64);
                 let at: V = std::array::from_fn(|i| c[i] + (h >> (21 * i) & 0x1f_ffff) as f64 / 2_097_152.0);
                 // One shell a cell thick, so one to about each cell's area.
-                let far = length(at);
-                if (far - shell).abs() < 0.5 {
-                    f(scale(at, 1.0 / far), h);
+                let d2 = dot(at, at);
+                if d2 > near2 && d2 < far2 {
+                    f(scale(at, 1.0 / d2.sqrt()), h);
                 }
             }
         }
@@ -141,6 +146,10 @@ impl CraterLaw {
         }
         let x = away.v / radius_m * lobes;
         let v = self.profile(x, radius_m, age, slump);
+        // Small ones start no gullies.
+        if radius_m < 350.0 {
+            return (Field::flat(v), x);
+        }
         let rise = (self.profile(x + 1e-4, radius_m, age, slump) - v) * 1e4 * lobes / radius_m;
         (Field { v, g: scale(away.g, rise) }, x)
     }
@@ -154,6 +163,9 @@ pub struct Craters {
     pub law: CraterLaw,
     pub largest_m: f64,
     pub smallest_m: f64,
+    /// The least and the most of its craters any place keeps: whether one is
+    /// kept is only looked up where these leave it open.
+    pub kept: (f64, f64),
 }
 
 /// One crater of a scattering.
@@ -185,7 +197,8 @@ impl Craters {
                 scattered(self.seed.wrapping_add(class * 6151), dir, radius_m, 2.6 * d, |centre, h| {
                     let r = 0.5 * d * (0.5 + 0.5 * unit(h, 5));
                     let away = sub(p, scale(centre, radius_m));
-                    if dot(away, away) < 6.25 * r * r && unit(h, 6) <= kept(centre, d) {
+                    let lot = unit(h, 6);
+                    if dot(away, away) < 6.25 * r * r && lot <= self.kept.1 && (lot <= self.kept.0 || lot <= kept(centre, d)) {
                         f(Crater { centre, radius_m: r, hash: h, class_m: d });
                     }
                 });
@@ -196,7 +209,7 @@ impl Craters {
     }
     /// Their height with its slope, and how much of the place is new
     /// ejecta. The slope is in full from craters whose size class is wholly
-    /// shown.
+    /// shown, and leaves out those under 700 m across.
     pub fn at(&self, dir: V, radius_m: f64, detail: &mut Detail, kept: impl Fn(V, f64) -> f64) -> (Field, f64) {
         let p = scale(dir, radius_m);
         let (mut height, mut fresh) = (Field::flat(0.0), 0.0f64);
@@ -229,7 +242,7 @@ impl Craters {
 /// [`Craters::at`], for the height alone.
 #[allow(clippy::too_many_arguments)]
 pub fn craters(seed: u64, dir: V, radius_m: f64, law: CraterLaw, largest_m: f64, smallest_m: f64, detail: &mut Detail, kept: impl Fn(V, f64) -> f64) -> (f64, f64) {
-    let (h, fresh) = Craters { seed, law, largest_m, smallest_m }.at(dir, radius_m, detail, kept);
+    let (h, fresh) = Craters { seed, law, largest_m, smallest_m, kept: (0.0, 1.0) }.at(dir, radius_m, detail, kept);
     (h.v, fresh)
 }
 

@@ -80,8 +80,9 @@ struct Cell {
     f: V,
     corners: [u64; 8],
 }
+/// The whole number at or below `x`, without a call to the C library.
 #[inline(always)]
-fn floor(x: f64) -> i64 {
+pub(crate) fn floor(x: f64) -> i64 {
     let i = x as i64;
     i - (x < i as f64) as i64
 }
@@ -142,23 +143,19 @@ pub fn noise_field(seed: u64, p: V) -> Field {
     Field { v: (blend(&|c| n[c]) * NOISE_SCALE).clamp(-1.0, 1.0), g: std::array::from_fn(|k| NOISE_SCALE * (blend(&|c| g[c][k]) + du[k] * across[k])) }
 }
 
-/// The sine of `t` whole turns, to about one part in a million.
+/// The cosine and sine of `t` whole turns, to better than one part in a
+/// million.
 #[inline(always)]
-pub fn sin_turns(t: f64) -> f64 {
-    let t = t - floor(t + 0.5) as f64;
-    let t = if t > 0.25 {
-        0.5 - t
-    } else if t < -0.25 {
-        -0.5 - t
-    } else {
-        t
-    };
-    let x = t * std::f64::consts::TAU;
+pub fn turn(t: f64) -> (f64, f64) {
+    // Of half the angle, at most a quarter turn, then doubled.
+    let x = (t - floor(t + 0.5) as f64) * std::f64::consts::PI;
     let y = x * x;
-    x * (1.0 - y * (1.0 / 6.0 - y * (1.0 / 120.0 - y * (1.0 / 5040.0 - y * (1.0 / 362_880.0 - y / 39_916_800.0)))))
+    let s = x * (1.0 - y * (1.0 / 6.0 - y * (1.0 / 120.0 - y * (1.0 / 5040.0 - y * (1.0 / 362_880.0 - y / 39_916_800.0)))));
+    let c = 1.0 - y * (0.5 - y * (1.0 / 24.0 - y * (1.0 / 720.0 - y * (1.0 / 40_320.0 - y * (1.0 / 3_628_800.0 - y / 479_001_600.0)))));
+    (1.0 - 2.0 * s * s, 2.0 * s * c)
 }
-pub fn cos_turns(t: f64) -> f64 {
-    sin_turns(t + 0.25)
+pub fn sin_turns(t: f64) -> f64 {
+    turn(t).1
 }
 
 /// A value over space with its gradient: what it is, and which way and how
@@ -364,30 +361,30 @@ impl Detail {
 fn stripes(seed: u64, p: V, across: V) -> (f64, f64) {
     let Cell { f, corners } = cell(seed, p);
     let u = f.map(fade);
-    let turn = |t: f64| (cos_turns(t), sin_turns(t));
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
-    let here = turn(dot(f, across));
-    let step = across.map(|a| turn(-a));
-    let (mut c, mut s) = (0.0, 0.0);
-    for (k, h) in corners.iter().enumerate() {
-        let mut at = mul(here, PHASES[(h >> 59) as usize]);
-        let mut w = 1.0;
-        for a in 0..3 {
-            if k >> a & 1 == 1 {
-                at = mul(at, step[a]);
-                w *= u[a];
-            } else {
-                w *= 1.0 - u[a];
-            }
+    let step = [turn(-across[0]), turn(-across[1]), turn(-across[2])];
+    // Where in its stripes the point is for each corner, before its phase.
+    let mut at = [turn(dot(f, across)); 8];
+    let mut w = [1.0; 8];
+    for a in 0..3 {
+        for k in 0..1 << a {
+            at[k | 1 << a] = mul(at[k], step[a]);
+            w[k | 1 << a] = w[k] * u[a];
+            w[k] *= 1.0 - u[a];
         }
-        c += w * at.0;
-        s += w * at.1;
+    }
+    let phases = &*PHASES;
+    let (mut c, mut s) = (0.0, 0.0);
+    for k in 0..8 {
+        let v = mul(at[k], phases[(corners[k] >> 59) as usize]);
+        c += w[k] * v.0;
+        s += w[k] * v.1;
     }
     let l = 1.0 / (c * c + s * s + 0.01).sqrt();
     (c * l, s * l)
 }
 /// Thirty-two directions round a circle.
-static PHASES: std::sync::LazyLock<[(f64, f64); 32]> = std::sync::LazyLock::new(|| std::array::from_fn(|i| (cos_turns(i as f64 / 32.0), sin_turns(i as f64 / 32.0))));
+static PHASES: std::sync::LazyLock<[(f64, f64); 32]> = std::sync::LazyLock::new(|| std::array::from_fn(|i| turn(i as f64 / 32.0)));
 
 /// Noise at full detail whatever the spacing, from −1 to 1: for masks and
 /// warps, which decide where things are.
