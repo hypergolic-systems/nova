@@ -1,23 +1,22 @@
 //! One planet's physics: Rapier's sets, the vessels in them, and the
-//! ground, carried by one kinematic body turned with the planet.
+//! ground, which turns with the planet.
 
+use crate::contact::{Ground, VesselGround, FRICTION};
+use crate::ground::{GroundMesh, Hull};
 use crate::loads::{gauge, joint_loads, Contact, Inertial, Motion};
 use crate::vessel::{hull_shapes, Before, Part, Vessel};
 use crate::*;
 use rapier3d_f64::prelude::*;
+use rapier3d_f64::pipeline::SubstepBody;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
-/// Friction and restitution of every collider (the spike's).
-const FRICTION: f64 = 0.8;
+/// Restitution of every collider, as of the ground: none.
 const RESTITUTION: f64 = 0.0;
-/// The grid the planet's centre of mass is put on, among its vessels, m
-/// ([`World::centre_planet`]): a vessel 10 km from it has its ground off by
-/// 2 µm/s.
-const PLANET_CENTRE_GRID_M: f64 = 1000.0;
 /// A contact point counts as touching within this distance, m.
 const TOUCH_M: f64 = 0.01;
 /// `user_data` of a vessel's collider: this bit, the vessel's handle and
-/// the part's index. Ground colliders have none of it.
+/// the part's index.
 const VESSEL_BIT: u128 = 1 << 64;
 
 pub struct World {
@@ -25,10 +24,12 @@ pub struct World {
     rapier: PhysicsWorld,
     vessels: BTreeMap<u32, Vessel>,
     next_vessel: u32,
-    /// The planet: a kinematic body at the origin, its pose the planet's
-    /// rotation; every ground collider is on it in body-fixed axes.
-    planet: RigidBodyHandle,
-    ground: BTreeMap<u64, ColliderHandle>,
+    /// The planet's rotation at the start of the next step (body-fixed to
+    /// inertial axes) and its angular velocity through it.
+    rotation: Q,
+    spin: V3,
+    /// Terrain and scenery, body-fixed axes.
+    ground: BTreeMap<u64, GroundMesh>,
     /// Pairs of colliders of two vessels that do not collide with each
     /// other: the overlapping hulls of pieces of one split
     /// ([`World::keep_apart`]).
@@ -45,15 +46,13 @@ impl World {
         rapier.integration_parameters.num_solver_iterations = params.solver_iterations;
         // Rapier clamps every body to 400 m/s by default; orbits are faster.
         rapier.integration_parameters.normalized_max_linear_velocity = f64::MAX;
-        // The planet: its centre of mass is put where its vessels are
-        // ([`World::step`]), not at its centre.
-        let planet = rapier.insert_body(RigidBodyBuilder::kinematic_position_based());
         World {
             params,
             rapier,
             vessels: BTreeMap::new(),
             next_vessel: 1,
-            planet,
+            rotation: Q::IDENTITY,
+            spin: V3::ZERO,
             ground: BTreeMap::new(),
             apart: BTreeMap::new(),
             steps: 0,
@@ -80,6 +79,7 @@ impl World {
             .map(|i| crate::loads::joint_model(&parts, i))
             .collect();
         let mut out = Vec::with_capacity(parts.len());
+        let mut hulls = Vec::new();
         for ((i, spec), joint) in parts.into_iter().enumerate().zip(joints) {
             let shapes = hull_shapes(&spec.hulls);
             let unit = shapes
@@ -87,11 +87,13 @@ impl World {
                 .map(|s| s.mass_properties(1.0))
                 .reduce(|a, b| a + b);
             let pose = Pose::from_parts(spec.pose.0, spec.pose.1);
-            let hull_root = shapes
+            let mine: Vec<Hull> = shapes
                 .iter()
                 .filter_map(|s| s.as_convex_polyhedron())
-                .flat_map(|h| h.points().iter().map(|&p| pose * p))
+                .map(|h| Hull::new(i, h, &pose))
                 .collect();
+            let hull_root = mine.iter().flat_map(|h| h.points.iter().copied()).collect();
+            hulls.extend(mine);
             for shape in shapes {
                 self.rapier.insert_collider(
                     ColliderBuilder::new(shape)
@@ -117,6 +119,7 @@ impl World {
                 },
                 contacts: Vec::new(),
                 solved: Vec::new(),
+                pressed: false,
                 shown: (0.0, 0.0),
                 held: (0.0, 0.0),
                 broken: false,
@@ -127,6 +130,9 @@ impl World {
         let vessel = Vessel {
             body,
             parts: out,
+            hulls,
+            ground: VesselGround::default(),
+            leaning: false,
             age: 0,
             on_ground,
             fresh: true,
@@ -446,110 +452,35 @@ impl World {
     /// angular velocity: the ground is put there and turns at that rate
     /// through the next step.
     pub fn set_planet_rotation(&mut self, rotation: Q, angular_velocity: V3) {
-        let next = Q::from_scaled_axis(angular_velocity * self.params.dt) * rotation;
-        let b = &mut self.rapier.bodies[self.planet];
-        b.set_position(Pose::from_parts(V3::ZERO, rotation), true);
-        b.set_next_kinematic_position(Pose::from_parts(V3::ZERO, next.normalize()));
+        self.rotation = rotation;
+        self.spin = angular_velocity;
     }
 
-    /// Put the planet's centre of mass (it has no mass to speak of: a
-    /// kinematic body's only use for one is the point its velocity is
-    /// taken at) at the middle of its vessels, to the nearest point of a
-    /// [`PLANET_CENTRE_GRID_M`] grid. Rapier moves a kinematic
-    /// body over a step by the straight line its centre of mass travels
-    /// and a turn about it: at the centre of mass the ground's velocity is
-    /// exactly how it moves over the step, and a point `d` from it is off
-    /// by the turn's curvature, ω²·d·dt/2 (at the planet's centre, 600 km
-    /// from its surface, 0.5 mm/s at Kerbin's rate: a vessel at rest on it
-    /// crept at 2 mm/s and its support was off by 2 % of its weight). With
-    /// no vessels it stays where it was.
-    fn centre_planet(&mut self) {
-        let turn = *self.rapier.bodies[self.planet].rotation();
-        let (mut sum, mut n) = (V3::ZERO, 0.0);
-        for v in self.vessels.values() {
-            let at = turn.inverse() * self.rapier.bodies[v.body].center_of_mass();
-            if at.is_finite() {
-                sum += at;
-                n += 1.0;
-            }
-        }
-        if n == 0.0 {
-            return;
-        }
-        // On a fixed grid, so that where it is follows from the vessels
-        // now and not from the steps before.
-        let middle = ((sum / n) / PLANET_CENTRE_GRID_M).round() * PLANET_CENTRE_GRID_M;
-        let b = &mut self.rapier.bodies[self.planet];
-        if b.mass_properties().local_mprops.local_com != middle {
-            b.set_additional_mass_properties(MassProperties::new(middle, 1.0, V3::ONE), false);
-        }
-    }
-
-    /// Static scenery as a triangle mesh in body-fixed axes. A mesh Rapier
-    /// cannot take (no triangles, an index out of range) is not added. An
-    /// `id` already in use is replaced.
+    /// Static scenery as a triangle mesh in body-fixed axes. Its winding is
+    /// not read: a closed surface is a solid, an open one a sheet met from
+    /// either side. A mesh of nothing to stand on (no triangle with an
+    /// area, an index out of range, a vertex that is not a number) is not
+    /// added. An `id` already in use is replaced.
     pub fn add_scenery(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
-        self.remove_ground(id);
-        if triangles
-            .iter()
-            .flatten()
-            .any(|&i| i as usize >= vertices.len())
-        {
-            return;
-        }
-        if vertices.is_empty() || vertices.iter().any(|v| !v.is_finite()) {
-            return;
-        }
-        // The mesh is held about its own centre, not the planet's: its
-        // vertices stay small numbers, and Rapier's bound on how far a
-        // contact pair moved (relative rotation times the shapes' extent
-        // from their origins) is not multiplied by the planet's radius,
-        // which made every resting contact on it a full update each step.
-        let centre = vertices.iter().copied().sum::<V3>() / vertices.len() as f64;
-        let local = vertices.into_iter().map(|v| v - centre).collect();
-        let Ok(builder) = ColliderBuilder::trimesh(local, triangles) else {
-            return;
-        };
-        self.insert_ground(id, builder.position(Pose::from_translation(centre)));
+        self.insert_ground(id, &vertices, &triangles, false);
     }
 
     /// A piece of terrain (one of a body's PQS quads, design §5.8) as a
-    /// triangle mesh in body-fixed axes. Each triangle is turned to face
-    /// away from the body's centre, and contacts on the mesh's internal
-    /// edges are taken along its faces (parry's `FIX_INTERNAL_EDGES`), so
-    /// that what slides over the ground does not catch where two of its
-    /// triangles meet. A mesh Rapier cannot take (no triangles, an index out
-    /// of range, a vertex that is not a number) is not added. An `id`
-    /// already in use is replaced.
+    /// triangle mesh in body-fixed axes: a surface that faces away from the
+    /// body's centre whatever its winding. A mesh of nothing to stand on is
+    /// not added, and an `id` already in use is replaced, as scenery's.
     pub fn add_terrain(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
-        self.remove_ground(id);
-        if triangles.is_empty()
-            || vertices.is_empty()
-            || vertices.iter().any(|v| !v.is_finite())
-            || triangles.iter().flatten().any(|&i| i as usize >= vertices.len())
-        {
+        self.insert_ground(id, &vertices, &triangles, true);
+    }
+
+    fn insert_ground(&mut self, id: u64, vertices: &[V3], triangles: &[[u32; 3]], terrain: bool) {
+        self.ground.remove(&id);
+        if vertices.iter().any(|v| !v.is_finite()) || triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
             return;
         }
-        let outward: Vec<[u32; 3]> = triangles
-            .into_iter()
-            .map(|[a, b, c]| {
-                let (pa, pb, pc) = (vertices[a as usize], vertices[b as usize], vertices[c as usize]);
-                let normal = (pb - pa).cross(pc - pa);
-                if normal.dot(pa + pb + pc) < 0.0 {
-                    [a, c, b]
-                } else {
-                    [a, b, c]
-                }
-            })
-            .collect();
-        // About its own centre, as scenery is (see `add_scenery`).
-        let centre = vertices.iter().copied().sum::<V3>() / vertices.len() as f64;
-        let local = vertices.into_iter().map(|v| v - centre).collect();
-        let flags = TriMeshFlags::ORIENTED | TriMeshFlags::FIX_INTERNAL_EDGES;
-        let Ok(builder) = ColliderBuilder::trimesh_with_flags(local, outward, flags) else {
-            return;
-        };
-        self.insert_ground(id, builder.position(Pose::from_translation(centre)));
+        if let Some(mesh) = GroundMesh::new(vertices, triangles, terrain) {
+            self.ground.insert(id, mesh);
+        }
     }
 
     /// Where a ray from `from` along the unit `direction`, both in the
@@ -559,31 +490,11 @@ impl World {
         if !(from.is_finite() && direction.is_finite() && max_m > 0.0) {
             return None;
         }
-        let ray = rapier3d_f64::parry::query::Ray::new(from, direction);
-        self.ground
-            .values()
-            .filter_map(|&c| {
-                let c = &self.rapier.colliders[c];
-                c.shape().cast_ray(c.position_wrt_parent()?, &ray, max_m, true)
-            })
-            .min_by(f64::total_cmp)
+        self.ground.values().filter_map(|m| m.cast(from, direction, max_m)).min_by(f64::total_cmp)
     }
 
     pub fn remove_ground(&mut self, id: u64) {
-        if let Some(c) = self.ground.remove(&id) {
-            self.rapier.remove_collider(c);
-        }
-    }
-
-    fn insert_ground(&mut self, id: u64, builder: ColliderBuilder) {
-        let c = self.rapier.insert_collider(
-            builder
-                .mass_properties(MassProperties::default())
-                .friction(FRICTION)
-                .restitution(RESTITUTION),
-            Some(self.planet),
-        );
-        self.ground.insert(id, c);
+        self.ground.remove(&id);
     }
 
     /// One step of `dt`: each vessel's loads and gravity applied, then
@@ -592,7 +503,6 @@ impl World {
     /// lacks, are ignored.
     pub fn step(&mut self, inputs: &[VesselInput]) -> StepReport {
         let dt = self.params.dt;
-        self.centre_planet();
         for v in self.vessels.values_mut() {
             let b = &mut self.rapier.bodies[v.body];
             b.reset_forces(true);
@@ -607,7 +517,6 @@ impl World {
                 angvel: b.angvel(),
                 dv: V3::ZERO,
                 dw: V3::ZERO,
-                com: b.center_of_mass(),
                 pose: *b.position(),
             };
         }
@@ -660,8 +569,33 @@ impl World {
             v.before.dw = rot * (inv_i * (rot.inverse() * torque)) * dt;
         }
 
-        let hooks = KeepApart(&self.apart);
+        // The contacts with the ground are Nova's (`contact`), solved in
+        // each of Rapier's substeps; Rapier's are those between vessels.
+        let ground = Ground { rotation: self.rotation, spin: self.spin, meshes: self.ground.values().collect() };
+        let mut standing = BTreeMap::new();
+        for v in self.vessels.values_mut() {
+            let push = std::mem::take(&mut v.ground).push;
+            let b = &self.rapier.bodies[v.body];
+            let com = b.mass_properties().local_mprops.local_com;
+            v.ground = VesselGround::new(&v.hulls, &ground, b.position(), com, (b.linvel(), b.angvel()), (v.before.dv, v.before.dw), dt);
+            if !v.ground.is_empty() {
+                if v.leaning {
+                    v.ground.push = push;
+                }
+                standing.insert(raw_body(v.body), Mutex::new((&mut v.ground, v.hulls.as_slice())));
+            }
+        }
+        let hooks = Hooks { apart: &self.apart, ground: &ground, standing };
         self.rapier.step_with_events(&hooks, &());
+        drop(hooks);
+        let turned = Q::from_scaled_axis(self.spin * dt) * self.rotation;
+        for v in self.vessels.values_mut() {
+            v.ground.finish(&v.hulls, &ground, turned, self.rapier.bodies[v.body].position(), TOUCH_M);
+        }
+        let spin = self.spin;
+        // Until it is told otherwise the planet stays where it is now.
+        self.rotation = turned;
+        self.spin = V3::ZERO;
         self.steps += 1;
         // A pair kept apart is let go once its shapes no longer intersect,
         // once they have moved into each other deeper than they were (a
@@ -682,47 +616,42 @@ impl World {
         let touches = self.touches();
         // A part the solver meets something with for the first time has hit
         // it at the speed it closed on it, from the motion before the step.
-        // (A fast part is stopped from Rapier's prediction distance: by the
-        // step's end it may have bounced clear of touching.)
+        // (A part stopped from another vessel by Rapier is stopped from its
+        // prediction distance: by the step's end it may have bounced clear
+        // of touching.)
         let mut impacts: BTreeMap<(u32, usize), f64> = BTreeMap::new();
-        for t in &touches {
+        for t in touches.iter().filter(|t| t.pressed) {
             let Some(v) = self.vessels.get(&t.vessel) else {
                 continue;
             };
-            if t.part >= v.parts.len() || !v.parts[t.part].solved.is_empty() {
+            if t.part >= v.parts.len() || v.parts[t.part].pressed {
                 continue;
             }
-            let at = |b: &Before, x: V3| b.linvel + b.angvel.cross(x - b.com);
-            let mine = at(&v.before, t.contact.point);
+            // Of the place on the vessel where they met.
+            let at = |v: &Vessel| v.before.linvel + v.before.angvel.cross(t.contact.point - self.rapier.bodies[v.body].center_of_mass());
+            let mine = at(v);
             let theirs = match t.other {
-                Other::Vessel(o) => self
-                    .vessels
-                    .get(&o)
-                    .map_or(V3::ZERO, |o| at(&o.before, t.contact.point)),
-                Other::Body(Some(b)) => self
-                    .rapier
-                    .bodies
-                    .get(b)
-                    .map_or(V3::ZERO, |b| b.velocity_at_point(t.contact.point)),
-                Other::Body(None) => V3::ZERO,
+                Other::Vessel(o) => self.vessels.get(&o).map_or(V3::ZERO, at),
+                Other::Ground => spin.cross(t.contact.point),
             };
             let speed = (-(mine - theirs).dot(t.contact.normal)).max(0.0);
             let e = impacts.entry((t.vessel, t.part)).or_insert(0.0);
             *e = e.max(speed);
         }
         for v in self.vessels.values_mut() {
+            v.leaning = false;
             for p in &mut v.parts {
                 p.contacts.clear();
                 p.solved.clear();
+                p.pressed = false;
             }
         }
         for t in touches {
-            if let Some(p) = self
-                .vessels
-                .get_mut(&t.vessel)
-                .and_then(|v| v.parts.get_mut(t.part))
-            {
+            let Some(v) = self.vessels.get_mut(&t.vessel) else { continue };
+            v.leaning |= matches!(t.other, Other::Vessel(_));
+            if let Some(p) = v.parts.get_mut(t.part) {
                 p.solved.push(t.contact);
+                p.pressed |= t.pressed;
                 if t.touching {
                     p.contacts.push(t.contact);
                 }
@@ -851,15 +780,27 @@ impl World {
         report
     }
 
-    /// Every contact point of the pairs Rapier solved in the step, each with
-    /// the normal into the vessel's part, and whether it touches (within
-    /// `TOUCH_M`) after the step.
+    /// Every contact point solved in the step, with the ground and between
+    /// vessels, each with the normal into the vessel's part, and whether it
+    /// touches (within `TOUCH_M`) after the step.
     fn touches(&self) -> Vec<Touch> {
         let mut out = Vec::new();
+        for (&vessel, v) in &self.vessels {
+            let pose = self.rapier.bodies[v.body].position();
+            out.extend(v.ground.touched.iter().map(|t| Touch {
+                vessel,
+                part: t.part,
+                contact: Contact { point: pose * t.body, normal: t.normal },
+                other: Other::Ground,
+                touching: t.near && t.gap <= TOUCH_M,
+                pressed: t.impulse > 0.0,
+                depth: -t.gap,
+                impulse: t.impulse,
+            }));
+        }
         let vessel_of = |c: ColliderHandle| {
             let co = self.rapier.colliders.get(c)?;
-            let data = co.user_data;
-            Some((data, *co.position(), co.parent()))
+            Some((((co.user_data >> 32) as u32, co.user_data as u32 as usize), *co.position()))
         };
         for pair in self.rapier.narrow_phase.contact_pairs() {
             if !pair.has_any_active_contact() {
@@ -869,22 +810,10 @@ impl World {
             else {
                 continue;
             };
-            let other = |(data, _, body): (u128, Pose, Option<RigidBodyHandle>)| {
-                if data & VESSEL_BIT != 0 {
-                    Other::Vessel((data >> 32) as u32)
-                } else {
-                    Other::Body(body)
-                }
-            };
             for (me, them, first) in [(c1, c2, true), (c2, c1, false)] {
-                let (data, pose, _) = me;
-                if data & VESSEL_BIT == 0 {
-                    continue;
-                }
-                let (vessel, part) = ((data >> 32) as u32, data as u32 as usize);
+                let ((vessel, part), pose) = me;
                 for m in pair.manifolds() {
                     for pt in &m.points {
-                        let (depth, impulse) = (-pt.dist, pt.data.impulse);
                         let (local, normal) = if first {
                             (pt.local_p1, -m.data.normal)
                         } else {
@@ -897,10 +826,11 @@ impl World {
                                 point: pose * local,
                                 normal,
                             },
-                            other: other(them),
+                            other: Other::Vessel(them.0 .0),
                             touching: pt.dist <= TOUCH_M,
-                            depth,
-                            impulse,
+                            pressed: true,
+                            depth: -pt.dist,
+                            impulse: pt.data.impulse,
                         });
                     }
                 }
@@ -917,8 +847,8 @@ impl World {
             .map_or_else(Vec::new, |v| v.loads_out.clone())
     }
 
-    /// Every contact point of the pairs Rapier solved for the vessel in
-    /// the last step, as it left them; empty for a handle not in this
+    /// Every point the vessel was on the ground or against another vessel at
+    /// in the last step, as the step left them; empty for a handle not in this
     /// world.
     pub fn contacts(&self, h: VesselHandle) -> Vec<ContactPoint> {
         if !self.vessels.contains_key(&h.0) {
@@ -935,6 +865,13 @@ impl World {
                 impulse_n_s: t.impulse,
             })
             .collect()
+    }
+
+    /// How hard the vessel's contacts with the ground were to solve in the
+    /// last step: the most iterations one solve took, and how many solves
+    /// ran into their bound. Zeros for a handle not in this world.
+    pub fn contact_effort(&self, h: VesselHandle) -> (usize, usize) {
+        self.vessels.get(&h.0).map_or((0, 0), |v| (v.ground.iterations, v.ground.unconverged))
     }
 
     /// Every joint's strength (one per part with a joint, in part order)
@@ -1008,19 +945,34 @@ fn progressive(parts: &[Part], over: &[(usize, f64)]) -> Vec<usize> {
         .collect()
 }
 
-/// The contact filter: vessels kept apart do not collide; everything else
-/// is solved as it would be with no filter (the only bodies that could be
-/// filtered by default, two that are not dynamic, have no vessel collider
-/// and are never asked about).
-struct KeepApart<'a>(&'a BTreeMap<PairKey, Apart>);
+/// What Rapier asks of Nova in a step: which vessels' colliders collide
+/// (all but those kept apart), and each vessel's contacts with the ground.
+struct Hooks<'a> {
+    apart: &'a BTreeMap<PairKey, Apart>,
+    ground: &'a Ground<'a>,
+    /// By body: the vessels near the ground.
+    standing: BTreeMap<(u32, u32), Mutex<(&'a mut VesselGround, &'a [Hull])>>,
+}
 
-impl PhysicsHooks for KeepApart<'_> {
+impl PhysicsHooks for Hooks<'_> {
     fn filter_contact_pair(&self, c: &PairFilterContext) -> Option<SolverFlags> {
         let (x, y) = (raw(c.collider1), raw(c.collider2));
-        if self.0.contains_key(&(x.min(y), x.max(y))) {
+        if self.apart.contains_key(&(x.min(y), x.max(y))) {
             return None;
         }
         Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
+
+    fn solves_bodies(&self) -> bool {
+        !self.standing.is_empty()
+    }
+
+    fn solve_body(&self, body: &mut SubstepBody) {
+        if let Some(v) = self.standing.get(&raw_body(body.handle)) {
+            let mut v = v.lock().unwrap_or_else(|e| e.into_inner());
+            let (contacts, hulls) = &mut *v;
+            contacts.solve(body, hulls, self.ground);
+        }
     }
 }
 
@@ -1029,6 +981,10 @@ type PairKey = ((u32, u32), (u32, u32));
 
 fn raw(c: ColliderHandle) -> (u32, u32) {
     c.into_raw_parts()
+}
+
+fn raw_body(b: RigidBodyHandle) -> (u32, u32) {
+    b.into_raw_parts()
 }
 
 /// A collider pair kept apart: the vessels of its two colliders (in key
@@ -1065,8 +1021,10 @@ struct Touch {
     contact: Contact,
     other: Other,
     touching: bool,
+    /// It was pushed there in the step (rather than only near).
+    pressed: bool,
     /// How deep the shapes overlap, m (negative: apart), and the normal
-    /// impulse Rapier applied at the point over the step, N·s.
+    /// impulse applied at the point over the step, N·s.
     depth: f64,
     impulse: f64,
 }
@@ -1074,5 +1032,5 @@ struct Touch {
 /// What a part touches.
 enum Other {
     Vessel(u32),
-    Body(Option<RigidBodyHandle>),
+    Ground,
 }

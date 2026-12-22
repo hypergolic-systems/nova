@@ -8,10 +8,9 @@
 //! of mass (world positions at planetary distances would make them
 //! differences of huge numbers).
 //!
-//! The contact total is not read from the solver (Rapier's contact impulses
-//! read 2.3x the weight on a triangle mesh): on one rigid body it is exactly
-//! what the motion needs beyond gravity and the known loads. How it is
-//! shared among the touching parts is `compliance::split`.
+//! The contact total is not read from the solver: on one rigid body it is
+//! exactly what the motion needs beyond gravity and the known loads. How it
+//! is shared among the touching parts is `compliance::split`.
 
 use crate::compliance::{self, Joint, Patch};
 use crate::vessel::Part;

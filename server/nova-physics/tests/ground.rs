@@ -281,20 +281,12 @@ fn slides_across_a_seam() {
 
 /// Design §8 (at rest, no bounce) on sloping ground (#228): a slender body
 /// (a uniform 16-sided prism 8 m tall, 0.6 m in radius) set down upright on
-/// a 1.8° slope rocks onto it and must come to rest flush. Each impact of a
+/// a 1.8° slope rocks onto it and comes to rest flush. Each impact of a
 /// rocking rigid body on its other edge keeps only part of its energy (by
 /// its angular momentum about the new edge, about 0.97 of its swing for
 /// this one; tipping it over needs 40 % more than its first fall gives), so
-/// the rocking dies out. On one large triangle it grows instead (swings of
-/// 3.9°, 4.3°, then 3.5° to 6.2° over 20 s) and it topples within 35 s,
-/// with or without FIX_INTERNAL_EDGES; on the two-triangle sheet it
-/// settles (a 9.7 m prism, at the edge of what tips, topples on both). With
-/// Rapier's warm start off it dies out (3.9° down to 2.0° and flush), so
-/// the warm start is what puts energy in; with it off a body at rest
-/// creeps (20 cm a minute), so it cannot simply be turned off. Ignored
-/// until fixed.
+/// the rocking dies out.
 #[test]
-#[ignore = "a slender body set upright on a gentle slope rocks and topples: contact solve, #228"]
 fn a_slender_body_set_upright_on_a_gentle_slope_settles() {
     let (a, b) = (0.028, 0.015);
     let ground = |e: f64, n: f64| (V3::X * R + V3::Y * e + V3::Z * n).normalize() * (R + a * e + b * n);

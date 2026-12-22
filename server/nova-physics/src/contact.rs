@@ -1,0 +1,495 @@
+//! A vessel's contacts with the ground, solved (#228, #229).
+//!
+//! Every point of the vessel that is on the ground is one constraint: it
+//! does not move into the ground, the ground only pushes, and friction (Coulomb's)
+//! resists its sliding by at most `FRICTION` times the push. All of a
+//! vessel's points are solved together, as the least of one convex function
+//! of its six velocities: the kinetic energy of the change, a very stiff
+//! spring for each point's motion into the ground, and for its sliding a
+//! resistance that is a very stiff damper up to the friction limit. So
+//! the answer does not depend on the order the points are in, points that
+//! share a load share it evenly, and whatever the number of iterations the
+//! step can only take energy out of the motion relative to the ground.
+//!
+//! Friction's limits come from the pushes, which come from the solution:
+//! they are held while the velocities are solved for and then taken from
+//! the result, until they agree (the pushes themselves are never made to
+//! open the contact so that it can slide, as a relaxed cone does).
+//!
+//! It is Rapier's substeps this is solved in (`SolvePass`): the biased pass's
+//! velocity takes the vessel over the substep to where it just touches, and
+//! the unbiased one's, solved afresh for the points it then touches at, is
+//! what it keeps. So a point the vessel only comes near never changes its
+//! velocity. Nothing is carried from step to step (but the last push, for a
+//! vessel that touches another one: `VesselGround::push`).
+
+use crate::ground::{GroundMesh, Hull, Point, Search};
+use crate::{Q, V3};
+use rapier3d_f64::math::Matrix;
+use rapier3d_f64::pipeline::{SolvePass, SubstepBody};
+use rapier3d_f64::prelude::Pose;
+
+/// Friction of a vessel on the ground (as between vessels, `world`).
+pub(crate) const FRICTION: f64 = 0.8;
+/// How stiff the springs and dampers are, as multiples of the vessel's
+/// mass: a point at rest sinks at this fraction of the speed it would have
+/// fallen by in the substep (and is put back), and creeps down a slope at
+/// that of the speed it would have slid by.
+const STIFF_NORMAL: f64 = 1e6;
+const STIFF_SLIP: f64 = 1e5;
+/// A gap less than this is none, m (f64's resolution a planet's radius from
+/// its centre is 1e-10 m).
+const NO_GAP_M: f64 = 1e-9;
+/// After a substep's motion, a point this near the ground is on it, m.
+const ON_M: f64 = 1e-6;
+/// A point in the ground is brought out by this share of its depth in a
+/// substep, no faster than this, m/s.
+const PUSH_OUT: f64 = 0.2;
+const PUSH_OUT_M_S: f64 = 0.03;
+/// How far beyond what the motion says the ground is looked for, m.
+const MARGIN_M: f64 = 0.02;
+/// The bounds on the iterations: velocities at given friction limits, and
+/// friction limits.
+const NEWTON: usize = 40;
+const LIMITS: usize = 12;
+
+type V6 = [f64; 6];
+
+/// The ground in one step.
+pub(crate) struct Ground<'a> {
+    /// The planet's rotation at the step's start and its angular velocity.
+    pub rotation: Q,
+    pub spin: V3,
+    pub meshes: Vec<&'a GroundMesh>,
+}
+
+/// What happened at one point in a step.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Touched {
+    pub part: usize,
+    /// On the hull, body axes.
+    pub body: V3,
+    /// Out of the ground: body-fixed axes, world ones once the step is
+    /// finished.
+    pub normal: V3,
+    /// Now, or when it last pushed if it is no longer over the ground.
+    pub gap: f64,
+    /// It is within reach of the ground after the step.
+    pub near: bool,
+    /// The normal impulse it kept over the step, N·s.
+    pub impulse: f64,
+    key: [u32; 5],
+}
+
+/// One vessel's contacts with the ground through a step.
+#[derive(Default)]
+pub(crate) struct VesselGround {
+    search: Search,
+    /// The centre of mass, body axes.
+    com: V3,
+    radius: f64,
+    /// The change of velocity the ground made in the last substep, applied
+    /// again at the start of the next so that Rapier, solving the vessel's
+    /// contacts with other vessels, has it standing on its ground. Set
+    /// before a step to the last step's for a vessel touching another.
+    pub push: (V3, V3),
+    /// What of the velocity now is the ground's in this substep.
+    applied: (V3, V3),
+    limits: Vec<([u32; 5], f64)>,
+    points: Vec<Point>,
+    pub touched: Vec<Touched>,
+    /// The most iterations a solve of the step took, and how many ended
+    /// unconverged.
+    pub iterations: usize,
+    pub unconverged: usize,
+}
+
+impl VesselGround {
+    /// Before a step: what of the ground the vessel may touch in it, from
+    /// its pose and motion and the change of motion its known forces make.
+    pub fn new(hulls: &[Hull], ground: &Ground, pose: &Pose, com: V3, velocity: (V3, V3), change: (V3, V3), dt: f64) -> VesselGround {
+        let turn = ground.rotation.inverse();
+        let at = pose * com;
+        if hulls.is_empty() || ground.meshes.is_empty() || !(at.is_finite() && velocity.0.is_finite() && velocity.1.is_finite()) {
+            return VesselGround::default();
+        }
+        let origin = turn * at;
+        let rotation = turn * pose.rotation;
+        let radius = hulls.iter().map(|h| (h.centre - com).length() + h.radius).fold(0.0, f64::max);
+        let speed = (velocity.0 - ground.spin.cross(at)).length() + change.0.length() + ((velocity.1 - ground.spin).length() + change.1.length()) * radius;
+        let reach = MARGIN_M + speed * dt * 1.5;
+        let search = Search::new(hulls, &ground.meshes, origin, &Pose::from_parts(-(rotation * com), rotation), reach);
+        VesselGround { search, com, radius, ..Default::default() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.search.is_empty()
+    }
+
+    pub fn solve(&mut self, body: &mut SubstepBody, hulls: &[Hull], ground: &Ground) {
+        if self.search.is_empty() {
+            return;
+        }
+        if body.pass == SolvePass::WarmStart {
+            self.applied = self.push;
+            if self.push != (V3::ZERO, V3::ZERO) {
+                body.linvel += self.push.0;
+                body.angvel += self.push.1;
+            }
+            return;
+        }
+        let h = body.dt;
+        let biased = body.pass == SolvePass::Biased;
+        // Everything in the ground's axes now, relative to the search's
+        // origin.
+        let turn = Q::from_scaled_axis(ground.spin * body.time) * ground.rotation;
+        let back = turn.inverse();
+        let com = back * body.center_of_mass - self.search.origin;
+        let rotation = back * body.rotation;
+        let at = Pose::from_parts(com - rotation * self.com, rotation);
+        let free = (body.linvel - self.applied.0, body.angvel - self.applied.1);
+        let (u, w) = (back * free.0, back * free.1);
+        let spin = back * ground.spin;
+        // How the ground moves at a place: over the substep (by the chord of
+        // its turn, which is what a velocity does to a body in it), or now.
+        let origin = self.search.origin;
+        let angle = spin.length() * h;
+        let (axis, half) = (spin.normalize_or_zero(), (angle / 2.0).sin());
+        let ground_at = |x: V3| {
+            let y = origin + x;
+            if biased {
+                let across = axis.cross(y);
+                (across * angle.sin() + axis.cross(across) * (2.0 * half * half)) / h
+            } else {
+                spin.cross(y)
+            }
+        };
+        let reach = if biased {
+            let speed = (u - ground_at(com)).length() + (w - spin).length() * self.radius;
+            0.005 + 2.0 * h * speed
+        } else {
+            ON_M
+        };
+        let motion = |x: V3| if biased { (u + w.cross(x - com) - ground_at(x)) * h } else { V3::ZERO };
+        self.points.clear();
+        self.search.points(hulls, &ground.meshes, &at, reach, &motion, &mut self.points);
+
+        let im = body.inv_mass.x;
+        let half_mass = im.max(0.0).sqrt();
+        let i = body.inv_inertia;
+        let world = Matrix::from_cols(V3::new(i.m11, i.m12, i.m13), V3::new(i.m12, i.m22, i.m23), V3::new(i.m13, i.m23, i.m33));
+        let m = Matrix::from_quat(back);
+        let half_inertia = cholesky3(m * world * m.transpose());
+        let half_t = half_inertia.transpose();
+        let mut rows: Vec<Row> = Vec::with_capacity(self.points.len());
+        for p in &self.points {
+            let x = at * p.body;
+            let r = x - com;
+            let rel = u + w.cross(r) - ground_at(x);
+            let bound = if biased {
+                // A turning body's point falls behind the straight line by
+                // its centripetal acceleration.
+                let gap = p.gap + 0.5 * h * h * p.normal.dot(w.cross(w.cross(r)));
+                if gap > NO_GAP_M {
+                    -gap / h
+                } else if p.gap < -NO_GAP_M {
+                    (-p.gap * PUSH_OUT / h).min(PUSH_OUT_M_S)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let along = |d: V3| -> V6 {
+                let a = d * half_mass;
+                let b = half_t * r.cross(d);
+                [a.x, a.y, a.z, b.x, b.y, b.z]
+            };
+            let t1 = p.normal.any_orthonormal_vector();
+            let t2 = p.normal.cross(t1);
+            let limit = self.limits.binary_search_by(|l| l.0.cmp(&p.key)).map_or(0.0, |i| self.limits[i].1);
+            rows.push(Row { n: along(p.normal), t: [along(t1), along(t2)], short: bound - rel.dot(p.normal), slip: [rel.dot(t1), rel.dot(t2)], limit, push: 0.0, off: 0.0 });
+        }
+        let mut z = [0.0; 6];
+        if im > 0.0 && !rows.is_empty() {
+            let (n, ok) = solve(&mut rows, 1.0 / im, &mut z);
+            self.iterations = self.iterations.max(n);
+            self.unconverged += usize::from(!ok);
+        }
+        let push = (turn * (V3::new(z[0], z[1], z[2]) * half_mass), turn * (half_inertia * V3::new(z[3], z[4], z[5])));
+        if !(push.0.is_finite() && push.1.is_finite()) {
+            // Nothing sensible can be done to a body of no sensible motion.
+            body.linvel = free.0;
+            body.angvel = free.1;
+            self.applied = (V3::ZERO, V3::ZERO);
+            self.push = self.applied;
+            return;
+        }
+        body.linvel = free.0 + push.0;
+        body.angvel = free.1 + push.1;
+        self.applied = push;
+        self.limits.clear();
+        self.limits.extend(self.points.iter().zip(&rows).map(|(p, r)| (p.key, r.limit)));
+        self.limits.sort_unstable_by_key(|l| l.0);
+        if !biased {
+            self.push = push;
+            self.applied = (V3::ZERO, V3::ZERO);
+            for (p, r) in self.points.iter().zip(&rows).filter(|(_, r)| r.push > 0.0) {
+                match self.touched.iter_mut().find(|t| t.key == p.key) {
+                    Some(t) => t.impulse += r.push,
+                    None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: r.push, key: p.key }),
+                }
+            }
+        }
+    }
+
+    /// After a step, with the vessel at `pose` and the planet turned to
+    /// `rotation`: every point that pushed in the step, and every one
+    /// within `near` of the ground now, with its gap now.
+    pub fn finish(&mut self, hulls: &[Hull], ground: &Ground, rotation: Q, pose: &Pose, near: f64) {
+        if self.search.is_empty() {
+            return;
+        }
+        let back = rotation.inverse();
+        let turned = back * pose.rotation;
+        let at = Pose::from_parts(back * (pose * self.com) - self.search.origin - turned * self.com, turned);
+        self.points.clear();
+        self.search.points(hulls, &ground.meshes, &at, near, &|_| V3::ZERO, &mut self.points);
+        for t in &mut self.touched {
+            t.near = false;
+        }
+        for p in &self.points {
+            match self.touched.iter_mut().find(|t| t.key == p.key) {
+                Some(t) => (t.body, t.normal, t.gap, t.near) = (p.body, p.normal, p.gap, true),
+                None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: 0.0, key: p.key }),
+            }
+        }
+        for t in &mut self.touched {
+            t.normal = rotation * t.normal;
+        }
+        self.touched.sort_by_key(|t| t.key);
+    }
+}
+
+/// One point's constraint. Velocities are `z` in coordinates in which the
+/// vessel's kinetic energy is ½|z|²; a point's velocity along a direction is
+/// what it is without the ground plus that direction's row times `z`.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    n: V6,
+    t: [V6; 2],
+    /// How much too slowly it leaves the ground, without the ground, m/s.
+    short: f64,
+    /// How it slides, without the ground, m/s.
+    slip: [f64; 2],
+    /// The most friction may do, N·s.
+    limit: f64,
+    /// What the ground pushes, N·s.
+    push: f64,
+    /// How far the limit was from what the push allows, N·s.
+    off: f64,
+}
+
+fn dot(a: &V6, b: &V6) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4] + a[5] * b[5]
+}
+
+/// Solves the rows on a vessel of `mass`: `z` from its start to the
+/// solution, each row's push and friction limit with it. Returns the
+/// iterations taken and whether it converged. However few it is given, what
+/// it returns has no more kinetic energy relative to the ground than the
+/// free motion at the limits it used.
+fn solve(rows: &mut [Row], mass: f64, z: &mut V6) -> (usize, bool) {
+    let (kn, kt) = (STIFF_NORMAL * mass, STIFF_SLIP * mass);
+    // (1e-10 m/s)² of the vessel's mass.
+    let still = mass * 1e-20;
+    let (mut taken, mut share) = (0, 1.0);
+    for outer in 0..LIMITS {
+        let mut converged = false;
+        for _ in 0..NEWTON {
+            taken += 1;
+            let mut g = *z;
+            let mut hess = [[0.0; 6]; 6];
+            for (i, h) in hess.iter_mut().enumerate() {
+                h[i] = 1.0;
+            }
+            for r in rows.iter() {
+                let e = r.short - dot(&r.n, z);
+                if e > 0.0 {
+                    add(&mut g, &r.n, -kn * e);
+                    outer_product(&mut hess, &r.n, &r.n, kn);
+                }
+                if r.limit > 0.0 {
+                    let s = [r.slip[0] + dot(&r.t[0], z), r.slip[1] + dot(&r.t[1], z)];
+                    let speed = (s[0] * s[0] + s[1] * s[1]).sqrt();
+                    if speed * kt <= r.limit {
+                        for (t, s) in r.t.iter().zip(s) {
+                            add(&mut g, t, kt * s);
+                            outer_product(&mut hess, t, t, kt);
+                        }
+                    } else {
+                        let k = r.limit / speed;
+                        let (c, d) = (s[0] / speed, s[1] / speed);
+                        let mut across = [0.0; 6];
+                        for (i, a) in across.iter_mut().enumerate() {
+                            g[i] += k * (s[0] * r.t[0][i] + s[1] * r.t[1][i]);
+                            *a = c * r.t[1][i] - d * r.t[0][i];
+                        }
+                        outer_product(&mut hess, &across, &across, k);
+                    }
+                }
+            }
+            let Some(d) = descend(&mut hess, &g) else { return (taken, false) };
+            let fall = -dot(&g, &d);
+            if fall.partial_cmp(&still) != Some(std::cmp::Ordering::Greater) {
+                converged = fall.is_finite();
+                break;
+            }
+            let a = search(rows, z, &d, kn, kt);
+            for (z, d) in z.iter_mut().zip(d) {
+                *z += a * d;
+            }
+        }
+        // How far each limit is from what its push now allows, and how that
+        // moved since the last time.
+        let (mut far, mut total, mut turn, mut moved) = (0.0f64, 0.0, 0.0, 0.0);
+        for r in rows.iter_mut() {
+            r.push = kn * (r.short - dot(&r.n, z)).max(0.0);
+            let off = FRICTION * r.push - r.limit;
+            let d = off - r.off;
+            turn += r.off * d;
+            moved += d * d;
+            r.off = off;
+            far = far.max(off.abs());
+            total += FRICTION * r.push;
+        }
+        if far <= 1e-6 * total + still.sqrt() * 1e-3 {
+            return (taken, converged);
+        }
+        // The limits go to what the pushes allow; where that overshoots
+        // or falls short from one time to the next, by as much less or more
+        // (Aitken's extrapolation).
+        if outer > 0 && moved > 0.0 {
+            share = (-share * turn / moved).clamp(0.1, 4.0);
+        }
+        for r in rows.iter_mut() {
+            r.limit = (r.limit + share * r.off).max(0.0);
+        }
+    }
+    (taken, false)
+}
+
+/// How far to go along `d` from `z` for the least of the function: it is
+/// convex, so where its slope, which only rises, crosses zero.
+fn search(rows: &[Row], z: &V6, d: &V6, kn: f64, kt: f64) -> f64 {
+    let (zd, dd) = (dot(z, d), dot(d, d));
+    // Each row along the line: its value at `z` and its change per unit.
+    let lines: Vec<[f64; 7]> = rows
+        .iter()
+        .map(|r| [r.short - dot(&r.n, z), -dot(&r.n, d), r.slip[0] + dot(&r.t[0], z), dot(&r.t[0], d), r.slip[1] + dot(&r.t[1], z), dot(&r.t[1], d), r.limit])
+        .collect();
+    let slope = |a: f64| {
+        let (mut s, mut c) = (zd + a * dd, dd);
+        for &[e, de, x, dx, y, dy, limit] in &lines {
+            let e = e + a * de;
+            if e > 0.0 {
+                s += kn * e * de;
+                c += kn * de * de;
+            }
+            if limit > 0.0 {
+                let (x, y) = (x + a * dx, y + a * dy);
+                let speed = (x * x + y * y).sqrt();
+                let k = kt.min(limit / speed.max(1e-300));
+                s += k * (x * dx + y * dy);
+                c += if speed * kt <= limit { kt * (dx * dx + dy * dy) } else { k * (x * dy - y * dx).powi(2) / (speed * speed) };
+            }
+        }
+        (s, c)
+    };
+    let first = slope(0.0).0;
+    let (mut lo, mut hi, mut a) = (0.0, f64::INFINITY, 1.0);
+    for _ in 0..40 {
+        let (s, c) = slope(a);
+        if s.abs() <= 1e-10 * first.abs() {
+            break;
+        }
+        if s < 0.0 {
+            lo = a;
+        } else {
+            hi = a;
+        }
+        let next = a - s / c;
+        a = if next > lo && next < hi {
+            next
+        } else if hi.is_finite() {
+            0.5 * (lo + hi)
+        } else {
+            2.0 * a
+        };
+    }
+    a
+}
+
+fn add(g: &mut V6, a: &V6, k: f64) {
+    for (g, a) in g.iter_mut().zip(a) {
+        *g += k * a;
+    }
+}
+
+/// The lower half of `k`·a·bᵀ.
+fn outer_product(h: &mut [[f64; 6]; 6], a: &V6, b: &V6, k: f64) {
+    for i in 0..6 {
+        let x = k * a[i];
+        for j in 0..=i {
+            h[i][j] += x * b[j];
+        }
+    }
+}
+
+/// −H⁻¹·g by Cholesky's factors, H's lower half given; `None` if it is not
+/// numbers.
+fn descend(h: &mut [[f64; 6]; 6], g: &V6) -> Option<V6> {
+    for j in 0..6 {
+        let mut d = h[j][j];
+        for k in 0..j {
+            d -= h[j][k] * h[j][k];
+        }
+        // It is the identity and more: anything less is rounding.
+        let d = if d.is_nan() || d.is_infinite() { return None } else { d.max(1e-3).sqrt() };
+        h[j][j] = d;
+        for i in j + 1..6 {
+            let mut x = h[i][j];
+            for k in 0..j {
+                x -= h[i][k] * h[j][k];
+            }
+            h[i][j] = x / d;
+        }
+    }
+    let mut x = g.map(|g| -g);
+    for i in 0..6 {
+        for k in 0..i {
+            x[i] -= h[i][k] * x[k];
+        }
+        x[i] /= h[i][i];
+    }
+    for i in (0..6).rev() {
+        for k in i + 1..6 {
+            x[i] -= h[k][i] * x[k];
+        }
+        x[i] /= h[i][i];
+    }
+    x.iter().all(|x| x.is_finite()).then_some(x)
+}
+
+/// The lower B with B·Bᵀ = `m`, a positive semidefinite matrix (a direction
+/// it has nothing in gets nothing).
+fn cholesky3(m: Matrix) -> Matrix {
+    let root = |x: f64| if x > 0.0 { x.sqrt() } else { 0.0 };
+    let over = |x: f64, d: f64| if d > 0.0 { x / d } else { 0.0 };
+    let a = root(m.x_axis.x);
+    let (b, c) = (over(m.x_axis.y, a), over(m.x_axis.z, a));
+    let d = root(m.y_axis.y - b * b);
+    let e = over(m.y_axis.z - b * c, d);
+    let f = root(m.z_axis.z - c * c - e * e);
+    Matrix::from_cols(V3::new(a, b, c), V3::new(0.0, d, e), V3::new(0.0, 0.0, f))
+}
