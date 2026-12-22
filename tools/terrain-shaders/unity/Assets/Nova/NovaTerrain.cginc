@@ -111,7 +111,7 @@ Texel texel (float layer, int level, float2 moved, float2 p, float2 offset, floa
   float3 uv = float3(times(k, p / PERIOD) + frac(times(k, offset / PERIOD)) + moved, layer);
   // Blades of grass tens of metres long, seen from a height, are wrong:
   // what grows is blurred into patches where its tiles are enlarged.
-  float soft = layer == 0 || layer == 2 ? PERIOD * exp2(-3 * saturate((5 - level) * 0.5)) : PERIOD;
+  float soft = layer <= 2 ? PERIOD * exp2(-4 * saturate((5 - level) * 0.8)) : PERIOD;
   dx = times(k, dx / soft);
   dy = times(k, dy / soft);
   Texel t;
