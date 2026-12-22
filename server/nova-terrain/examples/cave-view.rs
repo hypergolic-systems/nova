@@ -5,7 +5,7 @@
 //!   cave-view bench
 //!
 //! Places are metres east, north and up from the plain at the skylight.
-//! `pit` draws no finest patch, as from afar. `--crater x,y,radius,depth` adds an edit.
+//! `pit` draws no finest patch, as from afar. `--crater x,y,radius,depth` and `--mound x,y,radius,height` add edits.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -152,8 +152,12 @@ fn main() {
     if what == "bench" {
         return bench(&bare);
     }
-    let edits = text("--crater").map(numbers).map(|c| Edit { id: 1, dir: normalize(place.at([c[0], c[1], 0.0])), shape: EditShape::Crater { radius_m: c[2], depth_m: c[3] } });
-    let t = Terrain::new(bare.planet().clone(), edits.into_iter().collect());
+    let edits = [("--crater", 1), ("--mound", 2)].into_iter().filter_map(|(name, id)| {
+        let c = numbers(text(name)?);
+        let shape = if id == 1 { EditShape::Crater { radius_m: c[2], depth_m: c[3] } } else { EditShape::Mound { radius_m: c[2], height_m: c[3] } };
+        Some(Edit { id, dir: normalize(place.at([c[0], c[1], 0.0])), shape })
+    });
+    let t = Terrain::new(bare.planet().clone(), edits.collect());
 
     let (at, to, fov, last) = match what {
         "above" => ([-95.0, -120.0, 110.0], [0.0, 0.0, -20.0], 60.0, 13),
@@ -258,6 +262,9 @@ fn bench(bare: &Terrain) {
     println!("a finest patch: {:.2} ms clear of the cave, {:.2} ms over its opening", least(20, || { std::hint::black_box(t.patch(clear)); }), least(20, || { std::hint::black_box(t.patch(over)); }));
     println!("terrain set up: {:.2} ms", least(5, || { std::hint::black_box(Terrain::new(t.planet().clone(), vec![])); }));
 
+    let mound = Edit { id: 1, dir: t.volumes()[0].opening, shape: EditShape::Mound { radius_m: 80.0, height_m: 30.0 } };
+    println!("an edit over the skylight: {:.1} ms to set up, the cave then {:.0} ms", least(5, || { std::hint::black_box(t.with_edit(mound)); }), least(3, || { std::hint::black_box(t.with_edit(mound).0.volume_mesh(0)); }));
+
     // Edits scattered over 10 km, on the Mun and on a planet whose ground
     // costs nothing: there a sample's time is the edits'.
     let nothing = Terrain::new(Planet { name: "Nothing", surface: |_, _, _| Surface { height_m: 0.0, material: [1.0; 8], zone: 0 }, ..t.planet().clone() }, vec![]);
@@ -273,6 +280,6 @@ fn bench(bare: &Terrain) {
         let sample = |t: &Terrain| least(15, || places.iter().for_each(|d| { std::hint::black_box(t.sample(*d, 0.0)); })) * 1e6 / places.len() as f64;
         let patch = |t: &Terrain, level: u8| least(8, || { std::hint::black_box(t.patch(key(level))); });
         let (e, m) = (of(&nothing), of(t));
-        println!("{n} edits, {met:.2} at a place: {:.0} ns a sample beside the Mun's {:.0}; a patch, edits alone, level 13 {:.3} ms, 6 {:.2}, 0 {:.2}; the Mun's {:.1}, {:.1}, {:.1}; one more edit {:.2} ms", sample(&e), sample(&m), patch(&e, 13), patch(&e, 6), patch(&e, 0), patch(&m, 13), patch(&m, 6), patch(&m, 0), least(8, || { std::hint::black_box(e.with_edit(Edit { id: n + 1, dir: middle, shape: EditShape::Crater { radius_m: 30.0, depth_m: 10.0 } })); }));
+        println!("{n} edits, {met:.2} at a place: {:.0} ns a sample beside the Mun's {:.0}; a patch, edits alone, level 13 {:.3} ms, 6 {:.2}, 3 {:.2}, 0 {:.2}; the Mun's {:.1}, {:.1}, {:.1}, {:.1}; one more edit {:.2} ms", sample(&e), sample(&m), patch(&e, 13), patch(&e, 6), patch(&e, 3), patch(&e, 0), patch(&m, 13), patch(&m, 6), patch(&m, 3), patch(&m, 0), least(8, || { std::hint::black_box(e.with_edit(Edit { id: n + 1, dir: middle, shape: EditShape::Crater { radius_m: 30.0, depth_m: 10.0 } })); }));
     }
 }

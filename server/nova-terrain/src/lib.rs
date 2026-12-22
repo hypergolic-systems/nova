@@ -18,7 +18,7 @@ mod sample;
 mod sphere;
 mod volume;
 
-pub use edit::{Edit, EditShape};
+pub use edit::{Edit, EditError, EditShape};
 pub use mesh::PatchMesh;
 pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS, ROCK};
 pub use sphere::{PatchKey, Side, CELLS};

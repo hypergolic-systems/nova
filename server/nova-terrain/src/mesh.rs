@@ -1,6 +1,5 @@
 //! A patch of the surface as triangles.
 
-use crate::edit;
 use crate::math::{add, cross, dot, length, scale, sub, V};
 use crate::sample::{Sample, Terrain, MATERIALS};
 use crate::volume::{corner_kept, Rim};
@@ -42,11 +41,14 @@ impl Terrain {
         // The finest patches have a hole where a coarser one has a pit.
         let finest = key.level >= self.planet().max_level;
         let holed = finest && self.volumes.iter().any(|v| v.is_under(key));
-        let ground = |dir: V| if finest { self.surface(dir, spacing) } else { self.sample(dir, spacing) };
+        let ground = |dir: V| {
+            let (s, recipe) = self.surface_and_recipe(dir, spacing);
+            (if finest { s } else { self.pit(dir, spacing, s) }, recipe)
+        };
         let place = |dir: V, s: &Sample| scale(dir, r + s.height_m);
         let centre = {
             let c = key.centre();
-            place(c, &ground(c))
+            place(c, &ground(c).0)
         };
         // One ring more than the patch, for normals that agree across it.
         const M: usize = N + 2;
@@ -55,11 +57,12 @@ impl Terrain {
         // Whole, not about the centre: the volume decides by the same bits.
         let mut places = Vec::with_capacity(if holed { N * N } else { 0 });
         let mut rock = Vec::with_capacity(if holed { M * M } else { 0 });
-        let mut error = 0f64;
+        let (mut error, mut recipe) = (0f64, 0f64);
         for j in 0..M {
             for i in 0..M {
                 let dir = key.direction(i as i64 - 1, j as i64 - 1);
-                let s = ground(dir);
+                let (s, left) = ground(dir);
+                recipe = recipe.max(left);
                 ring.push(sub(place(dir, &s), centre));
                 if holed && (1..=N).contains(&i) && (1..=N).contains(&j) {
                     places.push(place(dir, &s));
@@ -74,8 +77,13 @@ impl Terrain {
             }
         }
         // An edit too small to show may lie between the vertices.
-        for e in self.edits().iter().filter(|e| e.shown(spacing) < 1.0 && edit::reaches(e, key, r)) {
-            error = error.max(self.sample(e.dir, spacing).omitted_m);
+        if !self.edits().is_empty() {
+            let heights = ring.iter().map(|p| length(add(*p, centre)) - r);
+            let (low, high) = heights.fold((f64::MAX, f64::MIN), |(a, b), h| (a.min(h), b.max(h)));
+            let left_out = self.edits.left_out(key, spacing, r, [low - recipe, high + recipe]);
+            if left_out > 0.0 {
+                error = error.max(recipe + left_out);
+            }
         }
         for v in self.volumes.iter().filter(|v| !finest && v.is_under(key)) {
             error = error.max(self.sample(v.opening, spacing).omitted_m);

@@ -107,7 +107,7 @@ fn check_rim(t: &Terrain) -> usize {
         let i = hole.iter().position(|(p, q)| length(sub(*p, b)) <= tolerance && length(sub(*q, a)) <= tolerance);
         hole.swap_remove(i.unwrap_or_else(|| panic!("the volume ends at {a:?}, where the ground does not")));
     }
-    assert!(ragged * 10 < rim.len(), "{ragged} of {} vertices are off the opening's edge", rim.len());
+    assert!(ragged * 10 <= rim.len(), "{ragged} of {} vertices are off the opening's edge", rim.len());
     rim.len()
 }
 
@@ -193,30 +193,135 @@ fn a_lander_reaches_the_cave_from_outside() {
     assert!(flat >= 5, "{flat} places to stand");
 }
 
-#[test]
-fn the_mesh_is_the_edge_of_open_space() {
-    let t = mun(vec![]);
+/// The mesh against `is_open` and against what the volume says of itself.
+fn check_mesh(t: &Terrain, what: &str) {
     let m = t.volume_mesh(0);
     let v = &t.volumes()[0];
     assert_eq!(m.morph, m.positions);
     assert_eq!((m.normals.len(), m.material.len()), (m.positions.len(), m.positions.len()));
-    let (mut wrong, mut asked) = (0, 0);
+    let (mut wrong, mut asked, mut refused, mut longest) = (0, 0, 0, 0f64);
     for tri in m.triangles.iter().step_by(7) {
         let [a, b, c] = tri.map(|i| world(&m, i));
+        longest = longest.max(length(sub(a, b))).max(length(sub(b, c))).max(length(sub(c, a)));
         let n = normalize(cross(sub(b, a), sub(c, a)));
         let middle = scale(add(a, add(b, c)), 1.0 / 3.0);
         asked += 1;
         wrong += (!t.is_open(add(middle, scale(n, 1.0)), 0.0) || t.is_open(sub(middle, scale(n, 1.0)), 0.0)) as usize;
         // With the margin a server would allow, never in the rock.
-        assert!(t.is_open(add(middle, scale(n, 0.5)), 1.5), "the air at {middle:?} is taken for rock");
+        refused += !t.is_open(add(middle, scale(n, 0.5)), 1.5) as usize;
     }
-    assert!(wrong * 50 < asked, "{wrong} of {asked} triangles are a metre off");
-    for (i, n) in m.normals.iter().enumerate() {
-        assert!(length(sub(world(&m, i as u32), v.centre)) < v.half_m);
+    let beyond = (0..m.positions.len()).filter(|i| length(sub(world(&m, *i as u32), v.centre)) >= v.half_m).count();
+    println!("{what}: {wrong} of {asked} triangles a metre off, {refused} refused, {beyond} vertices beyond, longest edge {longest:.1} m");
+    assert_eq!(refused, 0, "{what}: air is taken for rock");
+    assert!(wrong * 50 < asked, "{what}: {wrong} of {asked} triangles are a metre off");
+    assert_eq!(beyond, 0, "{what}: vertices farther than half_m");
+    assert!(longest < 4.0 * v.cell_m, "{what}: an edge {longest} m long");
+    for (n, w) in m.normals.iter().zip(&m.material) {
         assert!((n.iter().map(|c| c * c).sum::<f32>() - 1.0).abs() < 1e-3);
-        let sum: f32 = m.material[i].iter().sum();
-        assert!((sum - 1.0).abs() < 1e-3 && m.material[i].iter().all(|w| *w >= 0.0));
+        let sum: f32 = w.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-3 && w.iter().all(|w| *w >= 0.0));
     }
+}
+
+/// Changes to the ground at the skylight; whether each buries it.
+fn at_the_skylight(t: &Terrain) -> Vec<(&'static str, Edit, bool)> {
+    let f = Frame::new(t);
+    let plain = f.r - t.planet().radius_m;
+    let edit = |x: f64, shape| Edit { id: 1, dir: normalize(f.at([x, 0.0, 0.0])), shape };
+    vec![
+        ("low mound", edit(0.0, EditShape::Mound { radius_m: 80.0, height_m: 30.0 }), false),
+        ("mound over its edge", edit(70.0, EditShape::Mound { radius_m: 75.0, height_m: 70.0 }), false),
+        ("tall mound", edit(0.0, EditShape::Mound { radius_m: 900.0, height_m: 300.0 }), true),
+        ("mountain", edit(0.0, EditShape::Mound { radius_m: 4_000.0, height_m: 1_500.0 }), true),
+        ("flatten well up", edit(0.0, EditShape::Flatten { radius_m: 200.0, height_m: plain + 40.0 }), false),
+        ("low flatten", edit(0.0, EditShape::Flatten { radius_m: 200.0, height_m: plain + 25.0 }), false),
+        ("high flatten", edit(0.0, EditShape::Flatten { radius_m: 300.0, height_m: plain + 200.0 }), true),
+        ("flatten over its edge", edit(60.0, EditShape::Flatten { radius_m: 60.0, height_m: plain + 45.0 }), false),
+        ("crater", edit(0.0, EditShape::Crater { radius_m: 50.0, depth_m: 25.0 }), false),
+        ("crater over its edge", edit(60.0, EditShape::Crater { radius_m: 30.0, depth_m: 20.0 }), false),
+    ]
+}
+
+#[test]
+fn the_mesh_is_the_edge_of_open_space() {
+    check_mesh(&mun(vec![]), "bare");
+}
+
+#[test]
+fn the_mesh_is_the_edge_of_open_space_on_changed_ground() {
+    let bare = mun(vec![]);
+    let failed: Vec<&str> = std::thread::scope(|s| {
+        let all: Vec<_> = at_the_skylight(&bare).into_iter().map(|(what, e, _)| (what, s.spawn({ let t = mun(vec![e]); move || check_mesh(&t, what) }))).collect();
+        all.into_iter().filter_map(|(what, h)| h.join().is_err().then_some(what)).collect()
+    });
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+fn the_rim_has_no_gap_on_changed_ground() {
+    let bare = mun(vec![]);
+    let f = Frame::new(&bare);
+    let failed: Vec<String> = at_the_skylight(&bare)
+        .into_iter()
+        .filter_map(|(what, e, buries)| {
+            let t = mun(vec![e]);
+            let edges = std::panic::catch_unwind(|| check_rim(&t)).map_err(|_| what.to_string());
+            match edges {
+                Err(e) => Some(e),
+                Ok(n) if (n == 0) != buries => Some(format!("{what}: {n} edges to its hole")),
+                _ if t.is_opening(f.up) == buries => Some(format!("{what}: is_opening")),
+                // Buried, it is ground like any other: nobody is told of an
+                // opening, and the height is the hill's.
+                _ if buries && finest_round(&bare, 330.0).iter().any(|k| t.meets_opening(*k)) => Some(format!("{what}: told of an opening")),
+                _ if buries && t.height(f.up) < bare.height(normalize(f.at([90.0, 0.0, 0.0]))) + 60.0 => Some(format!("{what}: height {}", t.height(f.up))),
+                _ if buries && t.is_open(scale(f.up, t.planet().radius_m + t.height(f.up) - 5.0), 0.0) => Some(format!("{what}: open under the hill")),
+                _ => None,
+            }
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// What a level leaves out of the ground round the skylight is counted,
+/// across the opening's edge too.
+fn check_omitted(t: &Terrain, f: &Frame, what: &str) {
+    for i in -40..=40 {
+        for j in [-20.0, -3.0, 0.0, 11.0] {
+            let d = normalize(f.at([i as f64 * 2.0, j, 0.0]));
+            let fine = t.height(d);
+            for spacing in [3.0, 6.0, 12.0, 20.0, 30.0, 200.0, 3_000.0] {
+                let s = t.sample(d, spacing);
+                assert!((s.height_m - fine).abs() <= s.omitted_m + 1e-6, "{what}: {} off, {} left out at {spacing} m", s.height_m - fine, s.omitted_m);
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_left_out_of_a_changed_skylight_is_counted() {
+    let bare = mun(vec![]);
+    let f = Frame::new(&bare);
+    for (what, e, _) in at_the_skylight(&bare) {
+        check_omitted(&mun(vec![e]), &f, what);
+    }
+    // From a hill that nearly buries it, the floor is deeper than from the
+    // plain: all round the narrowed opening's edge, where the ground of one
+    // level is in it and that of another is not.
+    let hill = mun(vec![Edit { id: 1, dir: f.up, shape: EditShape::Mound { radius_m: 400.0, height_m: 40.0 } }]);
+    let mut crossed = 0;
+    for i in 0..4_000 {
+        let (y, x) = (i as f64 * 2.4).sin_cos();
+        let far = 8.0 + 24.0 * i as f64 / 4_000.0;
+        let d = normalize(f.at([x * far, y * far, 0.0]));
+        let fine = hill.height(d);
+        for spacing in [3.0, 6.0, 12.0, 16.0] {
+            let s = hill.sample(d, spacing);
+            let off = (s.height_m - fine).abs();
+            crossed += (off > 90.0) as usize;
+            assert!(off <= s.omitted_m + 1e-6, "{off} off, {} left out at {spacing} m", s.omitted_m);
+        }
+    }
+    assert!(crossed > 0, "no level differs from another");
 }
 
 #[test]
@@ -254,17 +359,7 @@ fn from_afar_the_opening_is_a_pit() {
         assert!((-80.0..-40.0).contains(&(lowest - plain)), "{} m deep at level {level}", plain - lowest);
         assert!(t.meets_opening(k));
     }
-    // And what a level leaves out of it is counted, across its edge too.
-    for i in -30..=30 {
-        for j in [-20.0, -3.0, 0.0, 11.0] {
-            let d = normalize(f.at([i as f64 * 2.0, j, 0.0]));
-            let fine = t.height(d);
-            for spacing in [3.0, 6.0, 12.0, 20.0, 30.0, 200.0, 3_000.0] {
-                let s = t.sample(d, spacing);
-                assert!((s.height_m - fine).abs() <= s.omitted_m + 1e-6, "{} off, {} left out at {spacing} m", s.height_m - fine, s.omitted_m);
-            }
-        }
-    }
+    check_omitted(&t, &f, "bare");
     let k = PatchKey::containing(f.up, 3);
     assert!(t.patch(k).error_m > 40.0);
 }

@@ -30,6 +30,25 @@ pub enum EditShape {
     Mound { radius_m: f64, height_m: f64 },
 }
 
+/// Why an edit is not one to accept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EditError {
+    /// Its direction is no direction, or a size is not finite, not above
+    /// zero, or past the most there may be.
+    Malformed,
+    /// The finest ground is too coarse to show it.
+    TooSmall { least_m: f64 },
+}
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            EditError::Malformed => write!(f, "The place or size of the change to the ground is not valid"),
+            EditError::TooSmall { least_m } => write!(f, "The change to the ground is too small to show: its radius must be at least {least_m:.1} m"),
+        }
+    }
+}
+impl std::error::Error for EditError {}
+
 /// A crater's blanket ends this many radii from its middle.
 const BLANKET: f64 = 2.5;
 /// A crater's rim stands this share of its depth above the ground.
@@ -86,6 +105,9 @@ impl Edit {
             EditShape::Crater { radius_m, .. } => BLANKET * radius_m,
             EditShape::Flatten { radius_m, .. } | EditShape::Mound { radius_m, .. } => radius_m,
         }
+    }
+    pub(crate) fn radius_m(&self) -> f64 {
+        self.numbers().1
     }
     fn numbers(&self) -> (u8, f64, f64) {
         match self.shape {
@@ -164,6 +186,44 @@ impl Edits {
         out.list = list;
         out
     }
+    /// Every edit that reaches a place, in id order, and how far off it is.
+    fn reaching(&self, dir: V, radius_m: f64, mut f: impl FnMut(&Edit, f64)) {
+        let mut near: [&[u32]; LEVELS.len()] = [&[]; LEVELS.len()];
+        for (i, under) in self.under.iter().enumerate() {
+            if !under.is_empty() {
+                near[i] = under.get(&PatchKey::containing(dir, LEVELS[i])).map_or(&[], |v| v);
+            }
+        }
+        // The lowest id of any level's, until none is left.
+        while let Some((slot, i)) = near.iter().enumerate().filter_map(|(s, l)| l.first().map(|i| (s, *i))).min_by_key(|(_, i)| *i) {
+            near[slot] = &near[slot][1..];
+            let e = &self.list[i as usize];
+            let d = length(sub(dir, e.dir)) * radius_m;
+            if d < e.reach_m() {
+                f(e, d);
+            }
+        }
+    }
+    /// The most that edits too small to show on a patch come to at any one's
+    /// middle, m: they may lie between its vertices. `ground` is how low and
+    /// high the patch may be.
+    pub fn left_out(&self, key: PatchKey, spacing_m: f64, radius_m: f64, ground: [f64; 2]) -> f64 {
+        let amount = |e: &Edit| {
+            let most = match e.shape {
+                EditShape::Crater { depth_m, .. } => depth_m,
+                EditShape::Mound { height_m, .. } => height_m,
+                EditShape::Flatten { height_m, .. } => ground.map(|g| (height_m - g).abs()).into_iter().fold(0.0, f64::max),
+            };
+            (1.0 - e.shown(spacing_m)) * most
+        };
+        let mut most = 0f64;
+        for e in self.list.iter().filter(|e| e.shown(spacing_m) < 1.0 && reaches(e, key, radius_m)) {
+            let mut here = 0.0;
+            self.reaching(e.dir, radius_m, |e, _| here += amount(e));
+            most = most.max(here);
+        }
+        most
+    }
     pub fn list(&self) -> &[Edit] {
         &self.list
     }
@@ -172,23 +232,11 @@ impl Edits {
         if self.list.is_empty() {
             return h;
         }
-        let mut near: [&[u32]; LEVELS.len()] = [&[]; LEVELS.len()];
-        for (i, under) in self.under.iter().enumerate() {
-            if !under.is_empty() {
-                near[i] = under.get(&PatchKey::containing(dir, LEVELS[i])).map_or(&[], |v| v);
-            }
-        }
         let (mut out, mut any) = (h, false);
-        // The lowest id of any level's, until none is left.
-        while let Some((slot, i)) = near.iter().enumerate().filter_map(|(s, l)| l.first().map(|i| (s, *i))).min_by_key(|(_, i)| *i) {
-            near[slot] = &near[slot][1..];
-            let e = &self.list[i as usize];
-            let d = length(sub(dir, e.dir)) * radius_m;
-            if d < e.reach_m() {
-                out = e.apply(out, d, material, detail);
-                any = true;
-            }
-        }
+        self.reaching(dir, radius_m, |e, d| {
+            out = e.apply(out, d, material, detail);
+            any = true;
+        });
         if any { out.clamp(-most_m, most_m) } else { h }
     }
 }

@@ -17,27 +17,34 @@
 //! for the price of a density gradient and a solve at every vertex, which
 //! rough rock does not need.
 //!
+//! Its air ends a fixed way above the ground the recipe gave it, narrowing
+//! as it goes, so ground raised over an opening narrows it and then buries
+//! it, and a mesh is never of more than the volume's own box.
+//!
 //! Coarser patches have no hole: they show the pit as a height, down to
 //! what the sky sees of the floor (`Terrain::sample`).
 
-use crate::edit::Edit;
+use crate::edit::{self, Edit};
 use crate::math::{add, cross, direction, dot, hash, length, noise, normalize, scale, smoothstep, sub, unit, V};
 use crate::mesh::{single, PatchMesh};
 use crate::sample::{Terrain, MATERIALS, ROCK};
 use crate::sphere::{PatchKey, CELLS};
 
 /// Where a planet has a volume. It stands on the height the recipe gives
-/// its middle, whatever the edits.
+/// its middle, whatever the edits. All of it must be within one face of the
+/// cube, whose lattice its grid is.
 struct Site {
     planet: &'static str,
     latitude: f64,
     longitude: f64,
     /// Where its x runs: degrees from north towards east.
     heading: f64,
-    /// The box its air is within: x, y, and how far down, m.
+    /// The box its air is within: x, y, and how far down and up, m. Up is
+    /// how high ground must be raised to be sure to bury it.
     x: [f64; 2],
     y: [f64; 2],
     down: f64,
+    up: f64,
     opening_m: f64,
     shape: Shape,
 }
@@ -62,6 +69,7 @@ const SITES: [Site; 1] = [Site {
     x: [-190.0, 240.0],
     y: [-75.0, 75.0],
     down: 78.0,
+    up: SHAFT_NARROWS + SKYLIGHT + 18.0,
     opening_m: 68.0,
     shape: Shape { rock: lava_tube, column: lava_tube_column },
 }];
@@ -70,7 +78,7 @@ const SITES: [Site; 1] = [Site {
 #[derive(Clone, Debug)]
 pub struct Volume {
     /// The middle of it, in body-fixed axes, and the radius round that
-    /// everything of it is within, m.
+    /// everything of it is within, m, whatever the edits.
     pub centre: V,
     pub half_m: f64,
     /// The side of a cell of its mesh, about, m.
@@ -83,6 +91,7 @@ pub struct Volume {
     radius_m: f64,
     datum_m: f64,
     down_m: f64,
+    up_m: f64,
     /// The finest cells it is under: their face, first and number.
     face: u8,
     level: u8,
@@ -109,14 +118,15 @@ impl Volume {
         // corners bound the box.
         let corners = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| at(site.x[i], site.y[j]));
         let face = PatchKey::containing(up, 0).face;
+        assert!(corners.iter().all(|d| PatchKey::containing(*d, 0).face == face), "a volume on {} is over a cube's edge", site.planet);
         let on = corners.map(|d| PatchKey::on_lattice(face, level, d));
         let low = |a: usize| on.iter().map(|p| p[a]).fold(f64::MAX, f64::min).floor() as i64 - 1;
         let high = |a: usize| on.iter().map(|p| p[a]).fold(f64::MIN, f64::max).ceil() as i64 + 1;
         let first = [low(0), low(1)];
         let middle = at((site.x[0] + site.x[1]) * 0.5, (site.y[0] + site.y[1]) * 0.5);
-        let (dx, dy, dz) = (site.x[1] - site.x[0], site.y[1] - site.y[0], site.down);
+        let (dx, dy, dz) = (site.x[1] - site.x[0], site.y[1] - site.y[0], site.down + site.up);
         Volume {
-            centre: scale(middle, r - site.down * 0.5),
+            centre: scale(middle, r + (site.up - site.down) * 0.5),
             half_m: (dx * dx + dy * dy + dz * dz).sqrt() * 0.5 + 15.0,
             cell_m: PatchKey::side(level) * radius_m / CELLS as f64,
             opening: up,
@@ -126,15 +136,16 @@ impl Volume {
             radius_m,
             datum_m,
             down_m: site.down,
+            up_m: site.up,
             face,
             level,
             first,
             cells: [(high(0) - first[0]) as usize, (high(1) - first[1]) as usize],
         }
     }
-    /// How far down it goes, m.
-    pub(crate) fn down_m(&self) -> f64 {
-        self.down_m
+    /// How deep the floor may be under ground this high, m.
+    pub(crate) fn depth(&self, height_m: f64) -> f64 {
+        (height_m - (self.datum_m - self.down_m)).max(0.0)
     }
     /// A point in the volume's own axes.
     fn local(&self, p: V) -> V {
@@ -143,7 +154,11 @@ impl Volume {
     /// About how far a point is inside rock, m, taking everything outside
     /// the volume for rock and leaving the ground's surface out of it.
     pub(crate) fn rock(&self, p: V) -> f64 {
-        if self.near(p) { (self.shape.rock)(self.local(p)) } else { f64::MAX }
+        if !self.near(p) {
+            return f64::MAX;
+        }
+        let l = self.local(p);
+        (self.shape.rock)(l).max(l[2] - self.up_m)
     }
     /// Whether it may have air above, at or below a point.
     pub(crate) fn near(&self, p: V) -> bool {
@@ -151,9 +166,14 @@ impl Volume {
         let far = sub(p, scale(self.centre, dot(p, self.centre) / dot(self.centre, self.centre)));
         dot(p, self.centre) > 0.0 && dot(far, far) < self.half_m * self.half_m
     }
+    /// The height over the radius that a grid of it need not go above: a few
+    /// cells over its highest air.
+    fn lid(&self) -> f64 {
+        self.datum_m + self.up_m + 3.0 * self.cell_m
+    }
     /// The highest rock under a point in air, as a height above the radius.
     pub(crate) fn floor(&self, dir: V, from_m: f64) -> f64 {
-        let rock = |h: f64| (self.shape.rock)(self.local(scale(dir, self.radius_m + h)));
+        let rock = |h: f64| self.rock(scale(dir, self.radius_m + h));
         // Steps of its own, so that it is the same floor from any height.
         let step = 0.75;
         let mut above = from_m;
@@ -219,12 +239,63 @@ impl Terrain {
     pub fn volumes_under(&self, key: PatchKey) -> Vec<usize> {
         (0..self.volumes.len()).filter(|i| self.volumes[*i].is_under(key)).collect()
     }
-    /// Whether a volume may be open to the sky within a patch. Drawn at the
+    /// Whether a volume may be open to the sky within a patch: true wherever
+    /// one is, and of a patch or two beside. Drawn at the
     /// finest level such a patch has the hole; at a coarser one the pit is
     /// only a height. So these are worth drawing finest from farther away.
     pub fn meets_opening(&self, key: PatchKey) -> bool {
-        self.volumes.iter().enumerate().any(|(i, v)| {
-            v.is_under(key) && (key.distance(v.opening, 1) * v.radius_m < v.opening_m || self.edits().iter().any(|e| self.edit_touches_volume(e, i)))
+        self.openings.iter().any(|k| {
+            let up = self.planet().max_level.saturating_sub(key.level);
+            key.face == k.face && key.x == k.x >> up && key.y == k.y >> up
+        })
+    }
+    /// The finest patches a volume may be open to the sky within: all that
+    /// are, and few that are not.
+    pub(crate) fn find_openings(&self) -> Vec<PatchKey> {
+        let mut found = Vec::new();
+        for (i, v) in self.volumes.iter().enumerate() {
+            let edits: Vec<&Edit> = self.edits().iter().filter(|e| self.edit_touches_volume(e, i)).collect();
+            let root = PatchKey { face: v.face, level: v.level, x: 0, y: 0 };
+            let cells = CELLS as i64;
+            let patches = |a: usize| v.first[a].div_euclid(cells)..=(v.first[a] + v.cells[a] as i64).div_euclid(cells);
+            for y in patches(1) {
+                for x in patches(0) {
+                    let key = PatchKey { x: x as u32, y: y as u32, ..root };
+                    let open = if edits.is_empty() {
+                        key.distance(v.opening, 1) * v.radius_m < v.opening_m
+                    } else {
+                        // A small one may dig between the places looked at.
+                        edits.iter().any(|e| e.reach_m() < 40.0 && edit::reaches(e, key, v.radius_m)) || self.may_open(v, key)
+                    };
+                    if open {
+                        found.push(key);
+                    }
+                }
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+    /// Looks at every fourth vertex, and allows for what the ground and the
+    /// rock may do between them.
+    fn may_open(&self, v: &Volume, key: PatchKey) -> bool {
+        const STEP: usize = 4;
+        const M: usize = CELLS / STEP + 1;
+        let at = |i: usize| key.direction((i % M * STEP) as i64, (i / M * STEP) as i64);
+        let near = |i: usize| {
+            let l = v.local(scale(at(i), v.radius_m + v.datum_m));
+            (v.shape.column)(l[0], l[1], 6.0 * v.cell_m)
+        };
+        if !(0..M * M).any(near) {
+            return false;
+        }
+        let heights: Vec<f64> = (0..M * M).map(|i| self.surface(at(i), 0.0).height_m).collect();
+        (0..M * M).any(|i| {
+            let (x, y) = (i % M, i / M);
+            let steps = [(x > 0, i.wrapping_sub(1)), (x + 1 < M, i + 1), (y > 0, i.wrapping_sub(M)), (y + 1 < M, i + M)];
+            let climb = steps.iter().filter(|(is, _)| *is).map(|(_, k)| (heights[*k] - heights[i]).abs()).fold(0.0, f64::max);
+            v.rock(scale(at(i), v.radius_m + heights[i])) < STEP as f64 * v.cell_m + climb
         })
     }
     /// Whether an edit may change a volume's mesh.
@@ -318,9 +389,9 @@ fn lattice(v: &Volume, top: &[f64], nx: usize, i: usize, j: usize, a: i64, b: i6
 impl Grid<'_> {
     fn new<'a>(terrain: &'a Terrain, volume: &'a Volume) -> Grid<'a> {
         let [cx, cy] = volume.cells;
-        let layers = (volume.down_m / volume.cell_m).ceil() as usize;
-        let n = [cx + 1, cy + 1, layers + 1];
+        let mut n = [cx + 1, cy + 1, 0];
         let mut ground = vec![None; n[0] * n[1]];
+        let mut highest = f64::MIN;
         let mut top = vec![f64::MAX; n[0] * n[1]];
         for j in 0..n[1] {
             for i in 0..n[0] {
@@ -329,10 +400,14 @@ impl Grid<'_> {
                 if (volume.shape.column)(l[0], l[1], 6.0 * volume.cell_m) {
                     let h = terrain.surface(dir, 0.0).height_m;
                     ground[j * n[0] + i] = Some((dir, h));
+                    highest = highest.max(h);
                     top[j * n[0] + i] = terrain.surface_rock(dir, h);
                 }
             }
         }
+        // The tallest column's layers are a cell thick.
+        let layers = ((highest.min(volume.lid()) - volume.datum_m + volume.down_m) / volume.cell_m).ceil().max(4.0) as usize;
+        n[2] = layers + 1;
         let open: Vec<bool> = (0..n[0] * n[1])
             .map(|c| {
                 let (i, j) = (c % n[0], c / n[0]);
@@ -351,7 +426,7 @@ impl Grid<'_> {
                 let hole = corners.iter().any(|c| grid.open[*c]);
                 for k in 0..layers - 1 {
                     let l = volume.local(grid.middle(i, j, k));
-                    let mut d = (volume.shape.rock)(l) as f32;
+                    let mut d = (volume.shape.rock)(l).max(l[2] - volume.up_m) as f32;
                     if k == 0 {
                         // Where the rule and the rock differ the edge is
                         // as near this cell's middle as may be.
@@ -371,7 +446,9 @@ impl Grid<'_> {
     fn corner(&self, i: usize, j: usize, down: f64) -> V {
         let (dir, ground) = self.ground[j * self.n[0] + i].unwrap_or_else(|| (self.volume.corner(i, j), self.volume.datum_m));
         let v = self.volume;
-        // Ground dug below the volume still has rock under it.
+        // Only as high as there may be air, and ground dug below the volume
+        // still has rock under it.
+        let ground = ground.min(v.lid());
         let bottom = (v.datum_m - v.down_m).min(ground - 20.0);
         scale(dir, v.radius_m + ground + (bottom - ground) * (down / (self.n[2] - 1) as f64))
     }
@@ -386,7 +463,8 @@ impl Grid<'_> {
             // The finest patches' own vertex.
             return match self.terrain.rim(|a, b| lattice(self.volume, &self.top, self.n[0], i, j, a, b)) {
                 Rim::Edge(p) => p,
-                _ => self.corner(i, j, 0.0),
+                // Where the ground is, however high.
+                _ => self.ground[j * self.n[0] + i].map_or_else(|| self.corner(i, j, 0.0), |(dir, h)| scale(dir, self.volume.radius_m + h)),
             };
         }
         let cell = |c: usize| (i - 1 + (c & 1), j - 1 + (c >> 1 & 1), k - 1 + (c >> 2));
@@ -543,6 +621,9 @@ const TUBE_FLOOR: f64 = -67.0;
 const TUBE_ENDS: [f64; 2] = [-130.0, 180.0];
 const TUBE_CLOSES: f64 = 45.0;
 const SKYLIGHT: f64 = 35.0;
+/// How far over the plain the shaft begins to close, at 45 degrees: raised
+/// ground narrows the skylight, and buries it once it is over the point.
+const SHAFT_NARROWS: f64 = 12.0;
 
 /// The tube's middle, which winds, and passes under the skylight's.
 fn tube_y(x: f64) -> f64 {
@@ -577,7 +658,8 @@ fn lava_tube([x, y, z]: V) -> f64 {
     let round = 1.0 / away.max(1.0);
     let ragged = 4.0 * noise(SEED + 2, [x * round * 1.7, y * round * 1.7, z / 30.0]);
     let radius = SKYLIGHT + ragged + 7.0 * smoothstep(-9.0, 2.0, z) + 5.0 * smoothstep(-6.0, -20.0, z);
-    air = soft_min(air, (away - radius).max(-TUBE_DOWN - z), 6.0);
+    let narrows = (away - radius + z - SHAFT_NARROWS) * std::f64::consts::FRAC_1_SQRT_2;
+    air = soft_min(air, (away - radius).max(-TUBE_DOWN - z).max(narrows), 6.0);
     // Nothing below moves a wall more than this.
     const ROUGH: f64 = 4.0;
     if air > ROUGH {

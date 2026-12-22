@@ -1,7 +1,7 @@
 //! What holds of changes to the ground.
 
 use nova_terrain::math::{add, cross, direction, hash, normalize, scale, unit, V};
-use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain};
+use nova_terrain::{recipe, Edit, EditError, EditShape, PatchKey, Terrain};
 
 fn mun(edits: Vec<Edit>) -> Terrain {
     Terrain::new(recipe::mun(), edits)
@@ -276,4 +276,34 @@ fn malformed_bytes_are_refused_and_never_panic() {
             assert!(e.is_valid() && e.reach_m().is_finite());
         }
     }
+}
+
+#[test]
+fn an_edit_too_small_to_draw_is_refused_with_a_reason() {
+    let t = mun(vec![]);
+    let dir = places()[0];
+    let least = t.least_edit_radius_m();
+    let small = t.check_edit(&crater(1, dir, least * 0.99, 1.0));
+    assert_eq!(small, Err(EditError::TooSmall { least_m: least }));
+    assert!(small.unwrap_err().to_string().contains(&format!("{least:.1} m")));
+    assert_eq!(t.check_edit(&crater(1, dir, -4.0, 1.0)), Err(EditError::Malformed));
+    // The least that is allowed is wholly drawn.
+    for e in [crater(1, dir, least, 1.0), mound(1, dir, least, 1.0), flatten(1, dir, least, t.height(dir) + 1.0)] {
+        assert_eq!(t.check_edit(&e), Ok(()));
+        assert!(((mun(vec![e]).height(dir) - t.height(dir)).abs() - 1.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_patch_counts_every_edit_it_leaves_out_of_one_place() {
+    let bare = mun(vec![]);
+    let dir = direction(6.0, 20.02);
+    let k = PatchKey::containing(dir, 5);
+    let t = mun(vec![crater(1, dir, 20.0, 700.0), crater(2, dir, 25.0, 900.0), flatten(3, dir, 30.0, bare.height(dir) + 4_000.0)]);
+    let off = (t.height(dir) - bare.height(dir)).abs();
+    assert!(off > 3_999.0 && t.patch(k).error_m as f64 >= off);
+    // And no more than they could make together with what the recipe does.
+    assert!((t.patch(k).error_m - bare.patch(k).error_m) < 700.0 + 900.0 + 8_000.0);
+    let dug = mun(vec![crater(1, dir, 20.0, 700.0), crater(2, dir, 25.0, 900.0)]);
+    assert!(dug.patch(k).error_m >= 1_600.0);
 }
