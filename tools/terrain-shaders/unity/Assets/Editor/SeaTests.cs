@@ -16,6 +16,7 @@ public static class SeaTests {
 
   public static void All() {
     Debug.Log("NOVA testing the sea on " + SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
+    Stand();
     The_tiles_are_the_clients_waves();
     Sea_is_drawn_over_sea_and_nowhere_else();
     The_shore_is_where_the_ground_meets_the_level();
@@ -41,8 +42,15 @@ public static class SeaTests {
   // ---- A made-up planet: level ground near a place some way from a pole,
   // where the wrapped offsets start again on both axes along it.
 
-  const double X0 = 2 * PERIOD, Z0 = 3 * PERIOD;
-  static readonly double Y0 = Math.Sqrt(R * R - X0 * X0 - Z0 * Z0);
+  static double X0, Y0, Z0;
+  static Vector3 UpHere;
+  // Where it is on the planet decides how many planes the waves are laid on.
+  static void Stand(int planes = 1) {
+    X0 = (planes == 1 ? 2 : planes == 2 ? 34 : 28) * PERIOD;
+    Z0 = (planes == 3 ? 28 : 3) * PERIOD;
+    Y0 = Math.Sqrt(R * R - X0 * X0 - Z0 * Z0);
+    UpHere = new Vector3((float)(X0 / R), (float)(Y0 / R), (float)(Z0 / R));
+  }
   static float Wrap(double x) { return (float)(x - PERIOD * Math.Floor(x / PERIOD)); }
 
   // A patch as nova-terrain-ffi makes one: 33 by 33 vertices on the sphere,
@@ -95,7 +103,6 @@ public static class SeaTests {
   }
   // About the level place in the middle.
   static Vector3 Place(double x, double y, double z) { return new Vector3((float)(x - X0), (float)(y - Y0), (float)(z - Z0)); }
-  static readonly Vector3 UpHere = new Vector3((float)(X0 / R), (float)(Y0 / R), (float)(Z0 / R));
 
   static Scene Lit(float high = 40) {
     var s = new Scene(Scene.Kerbin, Enumerable.Repeat(new Vector4(0.5f, 0, 0, 0), 8).ToArray());
@@ -544,14 +551,20 @@ public static class SeaTests {
     }
   }
 
+  // What Sea.shader says of its cost.
   static void Samples_are_as_many_as_said() {
-    float most = 0; string all = "";
-    foreach (float high in new[] { 2f, 300f, 20000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
-      Open(s, sea, high);
-      var n = sea.Samples(W, W);
-      most = Mathf.Max(most, n[1]);
-      all += high + " m: mean " + n[0].ToString("0.0") + ", most " + n[1] + "; ";
+    for (int planes = 1; planes <= 3; planes++) {
+      Stand(planes);
+      float most = 0; string all = "";
+      foreach (bool shore in new[] { false, true }) foreach (float high in new[] { 2f, 300f, 3000f, 20000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
+        if (shore) { Patch(s, sea, 0, 0, high * 6, (x, z) => -high / 30 - x / 12); Look(s, high, 35); }
+        else Open(s, sea, high);
+        var n = sea.Samples(W, W);
+        most = Mathf.Max(most, n[1]);
+        all += (shore ? "a shore from " : "open sea from ") + high + " m: mean " + n[0].ToString("0.0") + ", most " + n[1] + "; ";
+      }
+      Check("at most " + 11 * planes + " texture samples a pixel where " + planes + " planes count", most > 0 && most <= 11 * planes, all);
     }
-    Check("at most 11 texture samples a pixel where one plane counts", most > 0 && most <= 11, all);
+    Stand();
   }
 }
