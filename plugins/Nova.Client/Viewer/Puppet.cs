@@ -211,7 +211,7 @@ namespace Nova.Client {
     }
 
     // The meridian KSP draws `body` at now, radians.
-    static double DrawnMeridian(CelestialBody body) =>
+    internal static double DrawnMeridian(CelestialBody body) =>
       body.rotates && body.rotationPeriod != 0.0 ? body.rotationAngle * Math.PI / 180.0 : Frames.MeridianAngle(body, Planetarium.GetUniversalTime());
 
     // Put a puppet where the frame rule says `d` is.

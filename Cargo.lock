@@ -952,6 +952,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-terrain-ffi"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "nova-terrain",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"

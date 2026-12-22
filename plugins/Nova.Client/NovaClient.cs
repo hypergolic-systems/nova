@@ -82,6 +82,7 @@ namespace Nova.Client {
       Patches.Install();
       gameObject.AddComponent<ViewerDriver>();
       gameObject.AddComponent<StressGauges>();
+      Planet.PlanetView.Install(gameObject);
       // TEST HOOKS ONLY: the harness driver's flight_ready, for a viewer
       // (Puppet.cs, ViewerFlightReady); only where the driver is.
       if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NOVA_TESTDRIVER_PORT")))
@@ -500,6 +501,10 @@ namespace Nova.Client {
       string missing = MissingWaterfall();
       if (missing != null) {
         Refuse(missing, "Install Waterfall and an effects pack for your parts (WaterfallRestock with ReStock), and Nova whole, then restart KSP.");
+        return;
+      }
+      if (Planet.NovaTerrain.Problem != null) {
+        Refuse(Planet.NovaTerrain.Problem, "Install Nova whole, then restart KSP.");
         return;
       }
       P.ReportInstall report;

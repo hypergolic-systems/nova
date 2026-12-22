@@ -1,0 +1,82 @@
+using HarmonyLib;
+
+namespace Nova.Client.Planet {
+
+  // Stock's terrain (PQS) on a body whose ground is Nova's. The sphere
+  // stays alive, because the KSC's buildings (PQSCity), the sea (a child
+  // sphere) and stock's height queries hang off it; but:
+  //
+  //  T1. PQS.Mod_OnVertexBuildHeight, under every GetSurfaceHeight and under
+  //      StockQuads (the quads sent to a server that asks KSP for ground):
+  //      the height is nt_height's. A quad stock builds for itself keeps
+  //      stock's heights: nobody sees it.
+  //  T2. PQS.UpdateQuads: nothing is subdivided as the camera moves.
+  //      PQS.UpdateQuadsInit, which starts a sphere, would subdivide to the
+  //      full depth round the camera by itself, and stock gives quads of
+  //      that depth colliders: it stops at the sphere's least level.
+  //  T3. PQ.SetVisible, PQ.SetMasterVisible: those few are not drawn.
+  //  T4. ScaledSpaceFader.Update: the globe in scaled space is hidden while
+  //      Nova's surface covers all of the body that can be seen.
+  //
+  // With Nova's planets off, none of these is made. The sea is a PQS of its own and is left alone.
+  static class StockTerrain {
+    static bool Ours(PQS pqs) => NovaTerrain.Of(pqs) != null;
+
+    [HarmonyPatch(typeof(PQS), "Mod_OnVertexBuildHeight")]
+    static class VertexHeight {
+      static bool Prepare() => NovaTerrain.On;
+      static bool Prefix(PQS __instance, PQS.VertexBuildData data) {
+        NovaTerrain.Ground ground = NovaTerrain.Of(__instance);
+        if (ground == null) return true;
+        // Stock's own quads are building, not StockQuads' stand-in.
+        if (data.buildQuad != null && data.buildQuad.gameObject.activeSelf) return true;
+        data.vertHeight = ground.Radius(data.directionFromCenter);
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(PQS), "UpdateQuads")]
+    static class UpdateQuads {
+      static bool Prepare() => NovaTerrain.On;
+      static bool Prefix(PQS __instance) => !Ours(__instance);
+    }
+
+    [HarmonyPatch(typeof(PQS), "UpdateQuadsInit")]
+    static class UpdateQuadsInit {
+      static bool Prepare() => NovaTerrain.On;
+      static void Prefix(PQS __instance, out (int max, int now) __state) {
+        __state = (__instance.maxLevel, __instance.maxLevelAtCurrentTgtSpeed);
+        if (Ours(__instance)) __instance.maxLevel = __instance.maxLevelAtCurrentTgtSpeed = __instance.minLevel;
+      }
+      // A finalizer, so that the levels come back whatever stock throws.
+      static void Finalizer(PQS __instance, (int max, int now) __state) {
+        __instance.maxLevel = __state.max;
+        __instance.maxLevelAtCurrentTgtSpeed = __state.now;
+      }
+    }
+
+    [HarmonyPatch(typeof(PQ), nameof(PQ.SetVisible))]
+    static class QuadVisible {
+      static bool Prepare() => NovaTerrain.On;
+      static void Postfix(PQ __instance) => Hide(__instance);
+    }
+
+    [HarmonyPatch(typeof(PQ), nameof(PQ.SetMasterVisible))]
+    static class QuadMasterVisible {
+      static bool Prepare() => NovaTerrain.On;
+      static void Postfix(PQ __instance) => Hide(__instance);
+    }
+
+    static void Hide(PQ quad) {
+      if (quad.meshRenderer != null && Ours(quad.sphereRoot)) quad.meshRenderer.enabled = false;
+    }
+
+    [HarmonyPatch(typeof(ScaledSpaceFader), "Update")]
+    static class Globe {
+      static bool Prepare() => NovaTerrain.On;
+      static void Postfix(ScaledSpaceFader __instance) {
+        if (__instance.r != null && PlanetView.Covers(__instance.celestialBody)) __instance.r.enabled = false;
+      }
+    }
+  }
+}
