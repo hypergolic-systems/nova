@@ -325,6 +325,30 @@ impl Terrain {
         let up = length(p);
         up > 0.0 && self.volumes.iter().any(|v| v.rock(p) < margin_m) && up - self.planet().radius_m < self.surface(scale(p, 1.0 / up), 0.0).height_m
     }
+    /// How far of the way from `from`, in a volume's air, to `to` is open,
+    /// keeping `margin_m` off the rock (less close to `from`, which may
+    /// stand on it): 0 to 1, for a camera that looks at `from`. 1 where
+    /// `from` is not in a volume: other ground does not count.
+    pub fn open_way(&self, from: V, to: V, margin_m: f64) -> f64 {
+        let way = sub(to, from);
+        let far = length(way);
+        if !far.is_finite() || far <= 0.0 || !self.is_in_volume(from, 0.0) {
+            return 1.0;
+        }
+        let mut at = 0.0;
+        while at < far {
+            let p = add(from, scale(way, at / far));
+            let margin = margin_m.min(0.3 * at);
+            let air = -self.volumes.iter().map(|v| v.rock(p)).fold(f64::MAX, f64::min);
+            if air < margin && !self.is_open(p, -margin) {
+                return (at - STEP_M).max(0.0) / far;
+            }
+            // `rock` is about a distance: never twice one.
+            at += STEP_M.max(0.5 * (air - margin));
+        }
+        return 1.0;
+        const STEP_M: f64 = 0.25;
+    }
     /// Whether the finest patches have a hole where the ground would be: to
     /// within a fraction of a cell at its edge.
     pub fn is_opening(&self, dir: V) -> bool {

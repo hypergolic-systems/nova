@@ -332,6 +332,20 @@ pub unsafe extern "C" fn nt_openings(h: *const Handle, out: *mut NtKey, room: u3
     })
 }
 
+/// How far of the way from `from` to `to` (body-fixed, m) a camera may go that
+/// looks at `from` in a cave, `margin_m` off its rock: 0 to 1. 1 where `from`
+/// is in no cave.
+///
+/// # Safety
+/// `h` as from `nt_open`; `from` and `to` null or three doubles.
+#[no_mangle]
+pub unsafe extern "C" fn nt_open_way(h: *const Handle, from: *const f64, to: *const f64, margin_m: f64) -> f64 {
+    with(h, 1.0, |h| {
+        let (from, to) = (*from.cast::<[f64; 3]>().as_ref()?, *to.cast::<[f64; 3]>().as_ref()?);
+        Some(h.queue.terrain().open_way(from, to, margin_m))
+    })
+}
+
 /// # Safety
 /// `h` as from `nt_open`; `out` null or writable.
 #[no_mangle]

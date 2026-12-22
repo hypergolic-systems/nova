@@ -145,6 +145,11 @@ impl Queue {
         let mut s = self.shared.state();
         let Some(b) = s.held.remove(&id) else { return false };
         s.bytes -= b.bytes();
+        drop(s);
+        // Freeing a cave's megabytes can take milliseconds of a frame.
+        if b.bytes() > 1 << 20 {
+            let _ = std::thread::Builder::new().name("nova-terrain-free".into()).spawn(move || drop(b));
+        }
         true
     }
     pub fn stats(&self) -> NtStats {

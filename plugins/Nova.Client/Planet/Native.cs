@@ -73,6 +73,7 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] public static extern uint nt_touches(IntPtr h, byte[] edit, PatchKey key);
     [DllImport(Lib)] public static extern uint nt_volumes(IntPtr h, out Volume first, uint room);
     [DllImport(Lib)] static extern uint nt_openings(IntPtr h, [Out] PatchKey[] keys, uint room);
+    [DllImport(Lib)] static extern double nt_open_way(IntPtr h, double* from, double* to, double margin);
     [DllImport(Lib)] static extern double nt_height(IntPtr h, double* dir);
 
     // Why the library cannot be used, or null.
@@ -100,6 +101,15 @@ namespace Nova.Client.Planet {
       uint n = nt_openings(h, keys, (uint)keys.Length);
       if (n < keys.Length) Array.Resize(ref keys, (int)n);
       return keys;
+    }
+
+    // How far of the way from one place to another (the PQS's axes, m) a
+    // camera may go that looks at the first in a cave: 0 to 1.
+    public static double OpenWay(IntPtr h, Vector3d from, Vector3d to, double margin) {
+      double* p = stackalloc double[6];
+      p[0] = from.x; p[1] = from.z; p[2] = from.y;
+      p[3] = to.x; p[4] = to.z; p[5] = to.y;
+      return nt_open_way(h, p, p + 3, margin);
     }
 
     // The finest ground above the radius along a body-fixed direction (+Z

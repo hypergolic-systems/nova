@@ -41,6 +41,7 @@ namespace Nova.Client.Planet {
         return;
       }
       g.Ground.Forget();
+      if (Stop(g)) Request(g, (Node)g.Tree.Cave, ChangePriority);
       if (!g.Changes.Set(list, outdated)) return;
       foreach (Node n in outdated) {
         if (n.Next != null) PatchPool.Free(n.Next);
@@ -98,6 +99,21 @@ namespace Nova.Client.Planet {
       g.Tree.Mouth = V(mouth * g.Ground.Radius(mouth));
       g.Openings = Native.Openings(g.Ground.Handle);
       g.Tree.SetOpenings(g.Openings, null);
+    }
+
+    // Metres the camera keeps off a cave's rock.
+    const double CameraClear = 0.6;
+
+    // Stock's camera knows of no roof or walls: looking at a vessel in a cave
+    // it comes in as far as it can see it from. Stock moves it out again from
+    // where it is, a little each frame.
+    static void KeepInCave(Globe g) {
+      if (g == null || !g.Tree.Opened || HeldCamera.On || !HighLogic.LoadedSceneIsFlight) return;
+      Transform at = FlightCamera.fetch.transform, pivot = at.parent;
+      if (pivot == null) return;
+      Vector3d from = InBody(g.Ground.Body, pivot.position), to = InBody(g.Ground.Body, at.position);
+      double way = Native.OpenWay(g.Ground.Handle, from, to, CameraClear);
+      if (way < 1.0) at.position = Vector3.Lerp(pivot.position, at.position, (float)way);
     }
 
     // ---- TEST HOOKS ONLY (op=terrain_edit, op=terrain_changes) ----------------

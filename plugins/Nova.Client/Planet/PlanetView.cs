@@ -51,6 +51,8 @@ namespace Nova.Client.Planet {
       public PatchKey[] Openings, NextOpenings;
       public Material Material;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
+      // The cave's mesh, on its way into Unity.
+      public PatchPool.Coming Coming;
       public float LeftAt;
       public bool Trimmed = true;
       // Between these altitudes the globe in scaled space takes over, m.
@@ -81,6 +83,8 @@ namespace Nova.Client.Planet {
       public int Frames, Uploads, Built, Released, Failed;
       public double Ms, WorstMs, UploadMs, WorstUploadMs, SelectMs, BuildMs, WorstBuildMs;
       public long Garbage;
+      // What each piece of the cave's mesh took, ms.
+      public readonly List<double> CaveMs = new List<double>();
       public readonly float[] Samples = new float[4096];
       public long HeightCalls = NovaTerrain.HeightCalls, HeightTicks = NovaTerrain.HeightTicks;
       public long QuadHeightCalls = NovaTerrain.QuadHeightCalls, QuadHeightTicks = NovaTerrain.QuadHeightTicks;
@@ -119,6 +123,7 @@ namespace Nova.Client.Planet {
         at = camera != null && FlightGlobals.fetch != null ? NovaTerrain.Of(FlightGlobals.currentMainBody) : null;
         Prepare();
         if (at != null) {
+          if (at == ground) KeepInCave(globe);
           Vector3d from = InBody(at.Body, camera.transform.position);
           double d = from.magnitude, r = at.Info.Radius;
           opacity = OpacityAt(globes.Find(g => g.Ground == at), d - r);
@@ -276,42 +281,75 @@ namespace Nova.Client.Planet {
       if (n.Children != null) foreach (PatchNode c in n.Children) Rebase(c);
     }
 
-    // Built meshes into Unity, as many as the budget allows, one at least.
+    // Built meshes into Unity, as many as the budget allows, one at least; of
+    // the cave's as many pieces.
     void Collect(Globe of) {
       double start = clock.Elapsed.TotalMilliseconds, spent = 0.0;
-      while (spent < UploadBudgetMs && Native.nt_poll(of.Ground.Handle, out Native.MeshView view)) {
-        if (of.Asked.TryGetValue(view.Key, out Node node)) {
-          of.Asked.Remove(view.Key);
-          node.Asked = false;
-          if (view.VertexCount == 0) {
-            node.Failed = true;
-            // What is there stays: nothing waits for it.
-            node.Fresh = node.Change != null;
-            figures.Failed++;
-            Log.Error("terrain: patch " + view.Key + " of " + of.Ground.Body.bodyName + " could not be built");
-          } else {
-            Patch made = PatchPool.Make(ref view, root, of.Material);
-            made.Transform.localPosition = made.Centre - reference;
-            if (node == of.Tree.Cave) {
-              of.NextOpenings = Native.Openings(of.Ground.Handle);
-              if (node.Change != null) of.Tree.SetOpenings(of.Openings, of.NextOpenings);
-            }
-            node.Next = made;
-            node.NextErrorM = view.ErrorM;
-            if (node.Change != null) node.Fresh = true;
-            else Take(of, node);
-            figures.Uploads++;
-          }
+      while (of.Coming != null && spent < UploadBudgetMs) {
+        double before = spent;
+        if (PatchPool.Step(of.Coming, root, of.Material)) {
+          PatchPool.Coming done = of.Coming;
+          of.Coming = null;
+          Arrive(of, ref done.View, done.Patch);
         }
-        figures.Built++;
-        figures.BuildMs += view.BuildMs;
-        figures.WorstBuildMs = Math.Max(figures.WorstBuildMs, view.BuildMs);
-        Native.nt_release(of.Ground.Handle, view.MeshId);
-        double t = clock.Elapsed.TotalMilliseconds - start;
-        figures.WorstUploadMs = Math.Max(figures.WorstUploadMs, t - spent);
-        spent = t;
+        Spent(start, ref spent);
+        if (figures.CaveMs.Count < 100) figures.CaveMs.Add(Math.Round(spent - before, 2));
+      }
+      while (spent < UploadBudgetMs && Native.nt_poll(of.Ground.Handle, out Native.MeshView view)) {
+        if (view.Key.Face == Native.CaveFace && view.VertexCount > 0 && of.Asked.ContainsKey(view.Key)) {
+          Stop(of);
+          of.Coming = new PatchPool.Coming { View = view };
+        } else Arrive(of, ref view, null);
+        Spent(start, ref spent);
       }
       figures.UploadMs += spent;
+    }
+
+    void Spent(double start, ref double spent) {
+      double t = clock.Elapsed.TotalMilliseconds - start;
+      figures.WorstUploadMs = Math.Max(figures.WorstUploadMs, t - spent);
+      spent = t;
+    }
+
+    // A mesh of the library's, `made` of it if that is done; it goes back.
+    void Arrive(Globe of, ref Native.MeshView view, Patch made) {
+      if (of.Asked.TryGetValue(view.Key, out Node node)) {
+        of.Asked.Remove(view.Key);
+        node.Asked = false;
+        if (view.VertexCount == 0) {
+          node.Failed = true;
+          // What is there stays: nothing waits for it.
+          node.Fresh = node.Change != null;
+          figures.Failed++;
+          Log.Error("terrain: patch " + view.Key + " of " + of.Ground.Body.bodyName + " could not be built");
+        } else {
+          if (made == null) made = PatchPool.Make(ref view, root, of.Material);
+          made.Transform.localPosition = made.Centre - reference;
+          if (node == of.Tree.Cave) {
+            of.NextOpenings = Native.Openings(of.Ground.Handle);
+            if (node.Change != null) of.Tree.SetOpenings(of.Openings, of.NextOpenings);
+          }
+          node.Next = made;
+          node.NextErrorM = view.ErrorM;
+          if (node.Change != null) node.Fresh = true;
+          else Take(of, node);
+          figures.Uploads++;
+        }
+      }
+      figures.Built++;
+      figures.BuildMs += view.BuildMs;
+      figures.WorstBuildMs = Math.Max(figures.WorstBuildMs, view.BuildMs);
+      Native.nt_release(of.Ground.Handle, view.MeshId);
+    }
+
+    // The mesh on its way into Unity is not wanted, or is of older ground.
+    // Whether there was one.
+    static bool Stop(Globe of) {
+      if (of.Coming == null) return false;
+      PatchPool.Abandon(of.Coming);
+      Native.nt_release(of.Ground.Handle, of.Coming.View.MeshId);
+      of.Coming = null;
+      return true;
     }
 
     void Select(Camera camera) {
@@ -358,6 +396,7 @@ namespace Nova.Client.Planet {
     // No longer asked for: a mesh of it that comes all the same is given back.
     static void Forget(Globe g, Node n) {
       if (!n.Asked) return;
+      if (n == g.Tree.Cave) Stop(g);
       Native.nt_cancel(g.Ground.Handle, n.Key);
       n.Asked = false;
       g.Asked.Remove(n.Key);
@@ -498,7 +537,7 @@ namespace Nova.Client.Planet {
         ["height_calls_a_frame"] = (NovaTerrain.HeightCalls - f.HeightCalls - (NovaTerrain.QuadHeightCalls - f.QuadHeightCalls)) / frames,
         ["height_ms_a_frame"] = (NovaTerrain.HeightTicks - f.HeightTicks - (NovaTerrain.QuadHeightTicks - f.QuadHeightTicks)) * 1e3 / Stopwatch.Frequency / frames,
         ["select_ms_a_frame"] = f.SelectMs / frames, ["upload_ms_a_mesh"] = f.UploadMs / Math.Max(1, f.Uploads), ["worst_upload_ms"] = f.WorstUploadMs,
-        ["uploads"] = f.Uploads, ["built"] = f.Built, ["released"] = f.Released, ["failed"] = f.Failed,
+        ["cave_pieces_ms"] = string.Join(" ", f.CaveMs), ["uploads"] = f.Uploads, ["built"] = f.Built, ["released"] = f.Released, ["failed"] = f.Failed,
         ["build_ms_a_patch"] = f.BuildMs / Math.Max(1, f.Built), ["worst_build_ms"] = f.WorstBuildMs,
         ["garbage_kb_a_second"] = f.Garbage / 1e3 / seconds, ["first_view_s"] = f.FirstViewS,
         ["library_mb"] = s.Bytes / 1e6, ["queue"] = s.Waiting + s.Building + s.Ready,

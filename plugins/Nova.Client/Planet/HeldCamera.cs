@@ -16,6 +16,7 @@ namespace Nova.Client.Planet {
   [DefaultExecutionOrder(9999)]
   sealed class HeldCamera : MonoBehaviour {
     static HeldCamera held;
+    internal static bool On => held != null;
     double latitude, longitude, above, heading, pitch, fall, along, field;
     // Metres above the radius rather than the ground.
     bool level;

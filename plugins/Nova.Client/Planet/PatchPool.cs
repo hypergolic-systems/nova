@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
 
 namespace Nova.Client.Planet {
 
@@ -51,19 +53,51 @@ namespace Nova.Client.Planet {
     // ground (op=planet_check). It doubles the meshes' memory.
     internal static readonly bool Readable = System.Environment.GetEnvironmentVariable("NOVA_TERRAIN_READABLE") == "1";
 
+    // A mesh too large for one frame (a cave's, 5 MB) on its way into Unity,
+    // a piece at a time. The library's memory is its until the last piece.
+    public sealed class Coming {
+      public Native.MeshView View;
+      public Patch Patch;
+      internal Mesh Mesh;
+      internal int Vertices, Indices;
+      internal bool Copied => Vertices == View.VertexCount && Indices == View.IndexCount;
+    }
+    // Bytes; a patch is 90 kB.
+    const int Piece = 512 * 1024;
+
     public static Patch Make(ref Native.MeshView view, Transform parent, Material material) {
-      Patch p = spare.Count > 0 ? spare.Pop() : New();
-      var mesh = new Mesh();
+      var c = new Coming { View = view };
+      while (!Step(c, int.MaxValue, parent, material)) { }
+      return c.Patch;
+    }
+
+    // The next piece of it; whether that was the last.
+    public static bool Step(Coming c, Transform parent, Material material) => Step(c, Piece, parent, material);
+
+    static bool Step(Coming c, int bytes, Transform parent, Material material) {
+      ref Native.MeshView view = ref c.View;
       int vertices = (int)view.VertexCount, indices = (int)view.IndexCount;
-      mesh.SetVertexBufferParams(vertices, Layout);
-      mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Native.Vertex>(view.Vertices, vertices, Allocator.None), 0, 0, vertices, 0, Quiet);
-      if (view.IndexBytes == 2) {
-        mesh.SetIndexBufferParams(indices, IndexFormat.UInt16);
-        mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>(view.Indices, indices, Allocator.None), 0, 0, indices, Quiet);
-      } else {
-        mesh.SetIndexBufferParams(indices, IndexFormat.UInt32);
-        mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<uint>(view.Indices, indices, Allocator.None), 0, 0, indices, Quiet);
+      if (c.Mesh == null) {
+        c.Mesh = new Mesh();
+        c.Mesh.SetVertexBufferParams(vertices, Layout);
+        c.Mesh.SetIndexBufferParams(indices, view.IndexBytes == 2 ? IndexFormat.UInt16 : IndexFormat.UInt32);
+        if (bytes != int.MaxValue) return false;
       }
+      Mesh mesh = c.Mesh;
+      if (!c.Copied) {
+        if (c.Vertices < vertices) {
+          int n = Math.Min(vertices - c.Vertices, bytes / sizeof(Native.Vertex));
+          mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Native.Vertex>(view.Vertices + c.Vertices, n, Allocator.None), 0, c.Vertices, n, 0, Quiet);
+          c.Vertices += n;
+          if (bytes != int.MaxValue) return false;
+        }
+        int m = Math.Min(indices - c.Indices, bytes / (int)view.IndexBytes);
+        if (view.IndexBytes == 2) mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>((ushort*)view.Indices + c.Indices, m, Allocator.None), 0, c.Indices, m, Quiet);
+        else mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<uint>((uint*)view.Indices + c.Indices, m, Allocator.None), 0, c.Indices, m, Quiet);
+        c.Indices += m;
+        if (bytes != int.MaxValue) return false;
+      }
+      Patch p = spare.Count > 0 ? spare.Pop() : New();
       var bounds = new Bounds();
       bounds.SetMinMax(view.BoundsMin, view.BoundsMax);
       mesh.subMeshCount = 1;
@@ -82,8 +116,11 @@ namespace Nova.Client.Planet {
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
       SetMorph(p, 0f);
-      return p;
+      c.Patch = p;
+      return true;
     }
+
+    public static void Abandon(Coming c) { if (c.Mesh != null) Object.Destroy(c.Mesh); }
 
     static Patch New() {
       var p = new Patch { Object = new GameObject("Nova patch") { layer = Layer } };

@@ -418,3 +418,40 @@ fn only_what_is_over_the_cave_is_told_of_it() {
     assert!(t.volumes_under(along) == [0] && !t.meets_opening(along), "over the tube, clear of the skylight");
     assert!(Terrain::new(recipe::kerbin(), vec![]).volumes().is_empty());
 }
+
+/// A camera that looks at something on the cave's floor sees it: the way to
+/// where it is let go is all open, as far out as it can be, and through the
+/// skylight all the way.
+#[test]
+fn a_camera_stays_in_the_cave_with_what_it_looks_at() {
+    let t = mun(vec![]);
+    let f = Frame::new(&t);
+    const CLEAR: f64 = 0.6;
+    let (mut stopped, mut out) = (0, 0);
+    for x in [-90.0, -30.0, 0.0, 40.0, 72.0, 140.0] {
+        let at = [x, 16.0 * (x / 62.0f64).sin(), 0.0];
+        let floor = (0..200).map(|i| -80.0 + 0.25 * i as f64).find(|z| t.is_in_volume(f.at([at[0], at[1], *z]), 0.0)).unwrap();
+        let from = f.at([at[0], at[1], floor + 1.0]);
+        for i in 0..64 {
+            let (heading, pitch) = (i as f64 * 2.4, 0.1 + 1.4 * (i as f64 * 0.618).fract());
+            let far = 5.0 + 95.0 * (i as f64 * 0.414).fract();
+            let to = f.at([at[0] + far * pitch.cos() * heading.cos(), at[1] + far * pitch.cos() * heading.sin(), floor + 1.0 + far * pitch.sin()]);
+            let way = t.open_way(from, to, CLEAR);
+            assert!((0.0..=1.0).contains(&way));
+            let place = |m: f64| add(from, scale(sub(to, from), m / far));
+            let gone = way * far;
+            for k in 0..=(gone / 0.2) as usize {
+                assert!(t.is_open(place(k as f64 * 0.2), 0.0), "from {x} m, {i}: rock {} m along of {gone}", k as f64 * 0.2);
+            }
+            if way < 1.0 {
+                stopped += 1;
+                assert!((0..=6).any(|k| !t.is_open(place(gone + k as f64 * 0.25), -CLEAR)), "from {x} m, {i}: stopped at {gone} in the open");
+            } else if t.is_open(to, 0.0) && !t.is_in_volume(to, 0.0) {
+                out += 1;
+            }
+        }
+    }
+    assert!(stopped > 50 && out > 5, "{stopped} stopped, {out} out through the skylight");
+    // On the plain nothing keeps it.
+    assert_eq!(t.open_way(f.at([0.0, 200.0, 5.0]), f.at([0.0, 230.0, -20.0]), CLEAR), 1.0);
+}
