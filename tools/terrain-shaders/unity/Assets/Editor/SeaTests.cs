@@ -295,6 +295,18 @@ public static class SeaTests {
       }
       var d = Apart(seen[0], seen[1]);
       Check("fading it shows the globe and not its bed", d[1] < 2, "with ground and without: mean " + d[0] + ", worst " + d[1] + " of 255");
+      // Nor where one patch meets the next.
+      foreach (int across in new[] { 1, 2 }) for (int k = 0; k < across * across; k++)
+        Patch(s, sea, across == 1 ? 0 : (k % 2 - 0.5) * 40000, across == 1 ? 0 : (k / 2 - 0.5) * 40000, 40000 / across, (x, z) => -300 - 100 * across);
+      // Two layers of it would be darker everywhere: one, then the other.
+      var both = new List<GameObject>();
+      foreach (Transform c in s.root.transform) if (c.name == "sea") both.Add(c.gameObject);
+      foreach (var g in both.Skip(1)) g.SetActive(false);
+      var whole = s.Shoot(W, W);
+      both[0].SetActive(false);
+      foreach (var g in both.Skip(1)) g.SetActive(true);
+      d = Apart(whole, s.Shoot(W, W));
+      Check("fading its patches meet without a line", d[1] < 4, "one patch against four: mean " + d[0] + ", worst " + d[1] + " of 255");
       Check("fading it is half the globe", Mean(seen[0]).b > 0.12f, Mean(seen[0]).ToString());
     }
   }

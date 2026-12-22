@@ -213,7 +213,9 @@ float4 frag (v2f i) : SV_Target {
   // Of the shore's own waves, a turn a wave.
   float shore = depth / clamp(i.bed.y, 0.015, 1.5), turns = shore / 13;
   float across_turn = fwidth(turns);
-  clip(min(depth, _Skirts - i.bed.z));
+  // Fading, skirts would show as lines: two of the sea over each other. What
+  // they close is a hair wide then, with the globe's sea behind it.
+  clip(min(depth, (_Opacity < 1 ? 0 : _Skirts) - i.bed.z));
   // Where the camera for what is near draws over this one's picture, the sea
   // is that camera's: drawn by both it would be twice as thick over a bed
   // that only this one sees.
@@ -254,9 +256,11 @@ float4 frag (v2f i) : SV_Target {
     // and the water's own colour all round.
     float steep = saturate(dot(-to, n));
     float window = smoothstep(0.62, 0.80, steep);
-    float3 c = lerp(_Below, _SkyLow, window * 0.6 + 0.08 * saturate(dot(lean, sun) * 8)) * (day + ambient);
+    // Far off, the colour the ground's haze has down here.
+    float3 all_round = _Below * (_LightColor0.rgb * saturate(set * 2 + 0.2));
+    float3 c = lerp(all_round, _SkyLow * day, saturate(window * 0.7 + 0.25 * saturate(dot(lean, sun) * 6) + 0.12 * steep));
     float k = 1 - exp(-away / 45);
-    return float4(lerp(c, _Below * (day + ambient), k), 1);
+    return float4(lerp(c, all_round, k), 1);
   }
 
   // ---- The mirror
@@ -280,7 +284,7 @@ float4 frag (v2f i) : SV_Target {
 
   // ---- The water, and the bed through it
   float path = depth * (1 + 0.6 * (1 - dot(to, up)));
-  float through = exp(-path / 5.5);
+  float through = exp(-path / 4);
   float3 water = lerp(_Deep, _Shallow, exp(-depth / 120));
   water = lerp(water, _Clear, exp(-depth / 9) * smoothstep(40000, 8000, away));
   // Waves let the light through where they stand up toward the eye.
