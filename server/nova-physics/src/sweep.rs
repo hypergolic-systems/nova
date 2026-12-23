@@ -3,7 +3,7 @@
 //! slant, at any speed and turn; and how much of the ground it examines for
 //! it.
 
-use crate::ground::{everything, past_a_sliver, GroundMesh, Hull, Point, Search, ONCE};
+use crate::ground::{everything, past_a_sliver, GroundMesh, Hull, Point, Search, ONCE, ONCE_M};
 use crate::*;
 use rapier3d_f64::parry::shape::ConvexPolyhedron;
 use rapier3d_f64::prelude::Pose;
@@ -170,13 +170,17 @@ fn scenery(place: &Place, relief: Relief, rng: &mut Rng) -> Vec<GroundMesh> {
 /// Every look of a step finds just the points that going through all of the
 /// ground in the step's reach finds, bit for bit and in the same order: any
 /// hull, pose, speed to 2500 m/s and turn, terrain at any slant and scenery,
-/// solid and open. (But for points beyond the tips of slivers of scenery,
-/// `past_a_sliver`: contacts with no ground there.) And what it leaves out of a look that says it touches
-/// nothing (`free`) the motion does not get to.
+/// solid and open. However all that
+/// was looked for: once for the step or at each look, also if the craft is
+/// knocked within the step to a speed it did not begin with, and if it began
+/// it far under the ground. (But for points beyond the tips of slivers of
+/// scenery, `past_a_sliver`: contacts with no ground there.) And what it
+/// leaves out of a look that says it touches nothing (`free`) the motion does
+/// not get to.
 #[test]
 fn a_look_finds_what_all_the_ground_gives() {
     let mut rng = Rng(11);
-    let (mut points, mut looks, mut kinds, mut skipped, mut slivers) = (0usize, 0usize, [0usize; 5], 0usize, 0usize);
+    let (mut points, mut looks, mut kinds, mut skipped, mut slivers, mut slow) = (0usize, 0usize, [0usize; 5], 0usize, 0usize, 0usize);
     for ground in 0..8 {
         let place = Place::new(rng.way());
         let steep = [0.0, 0.3, 1.0, 2.5][ground % 4];
@@ -205,45 +209,53 @@ fn a_look_finds_what_all_the_ground_gives() {
             let (dt, h) = (0.02, 0.0025);
             let step = 0.02 + fast * (dt * 1.5 + 0.008);
             let (e, n) = (rng.range(-3.0, 3.0), rng.range(-3.0, 3.0));
-            let com = V3::new(e, n, relief.height(e, n) + rng.range(-0.5, 4.0));
+            let com = V3::new(e, n, relief.height(e, n) + if rng.next() < 0.2 { rng.range(-30.0, -0.5) } else { rng.range(-0.5, 4.0) });
             let origin = place.point(com);
             let start = Pose::from_parts(V3::ZERO, if square { Q::from_mat3(&rapier3d_f64::math::Matrix::from_cols(place.axes[0], place.axes[1], place.axes[2])) } else { rng.turn() });
-            // As it goes through the step; a craft knocked another way than
-            // it began leaves the step's box.
-            let knocked = if rng.next() < 0.2 { rng.way() * 2.0 * speed } else { V3::ZERO };
-            let at = |t: f64| Pose::from_parts((u + knocked) * t, Q::from_scaled_axis(w * t) * start.rotation);
+            // As it goes through the step; it may be knocked another way than
+            // it began, at up to 25 m/s from rest, and so leave its box.
+            let knocked = if rng.next() < 0.4 { rng.way() * (2.0 * speed + rng.range(0.0, 25.0)) } else { V3::ZERO };
+            let at = |t: f64| Pose::from_parts(u * t + knocked * (t - 3.0 * h).max(0.0), Q::from_scaled_axis(w * t) * start.rotation);
             let still = |_: usize| V3::ZERO;
-            let mut fine = with_once(-1.0, || Search::new(&hulls, &meshes, origin, &start, &still, step, &|x| (u + w.cross(x)) * 0.0225));
-            for k in 0..3 {
-                let t = h * [0.0, 3.0, 7.0][k];
-                let pose = at(t);
-                let ahead = [h, 0.0, h + 0.008][k];
-                let reach = [0.005 + 2.0 * h * fast, 1e-6, fast * (h + 0.008)][k];
-                let motion = |_: usize, x: V3| (u + w.cross(x - pose.translation)) * ahead;
-                let spare = |p: &Point| past_a_sliver(p, &meshes, origin, &pose, &motion);
-                let (mut found, mut all) = (Vec::new(), Vec::new());
-                everything(&hulls, &meshes, origin, &start, step, &pose, reach, &motion, &mut all);
-                if k == 0 {
-                    let mut some = Vec::new();
-                    fine.points(&hulls, &meshes, &pose, &still, reach, &motion, Some(1e-3), &mut some);
-                    if some.is_empty() {
-                        skipped += usize::from(!all.is_empty());
-                        assert!(all.iter().all(|p| p.gap > 1e-3 - p.normal.dot(motion(0, pose * p.body))), "ground met and not told of");
-                    } else {
-                        compare(&some, &all, &spare, &format!("ground {ground}, {speed:.0} m/s, free, reach {reach:.3}"));
-                    }
+            for once in [-1.0, ONCE_M, f64::INFINITY] {
+                if once > 0.0 && step > 5.0 {
+                    continue; // (As at each look, or as slow as the reference.)
                 }
-                fine.points(&hulls, &meshes, &pose, &still, reach, &motion, None, &mut found);
-                slivers += compare(&found, &all, &spare, &format!("ground {ground}, {speed:.0} m/s, look {k}, reach {reach:.3}"));
-                looks += 1;
-                points += all.len();
-                all.iter().for_each(|p| kinds[p.key[4] as usize] += 1);
+                let mut search = with_once(once, || Search::new(&hulls, &meshes, origin, &start, &still, step, &|x| (u + w.cross(x)) * 0.0225));
+                // When, whether knocked by then, and what for: a substep's
+                // motion, what is touched, or an impact.
+                for (k, (t, hit, of)) in [(0.0, false, 0), (3.0, false, 1), (3.0, true, 0), (3.0, true, 1), (7.0, true, 2)].into_iter().enumerate() {
+                    let pose = at(h * t);
+                    let (u, fast) = if hit { (u + knocked, fast + knocked.length()) } else { (u, fast) };
+                    let ahead = [h, 0.0, h + 0.008][of];
+                    let reach = [0.005 + 2.0 * h * fast, 1e-6, fast * (h + 0.008)][of];
+                    let motion = |_: usize, x: V3| (u + w.cross(x - pose.translation)) * ahead;
+                    let spare = |p: &Point| past_a_sliver(p, &meshes, origin, &pose, &motion);
+                    let (mut found, mut all) = (Vec::new(), Vec::new());
+                    everything(&hulls, &meshes, origin, &start, step, &pose, reach, &motion, &mut all);
+                    if of == 0 {
+                        let mut some = Vec::new();
+                        search.points(&hulls, &meshes, &pose, &still, reach, &motion, Some(1e-3), &mut some);
+                        if some.is_empty() {
+                            skipped += usize::from(!all.is_empty());
+                            assert!(all.iter().all(|p| p.gap > 1e-3 - p.normal.dot(motion(0, pose * p.body))), "ground met and not told of");
+                        } else {
+                            compare(&some, &all, &spare, &format!("ground {ground}, {speed:.0} m/s, once {once}, look {k}, free, reach {reach:.3}"));
+                        }
+                    }
+                    search.points(&hulls, &meshes, &pose, &still, reach, &motion, None, &mut found);
+                    slivers += compare(&found, &all, &spare, &format!("ground {ground}, {speed:.0} m/s, once {once}, look {k}, reach {reach:.3}"));
+                    looks += 1;
+                    slow += usize::from(once > 0.0 && !all.is_empty());
+                    points += all.len();
+                    all.iter().for_each(|p| kinds[p.key[4] as usize] += 1);
+                }
             }
         }
     }
-    println!("{points} points in {looks} looks, by kind {kinds:?}; {skipped} looks left out, {slivers} points past slivers");
+    println!("{points} points in {looks} looks ({slow} of them by what was found for the step), by kind {kinds:?}; {skipped} looks left out, {slivers} points past slivers");
     // The cases are not empty ones.
-    assert!(points > 10 * looks && kinds.iter().all(|&k| k > 0) && skipped > 10 && slivers * 20 < points, "too little seen");
+    assert!(points > 10 * looks && kinds.iter().all(|&k| k > 0) && skipped > 10 && slow > 100 && slivers * 20 < points, "too little seen");
 }
 
 fn prism(sides: usize, bottom: f64, top: f64, r: f64) -> Vec<V3> {
@@ -352,6 +364,118 @@ fn how_the_ground_is_looked_for_changes_nothing() {
         }
     }
     assert!(touched > 24, "{touched} of 30 touched the ground");
+}
+
+/// A craft standing still, struck from above by another within a step: what
+/// each has under it was found for the speed it began the step with.
+struct Knock {
+    struck: &'static str,
+    on: &'static str,
+    speed: f64,
+    place: Place,
+}
+
+/// What a knock did: the state of everything at each step, to the bit, and
+/// of the struck craft how fast it went down at most at a step's end and how
+/// far under the ground a corner of it was; and the most kinetic energy
+/// there was in the two over what they had and what they fell for.
+struct Knocked {
+    bytes: Vec<String>,
+    down: f64,
+    under: f64,
+    gained: f64,
+    moved: f64,
+}
+
+impl Knock {
+    fn fly(&self, once: f64) -> Knocked {
+        with_once(once, || {
+            let mut world = World::new(Params::default());
+            let up = self.place.axes[2];
+            let relief = Relief { slope: (0.0, 0.0), rough: if self.on == "rough ground" { 0.15 } else { 0.0 } };
+            for (i, (v, t)) in patches(&self.place, relief, 1.3, 40.0).into_iter().enumerate() {
+                world.add_terrain(i as u64, v, t);
+            }
+            if self.on == "scenery" {
+                // A slab a metre high.
+                let v = (0..8).map(|i| self.place.point(V3::new(if i & 1 > 0 { 9.0 } else { -9.0 }, if i & 2 > 0 { 9.0 } else { -9.0 }, if i & 4 > 0 { 1.0 } else { -1.0 }))).collect();
+                world.add_scenery(1000, v, vec![[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]);
+            }
+            let upright = Q::from_rotation_arc(V3::Y, up);
+            let (parts, rotation) = match self.struck {
+                "a tank" => (stack(1, 1e9), upright),
+                "a stack" => (stack(3, 1e9), upright),
+                _ => (stack(3, 1e9), Q::from_rotation_arc(V3::Y, self.place.axes[0])),
+            };
+            let corners = |parts: &[PartSpec], s: &RigidState| -> Vec<V3> { parts.iter().flat_map(|p| p.hulls[0].iter().map(|&x| s.position + s.rotation * (p.pose.0 + x))).collect() };
+            let over = |world: &World, x: V3| world.cast_ground(x + up * 40.0, -up, 1000.0).map_or(f64::INFINITY, |d| d - 40.0);
+            let mut s = RigidState { position: self.place.point(V3::Z * 20.0), velocity: V3::ZERO, rotation, angular_velocity: V3::ZERO };
+            let low = corners(&parts, &s).into_iter().map(|x| over(&world, x)).fold(f64::INFINITY, f64::min);
+            s.position -= up * (low - 1e-3);
+            let struck = world.add_vessel(parts.clone(), s, false);
+            let gravity = -up * 3.0;
+            // (Until it stands still.)
+            for _ in 0..200 {
+                world.step(&[VesselInput { handle: struck, gravity, loads: vec![] }]);
+            }
+            let still = world.centre_of_mass_velocity(struck).length();
+            assert!(still < 0.05, "{} on {} does not stand: {still} m/s", self.struck, self.on);
+            // The striker, a step and a half of its way over it.
+            let top = corners(&parts, &world.state(struck)).into_iter().map(|x| (x - self.place.at).dot(up)).fold(f64::NEG_INFINITY, f64::max);
+            let axis = world.centre_of_mass(struck) - self.place.at;
+            let at = self.place.at + axis - up * axis.dot(up) + up * (top + 0.9 + 3.6 + self.speed * 0.03) + self.place.axes[1] * 0.1;
+            let striker = world.add_vessel(stack(3, 1e9), RigidState { position: at, velocity: -up * self.speed, rotation: upright, angular_velocity: V3::ZERO }, false);
+            let energy = |world: &World| {
+                [struck, striker]
+                    .iter()
+                    .map(|&v| {
+                        let w = world.state(v).angular_velocity;
+                        0.5 * (world.mass(v) * world.centre_of_mass_velocity(v).length_squared() + w.dot(world.angular_momentum(v))) - world.mass(v) * gravity.dot(world.centre_of_mass(v) - self.place.at)
+                    })
+                    .sum::<f64>()
+            };
+            let before = energy(&world);
+            let mut out = Knocked { bytes: vec![], down: 0.0, under: f64::NEG_INFINITY, gained: f64::NEG_INFINITY, moved: 0.0 };
+            for _ in 0..30 {
+                let report = world.step(&[struck, striker].map(|handle| VesselInput { handle, gravity, loads: vec![] }));
+                let s = world.state(struck);
+                out.down = out.down.max(-world.centre_of_mass_velocity(struck).dot(up));
+                out.under = corners(&parts, &s).into_iter().map(|x| -over(&world, x)).fold(out.under, f64::max);
+                out.gained = out.gained.max(energy(&world) - before);
+                out.moved = out.moved.max(world.centre_of_mass_velocity(struck).length());
+                out.bytes.push(format!("{:?} {:?} {:?} {:?} {report:?}", s, world.state(striker), world.contacts(struck), world.contacts(striker)));
+            }
+            out
+        })
+    }
+}
+
+/// A craft that stands is not driven into the ground by another that falls
+/// on it, whatever each has under it: it has its ground through the step it
+/// is struck in, though it was at rest when that began. What the ground does
+/// adds no energy; and it is the same to the bit however it is looked for.
+#[test]
+fn a_knock_drives_nothing_into_the_ground() {
+    let mut rng = Rng(31);
+    let mut failed = Vec::new();
+    for struck in ["a tank", "a stack", "a stack on its side"] {
+        for on in ["flat ground", "rough ground", "scenery"] {
+            if struck != "a stack on its side" && on == "rough ground" {
+                continue; // (It would not stand.)
+            }
+            for speed in [1.0, 4.0, 10.0, 25.0] {
+                let knock = Knock { struck, on, speed, place: Place::new(rng.way()) };
+                let k = knock.fly(ONCE_M);
+                let had = 0.5 * 2700.0 * speed * speed;
+                println!("{struck} on {on}, struck at {speed} m/s: down {:.3} m/s, {:.4} m under, energy {:+.4} of the striker's, moved {:.2} m/s", k.down, k.under, k.gained / had, k.moved);
+                let differs = [f64::INFINITY, -1.0].map(|once| knock.fly(once).bytes.iter().zip(&k.bytes).position(|(a, b)| a != b));
+                if k.down > 0.05 + 0.05 * speed || k.under > 1e-3 || k.gained > 0.01 * had || differs != [None; 2] {
+                    failed.push((struck, on, speed, k.down, k.under, k.gained / had, differs));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "driven into the ground: {failed:#?}");
 }
 
 /// Nothing goes through the ground at any speed, grazing it or diving at it,

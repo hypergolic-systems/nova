@@ -1975,6 +1975,72 @@ fn launch_dart(rig: &mut Rig) -> u32 {
     rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }))
 }
 
+/// Architecture §5.9: a vessel that stands and is struck from above by
+/// another keeps its ground through the step it is struck in. It is not
+/// driven down by more than a small part of the striker's speed, and at a
+/// few m/s, under what its parts bear, nothing of either is destroyed.
+#[test]
+fn a_standing_vessel_that_is_struck_keeps_its_ground() {
+    let v3 = |a: nova_physics::V3| Some(cp::Vec3d { x: a.x, y: a.y, z: a.z });
+    let mut failed = Vec::new();
+    for speed in [2.0, 4.0, 6.0] {
+        let mut rig = Rig::new(&format!("knocked-{speed}"));
+        // Two on the site, side by side.
+        let struck = launch_dart(&mut rig);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        let k = rig.kinematics(struck);
+        put_aside(&mut rig, struck, k, 6.0, 0.0);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        let striker = launch_dart(&mut rig);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        // Now one falls on the other.
+        let (parts, below, k) = (part_count(&rig), rig.kinematics(struck), rig.kinematics(striker));
+        let at = nova_physics::V3::from_array(below.position);
+        let (at, up) = (at + at.normalize() * 8.0, at.normalize());
+        let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&kerbin(&rig.core)));
+        let r = k.rotation;
+        rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+            vessel: striker,
+            position: v3(at),
+            velocity: v3(spin.cross(at) - up * speed),
+            rotation: Some(cp::Quatd { x: r[0], y: r[1], z: r[2], w: r[3] }),
+            angular_velocity: v3(spin),
+            translation_only: false,
+        }));
+        let (mut down, mut falls, mut knocked) = (0.0f64, speed, false);
+        for _ in 0..200 {
+            rig.tick();
+            if !rig.core.world().vessels.contains_key(&struck) || !rig.core.world().vessels.contains_key(&striker) {
+                break;
+            }
+            let rate = |rig: &Rig, v: u32| {
+                let k = rig.kinematics(v);
+                (nova_physics::V3::from_array(k.velocity) - spin.cross(nova_physics::V3::from_array(k.position))).dot(up)
+            };
+            // (Until it first strikes: what follows is a tumble.)
+            let now = -rate(&rig, striker);
+            down = down.max(-rate(&rig, struck));
+            if now < 0.7 * falls {
+                knocked = true;
+                break;
+            }
+            falls = now;
+        }
+        println!("struck at {falls:.2} m/s: goes down at {down:.3} m/s, {} parts of {parts}", part_count(&rig));
+        assert!(knocked, "the one struck the other");
+        if down > 0.1 * falls || part_count(&rig) != parts {
+            failed.push((falls, down, part_count(&rig)));
+        }
+    }
+    assert!(failed.is_empty(), "driven into the ground, or destroyed (struck at, down at, parts left): {failed:?}");
+}
+
 /// Architecture §5.10, two vessels at one site when its scenery comes. A
 /// launch still standing is stood on it, up or down; one moved by hand
 /// since its launch is not set down on lower scenery, but is lifted out of

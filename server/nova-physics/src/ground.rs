@@ -61,7 +61,7 @@ const CRACK_M: f64 = 0.1;
 /// finds its own. What is found is the same either way: this is only which
 /// is less work (a landed craft looks some 17 times a step at the same few
 /// triangles; at 1 m a craft does 26 m/s).
-const ONCE_M: f64 = 1.0;
+pub(crate) const ONCE_M: f64 = 1.0;
 /// A place no more than `CRACK_M` outside each edge of a triangle is no
 /// farther than this from it, m, if its corners are of 30° and more (at a
 /// sharper one it is off the ground's end by more than a crack).
@@ -772,11 +772,13 @@ impl Near {
         clear.holds(x, half) && clear.holds(x + by, half)
     }
 
-    /// The step's box takes in where the hull is now.
+    /// The step's box takes in where the hull is now. The pairs found for the
+    /// whole step stay: they are all there are within its reach of where it
+    /// began, which `Search::whole` and `How::Found` go by.
     fn widen(&mut self, meshes: &[&GroundMesh], origin: V3, bounds: &Aabb) {
         self.within = self.within.merged(bounds);
         self.meshes = in_box(meshes, origin, &self.within, true);
-        (self.pairs, self.clear) = (None, None);
+        self.clear = None;
     }
 }
 
