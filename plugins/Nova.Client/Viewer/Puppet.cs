@@ -241,6 +241,21 @@ namespace Nova.Client {
       stats.Placements++;
     }
 
+    // How far a vessel is drawn from where the newest snapshot has it over the
+    // ground, in the world's axes. False where there is none of it.
+    internal static bool DrawnAhead(Vessel vessel, out Vector3d ahead) {
+      ahead = Vector3d.zero;
+      NovaClient nova = Instance;
+      uint id = nova != null ? nova.ServerIdOf(vessel) : 0;
+      R.VesselMotion m = id != 0 ? nova.NewestMotion(id) : null;
+      if (m == null || !nova.lastPlaced.TryGetValue(id, out Placed p) || m.Body != p.Body) return false;
+      CelestialBody body = FlightGlobals.Bodies[(int)p.Body];
+      Vector3d newest = new Vector3d(m.Position.X, m.Position.Y, m.Position.Z);
+      double drawn = DrawnMeridian(body);
+      ahead = Frames.DirectionToWorld(Frames.RotateZ(p.Inertial, drawn - Frames.MeridianAngle(body, p.Ut)) - Frames.RotateZ(newest, drawn - Frames.MeridianAngle(body, nova.playout.Newest.Ut)));
+      return true;
+    }
+
     // A landing leg as its vessel was last placed: how far out its motor has
     // it, 0..1, and how far the ground has its strut in, m. False before
     // the server has said anything of it.

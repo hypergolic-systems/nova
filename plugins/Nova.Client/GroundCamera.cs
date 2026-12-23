@@ -15,6 +15,11 @@ namespace Nova.Client {
   //      along its way until word comes that it crashed, tens of metres at
   //      speed. The camera then goes on looking at the last place out of the
   //      ground where it had what it looks at, and does not follow it down.
+  //      It is put there before stock works anything out from it, and again
+  //      after stock has moved it. It goes back to the vessel once that is
+  //      drawn out of the ground, and has not come there through it: on its
+  //      way it may be drawn out of a ridge's far side, or in a cave under
+  //      the plain it fell on.
   //  C2. Stock keeps its camera above its terrain by a ray cast at the
   //      terrain's colliders, and Nova's surface has none. That ray
   //      (FlightCamera.UpdateCameraTransform) also meets Nova's ground, by
@@ -32,24 +37,38 @@ namespace Nova.Client {
     const double Clear = 0.6;
 
     // The last place out of the ground (body-fixed) of what the camera looks
-    // at, whether that was in a cave, and what it hung on then.
+    // at, whether that was in a cave, what it hung on then, and when that was
+    // (Time.time, which stands in a pause).
     static CelestialBody of;
     static Transform on;
     static Vector3d open;
     static bool inCave;
-    // While what it looks at is in the ground: where that is on what it
-    // hangs on.
+    static float seen;
+    // While the vessel is in the ground: where stock would have what the
+    // camera looks at, on what it hangs on.
     static bool held;
-    static Vector3 hung;
+    static Vector3 stocks;
 
     [HarmonyPatch(typeof(FlightCamera), "UpdateCameraTransform")]
     static class Placed {
-      static void Postfix(FlightCamera __instance) {
+      static void Prefix(FlightCamera __instance) {
         CelestialBody body = FlightGlobals.fetch != null ? FlightGlobals.currentMainBody : null;
+        Transform pivot = __instance.transform.parent;
+        if (body == null || pivot == null) { of = null; held = false; return; }
+        Judge(body, __instance, pivot);
+        if (held) pivot.position = PlanetView.InWorld(body, open);
+      }
+
+      static void Postfix(FlightCamera __instance, Vector3 ___endPos) {
         Transform camera = __instance.transform, pivot = camera.parent;
-        if (body == null || pivot == null) { of = null; return; }
-        Hold(body, pivot);
-        NovaTerrain.Ground g = NovaTerrain.Of(body);
+        if (of == null || pivot == null) return;
+        if (held) {
+          stocks = Vector3.Lerp(stocks, ___endPos, __instance.pivotTranslateSharpness * Time.unscaledDeltaTime);
+          pivot.position = PlanetView.InWorld(of, open);
+        } else {
+          Follow(of, __instance, pivot);
+        }
+        NovaTerrain.Ground g = NovaTerrain.Of(of);
         if (g != null) Lift(g, camera, pivot);
       }
     }
@@ -73,33 +92,69 @@ namespace Nova.Client {
       }
     }
 
-    // C1. The camera hangs on the pivot, which hangs on the vessel, and is
-    // moved along.
-    static void Hold(CelestialBody body, Transform pivot) {
-      bool known = of == body && on == pivot.parent;
-      if (!known || on == null) held = false;
+    // C1. The camera hangs on the pivot, and that on the vessel, whose centre
+    // stock takes it to over seconds: it is the centre that says whether the
+    // vessel is in the ground.
+    static void Judge(CelestialBody body, FlightCamera camera, Transform pivot) {
+      // Not since a frame ago: the map was open, or a kerbal's view.
+      bool known = of == body && seen >= Time.time - 1.5f * Time.deltaTime;
+      bool gone = pivot.parent == null;
+      // What is left of a vessel that is gone is where it was held.
+      if (!known || !gone && on != pivot.parent) { known = false; held = false; }
       of = body;
       on = pivot.parent;
-      Vector3d looked = PlanetView.InBody(body, held ? on.TransformPoint(hung) : pivot.position);
-      double surface = Surface(body, looked);
-      bool under = looked.magnitude < surface, cave = under && InCave(body, looked);
-      if (!under || cave) {
-        if (held) pivot.localPosition = hung;
-        held = false;
-        open = looked;
-        inCave = cave;
-        return;
-      }
-      if (!known) {
-        // Never seen out of it: onto the ground.
-        open = looked.normalized * surface;
-        inCave = false;
-      }
-      if (!held && on != null) {
-        hung = pivot.localPosition;
+      seen = Time.time;
+      if (gone && held) return;
+      Vector3d centre = PlanetView.InBody(body, gone ? pivot.position : on.TransformPoint(Centre(camera)));
+      if (Under(body, centre, out double surface)) {
+        if (held) return;
+        if (!known) {
+          // Never seen out of it: onto the ground.
+          open = centre.normalized * surface;
+          inCave = false;
+        }
+        stocks = pivot.localPosition;
         held = true;
+      } else if (held && !Through(body, camera.vesselTarget, centre)) {
+        pivot.localPosition = stocks;
+        held = false;
       }
+    }
+
+    // Where it looks while it is not held, for when it will be. In a cave
+    // what stock takes to the vessel's centre comes there through its air.
+    static void Follow(CelestialBody body, FlightCamera camera, Transform pivot) {
+      open = PlanetView.InBody(body, pivot.position);
+      inCave = InCave(body, open);
+      double surface = Surface(body, open);
+      if (inCave || open.magnitude >= surface) return;
+      Vector3d centre = on != null ? PlanetView.InBody(body, on.TransformPoint(Centre(camera))) : open;
+      inCave = InCave(body, centre);
+      if (!inCave) { open = open.normalized * surface; return; }
+      open = centre + (open - centre) * Native.OpenWay(NovaTerrain.Of(body).Handle, centre, open, Clear);
       pivot.position = PlanetView.InWorld(body, open);
+    }
+
+    static Vector3 Centre(FlightCamera c) =>
+      c.targetMode == FlightCamera.TargetMode.Vessel && c.vesselTarget != null ? c.vesselTarget.localCoM
+      : c.targetMode == FlightCamera.TargetMode.Part && c.partTarget != null ? c.partTarget.CoMOffset : Vector3.zero;
+
+    // Whether there is ground between where the server last had a vessel and
+    // where it is drawn. Of one it no longer has, drawn until word of its end
+    // comes, there is.
+    static bool Through(CelestialBody body, Vessel vessel, Vector3d drawn) {
+      const double Step = 2.0, Most = 200.0;
+      if (vessel == null) return false;
+      if (!NovaClient.DrawnAhead(vessel, out Vector3d ahead)) return true;
+      Vector3d from = PlanetView.InBody(body, PlanetView.InWorld(body, drawn) - ahead);
+      double n = Math.Min(Math.Ceiling((drawn - from).magnitude / Step), Most);
+      for (int i = 1; i < n; i++) if (Under(body, from + (drawn - from) * (i / n), out _)) return true;
+      return false;
+    }
+
+    static bool Under(CelestialBody body, Vector3d at, out double surface) {
+      surface = Surface(body, at);
+      return at.magnitude < surface && !InCave(body, at);
     }
 
     // C2. Stock casts straight down through its pivot from as far above it as
@@ -176,7 +231,9 @@ namespace Nova.Client {
       if (!double.IsNaN(pitch)) c.camPitch = (float)pitch;
       if (!double.IsNaN(heading)) c.camHdg = (float)heading;
       if (!double.IsNaN(distance)) c.SetDistanceImmediate((float)distance);
-      return new Dictionary<string, object> { ["pitch"] = c.camPitch, ["heading"] = c.camHdg, ["distance"] = c.Distance, ["least_height_near"] = c.minHeightAtMinDist, ["least_height_far"] = c.minHeightAtMaxDist };
+      return new Dictionary<string, object> { ["pitch"] = c.camPitch, ["heading"] = c.camHdg, ["distance"] = c.Distance, ["least_height_near"] = c.minHeightAtMinDist, ["least_height_far"] = c.minHeightAtMaxDist,
+        // Whether what it looks at is held, and how high the craft is drawn.
+        ["held"] = held, ["craft_above"] = FlightGlobals.ActiveVessel != null ? Recorder.Above(FlightGlobals.currentMainBody, FlightGlobals.ActiveVessel.CoM, out _) : double.NaN };
     }
 
     // Every frame drawn in flight from `on` until it is off, and what was
@@ -203,21 +260,27 @@ namespace Nova.Client {
         Vessel v = FlightGlobals.ActiveVessel;
         bool alive = v != null && v.state != Vessel.State.DEAD;
         Vector3d eye = PlanetView.InBody(body, camera.position), looked = PlanetView.InBody(body, pivot.position);
+        Vector3d ahead = Vector3d.zero;
+        bool known = alive && NovaClient.DrawnAhead(v, out ahead);
         Frames.Add(new Dictionary<string, object> {
           ["frame"] = Time.frameCount, ["real"] = Time.realtimeSinceStartup, ["ut"] = Planetarium.GetUniversalTime(),
-          ["target"] = FlightCamera.fetch.targetMode.ToString(), ["alive"] = alive,
+          ["target"] = FlightCamera.fetch.targetMode.ToString(), ["alive"] = alive, ["held"] = held, ["map"] = MapView.MapIsEnabled,
+          ["vessel"] = alive ? v.persistentId : 0, ["craft"] = alive ? Triple(PlanetView.InBody(body, v.CoM)) : null,
           ["camera"] = Triple(eye), ["pivot"] = Triple(looked), ["ahead"] = Triple(PlanetView.InBody(body, camera.position + camera.forward) - eye),
           // Metres above the drawn ground, below zero under it; and whether
           // that is in a cave's air.
           ["camera_above"] = Above(body, camera.position, out bool cave), ["camera_in_cave"] = cave,
           ["pivot_above"] = Above(body, pivot.position, out cave), ["pivot_in_cave"] = cave,
           ["vessel_above"] = alive ? Above(body, v.CoM, out cave) : double.NaN, ["vessel_in_cave"] = alive && cave,
+          // How far it is drawn from where the newest snapshot has it, and
+          // how high that is.
+          ["ahead_m"] = known ? ahead.magnitude : double.NaN, ["server_above"] = known ? Above(body, (Vector3d)v.CoM - ahead, out cave) : double.NaN,
         });
       }
 
       static List<object> Triple(Vector3d v) => new List<object> { v.x, v.y, v.z };
 
-      static double Above(CelestialBody body, Vector3d world, out bool cave) {
+      internal static double Above(CelestialBody body, Vector3d world, out bool cave) {
         Vector3d at = PlanetView.InBody(body, world);
         cave = InCave(body, at);
         NovaTerrain.Ground g = NovaTerrain.Of(body);
