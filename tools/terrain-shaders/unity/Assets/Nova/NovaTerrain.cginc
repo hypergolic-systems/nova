@@ -5,6 +5,7 @@
 #include "UnityCG.cginc"
 #include "Lighting.cginc"
 #include "AutoLight.cginc"
+#include "Air.cginc"
 
 UNITY_DECLARE_TEX2DARRAY(_Albedo);
 UNITY_DECLARE_TEX2DARRAY(_Normal);
@@ -13,6 +14,8 @@ float4 _Palette[8];
 float _LayerOf[8];
 float4 _TexOffset, _Up, _RockSlope, _RockShade, _HazeColour;
 float _Beds, _DarkRock, _Morph, _PlanetRadius, _Detail, _NormalStrength, _Opacity, _HazeDensity, _HazeScaleHeight;
+
+#include "Cover.cginc"
 
 struct appdata {
   float4 vertex : POSITION;
@@ -27,7 +30,7 @@ struct v2f {
   // Shares, which sum to 1.
   float4 w0 : TEXCOORD0;
   float4 w1 : TEXCOORD1;
-  // w: what the haze takes, 0 to 1.
+  // w: how much more air the Sun's light comes through than at noon.
   float4 at : TEXCOORD2;
   float3 normal : TEXCOORD3;
   float3 world : TEXCOORD4;
@@ -35,9 +38,12 @@ struct v2f {
   // The mean colour of all but material 4, linear, times their share.
   // w: how much of the Sun is up.
   float4 tint : TEXCOORD7;
+  // air_between the eye and here.
+  float4 air : TEXCOORD8;
 };
 
-// The share of the light from the ground that the haze takes on its way.
+// Under water, the share of the light from the ground that the water takes on
+// its way.
 float haze (float3 at) {
   float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
   float3 centre = _Up.xyz * _Up.w;
@@ -71,9 +77,15 @@ v2f vert (appdata v) {
   o.w1 = v.w1 / sum;
   o.tint.rgb = o.w0.x * _Palette[0].rgb + o.w0.y * _Palette[1].rgb + o.w0.z * _Palette[2].rgb + o.w0.w * _Palette[3].rgb
     + o.w1.y * _Palette[5].rgb + o.w1.z * _Palette[6].rgb + o.w1.w * _Palette[7].rgb;
+  o.tint.rgb *= lerp(1, lawn(_Up.xyz * _Up.w + v.vertex.xyz), o.w0.x);
   o.at.xyz = v.vertex.xyz;
   // Both change little across a triangle.
-  o.at.w = _HazeDensity > 0 ? haze(v.vertex.xyz) : 0;
+  float3 centre = _Up.xyz * _Up.w, eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
+  float3 sun = mul((float3x3)unity_WorldToObject, _WorldSpaceLightPos0.xyz);
+  bool sunlit = _WorldSpaceLightPos0.w == 0;
+  [branch] if (_HazeDensity > 0) o.air = float4(0, 0, 0, haze(v.vertex.xyz));
+  else o.air = air_between(centre + eye, centre + v.vertex.xyz, sunlit ? sun : 0);
+  o.at.w = sunlit ? air_low_sun(centre + v.vertex.xyz, sun, distance(eye, v.vertex.xyz)) : 0;
   o.tint.w = risen(v.vertex.xyz);
   o.normal = v.normal + v.lean * (2 * _Morph);
   o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
@@ -213,7 +225,14 @@ Ground ground (v2f i) {
   float upright = dot(n, g.up);
   float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright) * (1 - _DarkRock * i.w1.w);
   float shade = lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
-  float4 w0 = i.w0 * (1 - rock), w1 = i.w1 * (1 - rock);
+  // What grows there, patch by patch (Cover.cginc).
+  float4 grown_w = i.w0;
+  float3 across = ddx(i.at.xyz), along = ddy(i.at.xyz);
+  float broad = max(length(across), length(along)), slim = min(length(across), length(along));
+  cover(grown_w, i.at.xyz, _Up.xyz * _Up.w, n - g.up * upright, max(sqrt(broad * slim), 0.25 * broad));
+  float4 other = grown_w - i.w0;
+  i.tint.rgb = max(i.tint.rgb + other.x * _Palette[0].rgb + other.y * _Palette[1].rgb + other.z * _Palette[2].rgb + other.w * _Palette[3].rgb, 0);
+  float4 w0 = grown_w * (1 - rock), w1 = i.w1 * (1 - rock);
   w1.x += rock;
   float3 tint = i.tint.rgb * (1 - rock) + _Palette[4].rgb * (shade * w1.x);
 
@@ -343,7 +362,7 @@ float4 base (v2f i) : SV_Target {
   float3 n = mul((float3x3)unity_ObjectToWorld, g.normal), up = mul((float3x3)unity_ObjectToWorld, g.up);
   float3 sun = _WorldSpaceLightPos0.xyz;
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * i.tint.w);
+  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * i.tint.w) * sunlight_through(i.at.w);
   light += max(ShadeSH9(float4(n, 1)), 0);
 #ifdef VERTEXLIGHT_ON
   light += Shade4PointLights(unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0,
@@ -356,8 +375,8 @@ float4 base (v2f i) : SV_Target {
   float3 c = g.albedo * light;
   [branch] if (_HazeDensity > 0) {
     float3 glow = _HazeColour.rgb * (_LightColor0.rgb * saturate(dot(up, sun) * 2 + 0.2));
-    c = lerp(c, glow, i.at.w);
-  }
+    c = lerp(c, glow, i.air.w);
+  } else c = through_air(c, i.air, 1);
   return float4(c, _Opacity);
 }
 
@@ -366,7 +385,8 @@ float4 add (v2f i) : SV_Target {
   float3 n = mul((float3x3)unity_ObjectToWorld, g.normal);
   float3 to = normalize(UnityWorldSpaceLightDir(i.world));
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  float3 c = g.albedo * _LightColor0.rgb * (max(dot(n, to), 0) * lit * i.tint.w * (1 - i.at.w));
+  float3 c = g.albedo * _LightColor0.rgb * (max(dot(n, to), 0) * lit * i.tint.w);
+  c *= _HazeDensity > 0 ? 1 - i.air.w : exp2(-_AirLoss.xyz * i.air.w);
   return float4(c * _Opacity, 0);
 }
 #endif

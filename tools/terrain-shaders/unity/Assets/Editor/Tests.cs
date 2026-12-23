@@ -119,6 +119,9 @@ public static class Tests {
     Ground_is_dark_when_the_sun_is_down();
     A_peak_sees_the_sun_longer();
     Haze_hides_what_is_far();
+    Far_ground_meets_the_sky();
+    Air_adds_nothing_where_there_is_none();
+    Patches_keep_the_shares();
     No_repeat_shows_at_any_distance();
     if (failures.Count > 0) throw new Exception(failures.Count + " failed: " + string.Join(", ", failures.ToArray()));
   }
@@ -512,6 +515,75 @@ public static class Tests {
       s.ground.SetFloat("_HazeDensity", 1e-3f);
       Color thick = Mean(s.Shoot(W, W)), haze = s.ground.GetColor("_HazeColour");
       Check("haze hides what is far", Mathf.Abs(thick.b - haze.b) < 0.03f && Mathf.Abs(clear.b - haze.b) > 0.1f, "clear " + clear + ", hazy " + thick);
+    }
+  }
+
+  // From high up black ground at the horizon is the sky just over it, at any
+  // hour and toward the Sun and away; and the nearer the ground, the less of
+  // it is air.
+  static void Far_ground_meets_the_sky() {
+    foreach (float high in new[] { 60f, 12f, 1f }) foreach (float turn in new[] { 0f, 90f, 180f }) {
+      using (var s = Lit()) {
+        var toSun = Quaternion.AngleAxis(turn, Vector3.up) * Quaternion.AngleAxis(-high, Vector3.right) * Vector3.forward;
+        s.sun.transform.rotation = Quaternion.LookRotation(-toSun);
+        s.ground.SetVectorArray("_Palette", new Vector4[8]);
+        s.ground.SetFloat("_PlanetRadius", (float)R);
+        s.Air("Kerbin", (float)R);
+        // As round as the planet.
+        s.Patch(Ground(0, 0, 400000, (x, z) => Math.Sqrt(R * R - x * x - z * z) - R, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+        const float eye = 12000;
+        s.camera.farClipPlane = 1e6f;
+        s.camera.nearClipPlane = 100;
+        float dip = Mathf.Acos((float)(R / (R + eye))) * Mathf.Rad2Deg;
+        Look(s, new Vector3(0, eye, 0), new Vector3(0, eye - Mathf.Tan(dip * Mathf.Deg2Rad) * 1000, 1000));
+        s.Sky(Vector3.up, (float)R + eye, toSun);
+        s.camera.fieldOfView = 1;
+        var t = s.Shoot(W, W);
+        Func<float, Color> row = y => t.GetPixel(W / 2, (int)(W * y));
+        Color ground = row(0.44f), sky = row(0.56f), near = row(0.02f);
+        float off = Mathf.Max(Mathf.Abs(ground.r - sky.r), Mathf.Abs(ground.g - sky.g), Mathf.Abs(ground.b - sky.b));
+        Check("ground from 12 km is near the colour of the sky at the horizon, Sun " + high + " up and " + turn + " aside", off < 0.2f && sky.g > 0.2f && near.r <= ground.r + 0.01f, "ground " + ground + ", sky " + sky + ", nearer " + near);
+      }
+    }
+  }
+
+  static void Air_adds_nothing_where_there_is_none() {
+    using (var s = Lit()) {
+      s.ground.SetFloat("_PlanetRadius", (float)R);
+      s.ground.SetVectorArray("_Palette", new Vector4[8]);
+      s.Patch(Ground(0, 0, 40000, (x, z) => 0, (x, z) => 1), Vector3.zero, Offset(0, 0), Up, 0);
+      Look(s, new Vector3(0, 500, -30000), Vector3.zero);
+      s.camera.fieldOfView = 0.5f;
+      float without = Mean(s.Shoot(W, W)).b;
+      s.Air("Kerbin", (float)R);
+      float with = Mean(s.Shoot(W, W)).b;
+      Check("air shows only where there is some", without < 0.01f && with > 0.1f, "blue " + without + " without, " + with + " with");
+    }
+  }
+
+  // Grass and woods in patches are as much of each as blended, so that far
+  // ground and the globe are the same in the mean.
+  static void Patches_keep_the_shares() {
+    foreach (float share in new[] { 0.2f, 0.5f, 0.8f }) using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(1);
+      var mesh = Ground(0, 0, 12000, (x, z) => 0, (x, z) => 0);
+      mesh.SetUVs(0, Enumerable.Repeat(new Vector4(1 - share, share, 0, 0), mesh.vertexCount).ToList());
+      Look(s, new Vector3(0, 6000, 0), new Vector3(0, 0, 0.001f));
+      // One is light, the other dark.
+      var two = new Vector4[8];
+      two[0] = Vector4.one * 0.5f;
+      s.ground.SetVectorArray("_Palette", two);
+      s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
+      Func<double[]> seen = () => {
+        var c = s.Shoot(W, W).GetPixels();
+        double mean = c.Average(p => (double)p.linear.g), spread = Math.Sqrt(c.Average(p => (p.linear.g - mean) * (p.linear.g - mean)));
+        return new[] { mean, spread };
+      };
+      var blended = seen();
+      s.ground.SetFloat("_Patches", 1);
+      var patched = seen();
+      Check("patches of " + share + " woods are " + share + " woods", Math.Abs(patched[0] - blended[0]) < 0.04 && patched[1] > 0.1 && patched[1] > 2 * blended[1], "light " + patched[0] + " for " + blended[0] + ", spread " + patched[1] + " for " + blended[1]);
     }
   }
 

@@ -30,8 +30,8 @@ public class LavaScene : IDisposable {
     LavaMeshes.Level(up, out east, out north);
     foreach (var m in new[] { solid, rest, ribbon, steam }) {
       Wear(m);
-      foreach (var name in new[] { "_HazeDensity", "_HazeScaleHeight", "_PlanetRadius" }) m.SetFloat(name, scene.ground.GetFloat(name));
-      m.SetColor("_HazeColour", scene.ground.GetColor("_HazeColour"));
+      m.SetFloat("_PlanetRadius", scene.ground.GetFloat("_PlanetRadius"));
+      Nova.Client.Planet.Air.Copy(scene.ground, m);
     }
     steam.SetVector("_Wind", (east * 0.9f + north * 0.4f).normalized);
     At(0);

@@ -19,7 +19,7 @@ public static class LavaPictures {
   }
 
   static void View(string path, float[] a) {
-    float high = a[2], bearing = a[3], haze = a[5];
+    float high = a[2], bearing = a[3], air = a[5];
     using (var r = new BinaryReader(File.OpenRead(path + ".bin"))) {
       Func<Vector3> v3 = () => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
       int count = r.ReadInt32();
@@ -29,9 +29,7 @@ public static class LavaPictures {
       for (int i = 0; i < 8; i++) palette[i] = v3();
       using (var s = new Scene(Scene.Kerbin, palette)) {
         s.ground.SetFloat("_PlanetRadius", radius);
-        s.ground.SetFloat("_HazeDensity", haze / 1000);
-        s.ground.SetFloat("_HazeScaleHeight", 5600);
-        s.ground.SetColor("_HazeColour", new Color(0.55f, 0.68f, 0.86f));
+        if (air > 0) s.Air("Kerbin", radius);
         using (var sea = new SeaScene(s)) {
           float nearest = 1e9f, farthest = 0;
           var all = new List<KeyValuePair<Mesh, object[]>>();

@@ -25,15 +25,6 @@ namespace Nova.Client.Planet {
       ["Duna"] = new float[] { 10, 9, 3, 10, 4, 5, 4, 7 },
     };
 
-    struct Air { public float Density, ScaleHeight; public Color Colour; }
-    // The haze between the eye and the ground: how much of the light is lost
-    // in a metre at altitude 0, the height it thins over, its colour in full
-    // sun.
-    static readonly Dictionary<string, Air> Airs = new Dictionary<string, Air> {
-      ["Kerbin"] = new Air { Density = 1f / 90000f, ScaleHeight = 5600f, Colour = new Color(0.55f, 0.68f, 0.86f) },
-      ["Duna"] = new Air { Density = 1f / 120000f, ScaleHeight = 5700f, Colour = new Color(0.72f, 0.50f, 0.36f) },
-    };
-
     static readonly int OpacityId = Shader.PropertyToID("_Opacity");
 
     // Loads it; why the ground cannot be drawn, or null. A KSP with no
@@ -78,6 +69,15 @@ namespace Nova.Client.Planet {
       m.SetVector("_RockShade", new Vector4(info.RockShade[0], info.RockShade[1], info.RockShade[2], 0f));
       // Where water or wind laid the rock down.
       m.SetFloat("_Beds", name == "Duna" ? 0.6f : 0f);
+      // Where grass, wood, dry grass and sand meet, they meet in patches.
+      m.SetFloat("_Patches", name == "Kerbin" ? 1f : name == "Duna" ? 0.7f : 0f);
+      // Stock's lawns round the space centre, measured beside our grass in
+      // KSP at noon.
+      if (ground.Body.isHomeWorld) {
+        Vector3 site = ground.Body.GetRelSurfaceNVector(-0.0972, -74.5577) * (ground.Info.Radius + 65.0);
+        m.SetVector("_LawnAt", new Vector4(site.x, site.y, site.z, 2500f));
+        m.SetVector("_Lawn", new Vector4(1.35f, 1.20f, 1.25f, 0f));
+      }
       // nova_terrain's Planet::dark_rock.
       m.SetFloat("_DarkRock", name == "Kerbin" ? 1f : 0f);
       if (!Layers.TryGetValue(name, out float[] layers)) {
@@ -86,11 +86,9 @@ namespace Nova.Client.Planet {
       }
       m.SetFloatArray("_LayerOf", layers);
       m.SetFloat("_PlanetRadius", (float)info.Radius);
-      if (Airs.TryGetValue(name, out Air air)) {
-        m.SetFloat("_HazeDensity", air.Density);
-        m.SetFloat("_HazeScaleHeight", air.ScaleHeight);
-        m.SetColor("_HazeColour", air.Colour);
-      }
+      // Stock's own sky says what the air is; a body without one has none.
+      AtmosphereFromGround sky = ground.Body.scaledBody != null ? ground.Body.scaledBody.GetComponentInChildren<AtmosphereFromGround>(true) : null;
+      if (sky != null) Air.Set(m, ground.Info.Radius, sky.waveLength, sky.scaleToApply > 0f ? sky.scaleToApply : 1.025f, Air.Near(name));
       SetOpacity(m, 1f);
       return m;
     }

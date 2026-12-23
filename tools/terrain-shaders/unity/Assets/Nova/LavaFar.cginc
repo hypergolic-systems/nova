@@ -159,10 +159,7 @@ float4 frag (v2f i) : SV_Target {
   // The halo: by night, and hardly by day.
   float h = max(around, 0) / i.more.y;
   c += mean * (exp(-3.2 * h) * smoothstep(1, 0.5, h) * (1 - cover) * lit * gain * lerp(0.03, 0.42, night));
-  [branch] if (_HazeDensity > 0) {
-    float k = haze(length(_Up.xyz * _Up.w + eye) - _PlanetRadius, 300, away);
-    c = c * (1 - k) + haze_colour(up, sun) * (k * solid);
-  }
+  c = through_air(c, air_between(_Up.xyz * _Up.w + eye, _Up.xyz * _Up.w + at, sun), solid);
 #ifdef NOVA_COUNT
   return float4(samples / 32, 0, 0, 1);
 #endif

@@ -61,8 +61,13 @@
 //   _RockShade  vector xyz: nova_terrain::bake::ROCK_SHADE, how rock darkens
 //               with its slope.
 //   _Beds       float, 0 to 1: beds of lighter and darker rock in faces.
+//   _Patches    float, 0 to 1: grass, wood, dry grass and sand lie in patches
+//               and are not blended (Cover.cginc).
+//   _LawnAt, _Lawn   where stock's lawns are, and their grass (Cover.cginc).
 //   _DarkRock   float, 1: material 7 is a rock too, which steep ground keeps
 //               its share of (nova_terrain's Planet::dark_rock); 0: it is not.
+//   _AirShape, _AirScatter, _AirLoss   the air: Air.cginc.
+//   Under water, in place of the air:
 //   _HazeDensity      float, 1/m at altitude 0; 0 is off (the default).
 //   _HazeScaleHeight  float, metres.
 //   _HazeColour       colour as seen (gamma), lit by the Sun.
@@ -86,9 +91,15 @@ Shader "Nova/Terrain" {
     _RockShade ("Rock begins to darken, is darkest (cosines), what is left", Vector) = (0.84,0.36,0.42,0)
     _Beds ("Beds in steep rock", Range(0,1)) = 0
     _DarkRock ("Material 7 is rock too", Range(0,1)) = 0
+    _Patches ("What grows is in patches", Range(0,1)) = 0
+    _LawnAt ("Stock's lawns", Vector) = (0,0,0,0)
+    _Lawn ("Their grass over ours", Vector) = (1,1,1,0)
     _Detail ("Texture contrast", Range(0,2)) = 1
     _NormalStrength ("Relief of the textures", Range(0,2)) = 1
     _Opacity ("Opacity", Range(0,1)) = 1
+    _AirShape ("The air's shape (Air.cginc)", Vector) = (0,0,0,0)
+    _AirScatter ("What the air scatters", Vector) = (0,0,0,0)
+    _AirLoss ("What the air takes", Vector) = (0,0,0,0)
     _HazeDensity ("Haze density", Float) = 0
     _HazeScaleHeight ("Haze scale height", Float) = 5000
     _HazeColour ("Haze colour", Color) = (0.67,0.78,0.90,1)

@@ -45,6 +45,24 @@ public class Scene : IDisposable {
     QualitySettings.pixelLightCount = 8;
   }
 
+  // The air as the client sets it, and stock's sky behind the ground. The
+  // wavelengths are stock's (AtmosphereFromGround).
+  public void Air(string planet, float radius) {
+    Nova.Client.Planet.Air.Set(ground, radius, planet == "Duna" ? DunaSky : new Color(0.65f, 0.57f, 0.475f), planet == "Duna" ? 1.035f : 1.025f, Nova.Client.Planet.Air.Near(planet));
+  }
+  public static readonly Color DunaSky = new Color(0.5095f, 0.5884f, 0.6431f);
+  public void Sky(Vector3 up, float from_centre, Vector3 sun) {
+    var g = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+    g.transform.SetParent(root.transform, false);
+    g.transform.position = camera.transform.position;
+    g.transform.localScale = Vector3.one * camera.nearClipPlane * 20;
+    var m = new Material(UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Editor/Sky.shader"));
+    Nova.Client.Planet.Air.Copy(ground, m);
+    m.SetVector("_Up", new Vector4(up.x, up.y, up.z, from_centre));
+    m.SetVector("_Sun", sun);
+    g.GetComponent<Renderer>().sharedMaterial = m;
+  }
+
   public void Ambient(float grey) {
     RenderSettings.ambientLight = new Color(grey, grey, grey);
     // What Unity derives from it when a scene is lit normally.

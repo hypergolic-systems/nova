@@ -26,6 +26,7 @@ struct v2f {
   // edge_m, share, above the sea's level.
   float3 edge : TEXCOORD3;
   float4 way : TEXCOORD4;
+  float4 air : TEXCOORD5;
 };
 
 v2f vert (appdata v) {
@@ -39,6 +40,8 @@ v2f vert (appdata v) {
   float w = _Up.w, more = 2 * w * dot(at, _Up.xyz) + dot(at, at);
   o.edge = float3(lerp(v.edge.xy, v.edge.zw, _Morph), _Above + more / (w + sqrt(max(w * w + more, 0))));
   o.way = v.way;
+  float3 centre = _Up.xyz * w;
+  o.air = air_between(centre + mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz, centre + at, to_sun(normalize(centre + at)));
   return o;
 }
 
@@ -101,11 +104,7 @@ float4 frag (v2f i) : SV_Target {
     c = lerp(lit, c, inside);
   }
   float solid = inside;
-  [branch] if (_HazeDensity > 0) {
-    float high = length(_Up.xyz * _Up.w + eye) - _PlanetRadius;
-    float k = haze(high, i.edge.z, away);
-    c = c * (1 - k) + haze_colour(up, sun) * (k * solid);
-  }
+  c = through_air(c, i.air, solid);
 #ifdef NOVA_COUNT
   return float4(samples / 32, 0, 0, 1);
 #endif

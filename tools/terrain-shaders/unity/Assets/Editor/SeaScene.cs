@@ -23,8 +23,8 @@ public class SeaScene : IDisposable {
     lace = Texture(512, RenderTextureFormat.ARGB32);
     Graphics.Blit(null, lace, waves, 1);
     Wear(ocean);
-    foreach (var name in new[] { "_HazeDensity", "_HazeScaleHeight", "_PlanetRadius" }) ocean.SetFloat(name, scene.ground.GetFloat(name));
-    ocean.SetColor("_HazeColour", scene.ground.GetColor("_HazeColour"));
+    ocean.SetFloat("_PlanetRadius", scene.ground.GetFloat("_PlanetRadius"));
+    Nova.Client.Planet.Air.Copy(scene.ground, ocean);
     At(0);
   }
 
