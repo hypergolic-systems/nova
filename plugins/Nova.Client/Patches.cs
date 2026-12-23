@@ -373,7 +373,10 @@ namespace Nova.Client {
         if (!InCharge || nova.SwitchingByNova) return true;
         // A flight scene starting: nothing is flown yet, and stock focuses
         // the vessel the Game names, which is the one the server named.
-        if (ReferenceEquals(FlightGlobals.ActiveVessel, null)) return true;
+        // (From one flight scene to the next FlightGlobals still holds the
+        // last one's vessel, destroyed; a flight whose vessel is destroyed
+        // under it stays ready.)
+        if (!FlightGlobals.ready && FlightGlobals.ActiveVessel == null) return true;
         __result = false;
         uint id = nova.ServerIdOf(v);
         if (id == 0) {
