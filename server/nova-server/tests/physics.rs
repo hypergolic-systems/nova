@@ -1975,6 +1975,52 @@ fn launch_dart(rig: &mut Rig) -> u32 {
     rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }))
 }
 
+/// VES-1: when the vessel flown ends in a crash with nothing left to fly,
+/// every piece is on rails, also what came off other wreckage in the same
+/// step: none is left where nothing moves it.
+#[test]
+fn a_flight_that_ends_in_a_crash_leaves_no_piece_behind() {
+    let (mut ended, mut failed) = (0, Vec::new());
+    for craft in ["solid-boosters", "drop-tanks"] {
+        for speed in [100.0, 300.0, 600.0] {
+            for turn in 0..4 {
+                let mut rig = Rig::new(&format!("ends-{craft}-{speed}-{turn}"));
+                let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), ..Default::default() }));
+                for _ in 0..3 {
+                    rig.tick();
+                }
+                let k = rig.kinematics(v);
+                let up = scale(k.position, 1.0 / norm(k.position));
+                let q = nova_physics::Q::from_scaled_axis(nova_physics::V3::new(0.3, 0.9, -0.4).normalize() * (1.1 * f64::from(turn))) * nova_physics::Q::from_array(k.rotation);
+                rig.core.set_motion_for_test(
+                    v,
+                    nova_server::world::Kinematics {
+                        position: add(k.position, scale(up, 25.0)),
+                        velocity: add(k.velocity, scale(up, -speed)),
+                        rotation: q.to_array(),
+                        angular_velocity: [0.2, 0.1, 0.3],
+                        situation: nova_server::world::Situation::Flying,
+                        ..k
+                    },
+                );
+                for _ in 0..100 {
+                    rig.tick();
+                }
+                let w = rig.core.world();
+                if w.scene != nova_server::world::Scene::Flight {
+                    ended += 1;
+                    let left: Vec<u32> = w.vessels.values().filter(|x| !x.on_rails()).map(|x| x.id).collect();
+                    if !left.is_empty() {
+                        failed.push((craft, speed, turn, left));
+                    }
+                }
+            }
+        }
+    }
+    assert!(ended > 12, "{ended} flights ended");
+    assert!(failed.is_empty(), "neither on rails nor in the physics (craft, m/s, turn, vessels): {failed:?}");
+}
+
 /// Architecture §5.9: a vessel that stands and is struck from above by
 /// another keeps its ground through the step it is struck in. It is not
 /// driven down by more than a small part of the striker's speed, and at a

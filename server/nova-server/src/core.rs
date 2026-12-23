@@ -1344,6 +1344,7 @@ impl Core {
     #[doc(hidden)]
     pub fn destroy_parts_for_test(&mut self, vessel: VesselId, parts: &[PartId]) {
         self.destroy_parts(vessel, parts, "test");
+        self.finish_flight();
     }
 
     /// The real-time channel's UDP port, which Welcome tells the client
@@ -5422,9 +5423,9 @@ impl Core {
             self.send_control(cp::server_to_client::Kind::DestroyParts(cp::DestroyParts { id, vessel, parts: parts.to_vec(), result }));
         }
         if was_active && !broke.survives {
+            // With nothing left to fly the flight ends, once all that was
+            // destroyed with it is carried out: the caller's to finish.
             self.choose_active_after(vessel, "was destroyed");
-            // Nothing left to fly: the flight ends, after the directive.
-            self.finish_flight();
         }
     }
 
@@ -5453,6 +5454,9 @@ impl Core {
             log::info!(target: "physics", "parachute {part} is out in air too fast for its canopy: it breaks off (AERO-17)");
             self.separate_at(part, 0.0, cp::SeparationReason::Broke);
         }
+        // Only now: what other wreckage lost in the same step is in pieces
+        // too, which go on rails with the rest.
+        self.finish_flight();
     }
 
     /// Each parachute out (semi- or fully deployed) on a vessel the
@@ -5663,6 +5667,7 @@ impl Core {
         let parts = v.part_ids();
         log::warn!(target: "physics", "vessel {vessel} ({}) is below its ground: destroyed", v.name);
         self.destroy_parts(vessel, &parts, "below the ground");
+        self.finish_flight();
         Outcome::ok()
     }
 
