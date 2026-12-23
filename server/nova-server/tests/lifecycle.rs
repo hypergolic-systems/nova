@@ -139,6 +139,37 @@ fn refused_listen_log(address: &str, name: &str) -> String {
     text
 }
 
+/// Whose terrain it runs on is NOVA_TERRAIN's to say, read as KSP reads it
+/// where it is empty; a word that is neither is an error, not a guess.
+#[test]
+fn the_terrain_setting_may_be_empty() {
+    for (value, whose) in [("", Some("KSP's")), ("ksp", Some("KSP's")), ("nova", Some("Nova's")), ("Kerbin", None)] {
+        let dir = std::env::temp_dir().join(format!("nova-server-test-terrain-{value}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Its standard input closed, it starts and stops at once.
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
+            .args(["--data-dir", dir.to_str().unwrap()])
+            .env("NOVA_TERRAIN", value)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run nova-server");
+        let log = std::fs::read_to_string(dir.join("nova-server.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        match whose {
+            Some(whose) => {
+                assert!(out.status.success(), "NOVA_TERRAIN={value:?}: {:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
+                assert!(log.contains(&format!("terrain: {whose}")), "NOVA_TERRAIN={value:?}: {log}");
+            }
+            None => {
+                assert_eq!(out.status.code(), Some(2));
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(said.contains("NOVA_TERRAIN") || said.contains("--terrain"), "{said}");
+                assert!(said.contains("ksp") && said.contains("nova"), "it names what may be given: {said}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_listen_address_it_cannot_bind_is_an_error_naming_it() {
     // TEST-NET-1 (RFC 5737): never an address of this machine.
