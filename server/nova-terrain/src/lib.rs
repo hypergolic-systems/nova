@@ -25,7 +25,7 @@ pub use bake::GlobeMaps;
 pub use edit::{Edit, EditError, EditShape};
 pub use lava::{Lava, LavaVertex, Molten};
 pub use mesh::PatchMesh;
-pub use relief::{Texel, BORDER, INNER, TEXELS};
+pub use relief::{Grid, Texel, BORDER, INNER, TEXELS};
 pub use sample::{Planet, Sample, Surface, Terrain, MATERIALS, DARK_ROCK, ROCK};
 pub use sphere::{PatchKey, Side, CELLS};
 pub use volume::{Volume, MUN_CAVE_LATITUDE, MUN_CAVE_LONGITUDE};

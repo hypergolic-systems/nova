@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::edit::{self, Edit, EditError, Edits};
 use crate::lava::{self, Lava};
 use crate::math::{length, normalize, scale, sub, Detail, V};
+use crate::relief::Grid;
 use crate::sphere::{PatchKey, CELLS};
 use crate::volume::{self, Volume};
 
@@ -44,6 +45,9 @@ pub struct Planet {
     /// keeps its share of. If not, all of it turns to [`ROCK`].
     pub dark_rock: bool,
     pub surface: fn(&Planet, V, &mut Detail) -> Surface,
+    /// The same over a grid, and what each leaves out, m: for less, and not to
+    /// the bit. For drawing only.
+    pub surfaces: fn(&Planet, &Grid) -> Vec<(Surface, f64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -231,6 +235,10 @@ impl Terrain {
     pub(crate) fn surface_and_recipe(&self, dir: V, spacing_m: f64) -> (Sample, f64) {
         let mut detail = Detail::new(spacing_m.max(self.spacing(self.planet.max_level)));
         let s = (self.planet.surface)(&self.planet, dir, &mut detail);
+        self.finish(dir, s, detail)
+    }
+    /// The recipe's ground with the lava and the edits on it.
+    pub(crate) fn finish(&self, dir: V, s: Surface, mut detail: Detail) -> (Sample, f64) {
         let sum: f32 = s.material.iter().sum();
         let mut material = if sum > 0.0 { s.material.map(|w| w / sum) } else { std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }) };
         let (made_m, on_lava) = self.lava.as_ref().map_or((s.height_m, false), |l| l.shape(dir, s.height_m, &mut material, &mut detail));

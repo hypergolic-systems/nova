@@ -8,7 +8,7 @@
 //! For drawing only: it changes no height, and nothing stands on it.
 
 use crate::bake::ROCK_SLOPE;
-use crate::math::{cross, dot, length, normalize, scale, smoothstep, sub, V};
+use crate::math::{cross, dot, length, normalize, scale, smoothstep, sub, Detail, V};
 use crate::sample::{Terrain, DARK_ROCK, ROCK};
 use crate::sphere::{PatchKey, CELLS};
 
@@ -20,6 +20,10 @@ pub const BORDER: usize = 4;
 /// The patch itself.
 pub const INNER: usize = TEXELS - 2 * BORDER;
 
+/// The farthest apart that what is as wide as a hill is worked out at every
+/// fourth place, m.
+const WIDE_M: f64 = 170.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Texel {
     /// How far the ground's normal leans along the patch's x and y
@@ -29,6 +33,25 @@ pub struct Texel {
     pub colour: [f32; 3],
     /// How much of it is rock of either kind.
     pub rock: f32,
+}
+
+/// Places over a patch, `side` rows of `side`.
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    pub key: PatchKey,
+    /// Where the first is and how far apart they are, in the patch's cells.
+    pub from: f64,
+    pub step: f64,
+    pub side: usize,
+    /// How finely the ground is looked at, m.
+    pub spacing_m: f64,
+    /// What is as wide as a hill is worked out at every how many.
+    pub every: usize,
+}
+impl Grid {
+    pub fn direction(&self, i: f64, j: f64) -> V {
+        self.key.between(self.from + i * self.step, self.from + j * self.step)
+    }
 }
 
 impl PatchKey {
@@ -59,16 +82,20 @@ impl Terrain {
         let spacing = self.spacing(key.level) * CELLS as f64 / INNER as f64;
         let [x, y, up] = key.axes();
         let centre = scale(up, planet.radius_m);
-        let at = |k: usize| (k as f64 - 1.0 - BORDER as f64 + 0.5) * CELLS as f64 / INNER as f64;
+        let step = CELLS as f64 / INNER as f64;
+        // The narrowest of what is filled in between is some hundreds of
+        // metres wide.
+        let every = if 4.0 * spacing < WIDE_M { 4 } else { 2 };
+        let grid = Grid { key, from: (-0.5 - BORDER as f64) * step, step, side: M, spacing_m: spacing.max(self.spacing(planet.max_level)), every };
         let mut places = Vec::with_capacity(M * M);
         let mut material = Vec::with_capacity(M * M);
-        for j in 0..M {
-            for i in 0..M {
-                let dir = key.between(at(i), at(j));
-                let s = self.sample(dir, spacing);
-                places.push(sub(scale(dir, planet.radius_m + s.height_m), centre));
-                material.push(s.material);
-            }
+        for (k, (made, omitted_m)) in (planet.surfaces)(planet, &grid).into_iter().enumerate() {
+            let dir = grid.direction((k % M) as f64, (k / M) as f64);
+            let mut detail = Detail::new(grid.spacing_m);
+            detail.omitted_m = omitted_m;
+            let s = self.pit(dir, spacing, self.finish(dir, made, detail).0);
+            places.push(sub(scale(dir, planet.radius_m + s.height_m), centre));
+            material.push(s.material);
         }
         let mut out = Vec::with_capacity(TEXELS * TEXELS);
         for j in 1..=TEXELS {
