@@ -116,11 +116,16 @@ namespace Nova.Client.Planet {
     }
 
     // How much each plane has, by which way is up: their squares sum to 1,
-    // so that the waves are as high wherever two of them meet.
+    // so that the waves are as high wherever two of them meet. Never more
+    // than two, for what each costs: all have the third's share taken off, so
+    // that where another becomes the third nothing jumps.
     public static void Planes(double x, double y, double z, out double px, out double py, out double pz) {
       px = Math.Max(Math.Abs(x) - 0.5, 0.0); py = Math.Max(Math.Abs(y) - 0.5, 0.0); pz = Math.Max(Math.Abs(z) - 0.5, 0.0);
+      double third = Math.Min(px, Math.Min(py, pz));
+      px -= third; py -= third; pz -= third;
       px *= px; py *= py; pz *= pz;
       double n = Math.Sqrt(px * px + py * py + pz * pz);
+      if (n == 0.0) { px = 1.0; return; }
       px /= n; py /= n; pz /= n;
     }
 

@@ -22,6 +22,7 @@ public static class SeaTests {
     The_shore_is_where_the_ground_meets_the_level();
     Patches_of_all_sizes_leave_no_gap();
     Patches_meet_without_a_seam();
+    Nothing_jumps_where_planes_change_places();
     A_moved_origin_changes_nothing();
     Two_cameras_see_what_one_does();
     Nothing_shows_from_beyond_the_horizon();
@@ -44,10 +45,12 @@ public static class SeaTests {
 
   static double X0, Y0, Z0;
   static Vector3 UpHere;
-  // Where it is on the planet decides how many planes the waves are laid on.
-  static void Stand(int planes = 1) {
-    X0 = (planes == 1 ? 2 : planes == 2 ? 34 : 28) * PERIOD;
-    Z0 = (planes == 3 ? 28 : 3) * PERIOD;
+  // Where it is on the planet decides how many planes the waves are laid on:
+  // one, two, and in the band where two of them change places.
+  static void Stand(int planes = 1) { Stand((planes == 1 ? 2 : planes == 2 ? 34 : 28) * PERIOD, (planes == 3 ? 28 : 3) * PERIOD); }
+  static void Stand(double x, double z) {
+    X0 = x;
+    Z0 = z;
     Y0 = Math.Sqrt(R * R - X0 * X0 - Z0 * Z0);
     UpHere = new Vector3((float)(X0 / R), (float)(Y0 / R), (float)(Z0 / R));
   }
@@ -248,6 +251,57 @@ public static class SeaTests {
       Check("patches meet without a seam from " + high + " m", d[0] < (high < 100 ? 6 : 1.5f), "one patch against four: mean " + d[0] + ", worst " + d[1] + " of 255");
     }
   }
+
+  // Straight down on a line where the waves' planes change places: the shader
+  // shares the waves between them by the client's rule, and one pixel's
+  // shares are the next one's. (But for a few metres at the eight places
+  // where all three are the same.)
+  static void Nothing_jumps_where_planes_change_places() {
+    double c = Math.Sqrt(1.0 / 3);
+    var lines = new[] {
+      new { name = "the first and the second", x = 0.70, z = Math.Sqrt(1 - 2 * 0.70 * 0.70) },
+      new { name = "the second and the third", x = 0.54, z = 0.54 },
+      new { name = "the second and none", x = 0.5, z = 0.3 },
+      new { name = "all three", x = c + 0.01, z = c },
+    };
+    foreach (var line in lines) {
+      Stand(line.x * R, line.z * R);
+      foreach (float high in new[] { 300f, 3000f, 12000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
+        double half = high * 1.6;
+        for (int k = 0; k < 4; k++) Patch(s, sea, (k % 2 - 0.5) * half, (k / 2 - 0.5) * half, half / 2, (x, z) => -300);
+        Look(s, high, 90);
+        s.camera.fieldOfView = 40;
+        s.camera.aspect = 1;
+        var shown = sea.Shown(W, W, 1);
+        float off = 0, step = 0;
+        for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
+          Color p = shown[j * W + i];
+          if (i > 0) step = Mathf.Max(step, Apart(p, shown[j * W + i - 1]));
+          if (j > 0) step = Mathf.Max(step, Apart(p, shown[(j - 1) * W + i]));
+          Vector3 at = Vector3.Normalize(s.camera.ViewportPointToRay(new Vector3((i + 0.5f) / W, (j + 0.5f) / W, 0)).direction) ;
+          at *= high / Vector3.Dot(at, -UpHere);
+          at += UpHere * (high + (float)R);
+          at.Normalize();
+          double x, y, z;
+          SeaWaves.Planes(at.x, at.y, at.z, out x, out y, out z);
+          off = Mathf.Max(off, Apart(p, new Color((float)x, (float)y, (float)z)));
+        }
+        Check("the waves' planes are the client's (" + line.name + ") from " + high + " m", off < 0.03f, "shares to " + off.ToString("0.000"));
+        Check("nothing jumps where planes change places (" + line.name + ") from " + high + " m", step < 0.03f, "at most " + step.ToString("0.000") + " from pixel to pixel");
+        // Foam and noise are of one plane, or two that sum to it.
+        var lace = sea.Shown(W, W, 2);
+        float jump = 0, sum = 0;
+        for (int k = 0; k < lace.Length; k++) {
+          if (k % W > 0) jump = Mathf.Max(jump, Apart(lace[k], lace[k - 1]));
+          if (k >= W) jump = Mathf.Max(jump, Apart(lace[k], lace[k - W]));
+          sum = Mathf.Max(sum, Mathf.Abs(lace[k].r + lace[k].g + lace[k].b - 1));
+        }
+        Check("nothing of the foam jumps where planes change places (" + line.name + ") from " + high + " m", jump < 0.3f && sum < 0.02f, "at most " + jump.ToString("0.000") + " from pixel to pixel, sums to " + sum.ToString("0.000") + " of 1");
+      }
+    }
+    Stand();
+  }
+  static float Apart(Color a, Color b) { return Mathf.Max(Mathf.Abs(a.r - b.r), Mathf.Abs(a.g - b.g), Mathf.Abs(a.b - b.b)); }
 
   static void A_moved_origin_changes_nothing() {
     using (var s = Lit()) using (var sea = new SeaScene(s)) {
@@ -559,7 +613,7 @@ public static class SeaTests {
   static void Samples_are_as_many_as_said() {
     for (int planes = 1; planes <= 3; planes++) {
       Stand(planes);
-      float most = 0; string all = "";
+      float most = 0, allowed = planes == 1 ? 10 : planes == 2 ? 15 : 20; string all = "";
       foreach (bool shore in new[] { false, true }) foreach (float high in new[] { 2f, 300f, 3000f, 20000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
         if (shore) { Patch(s, sea, 0, 0, high * 6, (x, z) => -high / 30 - x / 12); Look(s, high, 35); }
         else Open(s, sea, high);
@@ -567,7 +621,7 @@ public static class SeaTests {
         most = Mathf.Max(most, n[1]);
         all += (shore ? "a shore from " : "open sea from ") + high + " m: mean " + n[0].ToString("0.0") + ", most " + n[1] + "; ";
       }
-      Check("at most " + 10 * planes + " texture samples a pixel where " + planes + " planes count", most > 0 && most < 10 * planes + 0.5f, all);
+      Check("at most " + allowed + " texture samples a pixel " + (planes == 1 ? "on one plane" : planes == 2 ? "on two planes" : "where two planes change places"), most > 0 && most < allowed + 0.5f, all);
     }
     Stand();
   }

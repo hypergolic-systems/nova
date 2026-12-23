@@ -15,6 +15,7 @@ float _Slant, _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _Pla
 #define PERIOD 12500.0
 
 #ifdef NOVA_COUNT
+float _Show;
 static float samples = 0;
 #define SAMPLED samples++
 #else
@@ -55,8 +56,10 @@ float3 up_at (float3 at) { return normalize(_Up.xyz * _Up.w + at); }
 // SeaWaves.Planes, SeaWaves.Share.
 float3 planes_of (float3 up) {
   float3 p = max(abs(up) - 0.5, 0);
+  p -= min(p.x, min(p.y, p.z));
   p *= p;
-  return p / length(p);
+  float square = dot(p, p);
+  return square > 0 ? p / sqrt(square) : float3(1, 0, 0);
 }
 float3 shares (float depth) {
   depth = max(depth, 0);
@@ -160,7 +163,7 @@ v2f vert (appdata v) {
 // of the slopes too fine for it.
 
 struct Waves { float3 slope; float finer, height; };
-struct Place { float3 at, dx, dy, planes; };
+struct Place { float3 at, dx, dy, planes, lace; };
 
 void lay_on (sampler2D tile, float2 lay, float2 at, float2 offset, float2 dx, float2 dy, float share, inout float2 slope, inout float2 rest) {
   SAMPLED;
@@ -195,10 +198,16 @@ void add (sampler2D tile, float4 lay, float share, Place p, inout Waves w) {
   w.height += rest.y;
 }
 
+// Foam and noise are read on the heavier plane alone, but for a band, some
+// kilometre wide, where the two change places and one becomes the other.
+float3 lace_shares (float3 planes) {
+  float3 s = saturate(1 + (planes - max(planes.x, max(planes.y, planes.z))) * 50);
+  return s / (s.x + s.y + s.z);
+}
 // The static texture, `lay` a whole complex number: foam, noise.
 float2 lace (float2 lay, Place p) {
   float2 sum = 0;
-  float3 o = _TexOffset.xyz, share = p.planes * p.planes;
+  float3 o = _TexOffset.xyz, share = p.lace;
   [branch] if (share.x > 0) { SAMPLED; sum += share.x * tex2Dgrad(_Lace, times(lay, p.at.yz / PERIOD) + frac(times(lay, o.yz / PERIOD)), times(lay, p.dx.yz / PERIOD), times(lay, p.dy.yz / PERIOD)).xy; }
   [branch] if (share.y > 0) { SAMPLED; sum += share.y * tex2Dgrad(_Lace, times(lay, p.at.zx / PERIOD) + frac(times(lay, o.zx / PERIOD)), times(lay, p.dx.zx / PERIOD), times(lay, p.dy.zx / PERIOD)).xy; }
   [branch] if (share.z > 0) { SAMPLED; sum += share.z * tex2Dgrad(_Lace, times(lay, p.at.xy / PERIOD) + frac(times(lay, o.xy / PERIOD)), times(lay, p.dx.xy / PERIOD), times(lay, p.dy.xy / PERIOD)).xy; }
@@ -234,6 +243,7 @@ float4 frag (v2f i) : SV_Target {
   p.dx = aside * max(wide_m, long_m / _Slant);
   p.dy = cross(up, aside) * long_m;
   p.planes = planes_of(up);
+  p.lace = lace_shares(p.planes);
   // Of the shore's own waves, a turn a wave.
   float shore = depth / clamp(i.bed.y, 0.015, 1.5), turns = shore / 13;
   float across_turn = fwidth(turns);
@@ -388,7 +398,7 @@ float4 frag (v2f i) : SV_Target {
     c = lerp(c, glow * solid, haze(i.low.w, away));
   }
 #ifdef NOVA_COUNT
-  return float4(samples / 32, 0, 0, 1);
+  return float4(_Show > 1.5 ? p.lace : _Show > 0.5 ? p.planes : float3(samples / 32, 0, 0), 1);
 #endif
   return float4(c, solid) * (_Opacity * lerp(beyond, 1, solid));
 }

@@ -1,4 +1,5 @@
-// The sea, drawing how many texture samples it took (red, of 32).
+// The sea, drawing how many texture samples it took (red, of 32), or with
+// _Show 1 the waves' shares on the planes, 2 the foam's.
 Shader "Hidden/Nova/CountSea" {
   Properties {
     _Swell ("Swell", 2D) = "black" {}
@@ -26,6 +27,7 @@ Shader "Hidden/Nova/CountSea" {
     _SkyLow ("Sky at the horizon", Color) = (0.56,0.72,0.84,1)
     _SkyDusk ("Sky toward a low Sun", Color) = (0.90,0.52,0.28,1)
     _Inside ("The eye is under water", Range(0,1)) = 0
+    _Show ("What is drawn", Float) = 0
     _Below ("Inside the water", Color) = (0.0,0.20,0.29,1)
   }
   SubShader {

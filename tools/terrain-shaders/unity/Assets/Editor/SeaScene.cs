@@ -80,23 +80,30 @@ public class SeaScene : IDisposable {
 
   // Texture samples a pixel of sea: the mean, and the most.
   public float[] Samples(int w, int h) {
+    var n = new List<float>();
+    foreach (var c in Shown(w, h)) if (c.b < 0.5f) n.Add(c.r * 32);
+    if (n.Count == 0) return new float[2];
+    float sum = 0, most = 0;
+    foreach (var c in n) { sum += c; most = Mathf.Max(most, c); }
+    return new[] { sum / n.Count, most };
+  }
+  // What CountSea.shader draws, over blue: the samples, or with `what` 1 the
+  // waves' shares on the planes, 2 the foam's.
+  public Color[] Shown(int w, int h, int what = 0) {
     var real = ocean.shader;
     var behind = scene.camera.backgroundColor;
     int queue = ocean.renderQueue;
     ocean.shader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Editor/CountSea.shader");
     Wear(ocean);
+    ocean.SetFloat("_Show", what);
     scene.camera.backgroundColor = Color.blue;
     scene.ground.SetFloat("_Opacity", 0);
-    var n = new List<float>();
-    foreach (var c in scene.Shoot(w, h).GetPixels()) if (c.b < 0.5f) n.Add(c.r * 32);
+    var seen = scene.Shoot(w, h).GetPixels();
     ocean.shader = real;
     Wear(ocean);
     scene.ground.SetFloat("_Opacity", 1);
     scene.camera.backgroundColor = behind;
-    if (n.Count == 0) return new float[2];
-    float sum = 0, most = 0;
-    foreach (var c in n) { sum += c; most = Mathf.Max(most, c); }
-    return new[] { sum / n.Count, most };
+    return seen;
   }
 
   public void Dispose() {

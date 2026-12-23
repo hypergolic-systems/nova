@@ -91,12 +91,35 @@ namespace Nova.ViewerCases {
     public static string Whole() {
       var rng = new Random(6);
       for (int i = 0; i < 5000; i++) {
-        Vec3 p = Place(rng), q = p + new Vec3(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5, rng.NextDouble() - 0.5) * 0.02;
+        Vec3 p = Place(rng);
+        // Half of them where two planes exchange places.
+        if (i % 4 == 1) p = new Vec3(p.X, p.X, p.Z) * (R / new Vec3(p.X, p.X, p.Z).Length);
+        if (i % 4 == 3) p = new Vec3(p.X, p.Z, p.X) * (R / new Vec3(p.X, p.Z, p.X).Length);
+        Vec3 q = p + new Vec3(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5, rng.NextDouble() - 0.5) * 0.02;
         double t = 1e9 * rng.NextDouble(), h = SeaWaves.At(p.X, p.Y, p.Z, 200, t);
         if (Math.Abs(h - SeaWaves.At(q.X, q.Y, q.Z, 200, t)) > 0.02) return "the sea has a step at " + p;
         if (Math.Abs(h - SeaWaves.At(p.X, p.Y, p.Z, 200, t + 1e-3)) > 0.01) return "the sea jumps in a millisecond at " + p;
       }
       return null;
+    }
+
+    // Waves are laid on two planes at most, as high however they are shared;
+    // where two planes exchange places nothing of either has jumped.
+    public static string Planes() {
+      var rng = new Random(7);
+      for (int i = 0; i < 20000; i++) {
+        Vec3 p = Place(rng);
+        // Every other one on such a border: two of the three the same.
+        if (i % 2 == 1) p = new Vec3(p.X, p.X, p.Z);
+        if (i % 4 == 3) p = new Vec3(p.X, p.Z, p.X);
+        double r = p.Length;
+        SeaWaves.Planes(p.X / r, p.Y / r, p.Z / r, out double x, out double y, out double z);
+        if (!(Math.Abs(x * x + y * y + z * z - 1) < 1e-9)) return "the planes' shares are not one sea at " + p;
+        if (x > 0 && y > 0 && z > 0) return "waves on three planes at " + p;
+      }
+      double c = Math.Sqrt(1.0 / 3.0);
+      SeaWaves.Planes(c, c, c, out double a, out double b, out double d);
+      return Math.Abs(a * a + b * b + d * d - 1) < 1e-9 ? null : "no sea where all three planes are the same";
     }
 
     // Phases stay small and true however long a game lasts.
