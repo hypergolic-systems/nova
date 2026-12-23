@@ -75,7 +75,7 @@ A small part of Nova's own that boils ammonia overboard.
 - The ammonia it spends comes from all the vessel's coolant tanks in proportion to what they hold. Boiled coolant is gone, with its mass and its heat capacity. With none left it does nothing.
 - Its vapour gives no thrust. It works at any ambient pressure.
 
-Dumping warm liquid is useless: it removes heat and capacity in proportion. Evaporating is not, because the heat of evaporation comes from what stays: from fully warm, boiling 13.6 % of the coolant brings the rest to cold (0.864 × 113 = 0.136 × 720, the boiled part carrying its own warmth away).
+Dumping warm liquid is useless: it removes heat and capacity in proportion. Evaporating is not, because the heat of evaporation comes from what stays: from fully warm, boiling 14.5 % of the coolant brings the rest, 85.5 %, to cold. (A boiled litre takes 720 kJ from what stays and carries away only the warmth the coolant then has, which falls from 113 kJ/L to nothing as it goes: what is left is e^(−113/720).)
 
 **In the simulation** it is the last producer of cold (§3). The loop's capacity is held constant between steps. A step is 1 % of the vessel's ammonia tank capacity evaporated (or the last of it): at a step the spent coolant comes off the capacity and the level together, so the percentage does not jump. The evaporator draws ammonia from the tanks as any process does, so tank contents and mass are exact, continuous ramps. The solver's core does not change.
 
