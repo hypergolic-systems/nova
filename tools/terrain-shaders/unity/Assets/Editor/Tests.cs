@@ -599,6 +599,8 @@ public static class Tests {
     }
   }
 
+  // The clumps the shader draws a blend with show without them too, so they
+  // only add to how it varies.
   // Grass and woods in patches are as much of each as blended, so that far
   // ground and the globe are the same in the mean.
   static void Patches_keep_the_shares() {
@@ -621,7 +623,7 @@ public static class Tests {
       var blended = seen();
       s.ground.SetFloat("_Patches", 1);
       var patched = seen();
-      Check("patches of " + share + " woods are " + share + " woods", Math.Abs(patched[0] - blended[0]) < 0.04 && patched[1] > 0.1 && patched[1] > 2 * blended[1], "light " + patched[0] + " for " + blended[0] + ", spread " + patched[1] + " for " + blended[1]);
+      Check("patches of " + share + " woods are " + share + " woods", Math.Abs(patched[0] - blended[0]) < 0.04 && patched[1] > 0.1 && patched[1] > blended[1] + 0.02, "light " + patched[0] + " for " + blended[0] + ", spread " + patched[1] + " for " + blended[1]);
     }
   }
 

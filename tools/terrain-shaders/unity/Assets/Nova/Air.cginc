@@ -49,8 +49,11 @@ float4 air_between (float3 eye, float3 at, float3 sun) {
   // past 50, so the sky just over it has several times the air before it that
   // the ground just under it has. As it is, hills would be hidden or the
   // horizon a hard edge: so less air near by, and more toward a far horizon.
-  float way_in = saturate(piece * _AirShape.w * 0.5);
-  float much = (_AirLoss.w + 1.6 * way_in * way_in) * _AirShape.w;
+  // Not so much away from a low Sun, where the sky is dimmer than the ground's
+  // air would be.
+  float way_in = saturate(piece * _AirShape.w * 0.5), behind = saturate(-dot(way, sun));
+  behind *= behind;
+  float much = (_AirLoss.w + 1.6 * way_in * way_in * (1 - 0.4 * behind * behind)) * _AirShape.w;
 #endif
   // Three of four pieces, as stock's sky is added up: with all four the
   // ground at the horizon would be brighter than the sky over it.
