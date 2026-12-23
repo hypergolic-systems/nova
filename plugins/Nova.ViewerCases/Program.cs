@@ -79,6 +79,7 @@ namespace Nova.ViewerCases {
       Run("the sea: no wave folds over, and slopes are the height's own", SeaCases.Slopes);
       Run("the sea: its tiles repeat with the period places are wrapped to", SeaCases.Repeats);
       Run("the sea: whole across the planet and through time", SeaCases.Whole);
+      Run("the sea: on two planes at most, as high however they share it", SeaCases.Planes);
       Run("the sea: phases stay small and true in a long game", SeaCases.Wrap);
       Run("the sea: its clock stops in a pause and does not race in warp", SeaCases.Clock);
       Run("held camera: where it may stand KSP's two cameras leave no hole between them", HeldCases.Range);

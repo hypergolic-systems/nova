@@ -15,6 +15,7 @@ float _Slant, _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _Pla
 #define PERIOD 12500.0
 
 #ifdef NOVA_COUNT
+float _Show;
 static float samples = 0;
 #define SAMPLED samples++
 #else
@@ -55,8 +56,10 @@ float3 up_at (float3 at) { return normalize(_Up.xyz * _Up.w + at); }
 // SeaWaves.Planes, SeaWaves.Share.
 float3 planes_of (float3 up) {
   float3 p = max(abs(up) - 0.5, 0);
+  p -= min(p.x, min(p.y, p.z));
   p *= p;
-  return p / length(p);
+  float square = dot(p, p);
+  return square > 0 ? p / sqrt(square) : float3(1, 0, 0);
 }
 float3 shares (float depth) {
   depth = max(depth, 0);
@@ -388,7 +391,7 @@ float4 frag (v2f i) : SV_Target {
     c = lerp(c, glow * solid, haze(i.low.w, away));
   }
 #ifdef NOVA_COUNT
-  return float4(samples / 32, 0, 0, 1);
+  return float4(_Show > 0.5 ? p.planes : float3(samples / 32, 0, 0), 1);
 #endif
   return float4(c, solid) * (_Opacity * lerp(beyond, 1, solid));
 }
