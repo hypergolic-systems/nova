@@ -114,6 +114,9 @@ static KERBIN_SITES: LazyLock<[Island; 3]> = LazyLock::new(|| {
             height_m: 115.0,
             yard: [0.0, 175.0, 870.0, 385.0],
             yard_fades_m: 700.0,
+            // Stock's runway lies on a mound whose green is half way between
+            // our grass and our woods.
+            cleared: 0.5,
             stands: vec![],
             seed: 700,
         },
@@ -130,6 +133,7 @@ static KERBIN_SITES: LazyLock<[Island; 3]> = LazyLock::new(|| {
             height_m: 3.0,
             yard: [-60.0, 70.0, 150.0, 130.0],
             yard_fades_m: 260.0,
+            cleared: 0.0,
             stands: vec![[0.0, 0.0, 48.0, 0.0], [-7.0, 143.5, 9.0, 16.5], [-20.5, 162.0, 9.0, 18.5], [-34.5, 180.0, 9.0, 20.2], [-124.0, 50.0, 12.0, 15.2], [-159.0, 83.0, 18.0, 20.9]],
             seed: 720,
         },
@@ -141,6 +145,7 @@ static KERBIN_SITES: LazyLock<[Island; 3]> = LazyLock::new(|| {
             height_m: 65.0,
             yard: [-65.0, -55.0, 135.0, 110.0],
             yard_fades_m: 320.0,
+            cleared: 0.0,
             stands: vec![[0.0, 0.0, 48.0, 0.0], [-39.5, -115.5, 9.0, -4.6], [-63.5, -129.5, 9.0, -4.9], [-86.5, -143.0, 9.0, -5.8], [-110.5, 31.5, 18.0, -3.3], [-179.0, -17.0, 12.0, -6.8]],
             seed: 740,
         },
@@ -349,12 +354,14 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
     // Land for the sites that would be in the sea.
     let (mut isles, mut yard) = (isles, (0.0, 0.0));
+    let mut cleared = 0.0;
     if c.v < 0.0 {
         for island in KERBIN_SITES.iter() {
             if let Some(raised) = island.raise(p, dir, r, h) {
                 h = raised.up;
                 isles = isles.max(raised.isle);
                 yard = (raised.yard, raised.level_m);
+                cleared = island.cleared * raised.yard;
                 bend = raised.bend;
             }
         }
@@ -492,8 +499,9 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     }
     let rock = smoothstep(line - 700.0, line + 300.0, up).max(smoothstep(lerp(0.42, 0.55, belt.v), lerp(0.75, 0.95, belt.v), face));
     let thin = smoothstep(line - 1_500.0, line - 700.0, up);
-    // Woods, with grass about the space centre, whose own lawns are.
-    let mut woods = smoothstep(line - 700.0, line - 1_600.0, up) * smoothstep(5_500.0, 15_000.0, site.v);
+    // Woods, with grass about the space centre, whose own lawns are, and thinner
+    // where a site has them cleared.
+    let mut woods = smoothstep(line - 700.0, line - 1_600.0, up) * smoothstep(5_500.0, 15_000.0, site.v) * (1.0 - cleared);
     if woods > 0.0 {
         woods *= smoothstep(-0.30, 0.25, 0.8 * mask(s + 15, p, 40_000.0, 6) + 0.8 * wet);
     }
@@ -504,7 +512,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         // Where the ground is not looked at finely enough for them, what they
         // come to between them.
         let shown = detail.shown(1_450.0);
-        let mut share = 0.43;
+        let mut share = 0.47;
         if shown > 0.0 {
             let sheet = (shape.v + dot(p, [0.31, -0.27, 0.36])) / 620.0;
             let lies = mask(s + 90, add(scale(p, 1.0 / 2_900.0), [0.3 * sheet, 0.5 * sheet, 0.8 * sheet]), 1.0, 3);

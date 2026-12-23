@@ -484,6 +484,8 @@ pub struct Island {
     /// and how far beyond it the island's own ground is reached again.
     pub yard: [f64; 4],
     pub yard_fades_m: f64,
+    /// How much of the woods is cleared off the yard, 0 to 1.
+    pub cleared: f64,
     /// Buildings with a level place of their own: metres east and north of the
     /// site, how wide it is, and how much higher than the site.
     pub stands: Vec<[f64; 4]>,

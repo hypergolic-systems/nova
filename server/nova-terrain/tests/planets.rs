@@ -836,21 +836,66 @@ fn no_wall_stands_round_the_sites() {
     }
 }
 
+/// The airfield's island is the largest of a chain that goes on to the south,
+/// as in stock's: metres east and north of the airfield.
+const ISLANDS_SOUTH: [(f64, f64); 3] = [(-7_400.0, -8_900.0), (-7_500.0, -18_500.0), (-5_200.0, -25_000.0)];
+#[test]
+fn three_islands_lie_south_of_the_airfields() {
+    let t = terrain("Kerbin");
+    let at = |e: f64, n: f64| t.height(beside(&t, ISLAND_AIRFIELD.0, ISLAND_AIRFIELD.1, e, n));
+    for (e, n) in ISLANDS_SOUTH {
+        assert!(at(e, n) > 200.0, "{} m high {e} m east, {n} m north", at(e, n));
+        // Some way out there is water all round it.
+        let ringed = (15..45).map(|k| k as f64 * 100.0).any(|far| {
+            (0..120).map(|k| (k as f64 * 3.0).to_radians().sin_cos()).all(|(s, c)| at(e + far * s, n + far * c) < 0.0)
+        });
+        assert!(ringed, "the island {e} m east, {n} m north is joined to other land");
+    }
+}
+
+/// Stock's runway lies on a mound of pale green, half way between our grass and
+/// our woods. The ground that meets it is a mixture of the two: neither dark
+/// forest nor bright meadow, from near by or from afar.
+#[test]
+fn the_woods_are_thin_on_the_airfields_level_ground() {
+    let t = terrain("Kerbin");
+    for (e, n) in (-8..=8).flat_map(|e| (-8..=8).map(move |n| (e as f64 * 100.0, 175.0 + n as f64 * 45.0))) {
+        for spacing in [0.0, 30.0, 300.0] {
+            let m = t.sample(beside(&t, ISLAND_AIRFIELD.0, ISLAND_AIRFIELD.1, e, n), spacing).material;
+            let woods = m[1] / (m[0] + m[1]);
+            assert!((0.3..0.7).contains(&woods), "{woods:.2} of the green is forest {e} m east, {n} m north, at a spacing of {spacing} m");
+        }
+    }
+}
+
 /// Around the three sites: their shores, their hills and the edges of their
-/// level ground.
+/// level ground; and the airfield's lesser islands.
 fn round_the_sites() -> impl Iterator<Item = V> {
     let t = terrain("Kerbin");
-    [(ISLAND_AIRFIELD, 5_500.0), (COVE, 3_500.0), (MAHI_MAHI, 3_500.0)].into_iter().flat_map(move |(site, far)| {
+    let sites = [(ISLAND_AIRFIELD, 5_500.0), (COVE, 3_500.0), (MAHI_MAHI, 3_500.0)].map(|(site, far)| (site, (0.0, 0.0), far));
+    let south = ISLANDS_SOUTH.map(|by| (ISLAND_AIRFIELD, by, 3_000.0));
+    sites.into_iter().chain(south).flat_map(move |(site, by, far)| {
         let t = t.clone();
         (0..500).map(move |i| {
             let (f, (s, c)) = (far * ((i as f64 + 0.5) / 500.0).sqrt(), (2.399_963 * i as f64).sin_cos());
-            beside(&t, site.0, site.1, f * c, f * s)
+            beside(&t, site.0, site.1, by.0 + f * c, by.1 + f * s)
         })
     })
 }
 #[test]
 fn the_sites_ground_is_not_torn() {
     no_tears("Kerbin", &round_the_sites().enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+}
+/// Through each site and 40 km out on either side, farther than what is done
+/// for it reaches: there is no step where that ends.
+#[test]
+fn the_sites_land_ends_without_a_step() {
+    let t = terrain("Kerbin");
+    let through = |site: (f64, f64)| {
+        let middle = beside(&t, site.0, site.1, 0.0, 0.0);
+        (0..36).map(move |k| (middle, 5.0 * k as f64, 10.0, 8_000))
+    };
+    no_tears("Kerbin", &[ISLAND_AIRFIELD, COVE, MAHI_MAHI].into_iter().flat_map(through).collect::<Vec<_>>());
 }
 #[test]
 fn what_is_left_out_of_the_sites_is_owned_up_to() {
@@ -903,9 +948,10 @@ fn what_is_left_out_of_a_peaks_buttresses_is_owned_up_to() {
 fn far_off_a_range_has_as_much_dark_rock_and_snow_as_near_by() {
     let t = terrain("Kerbin");
     // The coarsest that shows all of each, and the finest that shows none:
-    // the ground's own shape is nearly the same at both. Rock is of two kinds,
-    // and how much is bare differs a little; which kind it is does not. In
-    // the mountains ribs are dark too, so that is asked of other faces.
+    // the ground's own shape is nearly the same at both. Not quite: from afar
+    // it is less steep, so less of its bare rock is a face, and only faces have
+    // dark sheets. In the mountains ribs are dark too, so the sheets are looked
+    // for on other faces.
     let share = |places: &[V], spacing: f64, of: fn(&[f32; 8]) -> (f32, f32)| {
         let (some, all) = places.iter().map(|d| of(&t.sample(*d, spacing).material)).fold((0.0, 0.0), |s, x| (s.0 + x.0 as f64, s.1 + x.1 as f64));
         some / all
