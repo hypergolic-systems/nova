@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::math::{dot, lerp, smoothstep, V};
-use crate::sample::{Planet, Terrain, MATERIALS, ROCK};
+use crate::sample::{Planet, Terrain, DARK_ROCK, MATERIALS, ROCK};
 
 /// Changes with any change to the code that makes the ground or its globe:
 /// what a kept bake has to have been made by.
@@ -66,6 +66,7 @@ impl Planet {
     /// cosine of its slope. The ground's shader mixes the same.
     pub fn colour(&self, material: &[f32; MATERIALS], upright: f64) -> [f32; 3] {
         let rock = smoothstep(ROCK_SLOPE[0], ROCK_SLOPE[1], upright) as f32;
+        let rock = if self.dark_rock { rock * (1.0 - material[DARK_ROCK]) } else { rock };
         let shade = lerp(1.0, ROCK_SHADE[2], smoothstep(ROCK_SHADE[0], ROCK_SHADE[1], upright)) as f32;
         std::array::from_fn(|c| {
             let ground: f32 = (0..MATERIALS).map(|m| material[m] * self.palette[m][c] * if m == ROCK { shade } else { 1.0 }).sum();

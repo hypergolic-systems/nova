@@ -12,7 +12,7 @@ sampler3D _Noise;
 float4 _Palette[8];
 float _LayerOf[8];
 float4 _TexOffset, _Up, _RockSlope, _RockShade, _HazeColour;
-float _Beds, _Morph, _PlanetRadius, _Detail, _NormalStrength, _Opacity, _HazeDensity, _HazeScaleHeight;
+float _Beds, _DarkRock, _Morph, _PlanetRadius, _Detail, _NormalStrength, _Opacity, _HazeDensity, _HazeScaleHeight;
 
 struct appdata {
   float4 vertex : POSITION;
@@ -211,7 +211,7 @@ Ground ground (v2f i) {
   // What it is made of. Steep ground is rock, and the steeper the darker
   // (nova_terrain::bake, for the globe too).
   float upright = dot(n, g.up);
-  float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright);
+  float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright) * (1 - _DarkRock * i.w1.w);
   float shade = lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
   float4 w0 = i.w0 * (1 - rock), w1 = i.w1 * (1 - rock);
   w1.x += rock;
@@ -315,10 +315,13 @@ Ground ground (v2f i) {
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;
   float rocky = saturate(shown.x * (layer_a == 4) + shown.y * (layer_b == 4));
   // Rock's grain is even, and from afar only mottles what the shape shows.
-  detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
+  // What grows is one tone from a height: its blades are not to be seen, nor
+  // patches wider than a wood.
+  float grown = 1 - saturate(shown.x * (layer_a <= 2) + shown.y * (layer_b <= 2)) * smoothstep(0.8, 3.2, x) * 0.85;
+  detail = 1 + (detail * 2 - 1) * (grown * _Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
   // Lighter and darker by the patch, half a tile wide: one even grey has no
   // scale. In a face, by its beds.
-  detail *= exp2(patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
+  detail *= exp2(grown * patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
   float faced = _Beds * rocky * smoothstep(0.86, 0.6, upright);
   [branch] if (faced > 0) {
     float rise = dot(p.at, _Up.xyz);

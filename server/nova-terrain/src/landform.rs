@@ -1,7 +1,7 @@
 //! Landforms that stand at a place: cliffs, craters and volcanoes, scattered
 //! over the sphere or set down by hand.
 
-use crate::math::{dot, floor, hash, length, noise, noise_field, scale, smoothstep, sub, unit, Detail, Field, V};
+use crate::math::{add, bent_ranges, cross, dot, floor, hash, length, mask_field, noise, noise_field, normalize, scale, smoothstep, sub, turn, unit, Detail, Field, Highest, V};
 
 /// How far `p` is from the place in direction `centre`, m.
 pub fn away_from(p: V, centre: V, radius_m: f64) -> Field {
@@ -20,6 +20,110 @@ pub fn away_from(p: V, centre: V, radius_m: f64) -> Field {
 /// within the wall would leave a row of spires on the brink.
 pub fn cliff(d: Field, wall_m: f64, talus_m: f64) -> Field {
     Field { v: 0.68 * smoothstep(-wall_m, 0.0, d.v) + 0.32 * smoothstep(-talus_m, -0.4 * wall_m, d.v), g: d.step(-1.2 * talus_m, talus_m).g }
+}
+
+/// A peak ice has bitten into from three or four sides: steep hollow faces
+/// that meet in sharp ridges, and a summit where those meet. `p` is on the
+/// ground and `centre` its summit's direction; it ends within `radius_m`.
+/// `h` is its hash, which turns it and makes its sides unlike.
+///
+/// Its ridges are sharp but its slope turns from one face to the next over
+/// much of both: gullies follow the slope ([`Detail::erode`]), and where it
+/// turns within a few metres they tear the ground. Also returns about how fast
+/// that slope changes, per metre.
+///
+/// Its buttresses are apart, in [`Horn::ribs`]: they run down from the summit
+/// and widen as they go, as no gully can that only knows the slope.
+pub fn horn(p: V, centre: V, planet_m: f64, radius_m: f64, height_m: f64, h: u64) -> Horn {
+    let away = away_from(p, centre, planet_m);
+    let out = away * (1.0 / radius_m);
+    if out.v >= 1.0 {
+        return Horn { up: Field::flat(0.0), bend: 0.0, out: 1.0, lie: (1.0, 0.0), away_m: away.v, turn: 0.0 };
+    }
+    // Two ways across the ground, square to each other.
+    let l = (centre[0] * centre[0] + centre[1] * centre[1]).sqrt().max(1e-6);
+    let east = [-centre[1] / l, centre[0] / l, 0.0];
+    let north = cross(centre, east);
+    let d = scale(away.g, away.v / radius_m);
+    let (x, y) = (dot(d, east), dot(d, north));
+    let faces = if unit(h, 11) < 0.55 { 3 } else { 4 };
+    let from = unit(h, 12);
+    // How far out it is, by the face it is on: about the greatest of them.
+    let (mut most, mut turned, mut all) = (0.0, [0.0; 3], 1e-12);
+    for i in 0..faces {
+        let (c, s) = turn(from + (i as f64 + 0.45 * (unit(h, 13 + i) - 0.5)) / faces as f64);
+        let reach = 0.86 + 0.42 * unit(h, 17 + i);
+        let v = (x * c + y * s) * reach;
+        if v > 0.0 {
+            let v2 = v * v;
+            most += v2 * v2 * v2 * v2;
+            all += v2;
+            turned = add(turned, scale(add(scale(east, c), scale(north, s)), v2 * reach / radius_m));
+        }
+    }
+    let far: f64 = most.sqrt().sqrt().sqrt();
+    // A summit some tens of metres round, not a point.
+    let far = Field { v: (far * far + 4e-4).sqrt(), g: scale(turned, far / (far * far + 0.01).sqrt() / all) };
+    let t = ((1.25 - far.v) / 1.8).clamp(0.0, 1.0);
+    let up = far.step(1.25, -0.55) * (2.0 / 1.6);
+    let ends = out.step(1.0, 0.55);
+    // Once round the summit it turns a whole turn, most of it from one face
+    // to the next: as if all the way round, or where it does would show.
+    let bend = 1.5 / (radius_m * radius_m * far.v) * 2.0 * up.v * (1.25 * 6.0 / 1.8) * t * (1.0 - t) * ends.v * height_m;
+    let up = up * up;
+    let flat = (x * x + y * y).sqrt() + 1e-9;
+    Horn { up: up * ends * height_m, bend, out: out.v, lie: (x / flat, y / flat), away_m: away.v, turn: from }
+}
+
+/// A peak as [`horn`] makes it.
+#[derive(Clone, Copy, Debug)]
+pub struct Horn {
+    pub up: Field,
+    /// About how fast its slope changes, per metre.
+    pub bend: f64,
+    /// How far out it is, of its radius.
+    out: f64,
+    /// Which way from the summit, as a cosine and a sine.
+    lie: (f64, f64),
+    away_m: f64,
+    turn: f64,
+}
+impl Horn {
+    /// How far its buttresses stand out here, m, and how much more they could
+    /// were this looked at more finely.
+    ///
+    /// Only steep faces have them. `askew` is how many turns they lie askew by,
+    /// which may change over the ground as slowly as its ranges do.
+    pub fn ribs(&self, askew: f64, detail: &Detail) -> (f64, f64) {
+        // As tall as they are wide, so nothing at the summit; and they end in
+        // the scree at its foot.
+        let tall = self.away_m * smoothstep(1.0, 0.6, self.out) * smoothstep(0.25, 0.65, length(self.up.g));
+        if tall <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let wide = self.away_m * std::f64::consts::TAU;
+        let (large, small) = (0.060 * tall, 0.022 * tall);
+        let (w, w2) = (detail.shown(wide / 22.0), detail.shown(wide / 58.0));
+        let omitted = large * (1.0 - w) + small * (1.0 - w2);
+        if w <= 0.0 {
+            return (0.0, omitted);
+        }
+        // Two waves round it of unlike numbers, so that no two ribs are
+        // alike: a crest wherever they come to nothing.
+        let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+        let z = mul(self.lie, turn(self.turn + askew));
+        let z2 = mul(z, z);
+        let z4 = mul(z2, z2);
+        let z7 = mul(mul(z4, z2), z);
+        let z11 = mul(z7, z4);
+        let crest = |a: f64| 1.0 - 2.0 * (a * a + 0.004).sqrt();
+        let mut h = large * w * crest(0.55 * z7.0 + 0.45 * z11.1);
+        if w2 > 0.0 {
+            let z18 = mul(z7, z11);
+            h += small * w2 * crest(0.5 * z18.0 + 0.5 * mul(z18, z11).0);
+        }
+        (h, omitted)
+    }
 }
 
 /// Things scattered over the sphere, at most one to a cell of `cell_m`,
@@ -156,10 +260,11 @@ impl CraterLaw {
         // for in.
         let ends = smoothstep(2.0, 2.5, out);
         let x = out * lobes + (2.5 - out * lobes) * ends;
-        // Over a little way, so that the slope does not leap at the rim.
-        const ROUND: f64 = 0.03;
+        // Over some way, so that the slope turns over at the rim no faster
+        // than gullies can follow: else they tear it into teeth.
+        const TURN: f64 = 0.12;
         // Only what is inside the rim has slumped.
-        let slumped = 2.0 * radius_m > self.complex_m && x - ROUND < 1.0;
+        let slumped = 2.0 * radius_m > self.complex_m && x - TURN < 1.0;
         let slump = if slumped { Slump { steps: noise(h + 3, scale(q, 2.3)), floor: noise(h + 4, scale(q, 4.7)) } } else { Slump::default() };
         let profile = self.profile(radius_m, age);
         let v = profile(x, slump);
@@ -167,7 +272,7 @@ impl CraterLaw {
         if radius_m < 350.0 {
             return (Field::flat(v), x);
         }
-        let rise = (profile(x + ROUND, slump) - profile(x - ROUND, slump)) / (2.0 * ROUND) * lobes * (1.0 - ends) / radius_m;
+        let rise = (profile(x + TURN, slump) - profile(x - TURN, slump)) / (2.0 * TURN) * lobes * (1.0 - ends) / radius_m;
         (Field { v, g: scale(away.g, rise) }, x)
     }
 }
@@ -311,3 +416,178 @@ impl Volcano {
     }
 }
 
+
+/// Peaks side by side: about the highest of them, whose slope goes over from
+/// one's to the next's as [`horn`]'s does from face to face.
+#[derive(Clone, Copy, Default)]
+pub struct Peaks {
+    most: f64,
+    turned: V,
+    all: f64,
+    leans: V,
+    steep2: f64,
+    bend: f64,
+    ribs: f64,
+    omitted: f64,
+}
+impl Peaks {
+    pub fn add(&mut self, peak: Horn, askew: f64, detail: &Detail) {
+        let (h, bend) = (peak.up, peak.bend);
+        let v2 = h.v * h.v;
+        let v8 = v2 * v2 * v2 * v2;
+        if v8 <= 0.0 {
+            return;
+        }
+        let (ribs, omitted) = peak.ribs(askew, detail);
+        self.ribs += v8 * ribs;
+        self.omitted += v8 * omitted;
+        self.most += v8;
+        self.turned = add(self.turned, scale(h.g, h.v));
+        self.all += h.v;
+        self.leans = add(self.leans, h.g);
+        self.steep2 += dot(h.g, h.g);
+        self.bend += bend * h.v;
+    }
+    /// The buttresses of whichever peak is here, m, and how much more they
+    /// could be ([`Horn::ribs`]).
+    pub fn ribs(&self) -> (f64, f64) {
+        let k = 1.0 / (self.most + 1e-9);
+        (k * self.ribs, k * self.omitted)
+    }
+    /// Their height and slope, and about how fast that changes.
+    pub fn get(self) -> (Field, f64) {
+        let all = 1.0 / (self.all + 1.0);
+        let g = scale(self.turned, all);
+        (Field { v: self.most.sqrt().sqrt().sqrt(), g }, all * (self.bend + (self.steep2 - dot(g, self.leans)).max(0.0)))
+    }
+}
+
+/// Land raised out of the sea for something that stands there: hills with a
+/// shore round them, and level ground where the buildings are.
+///
+/// Stock sets its other sites' buildings on whatever ground is at their
+/// middle, so the ground must have, round it, the shape the buildings were
+/// made for.
+#[derive(Clone, Debug)]
+pub struct Island {
+    /// The middle of the buildings.
+    pub site: V,
+    /// It changes nothing farther than this from the site, m.
+    pub reach_m: f64,
+    pub hills: Vec<Hill>,
+    /// How far its shore wanders, m.
+    pub ragged_m: f64,
+    /// How high the ground at the site is, m.
+    pub height_m: f64,
+    /// Half as long and as wide as the ground that is wholly level (or as the
+    /// stands make it), east and north, about a place that far from the site;
+    /// and how far beyond it the island's own ground is reached again.
+    pub yard: [f64; 4],
+    pub yard_fades_m: f64,
+    /// How much of the woods is cleared off the yard, 0 to 1.
+    pub cleared: f64,
+    /// Buildings with a level place of their own: metres east and north of the
+    /// site, how wide it is, and how much higher than the site.
+    pub stands: Vec<[f64; 4]>,
+    pub seed: u64,
+}
+/// One hill of an island, and the land about it: where it is from the site,
+/// half as long and as wide as its shore, the way it is long in (the sine and
+/// cosine of its bearing), and how high it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Hill {
+    pub east_m: f64,
+    pub north_m: f64,
+    pub long_m: f64,
+    pub wide_m: f64,
+    pub way: (f64, f64),
+    pub height_m: f64,
+}
+/// What an [`Island`] makes of the ground at a place.
+#[derive(Clone, Copy, Debug)]
+pub struct Raised {
+    pub up: Field,
+    /// How much of the ground here is the island's, 0 to 1.
+    pub isle: f64,
+    /// How much of it is the buildings', and the height they need.
+    pub yard: f64,
+    pub level_m: f64,
+    /// About how fast the slope changes, per metre ([`Detail::erode`]).
+    pub bend: f64,
+}
+impl Island {
+    /// The ground at `p` (`dir` times the radius), which was `ground` high
+    /// before; nothing where the island does not reach.
+    #[inline(always)]
+    pub fn raise(&self, p: V, dir: V, radius_m: f64, ground: Field) -> Option<Raised> {
+        let reach = self.reach_m / radius_m;
+        if dot(dir, self.site) <= 1.0 - 0.5 * reach * reach {
+            return None;
+        }
+        self.raised(p, radius_m, ground)
+    }
+    #[inline(never)]
+    fn raised(&self, p: V, radius_m: f64, ground: Field) -> Option<Raised> {
+        let near = away_from(p, self.site, radius_m).step(self.reach_m, 0.85 * self.reach_m);
+        let east = normalize([-self.site[1], self.site[0], 0.0]);
+        let north = cross(self.site, east);
+        let along = |way: V, from: f64| Field { v: dot(p, way) - from, g: way };
+        // How far inland of its shore this is, and its hills.
+        let (mut inland, mut hills, mut bend) = (Field::flat(-1e5), Highest::default(), 0.0);
+        for hill in &self.hills {
+            let (x, y) = (along(east, hill.east_m), along(north, hill.north_m));
+            let (s, c) = hill.way;
+            let (u, v) = ((x * s + y * c) * (1.0 / hill.long_m), (x * c + y * -s) * (1.0 / hill.wide_m));
+            let out = u * u + v * v;
+            // Round on top, not a point.
+            let far = (out.v + 0.01).sqrt();
+            let far = out.map(far, 0.5 / far);
+            inland = inland.over((far * -1.0 + 1.0) * hill.wide_m, 250.0);
+            let up = far.step(1.0, 0.1);
+            hills.add(up * hill.height_m);
+            bend += up.v * hill.height_m * 6.0 / (hill.wide_m * hill.wide_m);
+        }
+        // A beach, and a shelf before it that falls away into deep water: most
+        // of the reach is that water, where nothing more need be asked.
+        let shelf = |inland: Field| inland.step(-6_000.0, 1_500.0) * 430.0 + -385.2;
+        if inland.v < -2.0 * self.ragged_m && shelf(inland + 2.0 * self.ragged_m).v <= ground.v {
+            return None;
+        }
+        // Its shore is ragged, but not the feet of its hills.
+        let foot = inland.step(0.0, 900.0);
+        let inland = inland + mask_field(self.seed, p, 1_900.0, 6, 0.64) * (2.0 * self.ragged_m);
+        let hills = hills.get();
+        let (spurs, spurs_bend) = bent_ranges(self.seed + 10, p, 2_900.0, 3);
+        let top = shelf(inland) + hills * (spurs * 0.75 + 0.62) * foot;
+        let isle = (top - ground).step(0.0, 60.0) * near;
+        let up = ground.towards(top, isle);
+        // The buildings' own ground.
+        let (x, y) = (along(east, self.yard[0]), along(north, self.yard[1]));
+        let beyond = |x: Field, half: f64| if x.v.abs() > half { x.abs() + -half } else { Field::flat(0.0) };
+        let (x, y) = (beyond(x, self.yard[2]), beyond(y, self.yard[3]));
+        let off2 = x * x + y * y;
+        let off = off2.v.sqrt();
+        let yard = off2.map(off, 0.5 / off.max(1e-3)).step(self.yard_fades_m, 0.0);
+        let level = if yard.v > 0.0 { self.level(along(east, 0.0), along(north, 0.0)) } else { Field::flat(self.height_m) };
+        // Gullies as wide as the island is have no place on it: as if its
+        // slope always turned about within one.
+        const TURNS: f64 = 1.0e-3;
+        Some(Raised { up: up.towards(level, yard), isle: isle.v, yard: yard.v, level_m: level.v, bend: isle.v * (TURNS + bend * (0.62 + 0.75 * spurs.v) + spurs_bend * 0.75 * hills.v) })
+    }
+    /// The height the buildings need: each stand's own on it, and between them
+    /// the nearer's the more.
+    fn level(&self, x: Field, y: Field) -> Field {
+        let (mut sum, mut all) = (Field::flat(0.0), Field::flat(0.0));
+        for [east, north, wide, up] in &self.stands {
+            let (x, y) = ((x + -east) * (1.0 / wide), (y + -north) * (1.0 / wide));
+            let d2 = x * x + y * y + 0.05;
+            let w = 1.0 / (d2.v * d2.v);
+            let w = d2.map(w, -2.0 * w / d2.v);
+            (sum, all) = (sum + w * *up, all + w);
+        }
+        if all.v <= 0.0 {
+            return Field::flat(self.height_m);
+        }
+        sum * all.map(1.0 / all.v, -1.0 / (all.v * all.v)) + self.height_m
+    }
+}

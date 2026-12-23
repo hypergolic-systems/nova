@@ -2,7 +2,7 @@
 
 use nova_terrain::bake::ROCK_SHADE;
 use nova_terrain::math::{direction, dot, lerp, normalize, smoothstep, V};
-use nova_terrain::{recipe, GlobeMaps, PatchKey, Terrain, CELLS, MATERIALS, ROCK};
+use nova_terrain::{recipe, GlobeMaps, PatchKey, Terrain, CELLS, DARK_ROCK, MATERIALS, ROCK};
 
 const WIDTH: usize = 1024;
 
@@ -44,7 +44,8 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
                         continue;
                     }
                     let upright = dot(m.normals[i].map(|c| c as f64), place);
-                    let rock = smoothstep(0.86, 0.68, upright);
+                    // A second rock stays what it is.
+                    let rock = smoothstep(0.86, 0.68, upright) * if p.dark_rock { 1.0 - m.material[i][DARK_ROCK] as f64 } else { 1.0 };
                     let shade = lerp(1.0, ROCK_SHADE[2], smoothstep(ROCK_SHADE[0], ROCK_SHADE[1], upright));
                     let (u, v) = over(&g, place);
                     // The nearest of the pixels round it: an edge between two
@@ -94,6 +95,30 @@ fn steep_ground_is_rock() {
         }
     }
     assert!(steep > 0);
+}
+
+/// Where a planet has a second, darker rock, a face of it stays that rock
+/// however steep it is, as under the ground's shader.
+#[test]
+fn a_steep_face_of_dark_rock_is_dark() {
+    for p in recipe::all().into_iter().filter(|p| p.dark_rock) {
+        let mut dark = 0;
+        for i in 0..200_000 {
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / 200_000.0;
+            let (turn, across) = (2.399_963 * i as f64, (1.0 - z * z).sqrt());
+            let mut detail = nova_terrain::math::Detail::new(2.0);
+            let m = (p.surface)(&p, [across * turn.cos(), across * turn.sin(), z], &mut detail).material;
+            if m[DARK_ROCK] < 0.95 {
+                continue;
+            }
+            dark += 1;
+            let face = p.colour(&m, 0.5);
+            // What little else lies on it, but none of the other rock.
+            let own = |c: usize| (0..MATERIALS).filter(|k| *k != ROCK).map(|k| m[k] * p.palette[k][c]).sum::<f32>();
+            assert!((0..3).all(|c| (face[c] - own(c)).abs() < 0.06 * p.palette[ROCK][c]), "{}: {face:?}", p.name);
+        }
+        assert!(dark > 0, "{} has no dark rock", p.name);
+    }
 }
 
 /// Places whose ground is known, found by latitude and longitude.

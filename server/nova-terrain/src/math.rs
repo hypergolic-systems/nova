@@ -291,11 +291,14 @@ impl std::ops::Add<f64> for Field {
 pub struct Detail {
     pub spacing_m: f64,
     pub omitted_m: f64,
+    /// What gullies have changed the height by so far, m: apart from the
+    /// height, so that a wall they made can be told from one that stands.
+    pub cut_m: f64,
 }
 
 impl Detail {
     pub fn new(spacing_m: f64) -> Detail {
-        Detail { spacing_m, omitted_m: 0.0 }
+        Detail { spacing_m, omitted_m: 0.0, cut_m: 0.0 }
     }
     /// How much of a feature of this wavelength is drawn, 0 to 1.
     pub fn shown(&self, wavelength_m: f64) -> f64 {
@@ -360,20 +363,36 @@ impl Detail {
     /// from top to bottom, by up to their depth. So the ground it is taken
     /// from may have no crease: [`Field::over`], not [`Field::max`].
     ///
+    /// `bend` is about how fast the slope itself changes over the ground, per
+    /// metre, where that can be too fast for the gullies: near a top, a pass
+    /// or a sharp ridge it turns about within less than a gully's width, and
+    /// the gullies there would fan out into teeth. So they grow shallower the
+    /// farther it turns within one, the widest first, down to nothing. It must
+    /// be continuous and the same at every spacing too; 0 leaves them alone.
+    ///
     /// After Rune Skovbo Johansen's erosion filter: a wave across the slope
     /// whose phase is blended between lattice corners. Water does not flow
     /// in it: a gully knows the slope at its place and nothing upstream.
     #[allow(clippy::too_many_arguments)]
-    pub fn erode(&mut self, seed: u64, p: V, up: V, slope: V, wavelength_m: f64, octaves: u32, depth: f64) -> (f64, V) {
+    pub fn erode(&mut self, seed: u64, p: V, up: V, slope: V, bend: f64, wavelength_m: f64, octaves: u32, depth: f64) -> (f64, V) {
         /// As steep as makes a difference.
         const STEEP: f64 = 0.9;
+        /// How far it may turn within one's width before that tells: about a
+        /// third of a right angle.
+        const TURNS: f64 = 1.0;
         let (mut sum, mut slope, mut l) = (0.0, slope, wavelength_m);
+        let (steep2, bend2) = (dot(slope, slope), bend * bend / (TURNS * TURNS));
         for i in 0..octaves {
+            let fits = if bend > 0.0 { ((steep2 / (steep2 + bend2 * l * l) - 0.08) / 0.92).max(0.0) } else { 1.0 };
+            if fits <= 0.0 {
+                l *= 0.5;
+                continue;
+            }
             // A crest needs more points across it than a swell does, or it is
             // drawn as a saw. Its slope is wanted sooner, for what is cut
             // into it.
             let w = self.shown(0.5 * l);
-            let most = depth * l * STEEP;
+            let most = depth * l * STEEP * fits;
             self.omitted_m += most * (1.0 - w);
             let steep = length(slope);
             if self.shown(l) > 0.0 && steep > 1e-9 {
@@ -390,6 +409,7 @@ impl Detail {
             }
             l *= 0.5;
         }
+        self.cut_m += sum;
         (sum, slope)
     }
     /// The steepest that [`Detail::erode`], given the same, may leave ground
@@ -493,11 +513,22 @@ pub fn mask_field(seed: u64, p: V, wavelength_m: f64, octaves: u32, gain: f64) -
 /// Ranges of mountains, from 0 to about 1, with their slope: crests with
 /// spurs off them, smooth in the valleys.
 pub fn ranges(seed: u64, p: V, wavelength_m: f64, octaves: u32) -> Field {
+    bent_ranges(seed, p, wavelength_m, octaves).0
+}
+/// [`ranges`], and about how fast the slope itself changes over the ground, per
+/// metre ([`Detail::erode`]).
+#[inline(always)]
+pub fn bent_ranges(seed: u64, p: V, wavelength_m: f64, octaves: u32) -> (Field, f64) {
     let (mut sum, mut weight, mut k, mut a) = (Field::flat(0.0), Field::flat(1.0), 1.0 / wavelength_m, 0.6);
+    let mut bend = 0.0;
     for i in 0..octaves {
         let n = noise_field(seed.wrapping_add(i as u64 * 104_729), scale(p, k));
         // Crests a few tens of metres round, not knife edges.
-        let round = (n.v * n.v + 9e-4).sqrt();
+        let round = (n.v * n.v + 0.03 * 0.03).sqrt();
+        // By how the crest turns over, which tells some way off it, and by how
+        // the noise bends.
+        let rise2 = dot(n.g, n.g);
+        bend += 2.0 * a * weight.v * k * k * (rise2 * 0.3 / (n.v * n.v + 0.09) + 3.0 * round);
         let n = n.map(1.03 - round, -k * n.v / round);
         let n = n * n * weight;
         sum = sum + n * a;
@@ -505,7 +536,7 @@ pub fn ranges(seed: u64, p: V, wavelength_m: f64, octaves: u32) -> Field {
         k *= 2.0;
         a *= 0.42;
     }
-    sum
+    (sum, bend)
 }
 /// A [`warp`] that can also turn a gradient found at the warped place back
 /// into one at the place itself.

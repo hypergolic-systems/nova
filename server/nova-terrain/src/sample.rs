@@ -13,6 +13,8 @@ pub const MATERIALS: usize = 8;
 
 /// The material steep ground shows, on every planet.
 pub const ROCK: usize = 4;
+/// The material that is a second rock where [`Planet::dark_rock`] says so.
+pub const DARK_ROCK: usize = 7;
 
 /// What a recipe says of a place.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +40,9 @@ pub struct Planet {
     pub zones: &'static [&'static str],
     /// Each material's colour, linear.
     pub palette: [[f32; 3]; MATERIALS],
+    /// Whether material [`DARK_ROCK`] is a second rock, which steep ground
+    /// keeps its share of. If not, all of it turns to [`ROCK`].
+    pub dark_rock: bool,
     pub surface: fn(&Planet, V, &mut Detail) -> Surface,
 }
 
