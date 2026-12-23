@@ -12,11 +12,13 @@ namespace Nova.Client.Planet {
     // What a whole patch's mesh has: its cells' triangles, row by row, then
     // its four skirts', cell by cell (nova-terrain-ffi's mesh.rs).
     public const int Triangles = 2 * Cells * Cells + 4 * 2 * Cells;
-    public const int CoarseTriangles = 2 * (Cells / 2) * (Cells / 2) + 4 * 2 * (Cells / 2);
+    public const int CoarseTriangles = 2 * (Cells / 2) * (Cells / 2) + 4 * 2 * Cells;
 
     // The indices of the same patch by every other vertex, a quarter of its
     // cells: once it is drawn wholly in its parent's shape, whose cells these
     // are, no corner left out was anywhere but on the lines between those kept.
+    // Its skirts keep all their cells: how deep one hangs is each corner's own,
+    // and beside a cliff those left out would be the deep ones.
     public static ushort[] Coarse(Func<int, ushort> whole) {
       const int N = Cells + 1;
       var coarse = new ushort[3 * CoarseTriangles];
@@ -29,15 +31,24 @@ namespace Nova.Client.Planet {
             coarse[n++] = (ushort)(first + 2 * (off / N) * N + 2 * (off % N));
           }
         }
-      // A skirt's cell is two triangles, a b c and b d c: a and b on the
-      // patch's side, c and d beneath them. Of two cells side by side, the
-      // first's a and c and the second's b and d.
-      for (int at = 6 * Cells * Cells; at < 3 * Triangles; at += 12) {
-        ushort a = whole(at), b = whole(at + 7), c = whole(at + 2), d = whole(at + 10);
-        coarse[n++] = a; coarse[n++] = b; coarse[n++] = c;
-        coarse[n++] = b; coarse[n++] = d; coarse[n++] = c;
-      }
+      for (int at = 6 * Cells * Cells; at < 3 * Triangles; at++) coarse[n++] = whole(at);
       return coarse;
+    }
+
+    // Whether, in its parent's shape, each corner Coarse leaves out is between
+    // those it keeps. It is, but for those the library holds where they are
+    // round a cave's opening, which may be in the patch beside. `parents`
+    // gives a vertex in the parent's shape.
+    public static bool HasCoarse(Func<int, Vec3> parents) {
+      const int N = Cells + 1;
+      // More than the rounding of the vertices, less than can be seen.
+      double most = Math.Max(0.02, (parents(2) - parents(0)).Length * 5e-4);
+      for (int j = 0; j < N; j++)
+        for (int i = 1 - j % 2; i < N; i += 1 + (j + 1) % 2) {
+          int k = j * N + i, by = j % 2 == 0 ? 1 : i % 2 == 0 ? N : N - 1;
+          if ((parents(k) - (parents(k - by) + parents(k + by)) * 0.5).Length > most) return false;
+        }
+      return true;
     }
 
     // How far from the planet's centre the drawn ground is in a direction the

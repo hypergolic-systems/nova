@@ -64,7 +64,10 @@ namespace Nova.Client {
         case "snapshot": return HookSnapshot();
         // What drawing Nova's planets costs, since the last reset.
         case "planet_hidden": Planet.PlanetView.DrawHidden = Text(args, "drawn", "false") == "true"; Planet.PlanetView.AboutM = Number(args, "about", Planet.PlanetView.AboutM); Planet.PlanetView.JudgeAgain(); return true;
-        case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true", Number(args, "rough", 0), Number(args, "shaped", 0));
+        // `stands=false`: the ground under craft is drawn like any other.
+        case "planet":
+          if (args.ContainsKey("stands")) Planet.PlanetView.NoneStand = Text(args, "stands", "true") != "true";
+          return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true", Number(args, "rough", 0), Number(args, "shaped", 0));
         // What the view did in each frame, from `on=true` until `on=false`.
         case "planet_trace": return Planet.PlanetView.HookTrace(Text(args, "on", "true") == "true");
         // Nova's globes in scaled space (on=true) or stock's (on=false), and
@@ -74,7 +77,7 @@ namespace Nova.Client {
         // from `on=true` until `on=false`; answers what was found so far.
         case "planet_watch": return Planet.PlanetView.HookWatch(Text(args, "on", "true") == "true", Text(args, "reset", "false") == "true");
         // The surface as Unity draws it against the generator's ground.
-        case "planet_check": return Planet.PlanetView.HookCheck((int)Number(args, "places", 100), Number(args, "within", 50));
+        case "planet_check": return Planet.PlanetView.HookCheck((int)Number(args, "places", 100), Number(args, "within", 50), Text(args, "at", "camera") == "craft");
         // Holds the flight camera over a place of the ground, for pictures.
         case "planet_look":
           return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),

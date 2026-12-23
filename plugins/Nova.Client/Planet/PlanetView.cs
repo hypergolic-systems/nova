@@ -427,12 +427,29 @@ namespace Nova.Client.Planet {
       return true;
     }
 
+    // Craft this high over the ground are not on it yet, m (a craft's place is
+    // its middle, up to some tens of metres above its feet).
+    const double StandM = 50.0;
+    // For the test hooks.
+    internal static bool NoneStand;
+    void Stand(PatchTree tree) {
+      tree.Standing.Clear();
+      if (!HighLogic.LoadedSceneIsFlight || NoneStand) return;
+      foreach (Vessel vessel in FlightGlobals.VesselsLoaded) {
+        if (vessel.mainBody != ground.Body) continue;
+        Vector3d at = InBody(ground.Body, vessel.transform.position), up = at.normalized;
+        double surface = ground.Radius(up);
+        tree.Standing.Add(V(up * (surface + Math.Max(0.0, Math.Abs(at.magnitude - surface) - StandM))));
+      }
+    }
+
     void Select(Camera camera) {
       List<Patch> last = before;
       before = shown;
       shown = last;
       shown.Clear();
       PatchTree tree = globe.Tree;
+      Stand(tree);
       tree.Select(V(eye), V((Vector3d)(Quaternion.Inverse(ground.Body.bodyTransform.rotation) * camera.transform.forward)), now);
       Judge(tree);
       Material[] drawn = opacity > 0f ? globe.Drawing : globe.Hiding;
@@ -544,7 +561,8 @@ namespace Nova.Client.Planet {
     // as the GPU takes it) are above the finest ground there, along the
     // vertical; the same of the vertices themselves; and how far a puppet
     // would be placed from there (Puppet.PlaceAt's frame rule).
-    internal static object HookCheck(int places, double within) {
+    // `craft`: about the active vessel, and not beneath the camera.
+    internal static object HookCheck(int places, double within, bool craft) {
       PlanetView v = instance;
       if (v == null || v.ground == null) return null;
       if (!PatchPool.Readable) throw new InvalidOperationException("the meshes cannot be read back: start KSP with NOVA_TERRAIN_READABLE=1");
@@ -552,7 +570,7 @@ namespace Nova.Client.Planet {
       // The hook runs in Update, after stock moved the body and before this
       // frame's LateUpdate, which is what is drawn.
       v.Place();
-      Vector3d under = v.eye.normalized, east = Vector3d.Cross(under, Vector3d.up).normalized, north = Vector3d.Cross(east, under);
+      Vector3d under = (craft ? InBody(body, FlightGlobals.ActiveVessel.transform.position) : v.eye).normalized, east = Vector3d.Cross(under, Vector3d.up).normalized, north = Vector3d.Cross(east, under);
       var random = new System.Random(1);
       double sum = 0, worst = 0, worstVertex = 0, worstPuppet = 0;
       int found = 0, finest = 0;
@@ -567,7 +585,7 @@ namespace Nova.Client.Planet {
         worstPuppet = Math.Max(worstPuppet, (puppet - InWorld(body, dir * ground)).magnitude);
         foreach (Patch p in v.shown) {
           if (p.Mesh == null || (p.Centre - dir * ground).magnitude > p.Mesh.bounds.size.magnitude) continue;
-          Vector3[] vertices = p.Mesh.vertices;
+          Vector3[] vertices = Corners(p);
           int[] t = p.Mesh.triangles;
           Matrix4x4 m = p.Transform.localToWorldMatrix;
           for (int k = 0; k < t.Length; k += 3) {
@@ -638,7 +656,7 @@ namespace Nova.Client.Planet {
       kept = held - kept;
       double frames = Math.Max(1, f.Frames), seconds = Math.Max(1e-3, Time.realtimeSinceStartup - f.Since);
       var answer = new Dictionary<string, object> {
-        ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["waiting_for"] = v.waitingFor,
+        ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["coarse"] = v.shown.FindAll(p => p.Coarse).Count, ["never_coarse"] = v.shown.FindAll(p => !p.HasCoarse && p.Mesh != null).Count, ["waiting_for"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
         ["drawn"] = v.shown.Count, ["hidden"] = v.hiddenCount, ["judged"] = f.Judged, ["hide_ms"] = f.HideMs / Math.Max(1, f.Judged), ["hide_ms_a_frame"] = f.HideMs / Math.Max(1, f.Frames), ["worst_hide_ms"] = f.WorstHideMs, ["held"] = held - kept, ["empty"] = empty, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
         ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,

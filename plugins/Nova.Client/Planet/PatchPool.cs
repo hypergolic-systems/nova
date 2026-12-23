@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Nova.Client.Viewer;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
@@ -82,6 +83,7 @@ namespace Nova.Client.Planet {
       public Patch Patch;
       internal Mesh Mesh;
       internal int Vertices, Indices;
+      internal bool Looked, HasCoarse;
       internal bool Copied => Vertices == View.VertexCount && Indices == View.IndexCount;
     }
     // Bytes; a patch is 90 kB.
@@ -100,10 +102,11 @@ namespace Nova.Client.Planet {
       ref Native.MeshView view = ref c.View;
       int vertices = (int)view.VertexCount, indices = (int)view.IndexCount;
       bool empty = PatchTree.Handed(view.VertexCount, view.IndexCount) != PatchMesh.Triangles;
+      if (!c.Looked) { c.Looked = true; c.HasCoarse = HasCoarse(ref view); }
       if (c.Mesh == null && !empty) {
         c.Mesh = new Mesh();
         c.Mesh.SetVertexBufferParams(vertices, Layout);
-        c.Mesh.SetIndexBufferParams(indices + (HasCoarse(ref view) ? 3 * PatchGrid.CoarseTriangles : 0), view.IndexBytes == 2 ? IndexFormat.UInt16 : IndexFormat.UInt32);
+        c.Mesh.SetIndexBufferParams(indices + (c.HasCoarse ? 3 * PatchGrid.CoarseTriangles : 0), view.IndexBytes == 2 ? IndexFormat.UInt16 : IndexFormat.UInt32);
         if (bytes != int.MaxValue) return false;
       }
       Mesh mesh = c.Mesh;
@@ -118,7 +121,7 @@ namespace Nova.Client.Planet {
         if (view.IndexBytes == 2) mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>((ushort*)view.Indices + c.Indices, m, Allocator.None), 0, c.Indices, m, Quiet);
         else mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<uint>((uint*)view.Indices + c.Indices, m, Allocator.None), 0, c.Indices, m, Quiet);
         c.Indices += m;
-        if (c.Copied && HasCoarse(ref view)) mesh.SetIndexBufferData(Coarse((ushort*)view.Indices), 0, indices, 3 * PatchGrid.CoarseTriangles, Quiet);
+        if (c.Copied && c.HasCoarse) mesh.SetIndexBufferData(Coarse((ushort*)view.Indices), 0, indices, 3 * PatchGrid.CoarseTriangles, Quiet);
         if (bytes != int.MaxValue) return false;
       }
       Patch p = spare.Count > 0 ? spare.Pop() : New();
@@ -135,7 +138,7 @@ namespace Nova.Client.Planet {
       p.Filter.sharedMesh = mesh;
       p.Centre = new Vector3d(view.CentreX, view.CentreZ, view.CentreY);
       p.Triangles = indices / 3;
-      p.HasCoarse = HasCoarse(ref view);
+      p.HasCoarse = c.HasCoarse;
       p.Coarse = false;
       p.Bytes = empty ? 0 : vertices * (long)sizeof(Native.Vertex) + (indices + (p.HasCoarse ? 3 * PatchGrid.CoarseTriangles : 0)) * (long)view.IndexBytes;
       p.Level = view.Key.Level;
@@ -157,7 +160,11 @@ namespace Nova.Client.Planet {
     }
 
     // Not a patch some of whose cells are in a cave's opening, nor a cave.
-    static bool HasCoarse(ref Native.MeshView view) => view.Key.Face != Native.CaveFace && view.IndexBytes == 2 && view.IndexCount == 3 * PatchGrid.Triangles;
+    static bool HasCoarse(ref Native.MeshView view) {
+      if (view.Key.Face == Native.CaveFace || view.IndexBytes != 2 || view.IndexCount != 3 * PatchGrid.Triangles) return false;
+      Native.Vertex* at = view.Vertices;
+      return PatchGrid.HasCoarse(k => { Vector3 v = at[k].Position + at[k].Morph; return new Vec3(v.x, v.y, v.z); });
+    }
 
     static NativeArray<ushort> Coarse(ushort* whole) {
       if (!coarse.IsCreated) coarse = new NativeArray<ushort>(PatchGrid.Coarse(k => whole[k]), Allocator.Persistent);
@@ -194,7 +201,7 @@ namespace Nova.Client.Planet {
       if (Same(morph, p.Morph) && Same(leaving, p.Leaving)) return;
       p.Leaving = leaving;
       p.Morph = morph;
-      Cells(p, morph >= 1f && !NeverCoarse);
+      Cells(p, PatchTree.Few(morph) && !NeverCoarse);
       if (block == null) block = new MaterialPropertyBlock();
       double r = p.Centre.magnitude;
       block.SetFloat(MorphId, morph);

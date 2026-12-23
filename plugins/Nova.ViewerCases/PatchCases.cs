@@ -174,21 +174,172 @@ namespace Nova.ViewerCases {
       }
     }
 
-    // By every other corner a patch is the same surface, once each corner left
-    // out lies between those kept, as in its parent's shape; and its skirt
-    // hangs from the same sides.
-    public static string Coarse() {
+    // The vertices along each side, as nova-terrain-ffi's skirts have them.
+    static readonly Func<int, int>[] sides = MakeSides();
+    static Func<int, int>[] MakeSides() {
+      const int N = PatchGrid.Cells + 1;
+      return new Func<int, int>[] { k => k * N, k => N * (N - 1) + k, k => (N - 1 - k) * N + N - 1, k => N - 1 - k };
+    }
+    static List<ushort> WholePatch() {
       const int C = PatchGrid.Cells, N = C + 1;
-      // As nova-terrain-ffi has a whole patch.
       var whole = new List<ushort>();
       for (int j = 0; j < C; j++)
         for (int i = 0; i < C; i++) { int v = j * N + i; foreach (int k in new[] { v, v + 1, v + N, v + 1, v + N + 1, v + N }) whole.Add((ushort)k); }
-      var sides = new Func<int, int>[] { k => k * N, k => N * (N - 1) + k, k => (N - 1 - k) * N + N - 1, k => N - 1 - k };
       for (int side = 0; side < 4; side++)
         for (int k = 0; k < C; k++) {
           int a = sides[side](k), b = sides[side](k + 1), c = N * N + side * N + k, d = c + 1;
           foreach (int x in new[] { a, b, c, b, d, c }) whole.Add((ushort)x);
         }
+      return whole;
+    }
+
+    // How deep a list of indices has a side's skirt hang at a corner of the
+    // patch, its feet `depth` m beneath the line it hangs from.
+    static double Hangs(int[] indices, int side, double at, double[] depth) {
+      const int N = PatchGrid.Cells + 1;
+      double deep = double.NaN;
+      int first = N * N + side * N;
+      for (int t = 0; t < indices.Length; t += 3) {
+        int[] feet = indices.Skip(t).Take(3).Where(k => k >= first && k < first + N).Select(k => k - first).OrderBy(k => k).ToArray();
+        if (feet.Length != 2 || at < feet[0] || at > feet[1]) continue;
+        double part = (at - feet[0]) / (feet[1] - feet[0]);
+        double here = depth[feet[0]] * (1 - part) + depth[feet[1]] * part;
+        deep = double.IsNaN(deep) ? here : Math.Min(deep, here);
+      }
+      return deep;
+    }
+
+    // In its parent's shape a side is straight between every other corner, and
+    // each foot is under its own corner of it: however unlike two of them are
+    // beside a cliff, the skirt must hang as deep by either list.
+    public static string Skirts() {
+      const int C = PatchGrid.Cells;
+      List<ushort> whole = WholePatch();
+      int[] all = whole.Select(k => (int)k).ToArray(), few = PatchGrid.Coarse(k => whole[k]).Select(k => (int)k).ToArray();
+      var random = new Random(9);
+      int looked = 0;
+      for (int n = 0; n < 40; n++) for (int side = 0; side < 4; side++) {
+        // A notch here and there.
+        var depth = new double[C + 1];
+        for (int k = 0; k <= C; k++) depth[k] = 1 + random.NextDouble() + (random.Next(6) == 0 ? 60 * random.NextDouble() : 0);
+        for (double at = 0; at <= C; at += 0.25) {
+          double full = Hangs(all, side, at, depth), here = Hangs(few, side, at, depth);
+          Check(here >= full - 1e-9, "side " + side + " at " + at + " hangs " + here + " m and not " + full);
+          looked++;
+        }
+      }
+      return Say(looked + " places along sides");
+    }
+
+    // The library holds a vertex beside a cave's opening where it is, also in
+    // a patch that has no hole itself: by fewer cells it would be another
+    // surface there.
+    public static string Pinned() {
+      const int N = PatchGrid.Cells + 1;
+      var random = new Random(13);
+      int held = 0;
+      for (int n = 0; n < 400; n++) {
+        double cell = 0.5 + 300 * random.NextDouble();
+        var own = new Vec3[N * N];
+        var parents = new Vec3[N * N];
+        for (int k = 0; k < N * N; k++) own[k] = new Vec3(k % N * cell, (random.NextDouble() - 0.5) * cell, k / N * cell);
+        for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
+          int k = j * N + i, by = j % 2 == 0 ? (i % 2 == 0 ? 0 : 1) : i % 2 == 0 ? N : N - 1;
+          parents[k] = (own[k - by] + own[k + by]) * 0.5;
+        }
+        Vec3 Single(Vec3 v) => new Vec3((float)v.X, (float)v.Y, (float)v.Z);
+        Check(PatchGrid.HasCoarse(k => Single(parents[k])), "a patch like others has no coarse cells");
+        // Some along one side, as beside an opening in the next patch.
+        int from = random.Next(N - 1), many = 1 + random.Next(4), side = random.Next(4);
+        double off = 0;
+        for (int k = from; k < Math.Min(N, from + many); k++) { int v = sides[side](k); off = Math.Max(off, (parents[v] - own[v]).Length); parents[v] = own[v]; }
+        if (off < cell * 0.01 || off < 0.05) continue;
+        Check(!PatchGrid.HasCoarse(k => Single(parents[k])), "vertices held " + off + " m off, and coarse cells");
+        held++;
+      }
+      Check(held > 200, "only " + held + " held");
+      return Say(held + " patches with vertices held");
+    }
+
+    public static string Shape() {
+      var random = new Random(17);
+      for (int n = 0; n < 200000; n++) {
+        double parents = 50 * Math.Pow(10, 4 * random.NextDouble()), reach = random.Next(4) == 0 ? 0 : parents * PatchTree.UnderParentAt * random.NextDouble();
+        double d = parents * 1.2 * random.NextDouble();
+        float shape = PatchTree.ShapeOf(d, reach, parents, PatchTree.ShapedWithinShare);
+        Check(shape >= 0 && shape <= 1, "a share of " + shape);
+        // It is split within its reach, and joined 9 % farther out.
+        if (d <= reach * 1.09) Check(shape == 0, "split, or joined, with " + shape + " of its parent's shape");
+        if (d >= parents * 0.8) Check(shape == 1, "still " + shape + " of its parent's shape as its relief leaves");
+        double step = parents * 1e-3 * random.NextDouble();
+        float next = PatchTree.ShapeOf(d + step, reach, parents, PatchTree.ShapedWithinShare);
+        Check(next >= shape && next - shape <= step / (0.1 * PatchTree.ShapedWithinShare * parents) + 1e-5, "from " + shape + " to " + next + " within " + step + " m of " + parents);
+        Check(!PatchTree.Few(shape) || shape == 1, "by fewer cells with " + (1 - shape) + " of its own shape");
+      }
+      // And in the tree, where the camera and a craft move by themselves.
+      double most = 0;
+      int looked = 0;
+      foreach (double cliff in new[] { 0, 5, 60 }) {
+        var ground = new Ground(0.2, 0, cliff);
+        var was = new Dictionary<PatchNode, float>();
+        for (int i = 0; i < 3000; i++) {
+          // 0.5 m or so a frame, the craft along another way; some of it with
+          // the camera where a craft begins to count.
+          ground.Tree.Standing.Clear();
+          ground.Tree.Standing.Add(Above(20 - i * 3e-5, 33.0 + i * 3e-5, 0));
+          ground.Frame(Above(20 + (cliff > 0 ? 0.13 : 0) + i * 5e-5, 33 + i * 2e-5, 700), new Vec3(0, 1, 0));
+          foreach (PatchNode p in ground.Tree.Drawn) {
+            if (p.Key.Level < 8 || !was.TryGetValue(p, out float last)) continue;
+            looked++;
+            most = Math.Max(most, Math.Abs(p.Morph - last));
+          }
+          was.Clear();
+          foreach (PatchNode p in ground.Tree.Drawn) was[p] = p.Morph;
+        }
+      }
+      // The craft moves 0.44 m a frame, which counts 1.7 times, and parts from
+      // the camera by 0.84, which counts 1.5 times; the smallest patches take
+      // their parents' shape over 15 m.
+      Check(most < 1.7 * 0.44 / 15 + 1.5 * 0.84 / 15 + 0.005, "a jump of " + most + " from one frame to the next");
+      return Say(looked + " patches kept from frame to frame, at most " + most.ToString("F3") + " in one");
+    }
+
+    // Wherever the camera is within its reach of a craft, what the craft
+    // stands on is the server's ground: the finest patches in their own shape.
+    public static string Stands() {
+      var random = new Random(23);
+      int most = 0;
+      for (int n = 0; n < 60; n++) {
+        double lat = 140 * random.NextDouble() - 70, lon = 360 * random.NextDouble();
+        Vec3 craft = Above(lat, lon, 0);
+        double away = n % 3 == 0 ? 1950 : 30 + 1900 * random.NextDouble(), high = 0.05 + 0.9 * random.NextDouble(), round = 2 * Math.PI * random.NextDouble();
+        Vec3 up = craft * (1 / craft.Length), east = up.Cross(new Vec3(0, 1, 0)); east = east * (1 / east.Length);
+        Vec3 eye = craft + (up * high + (east * Math.Cos(round) + east.Cross(up) * Math.Sin(round)) * Math.Sqrt(1 - high * high)) * away;
+        int Settle(Ground g) {
+          int frames = 0;
+          do { g.Frame(eye, eye * -1); Check(g.Tree.Steps() <= 2, "more than two levels apart"); Check(++frames < 400, "never settles"); } while (!g.Tree.Settled);
+          return g.Tree.Drawn.Count;
+        }
+        var with = new Ground(0.2, 2);
+        with.Tree.Standing.Add(craft);
+        var bare = new Ground(0.2, 2);
+        most = Math.Max(most, Settle(with) - Settle(bare));
+        for (int i = 0; i < 50; i++) {
+          double a = 2 * Math.PI * random.NextDouble(), r = 25 * Math.Sqrt(random.NextDouble());
+          Vec3 at = craft + (east * Math.Cos(a) + east.Cross(up) * Math.Sin(a)) * r;
+          PatchNode p = with.Tree.DrawnAt(at * (1 / at.Length));
+          Check(p != null && p.Key.Level == with.Tree.MaxLevel && p.Morph == 0, r + " m from a craft " + away + " m off: " + (p == null ? "nothing" : p.Key + " with " + p.Morph + " of its parent's shape"));
+        }
+      }
+      return Say("at most " + most + " patches more");
+    }
+
+    // By every other corner a patch is the same surface, once each corner left
+    // out lies between those kept, as in its parent's shape; and its skirt
+    // hangs from the same sides.
+    public static string Coarse() {
+      const int C = PatchGrid.Cells, N = C + 1;
+      List<ushort> whole = WholePatch();
       Check(whole.Count == 3 * PatchGrid.Triangles, "not a whole patch");
       int[] few = PatchGrid.Coarse(k => whole[k]).Select(k => (int)k).ToArray();
       Check(few.Length == 3 * PatchGrid.CoarseTriangles, few.Length + " indices");
@@ -214,9 +365,9 @@ namespace Nova.ViewerCases {
       Check(worst < 0.5, "another surface: " + worst + " m off");
       for (int side = 0; side < 4; side++) {
         var top = new HashSet<int>(Enumerable.Range(0, N).Select(sides[side]));
-        int first = 6 * (C / 2) * (C / 2) + side * 3 * C;
-        int[] skirt = few.Skip(first).Take(3 * C).ToArray();
-        for (int k = 0; k <= C; k += 2) Check(skirt.Contains(sides[side](k)) && skirt.Contains(N * N + side * N + k), "a skirt has a gap at " + k);
+        int first = 6 * (C / 2) * (C / 2) + side * 6 * C;
+        int[] skirt = few.Skip(first).Take(6 * C).ToArray();
+        for (int k = 0; k <= C; k++) Check(skirt.Contains(sides[side](k)) && skirt.Contains(N * N + side * N + k), "a skirt has a gap at " + k);
         Check(skirt.All(k => k >= N * N || top.Contains(k)), "a skirt hangs from elsewhere");
       }
       return Say("the same within " + (worst * 1000).ToString("F0") + " mm of 1000 m");
