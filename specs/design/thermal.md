@@ -35,7 +35,7 @@ What sunlight costs a radiator depends on how it is mounted, at the one attitude
 
 A flat radiator of 1 kW with the sun full on it rejects 623 W at Kerbin, nothing at Moho, and 1 kW at either in shadow.
 
-**THERM-3.** A fixed radiator is always out. A folding one starts a flight folded and rejects nothing until it is extended; the player extends and retracts it in flight, and it keeps rejecting until it has folded. Extending and retracting take the length of its animation.
+**THERM-3.** A fixed radiator is always out. A folding one starts a flight folded and rejects nothing until it is extended; the player extends and retracts it in flight, and it keeps rejecting until it has folded. Extending and retracting take the length of its animation; one whose animation KSP has not described does both at once.
 
 ## 3. Evaporators
 
@@ -59,7 +59,7 @@ Open: does an RTG at its limit take damage?
 
 ## 5. Who is served first
 
-**THERM-5.** An RTG sheds what it can by itself before it puts anything on the bus. On the bus, an RTG's heat and an ion engine's (ENG-18) take the radiators' capacity before anything else. A fuel cell's heat (POW-14) has the place of the loads its power is for: first the heat of making the avionics' power, then cryocoolers, then the heat of making power for the lesser loads. So avionics on a fuel cell outlast the coolers. A cryocooler that gets less than its heat runs that much less (TANK-14). Cryocoolers also come after the avionics: they are in the second power class (POW-18), so a shortage of power never takes it from the avionics to keep a cooler running.
+**THERM-5.** An RTG sheds what it can by itself before it puts anything on the bus. On the bus, an RTG's heat and an ion engine's (ENG-18) take the radiators' capacity before anything else. A fuel cell's heat (POW-14) has the place of the loads its power is for: first the heat of making the avionics' power, then cryocoolers, then the heat of making power for the lesser loads. So avionics on a fuel cell outlast the coolers. A cryocooler that gets less than its heat runs that much less (TANK-14). Cryocoolers also come after the avionics for electricity: they are in the second power class (POW-18), so when power is short the avionics have theirs before any cooler runs.
 
 ## 6. What there is to know
 

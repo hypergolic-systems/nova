@@ -826,7 +826,7 @@ impl LegGeometry {
     }
 }
 
-/// A panel's unfolding.
+/// The unfolding of a panel, a radiator, an antenna or a landing leg.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeployDef {
     /// The model's animation, by name.
@@ -835,7 +835,8 @@ pub struct DeployDef {
     pub retractable: bool,
     /// From KSP: how long the animation takes, seconds (`None` until KSP
     /// has said; zero where the model has no animation, which unfolds the
-    /// panel at once, as the old design did).
+    /// part at once, as the old design did). A landing leg's is its
+    /// definition's.
     pub seconds: Option<f64>,
 }
 
@@ -897,6 +898,27 @@ impl PartDef {
         self.antenna.as_ref().and_then(|a| a.deploy.as_ref())
     }
 
+    /// KSP's model has something to say of how it faces the sun or unfolds
+    /// ([`Self::set_solar_geometry`]): a solar panel, a folding radiator or
+    /// a deployable antenna. How long a landing leg takes is its
+    /// definition's.
+    pub fn measured_unfolding(&self) -> bool {
+        self.solar.is_some() || self.panel_deploy().is_some() || self.antenna_deploy().is_some()
+    }
+
+    /// Take the sun axis of its panel and the length of its deploy
+    /// animation, s, as KSP measured them.
+    fn set_solar_geometry(&mut self, axis: [f64; 3], deploy_seconds: f64) {
+        if let Some(solar) = self.solar.as_mut() {
+            solar.axis = Some(axis);
+        }
+        let panel = self.solar.as_mut().and_then(|s| s.deploy.as_mut());
+        let radiator = self.radiator.as_mut().and_then(|r| r.deploy.as_mut());
+        let antenna = self.antenna.as_mut().and_then(|a| a.deploy.as_mut());
+        for deploy in [panel, radiator, antenna].into_iter().flatten() {
+            deploy.seconds = Some(deploy_seconds);
+        }
+    }
 }
 
 /// Whether parts with these definitions have something to command them
@@ -1132,8 +1154,9 @@ pub struct Catalog {
     configs: Option<BTreeMap<String, ConfigPart>>,
     /// What a connected KSP reported: its parts and their attach nodes.
     reported: Option<BTreeMap<String, NodeSet>>,
-    /// What KSP's models say of solar panels: the axis, in part axes, and
-    /// how long the deploy animation takes (`ReportPartGeometry`).
+    /// What KSP's models say of solar panels, folding radiators and
+    /// deployable antennas: a panel's axis, in part axes, and how long the
+    /// deploy animation takes (`ReportPartGeometry`).
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
     /// Each defined part's `Fixed` shape as its `PART` config assembles
     /// ([`crate::meshes::assemble_from_config`]), and what was wrong with it.
@@ -1178,23 +1201,15 @@ impl Catalog {
         &self.atmospheres
     }
 
-    /// Take what KSP's model says of a solar panel or deployable antenna:
-    /// the sun axis (panels) and how long the deploy animation takes.
-    /// Returns whether the part has a panel or deployable antenna.
+    /// Take what KSP's model says of a solar panel, folding radiator or
+    /// deployable antenna: the sun axis (panels) and how long the deploy
+    /// animation takes. Returns whether the part is one of them.
     pub fn set_solar_geometry(&mut self, name: &str, axis: [f64; 3], deploy_seconds: f64) -> bool {
-        let Some(part) = self.parts.get(name).filter(|p| p.solar.is_some() || p.antenna.as_ref().is_some_and(|a| a.deploy.is_some())) else {
+        let Some(part) = self.parts.get(name).filter(|p| p.measured_unfolding()) else {
             return false;
         };
         let mut part = PartDef::clone(part);
-        if let Some(solar) = part.solar.as_mut() {
-            solar.axis = Some(axis);
-            if let Some(deploy) = solar.deploy.as_mut() {
-                deploy.seconds = Some(deploy_seconds);
-            }
-        }
-        if let Some(deploy) = part.antenna.as_mut().and_then(|a| a.deploy.as_mut()) {
-            deploy.seconds = Some(deploy_seconds);
-        }
+        part.set_solar_geometry(axis, deploy_seconds);
         self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
         self.parts.insert(name.to_string(), Arc::new(part));
         true
@@ -1518,15 +1533,7 @@ impl Catalog {
                 r.normal = crate::thermal::facing(r.faces, part.bounds, part.surface_node.as_ref());
             }
             if let Some((axis, seconds)) = self.solar_geometry.get(&def.name) {
-                if let Some(solar) = part.solar.as_mut() {
-                    solar.axis = Some(*axis);
-                    if let Some(deploy) = solar.deploy.as_mut() {
-                        deploy.seconds = Some(*seconds);
-                    }
-                }
-                if let Some(deploy) = part.antenna.as_mut().and_then(|a| a.deploy.as_mut()) {
-                    deploy.seconds = Some(*seconds);
-                }
+                part.set_solar_geometry(*axis, *seconds);
             }
             if let Some(leg) = part.leg.as_mut() {
                 leg.geometry = self.leg_geometry.get(&def.name).cloned();
@@ -1634,7 +1641,7 @@ impl Catalog {
 
     /// Take what KSP's models say of the parts the server named in its
     /// answer to the install report (`ReportPartGeometry`): where each solar
-    /// panel faces and how long a panel or antenna takes to unfold
+    /// panel faces and how long a panel, radiator or antenna takes to unfold
     /// (`parts`), what its actuators are, and each simulated part's meshes
     /// per state (`meshes`; Decisions 2, 12, 19, 20).
     ///

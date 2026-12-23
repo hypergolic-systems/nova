@@ -981,6 +981,59 @@ fn heat_told(rig: &Rig) -> tp::VesselThermal {
         .expect("the thermal topic")
 }
 
+/// THERM-3: a folding radiator takes the length of its animation, as KSP
+/// measured it, to extend and to retract; it rejects nothing until it is out
+/// and goes on until it has folded, and KSP is told where to pose it.
+#[test]
+fn therm_3_a_folding_radiator_takes_as_long_as_its_animation() {
+    const SECONDS: f64 = 5.0;
+    let mut c = nova_server::catalog::Catalog::builtin().clone();
+    let mut folding = nova_server::catalog::PartDef::clone(c.part("radiator").unwrap());
+    let r = folding.radiator.as_mut().unwrap();
+    r.faces = nova_server::thermal::Faces::EdgeOn;
+    r.deploy = Some(nova_server::catalog::DeployDef { animation: "Deploy".into(), retractable: true, seconds: None });
+    c.insert_part_for_test(std::sync::Arc::new(folding));
+    let mut rig = Rig::with("radiator-unfolds", Some(c));
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "power-sat".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
+    // KSP's word comes while the vessel flies: it is for its parts too.
+    rig.command(cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry {
+        parts: vec![cp::PartGeometry { name: "radiator".into(), deploy_seconds: SECONDS, ..Default::default() }],
+        meshes: vec![],
+    }));
+    rig.frame(10.0);
+    rig.subscribe(9, TopicKind::VesselThermal, v);
+    let part = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "radiator").unwrap().id;
+    let served = |rig: &Rig| *heat_told(rig).radiators.iter().find(|r| r.part == part).unwrap();
+    assert_eq!(served(&rig).deploy.unwrap().state(), tp::DeployState::Folded);
+    // What the vessel could reject beyond its other radiator's.
+    let own = |rig: &Rig| {
+        let told = heat_told(rig);
+        told.capacity - told.radiators.iter().filter(|r| r.part != part).map(|r| r.capacity).sum::<f64>()
+    };
+    assert!(!served(&rig).out && own(&rig).abs() < 1e-9, "folded, it rejects nothing");
+
+    for (extended, moving, done) in [(true, tp::DeployState::Extending, tp::DeployState::Extended), (false, tp::DeployState::Retracting, tp::DeployState::Folded)] {
+        let from = rig.ut;
+        rig.ui_command(tp::command::Op::SetRadiatorDeployed(tp::SetRadiatorDeployed { parts: vec![part], extended }));
+        let r = served(&rig);
+        let deploy = r.deploy.unwrap();
+        let ramp = deploy.position.unwrap();
+        assert_eq!((deploy.state(), ramp.ut), (moving, from));
+        assert!((ramp.rate.abs() * SECONDS - 1.0).abs() < 1e-12, "{ramp:?}");
+        assert_eq!(r.out, !extended, "it rejects until it has folded, and not before it is out");
+        rig.frame(from + 1.0);
+        let posed = rig.last_frame.clone().unwrap().vessels.iter().flat_map(|vo| &vo.parts).find(|p| p.part == part).and_then(|p| p.deploy);
+        assert_eq!(posed.map(|r| (r.ut, r.rate)), Some((from, ramp.rate)), "KSP poses it from the same ramp");
+        rig.frame(from + SECONDS - 0.1);
+        assert_eq!(served(&rig).deploy.unwrap().state(), moving);
+        rig.frame(from + SECONDS + 0.1);
+        let r = served(&rig);
+        assert_eq!((r.deploy.unwrap().state(), r.out), (done, extended));
+        assert!((own(&rig) - if extended { r.capacity } else { 0.0 }).abs() < 1e-9 && r.capacity > 0.0, "{:?}", heat_told(&rig));
+    }
+}
+
 /// THERM-6: the last frame sent is true now, however long ago it was sent.
 /// Its coolant is the server's own at the server's UT, and its totals
 /// balance: heat made is rejected, evaporated or taken in by the coolant.

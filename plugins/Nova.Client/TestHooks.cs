@@ -808,6 +808,7 @@ namespace Nova.Client {
         foreach (P.AttachNode node in nodes) list.Add(Described(node));
         return list;
       }
+      List<object> Corner(P.Vec3d v) => new List<object> { v.X, v.Y, v.Z };
       var parts = new List<object>();
       foreach (P.LoadedPart part in Install.Reported) {
         var variants = new List<object>();
@@ -818,6 +819,8 @@ namespace Nova.Client {
           ["nodes"] = Nodes(part.AttachNodes),
           ["surface"] = part.SurfaceNode != null ? Described(part.SurfaceNode) : null,
           ["variants"] = variants,
+          // The box of what shows of its model, in its own axes.
+          ["bounds"] = part.Bounds != null ? new List<object> { Corner(part.Bounds.Min), Corner(part.Bounds.Max) } : null,
         });
       }
       return parts;

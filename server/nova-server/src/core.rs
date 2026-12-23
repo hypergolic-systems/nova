@@ -3851,9 +3851,9 @@ impl Core {
         self.send_desired_world(false);
     }
 
-    /// The vessels the server's physics holds: whether each is in sunlight, every
-    /// frame, and how strong it is, once a second; and its osculating orbit, for the topic channel, once a
-    /// second while it changes.
+    /// The vessels the server's physics holds: whether each is in sunlight,
+    /// every frame, and how strong it is, once a second; and its osculating
+    /// orbit, for the topic channel, once a second while it changes.
     fn watch_physics(&mut self) {
         let ut = self.world.ut;
         let look = self.now - self.osculating_checked >= OSCULATING_INTERVAL;
@@ -3870,7 +3870,11 @@ impl Core {
             }
             // Once a second is enough for the strength of sunlight, and it
             // bounds what a vessel turning about on the edge of a step
-            // costs: a step is a new solve.
+            // costs: a step is a new solve. A planet's own steps come at
+            // their times (`GroupSim::sync_sun`); it is a vessel in orbit of
+            // the Sun, whose distance is the physics', that may so take a
+            // step up to a second later than it would on rails or just
+            // after a load.
             if look && v.fault.is_none() && resources::sun_strength(&self.bodies, v, ut) != v.sunlight {
                 v.dirty = true;
             }
@@ -5230,7 +5234,7 @@ impl Core {
             let mut redefined: BTreeSet<String> = self
                 .catalog
                 .parts()
-                .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
+                .filter(|d| d.measured_unfolding())
                 .map(|d| d.name.clone())
                 .collect();
             redefined.extend(taken.actuated);
@@ -6273,6 +6277,9 @@ impl Core {
                 let mut text = String::new();
                 for p in self.catalog.parts() {
                     text.push_str(&format!("{} ({:?})\n", p.name, p.title));
+                    if let Some(r) = &p.radiator {
+                        text.push_str(&format!("  radiator: {:?}, facing {:?}\n", r.faces, r.normal));
+                    }
                     if p.shapes.is_empty() {
                         text.push_str("  no shape\n");
                     }
