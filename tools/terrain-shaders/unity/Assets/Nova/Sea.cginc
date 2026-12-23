@@ -61,23 +61,6 @@ float3 planes_of (float3 up) {
   float square = dot(p, p);
   return square > 0 ? p / sqrt(square) : float3(1, 0, 0);
 }
-// Of a tile laid twice the second lay is on the heavier plane alone, and the
-// less the nearer the two planes are, whose waves are two lays anyway: where
-// they exchange places it is nothing. The squares of all still sum to 1.
-struct Lays { float3 first, second; };
-Lays lays_of (float3 planes, bool twice) {
-  Lays l;
-  l.first = planes;
-  l.second = float3(0, 0, 0);
-  if (twice) {
-    float most = max(planes.x, max(planes.y, planes.z));
-    float3 heaviest = step(most, planes);
-    l.first = lerp(planes, 0.70711, heaviest);
-    // Nothing, and not next to it, where the two are the same.
-    l.second = heaviest * sqrt(max(most * most - 0.50001, 0));
-  }
-  return l;
-}
 float3 shares (float depth) {
   depth = max(depth, 0);
   return float3((0.12 + 0.88 * saturate(depth / 18)) * (0.75 + 0.5 * saturate(depth / 300)),
@@ -97,17 +80,14 @@ float lod (float away, float4 texel, float2 lay) {
 float height_on (sampler2D tile, float2 lay, float2 at, float2 offset, float mip) {
   return tex2Dlod(tile, float4(times(lay, at / PERIOD) + frac(times(lay, offset / PERIOD)), 0, mip)).x;
 }
-float height_of (sampler2D tile, float4 lay, float4 texel, float3 at, Lays l, float away) {
+float height_of (sampler2D tile, float4 lay, float4 texel, float3 at, float3 planes, float away) {
   float mip = lod(away, texel, lay.xy), h = 0;
   float3 o = _TexOffset.xyz;
   if (mip > 6.5) return 0;
-  if (l.first.x > 0) h += l.first.x * height_on(tile, lay.xy, at.yz, o.yz, mip);
-  if (l.first.y > 0) h += l.first.y * height_on(tile, lay.xy, at.zx, o.zx, mip);
-  if (l.first.z > 0) h += l.first.z * height_on(tile, lay.xy, at.xy, o.xy, mip);
-  if (l.second.x > 0) h += l.second.x * height_on(tile, lay.zw, at.yz, o.yz, mip);
-  if (l.second.y > 0) h += l.second.y * height_on(tile, lay.zw, at.zx, o.zx, mip);
-  if (l.second.z > 0) h += l.second.z * height_on(tile, lay.zw, at.xy, o.xy, mip);
-  return h;
+  if (planes.x > 0) h += planes.x * (height_on(tile, lay.xy, at.yz, o.yz, mip) + height_on(tile, lay.zw, at.yz, o.yz, mip));
+  if (planes.y > 0) h += planes.y * (height_on(tile, lay.xy, at.zx, o.zx, mip) + height_on(tile, lay.zw, at.zx, o.zx, mip));
+  if (planes.z > 0) h += planes.z * (height_on(tile, lay.xy, at.xy, o.xy, mip) + height_on(tile, lay.zw, at.xy, o.xy, mip));
+  return h * 0.70711;
 }
 
 // From 0 to 1, in cells of `cell` m about the planet's centre.
@@ -159,10 +139,9 @@ v2f vert (appdata v) {
   float3 at = ground - up * bed;
   float3 eye = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
   float away = distance(eye, at);
-  float3 share = shares(-bed);
-  Lays lays = lays_of(planes_of(up), true);
-  float h = share.x * height_of(_Swell, _Lay[0], _Swell_TexelSize, at, lays, away)
-    + share.y * height_of(_Chop, _Lay[1], _Chop_TexelSize, at, lays, away);
+  float3 planes = planes_of(up), share = shares(-bed);
+  float h = share.x * height_of(_Swell, _Lay[0], _Swell_TexelSize, at, planes, away)
+    + share.y * height_of(_Chop, _Lay[1], _Chop_TexelSize, at, planes, away);
   bool skirt = v.id >= 33u * 33u;
   o.bed = float4(bed, 0, skirt, 0);
   // The ground's skirts, which come after its own vertices, are the sea's:
@@ -198,22 +177,22 @@ void lay_on (sampler2D tile, float2 lay, float2 at, float2 offset, float2 dx, fl
 }
 void add (sampler2D tile, float4 lay, float share, Place p, inout Waves w) {
   bool twice = any(lay.zw != 0);
-  Lays l = lays_of(p.planes, twice);
+  if (twice) share *= 0.70711;
   float2 rest = 0;
   float3 o = _TexOffset.xyz;
-  [branch] if (l.first.x > 0) {
-    lay_on(tile, lay.xy, p.at.yz, o.yz, p.dx.yz, p.dy.yz, share * l.first.x, w.slope.yz, rest);
-    [branch] if (l.second.x > 0) lay_on(tile, lay.zw, p.at.yz, o.yz, p.dx.yz, p.dy.yz, share * l.second.x, w.slope.yz, rest);
+  [branch] if (p.planes.x > 0) {
+    lay_on(tile, lay.xy, p.at.yz, o.yz, p.dx.yz, p.dy.yz, share * p.planes.x, w.slope.yz, rest);
+    [branch] if (twice) lay_on(tile, lay.zw, p.at.yz, o.yz, p.dx.yz, p.dy.yz, share * p.planes.x, w.slope.yz, rest);
   }
-  [branch] if (l.first.y > 0) {
+  [branch] if (p.planes.y > 0) {
     float2 s = 0;
-    lay_on(tile, lay.xy, p.at.zx, o.zx, p.dx.zx, p.dy.zx, share * l.first.y, s, rest);
-    [branch] if (l.second.y > 0) lay_on(tile, lay.zw, p.at.zx, o.zx, p.dx.zx, p.dy.zx, share * l.second.y, s, rest);
+    lay_on(tile, lay.xy, p.at.zx, o.zx, p.dx.zx, p.dy.zx, share * p.planes.y, s, rest);
+    [branch] if (twice) lay_on(tile, lay.zw, p.at.zx, o.zx, p.dx.zx, p.dy.zx, share * p.planes.y, s, rest);
     w.slope.zx += s;
   }
-  [branch] if (l.first.z > 0) {
-    lay_on(tile, lay.xy, p.at.xy, o.xy, p.dx.xy, p.dy.xy, share * l.first.z, w.slope.xy, rest);
-    [branch] if (l.second.z > 0) lay_on(tile, lay.zw, p.at.xy, o.xy, p.dx.xy, p.dy.xy, share * l.second.z, w.slope.xy, rest);
+  [branch] if (p.planes.z > 0) {
+    lay_on(tile, lay.xy, p.at.xy, o.xy, p.dx.xy, p.dy.xy, share * p.planes.z, w.slope.xy, rest);
+    [branch] if (twice) lay_on(tile, lay.zw, p.at.xy, o.xy, p.dx.xy, p.dy.xy, share * p.planes.z, w.slope.xy, rest);
   }
   w.finer += rest.x;
   w.height += rest.y;
@@ -419,8 +398,7 @@ float4 frag (v2f i) : SV_Target {
     c = lerp(c, glow * solid, haze(i.low.w, away));
   }
 #ifdef NOVA_COUNT
-  Lays shown_lays = lays_of(p.planes, true);
-  return float4(_Show > 3.5 ? p.lace : _Show > 2.5 ? shown_lays.second : _Show > 1.5 ? shown_lays.first : _Show > 0.5 ? p.planes : float3(samples / 32, 0, 0), 1);
+  return float4(_Show > 1.5 ? p.lace : _Show > 0.5 ? p.planes : float3(samples / 32, 0, 0), 1);
 #endif
   return float4(c, solid) * (_Opacity * lerp(beyond, 1, solid));
 }

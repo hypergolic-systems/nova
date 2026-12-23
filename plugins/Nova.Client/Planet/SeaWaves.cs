@@ -129,41 +129,25 @@ namespace Nova.Client.Planet {
       px /= n; py /= n; pz /= n;
     }
 
-    // A tile laid twice has its second lay on the heavier plane alone, and the
-    // less the nearer the two planes are, whose waves are two lays anyway:
-    // where they exchange places it is nothing. How much each lay has, of
-    // planes `p`; the squares of all still sum to 1.
-    public static void Lays(double[] p, double[] first, double[] second) {
-      double most = Math.Max(p[0], Math.Max(p[1], p[2]));
-      for (int i = 0; i < 3; i++) {
-        bool heaviest = p[i] == most;
-        first[i] = heaviest ? Math.Sqrt(0.5) : p[i];
-        second[i] = heaviest ? Math.Sqrt(Math.Max(most * most - 0.50001, 0.0)) : 0.0;
-      }
-    }
-
     // The sea's height above its level where it is as finely drawn as it can
     // be: at a place about the planet's centre (the PQS's axes), m.
     public static double At(double x, double y, double z, double depth, double seconds) {
       double r = Math.Sqrt(x * x + y * y + z * z), sum = 0;
-      double[] planes = new double[3], first = new double[3], second = new double[3];
-      Planes(x / r, y / r, z / r, out planes[0], out planes[1], out planes[2]);
-      Lays(planes, first, second);
+      Planes(x / r, y / r, z / r, out double px, out double py, out double pz);
       for (int i = 0; i < 2; i++) {
-        Tile t = Tiles[i];
         double h = 0;
-        for (int k = 0; k < 3; k++) {
-          double a = k == 0 ? y : k == 1 ? z : x, b = k == 0 ? z : k == 1 ? x : y;
-          if (first[k] > 0) h += first[k] * Laid(t, t.AX, t.AY, a, b, seconds);
-          if (second[k] > 0) h += second[k] * Laid(t, t.BX, t.BY, a, b, seconds);
-        }
+        if (px > 0) h += px * Laid(Tiles[i], y, z, seconds);
+        if (py > 0) h += py * Laid(Tiles[i], z, x, seconds);
+        if (pz > 0) h += pz * Laid(Tiles[i], x, y, seconds);
         sum += Share(i, depth) * h;
       }
       return sum;
     }
-    static double Laid(Tile t, int lx, int ly, double x, double y, double seconds) {
+    static double Laid(Tile t, double x, double y, double seconds) {
       const double P = PatchTree.TexturePeriodM;
-      return Height(t, (lx * x - ly * y) / P, (lx * y + ly * x) / P, seconds, out _, out _);
+      double h = Height(t, (t.AX * x - t.AY * y) / P, (t.AX * y + t.AY * x) / P, seconds, out _, out _);
+      if (t.Twice) h = (h + Height(t, (t.BX * x - t.BY * y) / P, (t.BX * y + t.BY * x) / P, seconds, out _, out _)) * Math.Sqrt(0.5);
+      return h;
     }
   }
 
