@@ -10,7 +10,7 @@ A gap is marked **[TO FILL]** where a timing of the merged build is still due.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Generator | `server/nova-terrain` | Pure and deterministic, f64, `libm` only. A planet is a Rust function over noise and landforms (`recipe.rs`, `landform.rs`), not data. Gives height, materials, zone, and `omitted_m`: what the chosen spacing leaves out |
+| Generator | `server/nova-terrain` | Pure and deterministic, f64, `libm` only. A planet is a Rust function over noise and landforms (`planets/`, one file each, on what `recipe.rs` and `landform.rs` share), not data. Gives height, materials, zone, and `omitted_m`: what the chosen spacing leaves out |
 | Patches | `mesh.rs` | A quadtree on a cube sphere; 32 x 32 cells a patch, finest cells 1.2 to 1.9 m |
 | Reliefs | `relief.rs` | For drawing only: a patch's slopes and ground types at 3.75 times its mesh's fineness, two textures of 128 x 128 (43.7 KB a patch), laid over it by `Relief.cginc` |
 | Cave | `volume.rs` | One, on the Mun at 5.25 N, 31.5 E: a skylight and a tube, one mesh of 149,000 triangles |
@@ -173,7 +173,7 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   the far air is drawn thicker than it is and the near air thinner.
 - A blend of grass and wood is a wash however good its textures. What reads as land is patches with
   edges (`Cover.cginc`), as many of each as the vertices say, and shares that follow the water
-  (`damp` in `recipe.rs`). In full from high up they are camouflage, so they fade with the pixel.
+  (`damp` in `planets/kerbin.rs`). In full from high up they are camouflage, so they fade with the pixel.
 - macOS under OpenGL has no BC7; globes fall back to DXT5.
 - Stock's `PQSCity2` sites lower their legs by rays at layer 15. They get a collider for the length
   of that one call (`StockTerrain.cs`).
@@ -225,7 +225,10 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   edges.
 - **Windows.** The library is not built; `client-install` says so.
 - **Tests.** No harness scenario runs with the terrain on.
-- **Other bodies** keep KSP's ground.
+- **Other bodies** keep KSP's ground until they have a recipe (`ADDING_A_PLANET.md`).
+- **Small and thick-aired bodies.** Whether a patch near by is steep is judged against the up at its
+  middle, which is wrong only for the first two or three levels. The sea's bed is seen through water as
+  sand of one colour, and the haze under water is as thick everywhere: neither goes by planet.
 
 ## Turning it on
 
