@@ -54,11 +54,14 @@ bool relief (float3 at, inout float3 n, inout float4 w0, inout float4 w1, inout 
 // is worked out from both would count the difference twice. A ground with no
 // share by the corners gets none, so that nothing jumps where another takes
 // its place.
-float2 relief_pair (float2 pair, float3 tint, float3 a, float3 b) {
+// `from`: the first's share in the tint as it is, and how much of a change
+// from that the tint is to follow.
+float2 relief_pair (float2 pair, float3 tint, float3 a, float3 b, out float2 from) {
   float3 way = a - b;
-  float apart = dot(way, way);
-  float x = saturate(dot(tint - b, way) / max(apart, 1e-6));
-  x = lerp(pair.x, x, _ReliefX.w * saturate(pair.y * 8) * saturate(apart * 4000));
+  float apart = dot(way, way), much = _ReliefX.w, known = saturate(pair.y * 8);
+  float x = lerp(pair.x, saturate(dot(tint - b, way) / max(apart, 1e-6)), much * saturate(apart * 4000));
+  from = float2(x, lerp(1, known, much));
+  x = lerp(pair.x, x, known);
   return float2(x, 1 - x);
 }
 #endif
