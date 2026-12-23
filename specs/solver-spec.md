@@ -63,6 +63,8 @@ For each process, its activity `a_p`. For each edge, a flow `f_e ≥ 0`. For eac
 5. **Edges.** Flow on an edge is one-way and does not exceed the edge's capacity.
 6. **Conservation.** At every node, what arrives (process outputs, store discharge, edges in) equals what leaves (process inputs, store charge, edges out).
 7. **Resources with no store.** A consequence of 6 that is worth stating: where no reachable store can absorb a resource (heat with no sink, power with every battery full), it balances exactly among processes, and a producer is throttled to what is taken.
+
+   A heat bus is stated the other way round, in *cold*, the room there is for heat (`design/thermal.md` THERM-1). What makes heat consumes cold, and a radiator is a producer of it, curtailed ahead of fuel cells and they ahead of panels (R3), so that it runs only as far as its cold is taken. With heat itself on the bus a radiator would have to be a load, and loads are served before producers are held back (§4): a fuel cell whose heat went on the bus would then run only to give the radiator something to reject, against `design/power.md` POW-41.
 8. **Activity limits.** Every activity limit holds.
 
 These are all linear. Call the set of solutions the **feasible set**.

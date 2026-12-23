@@ -49,9 +49,13 @@ use crate::journal::pj;
 pub const G0: f64 = 9.80665;
 
 pub const ELECTRIC_CHARGE: &str = "Electric Charge";
-/// The heat a vessel's parts make and its radiators reject, joules
-/// (thermal.md THERM-1). Not a resource of the definition files.
+/// The heat an RTG's own mass holds, joules (thermal.md THERM-4). Not a
+/// resource of the definition files.
 pub const HEAT: &str = "Heat";
+/// What a vessel's heat bus carries, joules: the room there is for heat,
+/// which radiators make and heat sources use up (thermal.md THERM-1). Not a
+/// resource of the definition files.
+pub const COLD: &str = "Cold";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResourceDef {

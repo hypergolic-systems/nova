@@ -78,10 +78,9 @@
 //!   solver-spec §3.5). No fuel lines.
 //! - Drain rank is the staging order: a store discarded earlier is drawn
 //!   first and refilled last, wherever a consumer reaches both.
-//! - Loads are served by class (power.md POW-18): avionics, cryocoolers and
-//!   boil-off in [`CLASS_HIGH`] (the old design's `Priority.High`: a
-//!   shortage of power is shared between avionics and coolers); landing
-//!   legs' motors in [`CLASS_SECOND`]; engines in
+//! - Loads are served by class (power.md POW-18): avionics and boil-off in
+//!   [`CLASS_HIGH`]; cryocoolers and landing legs' motors in
+//!   [`CLASS_SECOND`]; engines in
 //!   [`CLASS_ENGINE`], whose demand is the throttle; the test load, lights
 //!   and the refilling of a fuel cell's manifold in [`CLASS_LOW`] (the old
 //!   `Priority.Low`, the default). Boil-off sits on a private node of its
@@ -89,6 +88,11 @@
 //!   fraction the cryocooler leaves.
 //! - Solar panels, RTGs and fuel cells are producers; a fuel cell is
 //!   curtailed before panels and RTGs (POW-41).
+//! - The heat bus carries *cold*, the room there is for heat (thermal.md
+//!   THERM-1): what makes heat consumes cold, and a radiator is a producer
+//!   of it, curtailed before anything that makes power. With heat on the
+//!   bus a radiator would be a load, and a fuel cell would run only to give
+//!   it something to reject (solver-spec §3.3 point 7).
 //! - A battery charges and discharges at most at its rate (POW-4).
 //! - A solar panel's demand is the fraction of its rating its vessel's
 //!   layout gives ([`crate::world::solar_fraction`], POW-11), zero while it
@@ -122,9 +126,8 @@
 //! the body goes round the star; the schedule is worked out again every
 //! five degrees of that motion.
 //!
-//! Not modelled: where a cryocooler's heat goes (there is no thermal model:
-//! the heat is worked out and reported, and nothing has to take it), Isp
-//! against pressure, anything else thermal,
+//! Not modelled: a radiator's rating against pressure and sunlight, the
+//! heat of anything but RTGs and cryocoolers, Isp against pressure,
 //! decoupler crossfeed rules, pipe rate limits, eclipses by daughter bodies
 //! (decision D9) or by the parent body, terrain.
 
@@ -155,15 +158,12 @@ pub const CLASS_THERMAL: i32 = -1;
 pub const CLASS_PASSIVE: i32 = -2;
 pub const CLASS_HIGH: i32 = 0;
 /// The second class of power (POW-18): what goes on moving or running
-/// after the avionics have theirs. Landing legs' motors.
+/// after the avionics have theirs. Cryocoolers and landing legs' motors.
 pub const CLASS_SECOND: i32 = 1;
 /// Engines: they draw propellant, never power, so they meet the power
 /// classes only where propellant is shared with a fuel cell's manifold.
 pub const CLASS_ENGINE: i32 = 2;
 pub const CLASS_LOW: i32 = 3;
-/// Radiators come last: they take what heat there is, and no more, once
-/// every load that makes heat has been served as far as it can be.
-pub const CLASS_RADIATOR: i32 = 4;
 /// Curtail ranks of generators: a fuel cell is turned down before solar
 /// panels and RTGs, which turn down only once it is at nothing, so that
 /// reactants are not burnt while free power is thrown away (solver-spec
@@ -171,6 +171,10 @@ pub const CLASS_RADIATOR: i32 = 4;
 /// same fraction.
 const GENERATOR_RANK: i32 = 0;
 const FUEL_CELL_RANK: i32 = 1;
+/// Radiators are producers of cold (thermal.md THERM-1), turned down before
+/// anything that makes power: they take what heat there is and no more, and
+/// no fuel cell runs to give them some.
+const RADIATOR_RANK: i32 = 2;
 /// How close the batteries' total must be to a gauge's threshold to count
 /// as on it: the total is not set at a crossing (`Sim::watch_total`), so
 /// it is off by up to its rate times the time resolution.
@@ -391,9 +395,12 @@ impl Layout {
         let ec = b.resource(ELECTRIC_CHARGE);
         let bus = b.node_named(ec, "bus");
         // The vessel's heat bus (thermal.md THERM-1): no store of its own;
-        // what is put on it is what radiators take.
+        // it carries cold, the room there is for heat, which radiators make
+        // and what gives off heat uses up.
+        let cold = b.resource(catalog::COLD);
+        let cold_bus = b.node_named(cold, "cold bus");
+        // Heat itself is held only in an RTG's own mass.
         let heat = b.resource(catalog::HEAT);
-        let heat_bus = b.node_named(heat, "heat bus");
         let mut fluids = Fluids::default();
         let mut stores = Vec::new();
         let mut processes = Vec::new();
@@ -455,11 +462,11 @@ impl Layout {
                         b.process(Process::load(CLASS_HIGH).named("boiloff").input(own, kept).output(boiled, kept));
                         processes.push((ProcessKey::Leak(part.id, ti, stage), kept));
                         let demand = if stage <= tank.cooling_stage { 1.0 } else { 0.0 };
-                        // Its heat goes on the heat bus, and a cooler runs
-                        // only as far as something takes it (TANK-14).
-                        let mut p = Process::load(CLASS_HIGH).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept);
+                        // It uses cold for the heat it gives off, and runs
+                        // only as far as there is some (TANK-14).
+                        let mut p = Process::load(CLASS_SECOND).named("cryocooler").demand(demand).input(bus, cooler.watts).input(boiled, kept).output(own, kept);
                         if cooler.heat > 0.0 {
-                            p = p.output(heat_bus, cooler.heat);
+                            p = p.input(cold_bus, cooler.heat);
                         }
                         b.process(p);
                         processes.push((ProcessKey::Cooler(part.id, ti, stage), kept));
@@ -535,16 +542,17 @@ impl Layout {
                     processes.push((ProcessKey::RtgPassive(part.id), rtg.vacuum_rejection_w));
                 }
                 if rtg.max_heat_out_w > 0.0 {
-                    b.process(Process::load(CLASS_THERMAL).named("rtg outlet").input(node, rtg.max_heat_out_w).output(heat_bus, rtg.max_heat_out_w));
+                    b.process(Process::load(CLASS_THERMAL).named("rtg outlet").input(node, rtg.max_heat_out_w).input(cold_bus, rtg.max_heat_out_w));
                     processes.push((ProcessKey::RtgOutlet(part.id), rtg.max_heat_out_w));
                 }
             }
             if let Some(radiator) = def.radiator.as_ref().filter(|r| r.vacuum_w > 0.0) {
                 // A radiator takes heat off the bus up to its rating, its
                 // pump drawing in proportion (THERM-2), while it is out
-                // (THERM-3). In the radiator pumps' class (POW-18).
+                // (THERM-3). It is a producer of cold, so it runs only for
+                // a source of heat that wants it.
                 let demand = if part.radiator_out() { 1.0 } else { 0.0 };
-                let mut p = Process::load(CLASS_RADIATOR).named("radiator").demand(demand).input(heat_bus, radiator.vacuum_w);
+                let mut p = Process::producer(RADIATOR_RANK).named("radiator").demand(demand).output(cold_bus, radiator.vacuum_w);
                 if radiator.pump_w_per_w > 0.0 {
                     p = p.input(bus, radiator.vacuum_w * radiator.pump_w_per_w);
                 }
@@ -3376,11 +3384,11 @@ mod tests {
         assert_eq!(lh2.cooler_power().0, 0.0);
         assert!((lh2.boiloff_rate - lh2_boiloff(0.10)).abs() < 1e-15, "{}", lh2.boiloff_rate);
 
-        // POW-18: coolers are in the avionics' class, so a shortage is
-        // shared between them. A generator that makes the avionics' 30 W
-        // and half of what the cooler wants, and a flat battery: each gets
-        // the same fraction of what it asks, and the loss lies that far
-        // between the two shares (it is linear in what the cooler gets).
+        // POW-18: coolers are served after the avionics. A generator that
+        // makes the avionics' 30 W and half of what the cooler wants, and a
+        // flat battery: the avionics have theirs, the cooler gets its half,
+        // and the loss lies that far between the two shares (it is linear
+        // in what the cooler gets).
         let (mut w, v) = launched("two-stage");
         part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
         let rtg = part_mut(&mut w, v, "rtg");
@@ -3389,8 +3397,8 @@ mod tests {
         rtg.def = Some(std::sync::Arc::new(weaker));
         let mut sims = Sims::new();
         sims.sync(&mut w, &bodies());
-        let served = (30.0 + cooler_watts() / 2.0) / (30.0 + cooler_watts());
-        assert!((part(&w, v, "probeCore").devices.load - served).abs() < 1e-9, "{}", part(&w, v, "probeCore").devices.load);
+        let served = 0.5;
+        assert_eq!(part(&w, v, "probeCore").devices.load, 1.0);
         let lh2 = &part(&w, v, "cryoTank").tanks[0];
         assert!((lh2.cooler_stages[0].activity - served).abs() < 1e-9, "{}", lh2.cooler_stages[0].activity);
         assert!((lh2.cooler_power().0 - cooler_watts() * served).abs() < 1e-9 && (lh2.cooler_power().1 - cooler_watts()).abs() < 1e-12);
@@ -3404,6 +3412,26 @@ mod tests {
         let lost = start - total(&w, v, "Liquid Hydrogen", 10_000.0);
         assert!((lost - lh2_boiloff(0.01) * 10_000.0).abs() < 1e-9, "{lost}");
         assert_eq!(total(&w, v, "Liquid Oxygen", 10_000.0), total(&w, v, "Liquid Oxygen", 0.0));
+    }
+
+    #[test]
+    fn pow_18_avionics_keep_their_power_before_a_cooler_keeps_its_cold() {
+        // A flat battery and a generator that makes less than the two of
+        // them ask: the avionics have theirs in full, whatever is short.
+        for short in [0.25, 0.5, 0.9] {
+            let (mut w, v) = launched("two-stage");
+            part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
+            let rtg = part_mut(&mut w, v, "rtg");
+            let mut weaker = (**rtg.def.as_ref().unwrap()).clone();
+            weaker.generator_watts = 30.0 + cooler_watts() * (1.0 - short);
+            rtg.def = Some(std::sync::Arc::new(weaker));
+            let mut sims = Sims::new();
+            sims.sync(&mut w, &bodies());
+            let avionics = part(&w, v, "probeCore").devices.load;
+            assert_eq!(avionics, 1.0, "the avionics keep their power");
+            let cooler = part(&w, v, "cryoTank").tanks[0].cooler_stages[0].activity;
+            assert!((cooler - (1.0 - short)).abs() < 1e-9, "the cooler bears the whole shortage: {cooler}");
+        }
     }
 
     #[test]

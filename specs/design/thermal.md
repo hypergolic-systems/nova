@@ -8,7 +8,7 @@ This spec names no part. Each radiator's and RTG's figures are in its part defin
 
 ## 1. The heat bus
 
-**THERM-1.** Each vessel has one heat bus. The parts that make heat put it on the bus; the vessel's radiators take it off. The bus holds nothing: what goes on it is, at every moment, what the radiators take, so a heat source runs only as far as there is radiator capacity for its heat.
+**THERM-1.** Each vessel has one heat bus. The parts that make heat put it on the bus; the vessel's radiators take it off. The bus holds nothing: what goes on it is, at every moment, what the radiators take, so a heat source runs only as far as there is radiator capacity for its heat. What the bus has to share out is therefore room for heat, which is called *cold* here: heat sources use it, radiators provide it. Radiators provide it only as heat sources ask for it, and no power source runs only to give a radiator something to reject.
 
 ## 2. Radiators
 
@@ -27,7 +27,7 @@ Open: does an RTG at its limit take damage?
 
 ## 4. Who is served first
 
-**THERM-5.** An RTG sheds what it can by itself before it puts anything on the bus. On the bus, an RTG's heat and an ion engine's (ENG-18) take the radiators' capacity before anything else; cryocoolers get what is left, and one that gets less than its heat runs that much less (TANK-14).
+**THERM-5.** An RTG sheds what it can by itself before it puts anything on the bus. On the bus, an RTG's heat and an ion engine's (ENG-18) take the radiators' capacity before anything else; cryocoolers get what is left, and one that gets less than its heat runs that much less (TANK-14). Cryocoolers also come after the avionics: they are in the second power class (POW-18), so a shortage of power never takes it from the avionics to keep a cooler running.
 
 ## 5. What there is to know
 
