@@ -3,8 +3,9 @@
 use nova_terrain::{recipe, Terrain};
 fn main() {
     let every = std::env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(200_000usize);
-    for name in ["Kerbin", "Mun", "Duna"] {
-        let t = Terrain::new(recipe::by_name(name).unwrap(), Vec::new());
+    for planet in recipe::all() {
+        let name = planet.name;
+        let t = Terrain::new(planet, Vec::new());
         let sums: Vec<[u64; 2]> = std::thread::scope(|s| {
             let hands: Vec<_> = (0..16).map(|w| { let t = &t; s.spawn(move || {
                 let mut h = [0xcbf2_9ce4_8422_2325u64; 2];

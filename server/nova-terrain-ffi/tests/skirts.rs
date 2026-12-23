@@ -9,6 +9,9 @@
 use std::ffi::CString;
 use std::mem::MaybeUninit;
 
+#[path = "../../nova-terrain/tests/common/mod.rs"]
+mod common;
+
 use nova_terrain::math::{dot, sub, V};
 use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain, CELLS};
 use nova_terrain_ffi::*;
@@ -180,7 +183,7 @@ fn open(name: &str) -> (Terrain, *mut Handle) {
 #[test]
 fn skirts_reach_below_a_coarser_neighbour_at_the_worst_cliffs() {
     std::thread::scope(|all| {
-        for planet in ["Kerbin", "Mun", "Duna"] {
+        for planet in common::planets().iter().map(|p| p.name) {
             all.spawn(move || {
                 let (t, h) = open(planet);
                 let mut random = Random(7);
@@ -273,7 +276,7 @@ fn no_gap_opens_beside_a_patch_when_the_ground_is_edited() {
 #[ignore]
 fn how_many_sides_are_open() {
     std::thread::scope(|all| {
-        for planet in ["Kerbin", "Mun", "Duna"] {
+        for planet in common::planets().iter().map(|p| p.name) {
             for part in 0..4u64 {
                 all.spawn(move || {
                     let (t, h) = open(planet);
@@ -318,7 +321,7 @@ fn how_many_sides_are_open() {
 #[test]
 #[ignore]
 fn what_the_depth_costs() {
-    for planet in ["Kerbin", "Mun", "Duna"] {
+    for planet in common::planets().iter().map(|p| p.name) {
         let (t, h) = open(planet);
         let mut random = Random(5);
         for below in 0..4 {

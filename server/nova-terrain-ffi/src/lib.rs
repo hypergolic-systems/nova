@@ -218,7 +218,7 @@ pub unsafe extern "C" fn nt_info(h: *const Handle, out: *mut NtInfo) -> bool {
     with(h, false, |h| {
         let terrain = h.queue.terrain();
         let p = terrain.planet();
-        *out.as_mut()? = NtInfo { radius_m: p.radius_m, max_relief_m: p.max_relief_m, max_level: p.max_level as u32, sea: p.sea as u32, palette: p.palette, rock_slope: ROCK_SLOPE.map(|c| c as f32), rock_shade: ROCK_SHADE.map(|c| c as f32), _pad: 0.0 };
+        *out.as_mut()? = NtInfo { radius_m: p.radius_m, max_relief_m: p.max_relief_m, max_level: p.max_level as u32, sea: p.sea.is_some() as u32, palette: p.palette, rock_slope: ROCK_SLOPE.map(|c| c as f32), rock_shade: ROCK_SHADE.map(|c| c as f32), _pad: 0.0 };
         Some(true)
     })
 }

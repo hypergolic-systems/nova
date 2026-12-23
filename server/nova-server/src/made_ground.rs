@@ -104,9 +104,9 @@ pub fn planets(bodies: &mut [Body]) -> BTreeMap<u32, Arc<Terrain>> {
     for b in bodies {
         let Some(planet) = nova_terrain::recipe::by_name(&b.name).filter(|p| (p.radius_m - b.radius).abs() <= RADIUS_MATCH_M) else { continue };
         b.surface = nova_sim::Surface {
-            ocean: planet.sea,
+            ocean: planet.sea.is_some(),
             highest_m: planet.max_relief_m,
-            lowest_m: if planet.sea { 0.0 } else { -planet.max_relief_m },
+            lowest_m: if planet.sea.is_some() { 0.0 } else { -planet.max_relief_m },
             lattice: Some(QuadLattice::cube(planet.max_level.into())),
         };
         out.insert(b.id.0, Arc::new(Terrain::new(planet, Vec::new())));
@@ -160,7 +160,7 @@ fn patch_key(k: QuadKey) -> PatchKey {
 /// the ground's, or the sea's where there is one above it.
 pub fn surface_height(terrain: &Terrain, dir: V3) -> f64 {
     let h = terrain.height([dir.x, dir.y, dir.z]);
-    if terrain.planet().sea {
+    if terrain.planet().sea.is_some() {
         h.max(0.0)
     } else {
         h
@@ -736,7 +736,7 @@ fn meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> {
 fn whole_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> {
     const N: usize = CELLS + 1;
     let radius = terrain.planet().radius_m;
-    let sea = terrain.planet().sea;
+    let sea = terrain.planet().sea.is_some();
     // A row of a patch is a task: one patch is made on many threads.
     // The first is its centre.
     let mut rows: Vec<(PatchKey, usize)> = quads.iter().flat_map(|k| (0..=N).map(|j| (patch_key(*k), j))).collect();
@@ -906,7 +906,7 @@ mod tests {
                 assert_eq!(vertices.len(), drawn.positions.len());
                 for (v, d) in vertices.iter().zip(&drawn.positions) {
                     let d = V3::from_array(drawn.centre) + V3::new(d[0] as f64, d[1] as f64, d[2] as f64);
-                    if p.sea && d.length() < p.radius_m {
+                    if p.sea.is_some() && d.length() < p.radius_m {
                         assert!((v.length() - p.radius_m).abs() < 1e-6);
                     } else {
                         assert_eq!(*v, d);

@@ -21,11 +21,7 @@ fn main() {
     let t = Terrain::new(recipe::by_name(&a[0]).expect("a planet"), Vec::new());
     let g = t.bake(a[1].parse().unwrap(), a[2].parse().unwrap());
     let views: Vec<Vec<f64>> = a[4..].iter().map(|v| v.split(',').map(|n| n.parse().unwrap()).collect()).collect();
-    let rim: [f64; 3] = match a[0].as_str() {
-        "Kerbin" => [0.42, 0.68, 0.86],
-        "Duna" => [0.16, 0.10, 0.08],
-        _ => [0.0; 3],
-    };
+    let rim = t.planet().air.map_or([0.0; 3], |a| a.rim);
     let mut out = vec![0u8; SIZE * SIZE * 3 * views.len()];
     for (k, v) in views.iter().enumerate() {
         let up = math::direction(v[0], v[1]);

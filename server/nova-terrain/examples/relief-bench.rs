@@ -1,8 +1,9 @@
 //! What a patch's relief costs: milliseconds of one thread, over a planet.
 use nova_terrain::{recipe, PatchKey, Terrain};
 fn main() {
-    for name in ["Kerbin", "Mun", "Duna"] {
-        let t = Terrain::new(recipe::by_name(name).unwrap(), Vec::new());
+    for planet in recipe::all() {
+        let name = planet.name;
+        let t = Terrain::new(planet, Vec::new());
         println!("{name}: ms a patch, its mesh and its relief");
         for level in [2, 5, 7, 8, 9, 10, 11, 12].into_iter().filter(|l| t.has_relief(*l)) {
             let n = 12;

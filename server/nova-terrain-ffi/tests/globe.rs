@@ -3,6 +3,9 @@
 use std::ffi::CString;
 use std::ptr::null;
 
+#[path = "../../nova-terrain/tests/common/mod.rs"]
+mod common;
+
 use nova_terrain::{recipe, GlobeMaps, Terrain};
 use nova_terrain_ffi::*;
 
@@ -61,7 +64,7 @@ fn pixel7(data: &[u8], wide: usize, x: usize, y: usize) -> [f64; 4] {
 #[test]
 fn the_textures_are_the_maps() {
     const W: usize = 1024;
-    for p in recipe::all() {
+    for p in common::planets() {
         let g = globe(p.name, W as u32, None);
         let view = unsafe { &*g };
         let [colour, normal] = maps(view);
@@ -89,7 +92,7 @@ fn the_textures_are_the_maps() {
 /// place on the mesh wears the pixel over that place.
 #[test]
 fn the_mesh_is_the_planet() {
-    for p in recipe::all() {
+    for p in common::planets() {
         let g = globe(p.name, 512, None);
         let view = unsafe { &*g };
         let v = vertices(view);
@@ -101,7 +104,7 @@ fn the_mesh_is_the_planet() {
             let dir = [x / r, z / r, y / r];
             let above = (r / 1000.0 - 1.0) * p.radius_m;
             let want = t.sample(dir, std::f64::consts::TAU * p.radius_m / 512.0).height_m;
-            let want = if p.sea { want.max(0.0) } else { want };
+            let want = if p.sea.is_some() { want.max(0.0) } else { want };
             worst += (above - want).abs() / v.len() as f64;
             tall = tall.max(above);
             // Where it is on the map: longitude, latitude.

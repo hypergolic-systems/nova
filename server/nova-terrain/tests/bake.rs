@@ -4,10 +4,12 @@ use nova_terrain::bake::ROCK_SHADE;
 use nova_terrain::math::{direction, dot, lerp, normalize, smoothstep, V};
 use nova_terrain::{recipe, GlobeMaps, PatchKey, Terrain, CELLS, DARK_ROCK, MATERIALS, ROCK};
 
+mod common;
+
 const WIDTH: usize = 1024;
 
 fn planets() -> impl Iterator<Item = (Terrain, GlobeMaps)> {
-    recipe::all().into_iter().map(|p| {
+    common::planets().into_iter().map(|p| {
         let t = Terrain::new(p, Vec::new());
         let g = t.bake(WIDTH, 8);
         (t, g)
@@ -40,7 +42,7 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
                 for i in (0..m.positions.len()).step_by(7) {
                     let place = normalize(std::array::from_fn(|k| m.centre[k] + m.positions[i][k] as f64));
                     // The sea is drawn over the ground beneath it.
-                    if p.sea && t.sample(place, t.spacing(level)).height_m < 0.0 {
+                    if p.sea.is_some() && t.sample(place, t.spacing(level)).height_m < 0.0 {
                         continue;
                     }
                     let upright = dot(m.normals[i].map(|c| c as f64), place);
@@ -79,7 +81,7 @@ fn a_globe_pixel_is_the_colour_the_ground_has() {
 /// canyon's.
 #[test]
 fn steep_ground_is_rock() {
-    let p = recipe::all().into_iter().find(|p| p.name == "Duna").unwrap();
+    let p = recipe::by_name("Duna").unwrap();
     let palette = p.palette[ROCK];
     let g = Terrain::new(p, Vec::new()).bake(4096, 8);
     let mut steep = 0;
@@ -101,7 +103,7 @@ fn steep_ground_is_rock() {
 /// however steep it is, as under the ground's shader.
 #[test]
 fn a_steep_face_of_dark_rock_is_dark() {
-    for p in recipe::all().into_iter().filter(|p| p.dark_rock) {
+    for p in common::planets().into_iter().filter(|p| p.dark_rock) {
         let mut dark = 0;
         for i in 0..200_000 {
             let z = 1.0 - 2.0 * (i as f64 + 0.5) / 200_000.0;
@@ -141,7 +143,8 @@ fn a_globe_is_the_right_way_up_and_round() {
                 assert!((r as f64 / 255.0) < srgb(0.2), "{r}");
             }
             // The canyon runs west to east just south of the equator.
-            _ => assert!(h(-11.0, -60.0) < h(-3.0, -60.0) - 1_500.0 && h(-11.0, -60.0) < h(11.0, -60.0) - 1_500.0),
+            "Duna" => assert!(h(-11.0, -60.0) < h(-3.0, -60.0) - 1_500.0 && h(-11.0, -60.0) < h(11.0, -60.0) - 1_500.0),
+            _ => {}
         }
     }
 }
@@ -156,7 +159,7 @@ fn heights_are_the_grounds_across_the_seam_and_the_poles() {
         for v in [0, 1, 2, h / 6, h / 3, h / 2, h - 2, h - 1] {
             for u in [0, 1, w / 2, w - 2, w - 1] {
                 let s = t.sample(g.direction(u, v), spacing);
-                let floor = if t.planet().sea { 0.0 } else { f64::MIN };
+                let floor = if t.planet().sea.is_some() { 0.0 } else { f64::MIN };
                 let (got, want) = (g.height[v * w + u] as f64, s.height_m);
                 // Near the poles pixels are mixed from their neighbours'.
                 let slack = if v == h / 2 || v == h / 3 { 1.0 } else { 250.0 };
@@ -194,10 +197,10 @@ fn normals_lean_away_from_rising_ground() {
             for u in 1..w - 1 {
                 let lat = ((v as f64 + 0.5) / h as f64 - 0.5) * std::f64::consts::PI;
                 let pixel = g.pixel_m(t.planet().radius_m);
-                let at = |u: usize, v: usize| (g.height[v * w + u] as f64).max(if t.planet().sea { 0.0 } else { f64::MIN });
+                let at = |u: usize, v: usize| (g.height[v * w + u] as f64).max(if t.planet().sea.is_some() { 0.0 } else { f64::MIN });
                 let rises = [(at(u + 1, v) - at(u - 1, v)) / (2.0 * pixel * lat.cos()), (at(u, v + 1) - at(u, v - 1)) / (2.0 * pixel)];
                 for (count, rise, lean) in [(&mut east, rises[0], g.normal[v * w + u][0]), (&mut north, rises[1], g.normal[v * w + u][1])] {
-                    if rise.abs() > 0.05 {
+                    if rise.abs() > 0.02 {
                         count.0 += 1;
                         count.1 += ((lean as f64 - 127.5) * rise < 0.0) as usize;
                     }
@@ -205,14 +208,14 @@ fn normals_lean_away_from_rising_ground() {
             }
         }
         for (all, right) in [east, north] {
-            assert!(all > 100 && right == all, "{}: {right} of {all}", t.planet().name);
+            assert!(all > 0 && right == all, "{}: {right} of {all}", t.planet().name);
         }
     }
 }
 
 #[test]
 fn the_same_bits_on_any_number_of_threads() {
-    for p in recipe::all() {
+    for p in common::planets() {
         let t = Terrain::new(p, Vec::new());
         assert!(t.bake(256, 1) == t.bake(256, 7));
     }

@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
 use nova_terrain::math::{add, cross, direction, length, lerp, normalize, scale, unit, Detail, V};
-use nova_terrain::{recipe, Terrain};
+use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
+
+mod common;
 
 fn terrain(name: &str) -> Terrain {
     Terrain::new(recipe::by_name(name).unwrap(), Vec::new())
@@ -231,8 +233,7 @@ fn crater_depth_follows_diameter() {
 
 #[test]
 fn every_zone_is_found_on_its_planet() {
-    for p in recipe::all() {
-        let t = Terrain::new(p, Vec::new());
+    for t in common::terrains() {
         let mut found: HashMap<u16, usize> = HashMap::new();
         for d in spread(30_000) {
             *found.entry(t.sample(d, 0.0).zone).or_default() += 1;
@@ -241,6 +242,20 @@ fn every_zone_is_found_on_its_planet() {
             assert!(found.remove(&(i as u16)).is_some_and(|n| n >= 5), "{} has next to no {name}", t.planet().name);
         }
         assert!(found.is_empty(), "{} has zones with no name", t.planet().name);
+    }
+}
+
+/// Its finest cells are small enough to stand on and no smaller than they need
+/// be, its ground stays well clear of its centre, and a globe kept on disk is
+/// made again when its own file changes.
+#[test]
+fn every_planet_is_one_the_game_can_hold() {
+    for p in common::planets() {
+        let cell_m = PatchKey::side(p.max_level) * p.radius_m / CELLS as f64;
+        assert!((1.2..3.0).contains(&cell_m), "{}'s finest cells are {cell_m:.2} m", p.name);
+        assert!(p.max_relief_m < 0.6 * p.radius_m, "{}: relief of {} m on a radius of {} m", p.name, p.max_relief_m, p.radius_m);
+        let own = format!("name: \"{}\"", p.name);
+        assert!(std::str::from_utf8(p.source).unwrap().contains(&own), "{}'s `source` is another planet's file", p.name);
     }
 }
 
@@ -338,17 +353,16 @@ fn in_zone(name: &str, zone: &str, most: usize) -> Vec<(V, f64, f64, usize)> {
     spread(60_000).filter(|d| t.sample(*d, 500.0).zone == zone).step_by(3).take(most).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect()
 }
 
+/// All over each planet; in every one of its zones, for a rare one is easily
+/// missed; and at its poles, where whatever goes by longitude goes wrong.
 #[test]
-fn kerbin_has_no_tears() {
-    no_tears("Kerbin", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
-}
-#[test]
-fn the_mun_has_no_tears() {
-    no_tears("Mun", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
-}
-#[test]
-fn duna_has_no_tears() {
-    no_tears("Duna", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+fn no_planet_is_torn() {
+    for p in common::planets() {
+        let mut walks: Vec<_> = spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect();
+        walks.extend(p.zones.iter().flat_map(|z| in_zone(p.name, z, 100)));
+        walks.extend((0..16).flat_map(|k| [1.0, -1.0].map(|z| (normalize([1e-7, 0.0, z]), k as f64 * 11.0, 2.0, 200))));
+        no_tears(p.name, &walks);
+    }
 }
 /// Where gullies meet crests, and where tears of up to 104 m once stood.
 #[test]
@@ -587,9 +601,9 @@ fn slopes_vanish_in_the_middle_of_round_things() {
 /// coarse sample too.
 #[test]
 fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
-    for (name, zones) in [("Kerbin", &["Mountains", "Highlands", "Coast", "Archipelago", "Steppe"][..]), ("Mun", &["Basin Rim", "Rayed Crater", "Highlands", "Rille", "Mare"]), ("Duna", &["Great Canyon", "Shield Volcano", "Southern Highlands", "Northern Lowlands", "Dune Sea", "Polar Cap"])] {
-        let t = terrain(name);
-        for d in zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
+    for p in common::planets() {
+        let (name, t) = (p.name, terrain(p.name));
+        for d in p.zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
             let fine = t.height(d);
             for spacing in [8.0, 20.0, 45.0, 90.0, 180.0, 400.0, 900.0, 2_000.0] {
                 let s = t.sample(d, spacing);
@@ -605,8 +619,8 @@ fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
 /// rescale them.
 #[test]
 fn material_shares_come_to_one() {
-    for name in ["Kerbin", "Mun", "Duna"] {
-        let t = terrain(name);
+    for t in common::terrains() {
+        let name = t.planet().name;
         for d in spread(40_000) {
             // What the recipe says, before `sample` makes any sum come to 1.
             let m = (t.planet().surface)(t.planet(), d, &mut Detail::new(5.0)).material;

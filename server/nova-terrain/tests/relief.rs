@@ -1,7 +1,10 @@
 //! What holds of a patch's relief, whatever the recipe.
 
 use nova_terrain::math::{add, cross, direction, dot, length, scale, sub};
-use nova_terrain::{recipe, PatchKey, Side, Terrain, Texel, BORDER, CELLS, INNER, TEXELS};
+use nova_terrain::{PatchKey, Side, Terrain, Texel, BORDER, CELLS, INNER, TEXELS};
+
+mod common;
+use common::terrains;
 
 /// Patches of a few sizes in unlike country: the space centre's, the hills
 /// and mountains beyond, and some spread over the planet.
@@ -14,9 +17,6 @@ fn patches(t: &Terrain) -> Vec<PatchKey> {
         }
     }
     out
-}
-fn terrains() -> Vec<Terrain> {
-    recipe::all().into_iter().map(|p| Terrain::new(p, Vec::new())).collect()
 }
 fn normal(key: PatchKey, t: &Texel) -> [f64; 3] {
     let [x, y, up] = key.axes();

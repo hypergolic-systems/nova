@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use nova_terrain::bake::{fingerprint, srgb, FINGERPRINT};
+use nova_terrain::bake::{fingerprint, srgb};
 use nova_terrain::{recipe, GlobeMaps, Planet, Terrain};
 
 use crate::queue::stand_back;
@@ -17,7 +17,9 @@ use crate::guard;
 
 /// What a kept globe has to have been made by: the planet, and what this file
 /// makes of its maps.
-const MADE_BY: u64 = fingerprint(FINGERPRINT, include_bytes!("globe.rs"));
+fn made_by(planet: &Planet) -> [u8; 8] {
+    fingerprint(planet.fingerprint(), include_bytes!("globe.rs")).to_le_bytes()
+}
 /// Quads round the mesh, and half as many from pole to pole: the most with
 /// 16-bit indices.
 const ROUND: usize = 360;
@@ -109,7 +111,7 @@ pub unsafe extern "C" fn nt_globe(planet: *const c_char, width: u32, threads: u3
 pub unsafe extern "C" fn nt_globe_kept(planet: *const c_char, width: u32, dxt5: u32, keep: *const c_char) -> bool {
     guard(false, || {
         let (Some(planet), Some(keep)) = (text(planet).and_then(recipe::by_name), text(keep)) else { return false };
-        width.is_power_of_two() && open(&file(Path::new(keep), planet.name, width as usize, dxt5 != 0), map_bytes(width as usize)).is_some()
+        width.is_power_of_two() && open(&file(Path::new(keep), planet.name, width as usize, dxt5 != 0), map_bytes(width as usize), made_by(&planet)).is_some()
     })
 }
 
@@ -131,7 +133,7 @@ type Made = (Vec<u8>, Vec<u8>, Vec<GlobeVertex>);
 fn make(planet: Planet, width: usize, threads: usize, plain: bool, keep: Option<&Path>, stop: &(dyn Fn() -> bool + Sync)) -> Option<Globe> {
     let file = keep.map(|k| file(k, planet.name, width, plain));
     let bytes = map_bytes(width);
-    let read = file.as_deref().and_then(|f| read(f, bytes));
+    let read = file.as_deref().and_then(|f| read(f, bytes, made_by(&planet)));
     let kept = read.is_some();
     let fresh = || -> Option<Made> {
         let maps = Terrain::new(planet.clone(), Vec::new()).bake_unless(width, threads, stop)?;
@@ -142,7 +144,7 @@ fn make(planet: Planet, width: usize, threads: usize, plain: bool, keep: Option<
         let vertices = vertices(&maps, &planet);
         if let Some(f) = &file {
             // Not kept: made again the next time.
-            let _ = write(f, &colour, &normal, &vertices);
+            let _ = write(f, &colour, &normal, &vertices, made_by(&planet));
         }
         Some((colour, normal, vertices))
     };
@@ -188,7 +190,7 @@ fn vertices(maps: &GlobeMaps, planet: &Planet) -> Vec<GlobeVertex> {
             let x = i as f64 / ROUND as f64;
             let (e, n) = ((x % 1.0 - 0.5) * std::f64::consts::TAU).sin_cos();
             let h = pole.unwrap_or_else(|| maps.height_at(x % 1.0, y));
-            let h = if planet.sea { h.max(0.0) } else { h };
+            let h = if planet.sea.is_some() { h.max(0.0) } else { h };
             let up = [c * n, s, c * e];
             let r = MESH_RADIUS * (1.0 + h / planet.radius_m);
             out.push(GlobeVertex { position: up.map(|u| (u * r) as f32), normal: up.map(|u| u as f32), tangent: [-e as f32, 0.0, n as f32, -1.0], uv: [x as f32, y as f32] });
@@ -401,7 +403,7 @@ fn file(keep: &Path, planet: &str, width: usize, plain: bool) -> PathBuf {
 const VERTICES: usize = (ROUND + 1) * (ROUND / 2 + 1);
 
 /// A kept globe that is whole and this version's, past its first mark.
-fn open(file: &Path, bytes: usize) -> Option<std::fs::File> {
+fn open(file: &Path, bytes: usize, made_by: [u8; 8]) -> Option<std::fs::File> {
     let mut f = std::fs::File::open(file).ok()?;
     let mut marks = [[0u8; 8]; 2];
     f.seek(SeekFrom::End(-8)).ok()?;
@@ -409,11 +411,11 @@ fn open(file: &Path, bytes: usize) -> Option<std::fs::File> {
     f.rewind().ok()?;
     f.read_exact(&mut marks[0]).ok()?;
     let whole = 16 + 2 * bytes + VERTICES * std::mem::size_of::<GlobeVertex>();
-    (marks == [MADE_BY.to_le_bytes(); 2] && f.metadata().ok()?.len() == whole as u64).then_some(f)
+    (marks == [made_by; 2] && f.metadata().ok()?.len() == whole as u64).then_some(f)
 }
 
-fn read(file: &Path, bytes: usize) -> Option<Made> {
-    let mut f = open(file, bytes)?;
+fn read(file: &Path, bytes: usize, made_by: [u8; 8]) -> Option<Made> {
+    let mut f = open(file, bytes, made_by)?;
     let (mut colour, mut normal) = (vec![0u8; bytes], vec![0u8; bytes]);
     f.read_exact(&mut colour).ok()?;
     f.read_exact(&mut normal).ok()?;
@@ -436,7 +438,7 @@ fn sweep(file: &Path) {
     }
 }
 
-fn write(file: &Path, colour: &[u8], normal: &[u8], vertices: &[GlobeVertex]) -> std::io::Result<()> {
+fn write(file: &Path, colour: &[u8], normal: &[u8], vertices: &[GlobeVertex], made_by: [u8; 8]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -446,7 +448,7 @@ fn write(file: &Path, colour: &[u8], normal: &[u8], vertices: &[GlobeVertex]) ->
     aside.push(format!(".{}", std::process::id()));
     let aside = PathBuf::from(aside);
     let done = std::fs::File::create(&aside).and_then(|mut f| {
-        for part in [&MADE_BY.to_le_bytes()[..], colour, normal, raw(vertices), &MADE_BY.to_le_bytes()] {
+        for part in [&made_by[..], colour, normal, raw(vertices), &made_by] {
             f.write_all(part)?;
         }
         Ok(())

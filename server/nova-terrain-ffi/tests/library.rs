@@ -6,6 +6,9 @@ use std::mem::MaybeUninit;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+#[path = "../../nova-terrain/tests/common/mod.rs"]
+mod common;
+
 use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain, CELLS};
 use nova_terrain_ffi::*;
 
@@ -304,7 +307,7 @@ fn vertices_are_on_the_ground_and_triangles_face_the_sky() {
 #[test]
 fn skirts_reach_below_a_coarser_neighbour() {
     const N: usize = CELLS + 1;
-    for planet in ["Mun", "Kerbin", "Duna"] {
+    for planet in common::planets().iter().map(|p| p.name) {
         let h = open(planet, 4);
         let finest = recipe::by_name(planet).unwrap().max_level;
         for level in 1..=finest {

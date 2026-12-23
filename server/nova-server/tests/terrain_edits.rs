@@ -529,8 +529,9 @@ fn what_cannot_be_changed_is_refused() {
     refuse(&mut rig, edit(mun, at, crater(50.0, -5.0)), InvalidArgument);
     refuse(&mut rig, Op::DevTerrainEdit(cp::DevTerrainEdit { body: mun, latitude: 0.3, longitude: 0.7, shape: None }), InvalidArgument);
     refuse(&mut rig, edit(9_999, at, mound(50.0, 5.0)), UnknownTarget);
-    let minmus = rig.body("Minmus").id.0;
-    refuse(&mut rig, edit(minmus, at, mound(50.0, 5.0)), UnknownTarget);
+    // The Sun has no ground.
+    let sun = rig.body("Kerbol").id.0;
+    refuse(&mut rig, edit(sun, at, mound(50.0, 5.0)), UnknownTarget);
     assert_eq!(rig.lists.len(), lists, "nothing to tell");
     // One place, again and again.
     let mut n = 0;

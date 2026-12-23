@@ -16,16 +16,18 @@ fn select(t: &Terrain, eye: V, ahead: V, out: &mut Vec<PatchKey>, key: PatchKey)
     let r = t.planet().radius_m;
     let side = PatchKey::side(key.level) * r;
     let middle = scale(key.centre(), r + if key.level > 4 { t.sample(key.centre(), side).height_m } else { 0.0 });
-    let (away, bound) = (sub(middle, eye), side * 0.75 + 8_000f64.min(side * 0.5));
+    let most = t.planet().max_relief_m;
+    let (away, bound) = (sub(middle, eye), side * 0.75 + most.min(side * 0.5));
     let d = length(away);
-    let low = r - 6_000.0;
-    let horizon = (dot(eye, eye) - low * low).max(0.0).sqrt() + ((r + 12_000.0).powi(2) - low * low).sqrt();
+    let low = r - most;
+    let horizon = (dot(eye, eye) - low * low).max(0.0).sqrt() + ((r + most).powi(2) - low * low).sqrt();
     // Behind the camera, or over the horizon.
     if d - bound > horizon || (dot(away, ahead) < 0.35 * d - 1.6 * bound && key.level > 2) {
         return;
     }
     // As the client's PatchTree.ReachOf does, at its highest terrain detail.
-    let rough = |t: &Terrain| if key.level < 7 { 0.0 } else { (t.sample(key.centre(), t.spacing(key.level)).omitted_m / 0.012).min(3.0 * side) };
+    let curved = (t.planet().max_level - 6).min(7);
+    let rough = |t: &Terrain| if key.level < curved { 0.0 } else { (t.sample(key.centre(), t.spacing(key.level)).omitted_m / 0.012).min(3.0 * side) };
     if key.level < t.planet().max_level && (key.level < 3 || d < 1.7 * side || d < 3.0 * side && d < rough(t)) {
         key.children().into_iter().for_each(|c| select(t, eye, ahead, out, c));
     } else {
@@ -40,7 +42,7 @@ fn main() {
     let t = Terrain::new(recipe::by_name(&a[0]).expect("a planet"), Vec::new());
     let planet = t.planet();
     let up = direction(number("--lat", 0.0), number("--lon", 0.0));
-    let eye = scale(up, planet.radius_m + t.height(up).max(if planet.sea { 0.0 } else { f64::MIN }) + number("--alt", 1_000.0));
+    let eye = scale(up, planet.radius_m + t.height(up).max(if planet.sea.is_some() { 0.0 } else { f64::MIN }) + number("--alt", 1_000.0));
     let east = normalize([-up[1], up[0], 0.0]);
     let north = cross(up, east);
     let (hd, pt) = (number("--heading", 0.0).to_radians(), number("--pitch", -12.0).to_radians());

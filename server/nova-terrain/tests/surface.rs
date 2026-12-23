@@ -1,6 +1,9 @@
 //! What holds of the ground everywhere, whatever the recipe.
 
-use nova_terrain::{math, recipe, PatchKey, Side, Terrain};
+use nova_terrain::{math, PatchKey, Side};
+
+mod common;
+use common::terrains;
 
 /// Directions spread evenly over the sphere, with the places a cube-sphere
 /// goes wrong at: poles, face centres, cube edges and corners.
@@ -26,9 +29,6 @@ fn directions(n: usize) -> Vec<[f64; 3]> {
     out
 }
 
-fn terrains() -> Vec<Terrain> {
-    recipe::all().into_iter().map(|p| Terrain::new(p, Vec::new())).collect()
-}
 
 #[test]
 fn noise_is_continuous() {

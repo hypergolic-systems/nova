@@ -33,8 +33,10 @@ pub struct Planet {
     pub radius_m: f64,
     /// The level of the finest patches.
     pub max_level: u8,
-    /// Whether there is a sea at the radius.
-    pub sea: bool,
+    /// What there is at the radius, if there is a sea.
+    pub sea: Option<Sea>,
+    /// None where there is no air.
+    pub air: Option<Air>,
     pub seed: u64,
     /// No ground is farther from the radius than this.
     pub max_relief_m: f64,
@@ -48,6 +50,29 @@ pub struct Planet {
     /// The same over a grid, and what each leaves out, m: for less, and not to
     /// the bit. For drawing only.
     pub surfaces: fn(&Planet, &Grid) -> Vec<(Surface, f64)>,
+    /// The file of its recipe: a globe kept on disk is made again when it
+    /// changes ([`Planet::fingerprint`]).
+    pub source: &'static [u8],
+}
+
+/// A sea as the globe has it, linear. The game's shader wants the same colours
+/// (`Look.Sea`, plugins/Nova.Client/Planet/Looks).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sea {
+    pub deep: [f32; 3],
+    pub shallows: [f32; 3],
+}
+
+/// The air in the pictures made without KSP (`examples/`), and nothing else:
+/// in KSP the haze follows stock's own sky.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Air {
+    /// Of what is far off, linear.
+    pub colour: [f64; 3],
+    /// Kerbin's is 0.9, Duna's 0.35.
+    pub much: f64,
+    /// Of the rim round the globe, as seen.
+    pub rim: [f64; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
