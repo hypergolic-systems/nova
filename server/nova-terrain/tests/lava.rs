@@ -508,6 +508,121 @@ fn no_lava_where_an_edit_moved_the_ground() {
     }
 }
 
+/// A crater has no lava within its rim, though between its bowl and its crest
+/// the ground is as high as it was; past what it threw out the lava lies as
+/// it did.
+#[test]
+fn no_lava_inside_a_crater_and_all_of_it_outside() {
+    let bare = kerbin();
+    let l = bare.lava().unwrap();
+    let main = live(l).max_by_key(|s| s.nodes.len()).unwrap();
+    let lake = live(l).max_by(|a, b| a.nodes[0].wide_m.total_cmp(&b.nodes[0].wide_m)).unwrap();
+    for (at, radius_m, depth_m) in [(main.nodes[main.nodes.len() / 2].at, 60.0, 12.0), (main.nodes[main.nodes.len() / 3].at, 25.0, 1.5), (lake.nodes[0].at, 100.0, 20.0)] {
+        let dir = l.direction(at);
+        let t = Terrain::new(recipe::kerbin(), vec![Edit { id: 1, dir, shape: EditShape::Crater { radius_m, depth_m } }]);
+        let (mut inside, mut outside) = (0, 0);
+        for level in 12..=t.planet().max_level {
+            let spacing = t.spacing(level);
+            if spacing > radius_m / 2.0 {
+                continue;
+            }
+            let k = PatchKey::containing(dir, level);
+            for k in [k].into_iter().chain(Side::ALL.map(|s| k.neighbour(s))) {
+                let (Some(was), now) = (bare.patch_lava(k), t.patch_lava(k)) else { continue };
+                for (i, was) in was.iter().enumerate().filter(|(_, w)| w.edge_m > 0.0) {
+                    let p = k.direction((i % N) as i64, (i / N) as i64);
+                    let far = length([p[0] - dir[0], p[1] - dir[1], p[2] - dir[2]]) * t.planet().radius_m;
+                    let here = now.as_ref().is_some_and(|n| n[i].edge_m > 0.0);
+                    if far < radius_m {
+                        assert!(!here, "{k:?}: lava {far:.1} m from the middle of a crater of {radius_m} m");
+                        inside += 1;
+                    } else if t.moved_m(p, l.at(p, spacing).unwrap().surface_m, spacing) < 0.99 * nova_terrain::lava::MOVED_M {
+                        assert!(here, "{k:?}: no lava {far:.1} m from the middle of a crater of {radius_m} m, where there was {} m", was.edge_m);
+                        outside += 1;
+                    }
+                }
+            }
+        }
+        assert!(inside > 0 && outside > 0, "{inside} {outside}");
+    }
+}
+
+/// Whoever keeps meshes makes again those `edit_redraws` names, and no other:
+/// no other may have other lava.
+#[test]
+fn an_edit_changes_lava_only_where_it_redraws() {
+    let bare = kerbin();
+    let l = bare.lava().unwrap();
+    let main = live(l).max_by_key(|s| s.nodes.len()).unwrap();
+    let lake = live(l).max_by(|a, b| a.nodes[0].wide_m.total_cmp(&b.nodes[0].wide_m)).unwrap().nodes[0];
+    let k = main.nodes.len() / 2;
+    let (n, r) = (main.nodes[k], right(&main.nodes[k], &main.nodes[k + 1]));
+    let aside = |n: &Node, m: f64| [n.at[0] + r[0] * m, n.at[1] + r[1] * m];
+    let (mut kept, mut changed, mut beside) = (0, 0, 0);
+    for at in [n.at, aside(&n, n.wide_m), aside(&n, n.wide_m + 40.0), lake.at, aside(&lake, lake.wide_m), aside(&lake, -lake.wide_m - 60.0)] {
+        for shape in [EditShape::Crater { radius_m: 30.0, depth_m: 6.0 }, EditShape::Crater { radius_m: 150.0, depth_m: 30.0 }, EditShape::Mound { radius_m: 40.0, height_m: 8.0 }, EditShape::Mound { radius_m: 200.0, height_m: 30.0 }] {
+            let edit = Edit { id: 1, dir: l.direction(at), shape };
+            let t = Terrain::new(recipe::kerbin(), vec![edit]);
+            for level in 5..=t.planet().max_level {
+                // Those round it, and as far out as it reaches.
+                let mut keys = vec![PatchKey::containing(edit.dir, level)];
+                let mut from = 0;
+                for _ in 0..3 {
+                    let to = keys.len();
+                    for i in from..to {
+                        for s in Side::ALL {
+                            let next = keys[i].neighbour(s);
+                            if !keys.contains(&next) {
+                                keys.push(next);
+                            }
+                        }
+                    }
+                    from = to;
+                }
+                for a in 0..24 {
+                    let (sin, cos) = (a as f64 * std::f64::consts::TAU / 24.0).sin_cos();
+                    for out in [0.5, 0.99, 1.01, 1.3] {
+                        let p = PatchKey::containing(l.direction([at[0] + cos * out * edit.reach_m(), at[1] + sin * out * edit.reach_m()]), level);
+                        if !keys.contains(&p) {
+                            keys.push(p);
+                        }
+                    }
+                }
+                for key in keys {
+                    let same = bare.patch_lava(key) == t.patch_lava(key);
+                    if t.edit_redraws(&edit, key) {
+                        changed += !same as usize;
+                    } else {
+                        assert!(same, "{key:?} has other lava and is not made again, {shape:?}");
+                        kept += 1;
+                        beside += bare.patch_lava(key).is_some() as usize;
+                    }
+                }
+            }
+        }
+    }
+    assert!(changed > 100 && kept > 100 && beside > 100, "{changed} {kept} {beside}");
+}
+
+/// How far a place in a crater is from the lava left is what the lights on
+/// its slope go by: it changes no faster than the place does.
+#[test]
+fn a_crater_knows_how_far_the_lava_is() {
+    let bare = kerbin();
+    let l = bare.lava().unwrap();
+    let main = live(l).max_by_key(|s| s.nodes.len()).unwrap();
+    let k = main.nodes.len() / 2;
+    let (a, b) = (main.nodes[k], main.nodes[k + 1]);
+    let edit = Edit { id: 1, dir: l.direction(a.at), shape: EditShape::Crater { radius_m: 60.0, depth_m: 25.0 } };
+    let t = Terrain::new(recipe::kerbin(), vec![edit]);
+    let r = right(&a, &b);
+    let edge = |m: f64| t.lava_at(l.direction([a.at[0] + r[1] * -m, a.at[1] + r[0] * m]), 0.0).unwrap().edge_m;
+    for m in -60..60 {
+        let step = (edge(m as f64 + 1.0) - edge(m as f64)).abs();
+        assert!(step < 1.5, "{m} m from the middle the lava is {step:.1} m farther at the next metre");
+    }
+}
+
 /// Ground near the lava knows how far it is, across the borders of patches.
 #[test]
 fn what_the_lava_lights_is_known() {

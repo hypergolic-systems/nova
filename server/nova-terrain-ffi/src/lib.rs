@@ -27,13 +27,13 @@ use nova_terrain::bake::{ROCK_SHADE, ROCK_SLOPE};
 use nova_terrain::{recipe, Edit, PatchKey, Terrain, MATERIALS};
 
 pub use globe::*;
-pub use lava::{nt_lava_nodes, nt_mesh_lava, LavaView, NtLavaNode, NtLavaVertex};
+pub use lava::{nt_lava_lake, nt_lava_nodes, nt_mesh_lava, LavaView, NtLavaNode, NtLavaVertex, IS_GONE, IS_LAKE};
 pub use mesh::{Vertex, LEAN, WHOLE};
 use mesh::Job;
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 pub struct Handle {
     queue: Queue,

@@ -119,7 +119,7 @@ fn nodes(terrain: &Terrain) -> Vec<NtLavaNode> {
     for (stream, s) in live.iter().enumerate() {
         for (k, p) in s.nodes.iter().enumerate() {
             let direction = lava.direction(p.at);
-            let gone = terrain.moved_m(direction, p.level_m, 0.0) > nova_terrain::lava::MOVED_M;
+            let gone = terrain.lava_left(direction, p.level_m, 0.0) < 0.0;
             out.push(NtLavaNode {
                 direction,
                 level_m: p.level_m,
@@ -152,6 +152,28 @@ pub unsafe extern "C" fn nt_lava_nodes(h: *const Handle, out: *mut NtLavaNode, c
             std::ptr::copy_nonoverlapping(all.as_ptr(), out, all.len().min(capacity as usize));
         }
         Some(all.len() as u32)
+    })
+}
+
+/// How far places on the lava lake are from where the edits took its lava
+/// away, m, less than 0 where it is gone: `side` rows of `side` over a square
+/// about `middle` (a unit vector, body-fixed), `half_m` each way, along `east`
+/// in a row and `north` from row to row. False, and nothing written, where
+/// the lake is whole. Of the edits [`nt_lava_nodes`] is of.
+///
+/// # Safety
+/// `h` as from `nt_open`; `middle`, `east` and `north` null or three numbers
+/// each; `out` null, or room for `side` times `side`.
+#[no_mangle]
+pub unsafe extern "C" fn nt_lava_lake(h: *const Handle, middle: *const [f64; 3], east: *const [f64; 3], north: *const [f64; 3], half_m: f64, side: u32, out: *mut f32) -> bool {
+    with(h, false, |h| {
+        let (middle, east, north) = (middle.as_ref()?, east.as_ref()?, north.as_ref()?);
+        if out.is_null() || !(2..=1024).contains(&side) || !(half_m > 0.0) {
+            return None;
+        }
+        let all = h.queue.terrain().lake_left(*middle, *east, *north, half_m, side as usize)?;
+        std::ptr::copy_nonoverlapping(all.as_ptr(), out, all.len());
+        Some(true)
     })
 }
 

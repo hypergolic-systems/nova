@@ -41,13 +41,12 @@ impl LavaVertex {
 }
 
 impl Terrain {
-    /// The lava at a place, as [`super::Lava::at`], but none where an edit has
-    /// moved the ground by over [`MOVED_M`]: dug away or buried. What is
+    /// The lava at a place, as [`super::Lava::at`], but none where an edit
+    /// has dug it away or buried it ([`Terrain::lava_left`]). What is
     /// farther down flows on as if nothing had been done.
     pub fn lava_at(&self, dir: V, spacing_m: f64) -> Option<super::Molten> {
         let mut m = self.lava()?.at(dir, spacing_m)?;
-        // Steep, so that it ends near where the ground is so far off.
-        m.edge_m = m.edge_m.min(8.0 * (MOVED_M - self.moved_m(dir, m.surface_m, spacing_m)));
+        m.edge_m = m.edge_m.min(self.lava_left(dir, m.surface_m, spacing_m));
         Some(m)
     }
     /// What flows over a patch and lights it, for each vertex of its mesh in

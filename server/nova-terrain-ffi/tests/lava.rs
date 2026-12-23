@@ -109,3 +109,55 @@ fn nodes_follow_the_edits_once_the_ground_is_made() {
     }
     unsafe { nt_close(h) };
 }
+
+/// From afar the lake is cut where its ground is: what is left of it is what
+/// the patches have, and a lake no edit touches is said to be whole.
+#[test]
+fn the_lake_is_cut_as_its_patches_are() {
+    const SIDE: usize = 65;
+    let h = open("Kerbin");
+    let lake = *nodes(h).iter().find(|n| n.marks & IS_LAKE != 0).unwrap();
+    let (up, half) = (lake.direction, f64::from(lake.half_width_m));
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let unit = |a: [f64; 3]| a.map(|c| c / a.iter().map(|c| c * c).sum::<f64>().sqrt());
+    let east = unit(cross([0.0, 0.0, 1.0], up));
+    let north = cross(up, east);
+    let ask = || {
+        let mut out = vec![f32::NAN; SIDE * SIDE];
+        unsafe { nt_lava_lake(h, &up, &east, &north, half, SIDE as u32, out.as_mut_ptr()) }.then_some(out)
+    };
+    let place = |e: f64, n: f64| unit(std::array::from_fn(|c| up[c] + (east[c] * e + north[c] * n) / 600_000.0));
+    assert!(ask().is_none());
+    for (dir, shape, cut) in [
+        (up, EditShape::Crater { radius_m: 60.0, depth_m: 12.0 }, true),
+        (place(200.0, -90.0), EditShape::Crater { radius_m: 100.0, depth_m: 20.0 }, true),
+        (place(-120.0, 40.0), EditShape::Mound { radius_m: 90.0, height_m: 15.0 }, true),
+        (up, EditShape::Crater { radius_m: 700.0, depth_m: 90.0 }, true),
+        (place(3000.0, 0.0), EditShape::Crater { radius_m: 100.0, depth_m: 20.0 }, false),
+    ] {
+        let edit = Edit { id: 1, dir, shape };
+        assert!(unsafe { nt_edit(h, edit.to_bytes().as_ptr(), Edit::BYTES) });
+        while !unsafe { nt_is_made(h) } {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let t = Terrain::new(recipe::kerbin(), vec![edit]);
+        let left = ask();
+        assert_eq!(left.is_some(), cut, "{shape:?}");
+        let Some(left) = left else { continue };
+        let (mut gone, mut there) = (0, 0);
+        for (i, left) in left.iter().enumerate() {
+            let at = |k: usize| (2.0 * k as f64 / (SIDE - 1) as f64 - 1.0) * half;
+            let (e, n) = (at(i % SIDE), at(i / SIDE));
+            // Its shore is not quite round.
+            if e.hypot(n) > 0.75 * half {
+                continue;
+            }
+            let near = t.lava_at(place(e, n), 0.0).is_some_and(|m| m.edge_m > 0.0);
+            assert_eq!(*left > 0.0, near, "{e:.0} m east and {n:.0} m north of the middle, {shape:?}");
+            if near { there += 1 } else { gone += 1 }
+        }
+        assert!(gone > 0 && (there > 0) == (edit.reach_m() < 1000.0), "{shape:?}: {gone} gone, {there} left");
+    }
+    assert!(!unsafe { nt_lava_lake(h, &up, &east, &north, half, SIDE as u32, null_mut()) } && !unsafe { nt_lava_lake(null_mut(), &up, &east, &north, half, 3, null_mut()) });
+    unsafe { nt_close(h) };
+}

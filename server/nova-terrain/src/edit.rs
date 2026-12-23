@@ -121,6 +121,28 @@ impl Edit {
         Detail::new(spacing_m).shown(2.0 * self.numbers().1)
     }
 
+    /// How far from its middle it leaves no surface `h` high as it was, m: a
+    /// crater's bowl, all of it, and whatever ground it moves by over
+    /// `moved_m`. 0 if it nowhere does.
+    pub(crate) fn hole_m(&self, h: f64, spacing_m: f64, moved_m: f64) -> f64 {
+        let moved = |d: f64| (self.apply(h, d, &mut [0.0; crate::sample::MATERIALS], &mut Detail::new(spacing_m)) - h).abs() > moved_m;
+        if !moved(0.0) {
+            return 0.0;
+        }
+        // From here out it moves the ground ever less.
+        let from = match self.shape {
+            EditShape::Crater { radius_m, .. } => radius_m,
+            _ => 0.0,
+        };
+        let (mut within, mut beyond) = (from, self.reach_m());
+        for _ in 0..20 {
+            let d = 0.5 * (within + beyond);
+            if moved(d) { within = d } else { beyond = d }
+        }
+        // Not a hair past the crest of a rim too low to count.
+        if moved(from) { beyond } else { from }
+    }
+
     /// The height it makes of `h`, `d` metres from its middle and within
     /// its reach.
     fn apply(&self, h: f64, d: f64, material: &mut [f32], detail: &mut Detail) -> f64 {
@@ -229,6 +251,24 @@ impl Edits {
             most = most.max(here);
         }
         most
+    }
+    /// How far a place is outside every edit's [`Edit::hole_m`], m; less than
+    /// 0 within one. Infinite with no such edit within its reach, or, with
+    /// `afar`, with none at all.
+    pub fn off_holes(&self, dir: V, radius_m: f64, h: f64, spacing_m: f64, moved_m: f64, afar: bool) -> f64 {
+        let mut off = f64::INFINITY;
+        let mut take = |e: &Edit, d: f64| {
+            let hole = e.hole_m(h, spacing_m, moved_m);
+            if hole > 0.0 {
+                off = off.min(d - hole);
+            }
+        };
+        if afar {
+            self.list.iter().for_each(|e| take(e, length(sub(dir, e.dir)) * radius_m));
+        } else {
+            self.reaching(dir, radius_m, take);
+        }
+        off
     }
     pub fn list(&self) -> &[Edit] {
         &self.list

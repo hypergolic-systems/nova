@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::edit::{self, Edit, EditError, Edits};
 use crate::lava::{self, Lava};
-use crate::math::{scale, Detail, V};
+use crate::math::{length, normalize, scale, sub, Detail, V};
 use crate::sphere::{PatchKey, CELLS};
 use crate::volume::{self, Volume};
 
@@ -148,6 +148,44 @@ impl Terrain {
         }
         let mut detail = Detail::new(spacing_m.max(self.spacing(self.planet.max_level)));
         (self.edits.apply(dir, self.planet.radius_m, self.planet.max_relief_m, h, &mut [0.0; MATERIALS], &mut detail) - h).abs()
+    }
+    /// How far a place is from where the edits took lava `surface_m` high
+    /// away, m, less than 0 where it is gone: inside a crater, and wherever
+    /// the ground was moved by over [`crate::lava::MOVED_M`]. Infinite where
+    /// no edit reaches.
+    pub fn lava_left(&self, dir: V, surface_m: f64, spacing_m: f64) -> f64 {
+        if self.edits.list().is_empty() {
+            return f64::INFINITY;
+        }
+        let spacing_m = spacing_m.max(self.spacing(self.planet.max_level));
+        let off = self.edits.off_holes(dir, self.planet.radius_m, surface_m, spacing_m, crate::lava::MOVED_M, false);
+        if off <= 0.0 {
+            return off;
+        }
+        // Edits that each move it by less may do so together. Steep, so that
+        // the lava ends near where the ground is so far off.
+        let moved = self.moved_m(dir, surface_m, spacing_m);
+        if moved > 0.0 { off.min(8.0 * (crate::lava::MOVED_M - moved)) } else { off }
+    }
+    /// How far places are from where the edits took the lava lake's lava
+    /// away, m, as [`Terrain::lava_left`] but known at any distance: `side`
+    /// rows of `side` over a square about its middle, `half_m` each way, along
+    /// `east` in a row and `north` from row to row. None if it is whole.
+    pub fn lake_left(&self, middle: V, east: V, north: V, half_m: f64, side: usize) -> Option<Vec<f32>> {
+        let r = self.planet.radius_m;
+        let wide = 1.5 * half_m;
+        self.edits.list().iter().any(|e| length(sub(e.dir, middle)) * r < e.reach_m() + wide).then_some(())?;
+        let level = self.lava()?.at(middle, 0.0)?.surface_m;
+        let spacing = self.spacing(self.planet.max_level);
+        let at = |i: usize| (2.0 * i as f64 / (side - 1) as f64 - 1.0) * half_m / r;
+        let left = |k: usize| {
+            let (e, n) = (at(k % side), at(k / side));
+            let dir = normalize(std::array::from_fn(|c| middle[c] + east[c] * e + north[c] * n));
+            let off = self.edits.off_holes(dir, r, level, spacing, crate::lava::MOVED_M, true);
+            off.min(self.lava_left(dir, level, 0.0)).min(1e4) as f32
+        };
+        let all: Vec<f32> = (0..side * side).map(left).collect();
+        all.iter().any(|m| *m < 0.0).then_some(all)
     }
     pub fn planet(&self) -> &Planet {
         &self.planet
