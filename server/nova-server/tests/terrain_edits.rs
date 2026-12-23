@@ -411,6 +411,37 @@ fn a_change_is_judged_with_those_on_their_way() {
     assert_eq!(changes(&rig), 2);
 }
 
+/// A change whose ground cannot be made is left out, for the world and the
+/// client alike, at its tick: the vessel there stands as it stood, and the
+/// changes before and after it come.
+#[test]
+fn a_change_whose_ground_fails_is_left_out() {
+    let mut worlds = Vec::new();
+    for workers in [1, 4] {
+        let mut rig = Rig::new(&format!("edit-fails-{workers}"), workers);
+        let (v, mun, at) = standing(&mut rig, "probe");
+        let stood = rig.fixed(v);
+        let far = (at.0 + 0.1, at.1);
+        rig.command(edit(mun, far, crater(40.0, 3.0)));
+        rig.command(edit(mun, at, crater(40.0, 6.0)));
+        rig.core.spoil_ground_change_for_test();
+        rig.command(edit(mun, far, mound(30.0, 2.0)));
+        arrive(&mut rig);
+        ticks(&mut rig, 100);
+        let ids: Vec<u64> = there(&rig).iter().map(|(_, e)| e.id).collect();
+        assert_eq!(ids, [1, 3]);
+        assert_eq!(told(rig.lists.last().unwrap()), there(&rig), "the client is told");
+        assert_eq!(rig.terrain(mun).edits().iter().map(|e| e.id).collect::<Vec<_>>(), ids, "and stands on that ground");
+        assert!((rig.fixed(v) - stood).length() < 0.005);
+        // The place can be changed after all.
+        rig.command(edit(mun, at, crater(40.0, 3.0)));
+        arrive(&mut rig);
+        assert_eq!(changes(&rig), 3);
+        worlds.push(nova_server::save::encode(rig.core.world()));
+    }
+    assert!(worlds[0] == worlds[1], "the same on any number of workers");
+}
+
 /// Each change in the list has its own tick, the newest list's being right:
 /// ahead while it is on its way, sooner if something brought it in, and none
 /// once it is there.

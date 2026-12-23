@@ -1313,6 +1313,22 @@ impl Core {
         Outcome::ok()
     }
 
+    /// The making of the change to the ground last accepted fails, as a bug
+    /// in it would have it fail.
+    #[doc(hidden)]
+    pub fn spoil_ground_change_for_test(&mut self) {
+        if let Some(c) = self.ground_changes.back_mut() {
+            c.ground = self.sims.pool().start(|| panic!("the ground of a change"));
+        }
+    }
+
+    /// The ground made so far on `body` is as if its making had panicked
+    /// (`crate::made_ground`).
+    #[doc(hidden)]
+    pub fn bare_ground_for_test(&mut self, body: u32) {
+        self.physics.bare_for_test(body);
+    }
+
     /// The changes to the ground that are due come into the world, and their
     /// ground with them; or every one there is (`all`: what follows needs
     /// the whole world), waited for.

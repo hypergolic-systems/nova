@@ -299,6 +299,33 @@ fn a_vessel_left_under_raised_ground_does_not_fall_for_ever() {
     }
 }
 
+/// Where the ground could not be made a vessel goes through and is gone,
+/// having struck it: it does not fall for ever, and the server goes on.
+#[test]
+fn a_vessel_where_the_ground_could_not_be_made_is_lost() {
+    let mut rig = Rig::new("bare", 0);
+    let mun = rig.body("Mun").id.0;
+    let (lat, lon) = level(&rig.terrain(mun), 0.3, 0.7);
+    let v = rig.landed("dart", mun, lat, lon);
+    for _ in 0..200 {
+        rig.tick();
+    }
+    rig.core.bare_ground_for_test(mun);
+    let mut ticks = 0;
+    while rig.core.world().vessels.contains_key(&v) {
+        rig.tick();
+        ticks += 1;
+        assert!(ticks < 1500, "it is {} m up", height(&rig, v));
+    }
+    assert!(rig.core.world().vessels.is_empty(), "nor does a piece of it");
+    let far = level(&rig.terrain(mun), 0.5, 1.7);
+    let v = rig.landed("dart", mun, far.0, far.1);
+    for _ in 0..200 {
+        rig.tick();
+    }
+    assert!(rig.core.world().vessels[&v].landed(), "elsewhere the ground is there");
+}
+
 /// Somewhere near a place that slopes by `wanted` degrees, or up to ten
 /// more.
 fn sloping(t: &Terrain, lat: f64, lon: f64, wanted: f64) -> (f64, f64) {

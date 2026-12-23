@@ -1220,6 +1220,14 @@ impl Physics {
         }
     }
 
+    /// What is held of the ground made on `body` is as if it could not have
+    /// been made (tests: [`crate::core::Core::bare_ground_for_test`]).
+    pub fn bare_for_test(&mut self, body: u32) {
+        let ids: Vec<u64> = self.made.get(&body).map(|m| m.ids().collect()).unwrap_or_default();
+        let w = self.world(body);
+        ids.into_iter().for_each(|id| w.remove_ground(id));
+    }
+
     /// Ask for the quads under `disc` (tests: [`crate::core::Core::ask_ground_for_test`]).
     pub fn ask_for_test(&mut self, b: &nova_sim::Body, disc: crate::ground::Disc) -> Option<crate::ground::Wanted> {
         let quads = crate::ground::quads_under(b.surface.lattice.as_ref()?, &disc, b.radius);

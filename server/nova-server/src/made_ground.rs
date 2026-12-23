@@ -42,6 +42,18 @@
 //! it. What is in its air is not under the ground: [`depth_under`] is the
 //! one judge of that.
 //!
+//! ## Ground that cannot be made
+//!
+//! The recipe is code, and a bug in it may panic. That ends no server: a
+//! patch whose making panics, ordered or made in the tick, is held as one
+//! with no ground, and so is a cave; it is tried again only if it is let go
+//! of and wanted anew. A vessel that comes there goes through, and is
+//! destroyed as one that struck the ground once it is wholly under it. A
+//! change to the ground whose making panics is left out of the world
+//! instead, and the ground stays as it was. All of it follows from the
+//! recipe and the place alone, so it is the same on any number of threads
+//! and in a replay.
+//!
 //! ## Changes to the ground
 //!
 //! [`MadeGround::replace`] puts one ground in place of another, between two
@@ -60,7 +72,7 @@ use nova_terrain::{Edit, PatchKey, Terrain, CELLS};
 
 use crate::ground::{quad_of, quad_side, QuadKey};
 use crate::orbit;
-use crate::pool::{Pool, Started};
+use crate::pool::{caught, Pool, Started};
 
 /// How far ahead ground is made, s.
 pub const AHEAD_S: f64 = 2.0;
@@ -318,7 +330,7 @@ impl Cave {
         let made = match std::mem::replace(&mut self.mesh, CaveMesh::Made(None)) {
             CaveMesh::Made(mesh) => mesh,
             CaveMesh::Making(job) => job.wait().flatten(),
-            CaveMesh::Unmade => cave_mesh(terrain, i),
+            CaveMesh::Unmade => caught(|| cave_mesh(terrain, i)).flatten(),
         };
         if made.is_none() {
             log::error!(target: "physics", "a cave of {} could not be made: it has no walls and no floor", terrain.planet().name);
@@ -440,7 +452,8 @@ impl MadeGround {
         let (patches, cave) = (quads.len(), !caves.is_empty());
         let work = Box::new(move || {
             let terrain = Arc::new(Terrain::new(planet, edits));
-            let meshes = ground_meshes(&terrain, &quads, &Pool::new(1));
+            // A panic leaves the whole change out: no hole is dug with it.
+            let meshes = made_meshes(&terrain, &quads, &Pool::new(1));
             let caves = caves.into_iter().map(|i| (i, cave_mesh(&terrain, i))).collect();
             Prepared { patches: quads.into_iter().zip(meshes).collect(), caves, terrain }
         });
@@ -533,8 +546,10 @@ impl MadeGround {
         let due: Vec<QuadKey> = self.ordered.iter().filter(|(k, (at, _))| *at <= step || plan.make.contains(k)).map(|(k, _)| *k).collect();
         let mut new: Vec<(QuadKey, Option<GroundMesh>)> = Vec::new();
         for k in due {
-            if let Some(mesh) = self.ordered.remove(&k).and_then(|(_, job)| job.wait()) {
-                new.push((k, mesh));
+            // One that could not be made has no ground: it is not made again
+            // here, where it would fail again.
+            if let Some((_, job)) = self.ordered.remove(&k) {
+                new.push((k, job.wait().flatten()));
             }
         }
         let make: Vec<QuadKey> = plan.make.iter().copied().filter(|k| !new.iter().any(|(n, _)| n == k)).collect();
@@ -662,8 +677,30 @@ impl MadeGround {
     }
 }
 
-/// [`meshes`] as the physics takes them.
+/// The meshes of `quads` for the physics, in their order; `None`, no ground,
+/// for one whose making panics (see the module).
 fn ground_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Option<GroundMesh>> {
+    or_bare(terrain, quads, |quads| made_meshes(terrain, quads, pool))
+}
+
+/// What `make` gives for `quads`, together or, if that panics, one by one.
+fn or_bare(terrain: &Terrain, quads: &[QuadKey], make: impl Fn(&[QuadKey]) -> Vec<Option<GroundMesh>>) -> Vec<Option<GroundMesh>> {
+    if let Some(made) = caught(|| make(quads)) {
+        return made;
+    }
+    quads
+        .iter()
+        .map(|k| {
+            caught(|| make(&[*k]).pop().flatten()).unwrap_or_else(|| {
+                log::error!(target: "physics", "the ground of {} could not be made at {k:?}: there is none there", terrain.planet().name);
+                None
+            })
+        })
+        .collect()
+}
+
+/// [`meshes`] as the physics takes them.
+fn made_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Option<GroundMesh>> {
     let mut made: Vec<(QuadKey, Mesh)> = quads.iter().copied().zip(meshes(terrain, quads, pool)).collect();
     pool.map(&mut made, |(k, (vertices, triangles))| {
         let under = terrain.volumes_under(patch_key(*k));
@@ -877,6 +914,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A patch whose making panicked is there with no ground, on any number
+    /// of workers, ordered or made in the tick: it is not made again while
+    /// it is held, and the others are as they would have been.
+    #[test]
+    fn a_patch_that_cannot_be_made_is_bare() {
+        let t = terrains().remove(0);
+        let d = V3::new(0.6, 0.5, 0.3).normalize();
+        let at = d * (t.planet().radius_m + surface_height(&t, d) + 5.0);
+        let needs = [Needs { vessel: 1, sweep: Sweep { at, velocity: V3::ZERO, bound_m: 30.0, accel: 0.0 }, entering: true }];
+        for workers in [1, 4] {
+            let pool = Pool::new(workers);
+            let mut m = MadeGround::new(t.clone());
+            let want = m.plan(&needs, &pool).make;
+            assert!(want.len() > 1 && want.len() < ENTRY_PATCHES, "{} patches", want.len());
+            m.ordered.insert(want[0], (0, pool.start(|| panic!("a patch"))));
+            let new: BTreeMap<QuadKey, bool> = m.tick(&needs, 0, &pool).new.into_iter().map(|(k, mesh)| (k, mesh.is_some())).collect();
+            assert_eq!(new, want.iter().map(|k| (*k, *k != want[0])).collect(), "{workers} workers");
+            m.held.extend(new.keys().map(|k| (*k, 0)));
+            assert!(m.tick(&needs, 1, &pool).new.is_empty(), "nothing is made again");
+        }
+        let all: Vec<QuadKey> = directions(5).map(|d| quad_of(&QuadLattice::cube(13), d).unwrap()).collect();
+        let made = or_bare(&t, &all, |quads| {
+            assert!(!quads.contains(&all[2]), "this one cannot be made");
+            ground_meshes(&t, quads, &Pool::new(4))
+        });
+        assert_eq!(made.iter().map(Option::is_some).collect::<Vec<_>>(), [true, true, false, true, true]);
+    }
+
+    /// Nor is a cave whose making panicked made again.
+    #[test]
+    fn a_cave_that_cannot_be_made_is_not_made_again() {
+        let t = terrains().into_iter().find(|t| !t.volumes().is_empty()).expect("a planet with a cave");
+        let mut m = MadeGround::new(t.clone());
+        m.caves[0].mesh = CaveMesh::Making(Pool::new(1).start_long(|| panic!("a cave")));
+        m.finish_caves_near(m.caves[0].centre);
+        assert!(matches!(m.caves[0].mesh, CaveMesh::Made(None)) && !m.awaits_caves());
     }
 
     /// What is in a cave's air is not under the ground, and what is in the

@@ -56,10 +56,17 @@ impl<R> Started<R> {
     /// Its result, waited for if it is not there yet. `None`: it panicked.
     pub fn wait(self) -> Option<R> {
         match self {
-            Started::Later(f) => Some(f()),
+            Started::Later(f) => caught(f),
             Started::Running(result) => result.recv().ok(),
         }
     }
+}
+
+/// What `f` gives, or `None` if it panics (which the panic hook has logged).
+/// For work that is a function of what it is given and shares nothing it
+/// could leave half done.
+pub fn caught<R>(f: impl FnOnce() -> R) -> Option<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
 }
 
 impl std::fmt::Debug for Pool {
@@ -156,8 +163,11 @@ fn start_on<R: Send + 'static>(threads: &OnceLock<Option<rayon::ThreadPool>>, n:
             let (tell, result) = std::sync::mpsc::channel();
             // First come, first served: the patch needed soonest was
             // ordered first. (No one listens for a job let go of.)
+            // One that panics tells nothing: rayon would end the process.
             threads.spawn_fifo(move || {
-                let _ = tell.send(f());
+                if let Some(r) = caught(f) {
+                    let _ = tell.send(r);
+                }
             });
             Started::Running(result)
         }
@@ -236,6 +246,21 @@ mod tests {
             let pool = Pool::new(workers);
             let jobs: Vec<Started<u32>> = (0..20u32).map(|i| pool.start(move || i * i)).collect();
             assert_eq!(jobs.into_iter().rev().map(|j| j.wait()).collect::<Vec<_>>(), (0..20u32).rev().map(|i| Some(i * i)).collect::<Vec<_>>());
+        }
+    }
+
+    /// A job that panics has no result, on whatever thread it is done, and
+    /// those beside it go on.
+    #[test]
+    fn a_job_that_panics_has_no_result() {
+        for workers in [1, 2, 9] {
+            let pool = Pool::new(workers);
+            let job = |i: u32| move || if i % 3 == 1 { panic!("job {i}") } else { i };
+            let expected: Vec<Option<u32>> = (0..20u32).map(|i| (i % 3 != 1).then_some(i)).collect();
+            let jobs: Vec<Started<u32>> = (0..20u32).map(|i| pool.start(job(i))).collect();
+            assert_eq!(jobs.into_iter().map(|j| j.wait()).collect::<Vec<_>>(), expected, "{workers} workers");
+            let long: Vec<Started<u32>> = (0..20u32).map(|i| pool.start_long(job(i))).collect();
+            assert_eq!(long.into_iter().map(|j| j.wait()).collect::<Vec<_>>(), expected, "{workers} workers, long");
         }
     }
 
