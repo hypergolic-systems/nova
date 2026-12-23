@@ -168,12 +168,22 @@ impl VesselGround {
         let reach = MARGIN_M + speed * (dt * 1.5 + IMPACT_S);
         // A strut comes out by itself too.
         let reach = legs.iter().filter(|l| l.slides()).map(|l| reach + 1.5 * dt * l.free(dt).abs()).fold(reach, f64::max);
-        let search = Search::new(hulls, &ground.meshes, origin, &Pose::from_parts(-(rotation * com), rotation), &|h| slid(hulls, &legs, h), reach);
+        // Where a place on it goes in the step and a substep more, moving as
+        // it does now.
+        let (u, w) = (turn * (velocity.0 + change.0 - ground.spin.cross(at)), turn * (velocity.1 - ground.spin));
+        let way = |x: V3| (u + w.cross(x)) * (dt * 1.125);
+        let search = Search::new(hulls, &ground.meshes, origin, &Pose::from_parts(-(rotation * com), rotation), &|h| slid(hulls, &legs, h), reach, &way);
         VesselGround { search, com, radius, rate: (change.0 / dt, change.1 / dt), legs, ..Default::default() }
     }
 
     pub fn is_empty(&self) -> bool {
         self.search.is_empty()
+    }
+
+    /// How much of the ground was examined for the step: triangles, and
+    /// pairs of features.
+    pub fn looked(&self) -> usize {
+        self.search.looked
     }
 
     pub fn solve(&mut self, body: &mut SubstepBody, hulls: &[Hull], ground: &Ground) {
@@ -241,7 +251,16 @@ impl VesselGround {
             (u + w.cross(x - com) + strut - ground_at(x)) * h
         };
         self.points.clear();
-        self.search.points(hulls, &ground.meshes, &at, &|h| slid(hulls, legs, h), reach, &motion, &mut self.points);
+        // Where nothing pushes, nothing changes: a vessel whose motion takes
+        // it to no ground in the substep goes on by it, and what else is in
+        // reach need not be found. Not with friction left from the last
+        // substep to start from, nor for struts, which are solved for as
+        // soon as their feet are near. What a point's way bends by as the
+        // vessel turns (below), and what it is pushed out of the ground by,
+        // is let count as ground met.
+        let untouched = biased && self.limits.iter().all(|l| l.1 == 0.0) && !legs.iter().any(Leg::slides);
+        let touching = untouched.then(|| 2.0 * self.radius * (w.length() * h).powi(2) + 1e-4);
+        self.search.points(hulls, &ground.meshes, &at, &|h| slid(hulls, legs, h), reach, &motion, touching, &mut self.points);
         let leg_of = |p: &Point| slides_with(p.key[0] as usize);
 
         let im = body.inv_mass.x;
@@ -366,7 +385,7 @@ impl VesselGround {
             let on: Vec<Point> = std::mem::take(&mut self.points);
             let mut soon = Vec::new();
             let towards = |x: V3| (before.0 + before.1.cross(x - self.start * self.com) - ground_at(x)) * ahead;
-            self.search.points(hulls, &ground.meshes, &self.start, &|h| slid(hulls, legs, h), speed * ahead, &|_, x| towards(x), &mut soon);
+            self.search.points(hulls, &ground.meshes, &self.start, &|h| slid(hulls, legs, h), speed * ahead, &|_, x| towards(x), None, &mut soon);
             soon.retain(|p| leg_of(p).is_none());
             soon.sort_unstable_by_key(|p| p.key);
             let when = |p: &Point| {
@@ -532,7 +551,7 @@ impl VesselGround {
         let at = Pose::from_parts(back * (pose * self.com) - self.search.origin - turned * self.com, turned);
         self.points.clear();
         let legs = &self.legs;
-        self.search.points(hulls, &ground.meshes, &at, &|h| slid(hulls, legs, h), near, &|_, _| V3::ZERO, &mut self.points);
+        self.search.points(hulls, &ground.meshes, &at, &|h| slid(hulls, legs, h), near, &|_, _| V3::ZERO, None, &mut self.points);
         for t in &mut self.touched {
             t.near = false;
         }
