@@ -2229,8 +2229,13 @@ impl GroupSim {
     }
 
     fn part_mut<'a>(&self, vessel: &'a mut Vessel, part: PartId) -> Option<&'a mut crate::world::Part> {
-        let p = vessel.parts.get_mut(*self.layout.part_index.get(&part)?)?;
-        (p.id == part).then_some(p)
+        let at = *self.layout.part_index.get(&part)?;
+        if vessel.parts.get(at).is_some_and(|p| p.id == part) {
+            return vessel.parts.get_mut(at);
+        }
+        // The vessel came apart while its simulation was behind: what is
+        // left of it has moved up.
+        vessel.part_mut(part)
     }
 }
 
@@ -3108,7 +3113,14 @@ impl Sims {
             };
             let mut stepped = false;
             if changed || (dirty && !vessel.parts.iter().any(|p| p.evaporating())) {
-                let now = vessel.coolant.and_then(|c| c.piece(&vessel.parts, at));
+                let now = match vessel.coolant {
+                    Some(c) => c.piece(&vessel.parts, at),
+                    // One that came apart while its simulation was behind
+                    // may have been taken to have boiled its last, on rates
+                    // that had since changed.
+                    None if changed => thermal::Coolant::warm(&vessel.parts, at),
+                    None => None,
+                };
                 if vessel.coolant != now {
                     vessel.coolant = now;
                     stepped = true;
@@ -5248,6 +5260,37 @@ mod tests {
             assert_eq!(coolant(&w, v).litres, ammonia(&w, v));
             assert!((warm(&w, v) - before).abs() < 1e-9);
             assert_eq!(w.vessels[&v].parts.iter().find(|p| p.name == "evaporator").unwrap().devices.evaporator, 0.0);
+        }
+    }
+
+    #[test]
+    fn therm_7_a_vessel_that_comes_apart_while_its_simulation_is_behind_has_coolant_while_its_tanks_do() {
+        // Boiling cools the last 20 L in a few minutes and then spends
+        // nothing, but the mirror of a simulation 2000 s behind has them
+        // boiled away.
+        for destroyed in [false, true] {
+            let (mut w, mut sims, v) = with_evaporator(0.0, 20.0);
+            make_warm(&mut w, &mut sims, v, 1.0);
+            sims.advance_some(&mut w, &bodies(), 2000.0, &BTreeSet::new());
+            assert_eq!((sims.time_of(v), ammonia(&w, v)), (Some(0.0), 0.0), "behind");
+            let lost = part(&w, v, "radiator").id;
+            if destroyed {
+                w.destroy_parts(v, &[lost]).unwrap();
+            } else {
+                w.split(v, &[(vec![lost], None)]).unwrap();
+            }
+            assert_eq!(w.vessels[&v].coolant, None);
+            sims.sync(&mut w, &bodies());
+            let left = ammonia(&w, v);
+            assert!(left > 15.0, "{left} L");
+            let c = coolant(&w, v);
+            assert_eq!((c.litres, c.capacity_j), (left, left * held_per_litre()), "destroyed: {destroyed}");
+            // How warm it was is not known, and no cooling is given away.
+            assert_eq!(warm(&w, v), 1.0);
+            // It is a store like any other: boiling cools it.
+            let ut = w.ut + 100.0;
+            sims.advance(&mut w, &bodies(), ut);
+            assert!(warm(&w, v) < 1.0 && ammonia(&w, v) < left);
         }
     }
 

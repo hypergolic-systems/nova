@@ -346,6 +346,13 @@ impl Coolant {
         Coolant::of(coolant_litres(parts, ut), &coolant_def(parts)?, |capacity| Level::constant(ut, capacity))
     }
 
+    /// The coolant in the tanks of `parts` at `ut`, all warm: of a vessel
+    /// that has lost count of how warm it was, so that no cooling is given
+    /// away.
+    pub fn warm(parts: &[Part], ut: f64) -> Option<Coolant> {
+        Coolant::of(coolant_litres(parts, ut), &coolant_def(parts)?, |_| Level::constant(ut, 0.0))
+    }
+
     /// The coolant of `parts`, all of its vessel or a piece of it, at `ut`:
     /// what their own tanks hold then, as warm as it is. Where that is what
     /// the capacity was worked out from it stays as it was, on the segment
