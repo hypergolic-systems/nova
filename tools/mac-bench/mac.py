@@ -1,5 +1,6 @@
 """The bench Mac: ssh, one KSP started and stopped there, its test driver."""
 
+import atexit
 import json
 import os
 import re
@@ -87,6 +88,7 @@ class Driver:
         self.tunnel = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-N",
                                         "-L", f"127.0.0.1:{self.port}:127.0.0.1:{DRIVER_PORT}", HOST],
                                        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        atexit.register(self.close)  # so many left open and the Mac takes no more
         self.file = None
 
     def _open(self):
