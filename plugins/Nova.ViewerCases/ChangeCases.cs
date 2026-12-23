@@ -137,7 +137,7 @@ namespace Nova.ViewerCases {
           Tree.SetOpenings(open = openings(List), null);
         }
         Changes = new GroundChanges(Tree, (e, k) => Touches(Ever[Convert.ToBase64String(e)], k));
-        foreach (Node n in Tree.Roots) { n.Held = Make(n); n.Built = true; }
+        foreach (Node n in Tree.Roots) { n.Held = Make(n); Meshed(n); }
       }
 
       public uint Touches(Disc e, PatchKey k) {
@@ -160,6 +160,7 @@ namespace Nova.ViewerCases {
         }
       }
       int Takes(Node n) => n == Tree.Cave ? CaveTakes : 1 + random.Next(Slowest + 1);
+      static void Meshed(Node n) => n.Take(n.Middle, n.ErrorM, false);
       Mesh Make(Node n) => new Mesh { Edits = new HashSet<string>(List.Where(e => Touches(e, n.Key) == 2).Select(e => e.Name)) };
 
       public void Frame(Vec3 eye) {
@@ -171,12 +172,12 @@ namespace Nova.ViewerCases {
             if (n == Tree.Cave) Tree.SetOpenings(open, nextOpen = Openings(List));
           } else {
             n.Held = Make(n);
-            n.Built = true;
+            Meshed(n);
           }
         }
         Changes.Swap(Tick, nodes);
         foreach (Node n in nodes) {
-          n.Held = n.Next; n.Next = null; n.Built = true;
+          n.Held = n.Next; n.Next = null; Meshed(n);
           if (n == Tree.Cave) { Tree.SetOpenings(open = nextOpen, null); nextOpen = null; }
         }
         Tree.Select(eye, eye * (-1 / eye.Length), Frames * 0.02f);
@@ -227,6 +228,44 @@ namespace Nova.ViewerCases {
       return new Vec3(Math.Cos(a) * Math.Cos(o), Math.Sin(a), Math.Cos(a) * Math.Sin(o)) * (Radius + height);
     }
     static Vec3 Direction(double east, double north) { Vec3 v = Above(east, north, 0); return v * (1 / v.Length); }
+
+    // What is hidden behind what (PlanetView.Judge) is judged of the very
+    // meshes drawn: an edit that comes, goes or is replaced under an eye that
+    // stands still, at the cave too, has it judged again, in the frame it is
+    // drawn in. Of ground that stays as it is it is judged once.
+    public static string Judged() {
+      Vec3 mouth = Direction(0, 0);
+      int judged = 0;
+      foreach (bool cave in new[] { false, true }) {
+        var ground = cave ? new Ground(4, mouth, l => new List<PatchKey> { Cube.Containing(mouth, Finest) }) { CaveTakes = 9 } : new Ground(4);
+        var judgement = new Judgement();
+        var of = new List<Mesh>();
+        Vec3 eye = Above(0, -300, 40);
+        void Frame(string when) {
+          ground.Tick++;
+          ground.Frame(eye);
+          var now = ground.Tree.Drawn.Select(n => ((Node)n).Held).ToList();
+          if (judgement.Holds(eye, 0.1, ground.Tree.Drawn)) Check(now.SequenceEqual(of), when + ": other ground is drawn than what was judged");
+          else { judgement.Make(eye, ground.Tree.Drawn); of = now; judged++; }
+        }
+        for (int i = 0; i < 400; i++) Frame("before any edit");
+        Check(ground.Tree.Opened == cave, "the cave is not as it should be");
+        Disc ridge = Make(0, 200, 60, 0), hole = Make(20, 10, 30, 0);
+        foreach (Disc[] list in new[] { new[] { ridge }, new[] { ridge, hole }, new[] { hole }, new Disc[0] }) {
+          int before = judged;
+          ground.Set(list);
+          for (int i = 0; i < 60; i++) Frame("with " + list.Length + " edits");
+          Check(ground.Current, "the edits are not drawn");
+          Check(judged > before, "ground that changed is not judged again");
+          before = judged;
+          for (int i = 0; i < 60; i++) Frame("after an edit");
+          Check(judged == before, "judged again with nothing changed");
+        }
+        Check(!judgement.Holds(eye + mouth * 0.2, 0.1, ground.Tree.Drawn), "it holds for an eye elsewhere");
+        Check(judgement.Holds(eye + mouth * 0.05, 0.1, ground.Tree.Drawn), "it does not hold for an eye that trembles");
+      }
+      return null;
+    }
 
     static uint made;
     static Disc Make(double east, double north, double reach, ulong tick) {
