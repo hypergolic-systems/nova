@@ -26,6 +26,9 @@ namespace Nova.Client.Planet {
   //      and the pad would hang metres up with its legs folded: so for the
   //      length of that call the ground round it has one.
   //
+  // Stock's flight camera, which finds its ground by such rays too, is
+  // GroundCamera's.
+  //
   // With Nova's planets off, none of these is made. The sea is a PQS of its own: T2 and T3 hold for it too where Nova draws the sea (Sea.cs).
   static class StockTerrain {
     static bool Ours(PQS pqs) => NovaTerrain.Of(pqs) != null || Sea.Replaces(pqs);

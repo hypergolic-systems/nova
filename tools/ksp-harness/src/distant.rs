@@ -39,6 +39,11 @@ impl DistantServer {
         if set("NOVA_DEV_COMMANDS").is_some_and(|v| v == "1") {
             args.push("--dev-commands");
         }
+        // Whose ground, which KSP and an attached server must agree on.
+        let terrain = set("NOVA_TERRAIN").filter(|t| !t.is_empty());
+        if let Some(terrain) = &terrain {
+            args.extend(["--terrain", terrain]);
+        }
         let server = ServerProcess::spawn(&bin, &args)?;
         let control: SocketAddr = server.announcement.control.parse().with_context(|| format!("the server's control address {}", server.announcement.control))?;
         let link = Link::start(control, realtime, Profile { rtt, jitter: 0.0, loss: 0.0, seed: 1 }).context("listening for KSP on a second loopback address")?;

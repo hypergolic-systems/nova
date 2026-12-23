@@ -666,6 +666,7 @@ dependencies = [
  "nova-scripted-client",
  "nova-server",
  "nova-sim",
+ "nova-terrain",
  "prost",
  "serde_json",
 ]

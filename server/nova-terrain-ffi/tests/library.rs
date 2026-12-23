@@ -157,6 +157,7 @@ fn a_bad_argument_is_refused() {
         assert!(!nt_info(null(), null_mut()));
         assert!(!nt_stats(null(), null_mut()));
         assert!(nt_height(null(), null()).is_nan());
+        assert!(!nt_in_cave(null(), null()));
         assert!(!nt_edit(null(), null(), 0));
         assert_eq!(nt_touches(null(), null(), key(0, 0, 0, 0)), 0);
         assert_eq!(nt_volumes(null(), null_mut(), 1) + nt_openings(null(), null_mut(), 1), 0);
@@ -522,6 +523,30 @@ fn what_an_edit_touches_is_what_changes() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
     unsafe { nt_close(bare) };
     unsafe { nt_close(changed) };
+}
+
+/// What KSP's camera asks: the cave's air is in the cave; the rock under it and
+/// the sky over it are not, nor is a place that is none.
+#[test]
+fn a_place_is_in_the_cave_or_not() {
+    let h = open("Mun", 1);
+    let t = Terrain::new(recipe::mun(), Vec::new());
+    let mut v = MaybeUninit::uninit();
+    assert_eq!(unsafe { nt_volumes(h, v.as_mut_ptr(), 1) }, 1);
+    let v: NtVolume = unsafe { v.assume_init() };
+    let is = |p: [f64; 3]| unsafe { nt_in_cave(h, p.as_ptr()) };
+    let length = v.centre.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let up = |m: f64| v.centre.map(|c| c * (1.0 + m / length));
+    let mut inside = 0;
+    for i in -400..400 {
+        let p = up(0.5 * i as f64);
+        assert_eq!(is(p), t.is_in_volume(p, 0.0), "{} m from its middle", 0.5 * i as f64);
+        inside += is(p) as u32;
+    }
+    assert!(inside > 0, "the middle of the cave is not in it");
+    assert!(!is(up(-200.0)) && !is(up(200.0)));
+    assert!(!is([f64::NAN; 3]) && !is([0.0; 3]) && !unsafe { nt_in_cave(h, null()) });
+    unsafe { nt_close(h) };
 }
 
 fn openings(h: *mut Handle) -> Vec<NtKey> {
