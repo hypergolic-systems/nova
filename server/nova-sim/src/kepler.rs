@@ -202,6 +202,26 @@ pub fn state_at(mu: f64, el: &OrbitalElements, ut: f64) -> Option<([f64; 3], [f6
     out.0.iter().chain(&out.1).all(|c| c.is_finite()).then_some(out)
 }
 
+/// Distance from the primary's centre at `ut`, m: [`state_at`]'s, straight
+/// from the anomaly, so that on a circle it is the semi-major axis exactly
+/// at every time. `None` where [`state_at`] has no answer.
+pub fn distance_at(mu: f64, el: &OrbitalElements, ut: f64) -> Option<f64> {
+    let (a, e) = (el.semi_major_axis, el.eccentricity);
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    if !(mu > 0.0) || !a.is_finite() || !(e >= 0.0) || !e.is_finite() || !ut.is_finite() {
+        return None;
+    }
+    let m = el.mean_anomaly_at_epoch + mean_motion(mu, el) * (ut - el.epoch);
+    let r = if e < 1.0 && a > 0.0 {
+        a * (1.0 - e * eccentric_anomaly(m, e).cos())
+    } else if e > 1.0 && a < 0.0 {
+        a * (1.0 - e * hyperbolic_anomaly(m, e).cosh())
+    } else {
+        return None;
+    };
+    r.is_finite().then_some(r)
+}
+
 /// Whether the orbit is closed (an ellipse).
 pub fn closed(el: &OrbitalElements) -> bool {
     el.eccentricity < 1.0 && el.semi_major_axis > 0.0
@@ -398,6 +418,22 @@ mod tests {
             assert!((v(vel).norm() - (MU / r).sqrt()).abs() < 1e-9);
         }
         assert!((period(MU, &c) - TAU / n).abs() < 1e-9);
+    }
+
+    #[test]
+    fn distance_at_is_the_length_of_the_position_and_a_circles_is_its_radius_exactly() {
+        let mu = 1.1723328e18;
+        for (a, e) in [(1.4e10, 0.0), (1.4e10, 0.4), (2.0e10, 0.97), (-3.0e9, 1.3), (-1.0e10, 4.0)] {
+            let el = OrbitalElements { eccentricity: e, inclination: 0.4, lan: 1.1, arg_periapsis: 2.0, mean_anomaly_at_epoch: 0.3, ..OrbitalElements::circular(a) };
+            for k in -20..20 {
+                let ut = k as f64 * 7.3e5;
+                let (p, _) = state_at(mu, &el, ut).unwrap();
+                let r = distance_at(mu, &el, ut).unwrap();
+                assert!((r / (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - 1.0).abs() < 1e-12);
+                assert!(e != 0.0 || r == a);
+            }
+        }
+        assert_eq!(distance_at(mu, &OrbitalElements { eccentricity: 1.0, ..OrbitalElements::circular(1.0e10) }, 0.0), None);
     }
 
     #[test]

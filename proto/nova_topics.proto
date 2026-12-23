@@ -656,10 +656,11 @@ message PowerDevice {
   // when they rise to `stop_above`. With no battery it is always on.
   double start_below = 5;
   double stop_above = 6;
-  // Watts it could give now, at most `rated_power`: a solar panel's
-  // rating times the share its vessel's layout gives (specs/design/power.md
-  // POW-11), zero in shadow or while it is not making power. For every
-  // other kind, `rated_power`.
+  // Watts it could give now: a solar panel's rating times the share its
+  // vessel's layout gives (specs/design/power.md POW-11) and the strength of
+  // sunlight there (POW-10; so above `rated_power` nearer the Sun than
+  // Kerbin), zero in shadow or while it is not making power. For every other
+  // kind, `rated_power`.
   double available_power = 7;
   Deploy deploy = 8;           // solar panels
   RtgDecay rtg = 9;            // RTGs

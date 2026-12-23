@@ -3840,7 +3840,7 @@ impl Core {
     }
 
     /// The vessels the server's physics holds: whether each is in sunlight, every
-    /// frame; and its osculating orbit, for the topic channel, once a
+    /// frame, and how strong it is, once a second; and its osculating orbit, for the topic channel, once a
     /// second while it changes.
     fn watch_physics(&mut self) {
         let ut = self.world.ut;
@@ -3854,6 +3854,12 @@ impl Core {
                 continue;
             }
             if v.fault.is_none() && resources::lit_at(&self.bodies, v, ut) != v.sunlit {
+                v.dirty = true;
+            }
+            // Once a second is enough for the strength of sunlight, and it
+            // bounds what a vessel turning about on the edge of a step
+            // costs: a step is a new solve.
+            if look && v.fault.is_none() && resources::sun_strength(&self.bodies, v, ut) != v.sunlight {
                 v.dirty = true;
             }
             // Once a second; and at once for a vessel not looked at yet.

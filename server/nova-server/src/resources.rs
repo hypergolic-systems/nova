@@ -98,7 +98,9 @@
 //!   layout gives ([`crate::world::solar_fraction`], POW-11), zero while it
 //!   is folded or unfolding (POW-12), and is bound to the vessel's sunlight
 //!   condition, which a periodic schedule switches at shadow entry and exit
-//!   while the vessel is on rails.
+//!   while the vessel is on rails. The condition's value in sunlight is the
+//!   strength of sunlight at the vessel's distance ([`sun_strength`],
+//!   POW-10): inside Kerbin's orbit a panel's activity passes 1.
 //! - An RTG's demand is what its decay has left of it, a step every 46
 //!   days ([`catalog::rtg_decay`], POW-13).
 //! - A fuel cell is switched by watches on the vessel's batteries together
@@ -124,7 +126,8 @@
 //! cycle for a closed orbit (the shadow of the body orbited) and for a
 //! vessel on the ground (the horizon), with the Sun's direction moving as
 //! the body goes round the star; the schedule is worked out again every
-//! five degrees of that motion.
+//! five degrees of that motion. Its strength is handed over in steps of
+//! 1 %, each at a time worked out ahead ([`sun_strength_until`]).
 //!
 //! Not modelled: a radiator's rating against pressure and sunlight, the
 //! heat of anything but RTGs and cryocoolers, Isp against pressure,
@@ -195,6 +198,17 @@ const MAX_EVENTS: u64 = 10_000;
 const FAN_OUT_LOAD: f64 = 64.0;
 /// The most events one group is taken to have waiting, for that estimate.
 const MAX_EXPECTED_EVENTS: f64 = 1_000.0;
+/// The step in which the strength of sunlight is handed over (power.md
+/// POW-10): it is always a whole power of this.
+const SUN_STEP: f64 = 1.01;
+/// The strengths handed over at all. The Sun's surface has 2,700 times
+/// Kerbin's sunlight and Eeloo a seventieth; beyond these a vessel is
+/// inside the star, or a thousand times as far out as Kerbin, and the
+/// strength stays at the bound, so that it is finite wherever a vessel is.
+const SUN_STRENGTHS: (f64, f64) = (1.0e-6, 1.0e4);
+/// Kerbin's semi-major axis, m: POW-10's reference where the bodies KSP
+/// reported include no Kerbin.
+const REFERENCE_SUN_DISTANCE: f64 = 13_599_840_256.0;
 /// Samples of an orbit taken to find where its shadow begins and ends.
 const SHADOW_SAMPLES: usize = 720;
 
@@ -1032,6 +1046,141 @@ pub fn sunlight(bodies: &Ephemeris, vessel: &Vessel, ut: f64) -> Sunlight {
     Sunlight::Steady { lit: lit_at(bodies, vessel, ut), until: f64::INFINITY }
 }
 
+/// Where a vessel's distance from the star comes from.
+enum SunDistance<'a> {
+    /// An orbit about the star, whose gravitational parameter is the
+    /// first: the vessel's own, or that of the planet whose system it is in.
+    Orbit(f64, &'a nova_sim::OrbitalElements),
+    /// Not moving on rails about the star: held by the server's physics
+    /// there, or standing on it. Metres.
+    Fixed(f64),
+    /// The bodies do not say.
+    Unknown,
+}
+
+impl<'a> SunDistance<'a> {
+    fn of(bodies: &'a Ephemeris, vessel: &'a Vessel) -> SunDistance<'a> {
+        let id = vessel.orbit.map(|o| o.body).or(vessel.surface.map(|s| s.body)).unwrap_or(vessel.kinematics.body);
+        let Some(mut at) = trajectory::body(bodies, id) else { return SunDistance::Unknown };
+        if at.parent.is_none() {
+            return match (&vessel.orbit, &vessel.surface) {
+                (Some(o), _) => SunDistance::Orbit(at.mu, &o.elements),
+                (None, Some(s)) => SunDistance::Fixed(norm(s.position)),
+                (None, None) => SunDistance::Fixed(norm(vessel.kinematics.position)),
+            };
+        }
+        // The body's ancestor that goes round the star. The bound only
+        // keeps a broken body table from looping.
+        for _ in 0..64 {
+            let Some(parent) = at.parent.and_then(|p| trajectory::body(bodies, p.0)) else { break };
+            if parent.parent.is_none() {
+                return at.orbit.as_ref().map_or(SunDistance::Unknown, |el| SunDistance::Orbit(parent.mu, el));
+            }
+            at = parent;
+        }
+        SunDistance::Unknown
+    }
+
+    fn at(&self, ut: f64) -> Option<f64> {
+        match self {
+            SunDistance::Orbit(mu, el) => crate::orbit::distance_at(*mu, el, ut),
+            SunDistance::Fixed(r) => Some(*r),
+            SunDistance::Unknown => None,
+        }
+    }
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// The strength of sunlight at `distance` from the star against that at
+/// Kerbin's mean distance: the inverse square, within [`SUN_STRENGTHS`].
+/// Full where the distance is not known.
+fn true_sun_strength(reference: f64, distance: Option<f64>) -> f64 {
+    let Some(d) = distance.filter(|d| !d.is_nan()) else { return 1.0 };
+    let ratio = reference / d.max(1.0);
+    (ratio * ratio).clamp(SUN_STRENGTHS.0, SUN_STRENGTHS.1)
+}
+
+/// Kerbin's semi-major axis, the distance panels are rated at (POW-10).
+fn reference_sun_distance(bodies: &Ephemeris) -> f64 {
+    let kerbin = bodies.bodies().iter().find(|b| b.name.eq_ignore_ascii_case("Kerbin"));
+    kerbin.and_then(|b| b.orbit.as_ref()).map(|o| o.semi_major_axis).filter(|a| a.is_finite() && *a > 0.0).unwrap_or(REFERENCE_SUN_DISTANCE)
+}
+
+/// Which power of [`SUN_STEP`] sunlight has at `ut`: the nearest to the
+/// inverse square at the start of that second of UT. It is a function of
+/// the time and the rails alone, never of what was held before, and it
+/// changes at whole seconds only, so that a load, a replay and advances of
+/// any length change it at the same times to the bit.
+fn sun_exponent(reference: f64, distance: &SunDistance, ut: f64) -> f64 {
+    (true_sun_strength(reference, distance.at(ut.floor())).ln() / SUN_STEP.ln()).round()
+}
+
+/// The strength of sunlight on `vessel` at `ut` as it is handed to the
+/// simulation (power.md POW-10), whether or not it is in shadow: the
+/// nearest whole power of 1.01 to (Kerbin's semi-major axis ÷ distance)²,
+/// so within 0.5 % of it, and exactly 1 at Kerbin's distance. The distance
+/// is the vessel's own when it goes round the star, else that of the
+/// planet whose system it is in. Always finite and above zero.
+pub fn sun_strength(bodies: &Ephemeris, vessel: &Vessel, ut: f64) -> f64 {
+    let k = sun_exponent(reference_sun_distance(bodies), &SunDistance::of(bodies, vessel), ut);
+    (k * SUN_STEP.ln()).exp()
+}
+
+/// The first UT after `from` at which [`sun_strength`] of `vessel` differs
+/// from what it is at `from`; infinity if it never does on these rails.
+///
+/// Between two apsides the distance only grows or only shrinks, so the end
+/// of each such arc says whether the strength changes on it, and halving
+/// finds where: at most a few arcs of some forty looks each, whatever the
+/// orbit.
+pub fn sun_strength_until(bodies: &Ephemeris, vessel: &Vessel, from: f64) -> f64 {
+    let distance = SunDistance::of(bodies, vessel);
+    let SunDistance::Orbit(mu, el) = distance else { return f64::INFINITY };
+    let latest = crate::core::MAX_UT;
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    if !(from.abs() < latest) || distance.at(from).is_none() {
+        return f64::INFINITY;
+    }
+    let reference = reference_sun_distance(bodies);
+    let mut lo = from.floor();
+    let held = sun_exponent(reference, &distance, lo);
+    let changed = |t: f64| sun_exponent(reference, &distance, t) != held;
+    // The apsides after `from`: enough to go once round. An open orbit has
+    // one, and then leaves for good.
+    let periapsis = crate::orbit::periapsis_time(mu, el, from);
+    let half = 0.5 * crate::orbit::period(mu, el);
+    let apsides = if half.is_finite() { [1.0, 2.0, 3.0].map(|k| periapsis + k * half) } else { [periapsis, latest, latest] };
+    for apsis in apsides {
+        // The whole seconds either side of it: the one before ends this
+        // arc, the one after begins the next.
+        for end in [apsis.floor(), apsis.ceil()] {
+            let end = end.min(latest);
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            if !(end > lo) {
+                continue;
+            }
+            if !changed(end) {
+                lo = end;
+                continue;
+            }
+            let mut hi = end;
+            while hi - lo > 1.0 {
+                let mid = (0.5 * (lo + hi)).floor();
+                if changed(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return hi;
+        }
+    }
+    f64::INFINITY
+}
+
 /// What the events of one or more instants named.
 #[derive(Default)]
 struct Touched {
@@ -1082,10 +1231,17 @@ struct GroupSim {
     sun: ConditionId,
     sun_schedules: Vec<ScheduleId>,
     /// The rails the sunlight schedule was made for, and the UT it is good
-    /// until: then it is worked out again ([`sun_window`]).
+    /// until, the end of its window ([`sun_window`]) or the next step of
+    /// the sunlight's strength: then it is made again.
     rails: (Option<Orbit>, Option<SurfaceFix>),
     sun_until: f64,
-    sun_set_up: bool,
+    /// The schedule itself, and the end of its window: a step of the
+    /// sunlight's strength inside the window keeps it. `None` until there
+    /// is one.
+    sun_plan: Option<(Sunlight, f64)>,
+    /// The strength of sunlight as handed over ([`sun_strength`]): what the
+    /// `sun` condition is while the vessel is lit.
+    sun_strength: f64,
 }
 
 impl GroupSim {
@@ -1111,7 +1267,8 @@ impl GroupSim {
             sun_schedules: Vec::new(),
             rails: (None, None),
             sun_until: f64::INFINITY,
-            sun_set_up: false,
+            sun_plan: None,
+            sun_strength: 1.0,
         };
         vs.settle(vessel, roster, bodies, touched)?;
         // Stores that were already on their way (a load, a split) carry on
@@ -1324,16 +1481,24 @@ impl GroupSim {
         let rails = (vessel.orbit, vessel.surface);
         let now = self.sim.time();
         let held = !vessel.on_rails();
-        if self.sun_set_up && self.rails == rails && now < self.sun_until && !held {
+        let standing = self.sun_plan.filter(|_| self.rails == rails && !held);
+        if standing.is_some() && now < self.sun_until {
             return Ok(());
         }
         for id in std::mem::take(&mut self.sun_schedules) {
             self.sim.cancel(id);
         }
         self.rails = rails;
-        self.sun_set_up = true;
-        let plan = sunlight(bodies, vessel, now);
-        self.sun_until = plan.until().max(now + 1.0);
+        // Working out the shadow is hundreds of looks at the orbit, so a
+        // step of strength alone does not do it again.
+        let (plan, plan_until) = standing.filter(|(_, until)| now < *until).unwrap_or_else(|| {
+            let plan = sunlight(bodies, vessel, now);
+            (plan, plan.until().max(now + 1.0))
+        });
+        self.sun_plan = Some((plan, plan_until));
+        self.sun_strength = sun_strength(bodies, vessel, now);
+        self.sun_until = plan_until.min(sun_strength_until(bodies, vessel, now));
+        let strength = self.sun_strength;
         match plan {
             Sunlight::Cycle(d) => {
                 // The schedule takes occurrences from its first one on: start
@@ -1343,16 +1508,16 @@ impl GroupSim {
                 let back = |t: f64| t - ((t - d.from) / d.period).ceil().max(0.0) * d.period;
                 self.sun_schedules = vec![
                     self.sim.schedule_periodic(back(d.sunset), d.period, Action::SetCondition(self.sun, 0.0))?,
-                    self.sim.schedule_periodic(back(d.sunrise), d.period, Action::SetCondition(self.sun, 1.0))?,
+                    self.sim.schedule_periodic(back(d.sunrise), d.period, Action::SetCondition(self.sun, strength))?,
                 ];
             }
             Sunlight::Once { lit, changes_at, .. } if changes_at > now => {
-                let after = if lit { 0.0 } else { 1.0 };
+                let after = if lit { 0.0 } else { strength };
                 self.sun_schedules = vec![self.sim.schedule(changes_at, Action::SetCondition(self.sun, after))?];
             }
             Sunlight::Once { .. } | Sunlight::Steady { .. } => {}
         }
-        let value = if plan.lit(now) { 1.0 } else { 0.0 };
+        let value = if plan.lit(now) { strength } else { 0.0 };
         if self.sim.condition(self.sun) != value {
             touched.note(&self.sim.set_condition(self.sun, value)?);
         }
@@ -1705,8 +1870,11 @@ impl GroupSim {
         }
 
         let sunlit = self.sim.condition(self.sun) > 0.0;
-        if vessel.sunlit != sunlit {
+        // A step of strength changes what a panel could give even where it
+        // is turned down and goes on giving the same.
+        if vessel.sunlit != sunlit || vessel.sunlight != self.sun_strength {
             vessel.sunlit = sunlit;
+            vessel.sunlight = self.sun_strength;
             for (key, _) in &self.layout.processes {
                 if let ProcessKey::Solar(part) = key {
                     changes.power.insert(*part);

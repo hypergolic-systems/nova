@@ -822,6 +822,10 @@ pub struct Vessel {
     pub dirty: bool,
     /// Solar arrays are lit. From the simulation.
     pub sunlit: bool,
+    /// The strength of sunlight where it is, against that at Kerbin's mean
+    /// distance from the Sun (power.md POW-10), whether or not it is in
+    /// shadow there. From the simulation; derived, never saved.
+    pub sunlight: f64,
     /// The gauge of its batteries together (power.md POW-8).
     pub bus_gauge: Gauge,
     /// Why the resource simulation of this vessel has stopped, if it has
@@ -1820,6 +1824,7 @@ impl World {
                 launched_ut: ut,
                 dirty: true,
                 sunlit: true,
+                sunlight: 1.0,
                 bus_gauge: Gauge::Nominal,
                 fault: None,
                 assume_flown: false,
@@ -1922,6 +1927,7 @@ impl World {
                 launched_ut: v.launched_ut,
                 dirty: true,
                 sunlit: v.sunlit,
+                sunlight: v.sunlight,
                 fault: None,
                 assume_flown: v.assume_flown,
                 held_for_ground: false,

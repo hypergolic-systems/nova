@@ -414,6 +414,7 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
     v.throttle = 1.0;
     v.dirty = true;
     v.sunlit = true;
+    v.sunlight = 1.0;
     v.fault = None;
     v.assume_flown = true;
     let id = v.id;

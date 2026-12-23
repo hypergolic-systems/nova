@@ -826,3 +826,37 @@ fn ctl_1_a_crewed_pod_needs_a_pilot_at_its_flight_controls_and_a_vessel_with_no_
 fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
     vessels.iter().map(|(id, v)| (*id, v.without_frame_state())).collect()
 }
+
+#[test]
+fn pow_10_a_flown_vessels_panel_follows_its_distance_from_the_sun() {
+    // Round the Sun at twice Kerbin's distance, held by the server's
+    // physics: no rails say how the distance changes.
+    let kerbin = 13_599_840_256.0;
+    let mut rig = Rig::new("sun-distance");
+    let orbit = cp::Orbit { body: 0, semi_major_axis: 2.0 * kerbin, ..Default::default() };
+    let place = cp::DevPlace { craft: "power-sat".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true };
+    let v = rig.command(cp::command::Op::DevPlace(place));
+    rig.subscribe(POWER, TopicKind::VesselPower, v);
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    rig.frame(0.1);
+    assert!(!rig.core.world().vessels[&v].on_rails(), "in the server's physics");
+    let available = |rig: &Rig| rig.device(PowerDeviceKind::SolarPanel).available_power;
+    assert!((available(&rig) / 15.0 - 1.0).abs() < 0.01, "a quarter of 60 W: {}", available(&rig));
+
+    let k = rig.core.world().vessels[&v].kinematics;
+    let v3 = |a: [f64; 3], s: f64| Some(cp::Vec3d { x: a[0] * s, y: a[1] * s, z: a[2] * s });
+    rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel: v,
+        position: v3(k.position, 0.5),
+        velocity: v3(k.velocity, 1.0),
+        translation_only: true,
+        ..Default::default()
+    }));
+    // Looked at once a second of the server's clock, which here goes a
+    // millisecond an input.
+    let until = rig.ut + 1_100.0 * 0.02;
+    rig.frame(until);
+    assert_eq!(available(&rig), 60.0, "its rating at Kerbin's distance");
+    assert!(rig.device(PowerDeviceKind::SolarPanel).on);
+    rig.assert_bus_balances();
+}

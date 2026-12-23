@@ -498,7 +498,7 @@ fn bus(v: &Vessel) -> Option<pb::BusCharge> {
     v.parts.iter().any(|p| p.battery.is_some()).then(|| pb::BusCharge { capacity, gauge: gauge(v.bus_gauge) })
 }
 
-fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
+pub(crate) fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
     use pb::PowerDeviceKind as Kind;
     let device = |kind: Kind, rated: f64, activity: f64, sign: f64, on: bool| pb::PowerDevice {
         kind: kind as i32,
@@ -544,7 +544,7 @@ fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
         }
         if let Some(solar) = &d.solar {
             let making = p.deploy.as_ref().is_none_or(|x| x.generating());
-            let available = if running && v.sunlit && making { solar.watts * crate::world::solar_fraction(v) } else { 0.0 };
+            let available = if running && v.sunlit && making { solar.watts * crate::world::solar_fraction(v) * v.sunlight } else { 0.0 };
             devices.push(pb::PowerDevice {
                 available_power: available,
                 deploy: solar.deploy.as_ref().map(|dd| {

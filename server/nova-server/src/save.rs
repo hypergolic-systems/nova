@@ -831,6 +831,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         launched_ut: finite(state.launch_time, "launch time")?,
         dirty: true,
         sunlit: true,
+        sunlight: 1.0,
         fault: None,
         assume_flown: false,
         held_for_ground: false,
@@ -1166,6 +1167,7 @@ mod tests {
             }
             v.dirty = true;
             v.sunlit = true;
+            v.sunlight = 1.0;
             for p in &mut v.parts {
                 p.thrust_fraction = 0.0;
                 p.devices = Devices::default();

@@ -47,8 +47,7 @@ When more power is available than is wanted, the second group is turned down bef
 
 ### 3.2 Sunlight
 
-**POW-10.** A solar panel's rating is its output in full sun at the reference distance, Kerbin's mean distance from the Sun. Elsewhere sunlight falls off with the inverse square of the vessel's distance from the Sun: at twice the reference distance a panel gives a quarter of its rating, at half the distance four times it. The sunlight a vessel's panels see is handed to the simulation in steps (POW-64), not continuously.
-Open: the size of the step.
+**POW-10.** A solar panel's rating is its output in full sun at the reference distance, Kerbin's mean distance from the Sun. Elsewhere sunlight falls off with the inverse square of the vessel's distance from the Sun: at twice the reference distance a panel gives a quarter of its rating, at half the distance four times it. A vessel in a planet's system has the sunlight of the planet's distance. The sunlight a vessel's panels see is handed to the simulation in steps of 1 % (POW-64): it is the whole power of 1.01 nearest to the inverse square, so exactly full sun at the reference distance and never more than half a step off elsewhere.
 
 **POW-65.** A panel makes power only while its vessel is in sunlight. A vessel is eclipsed while a body stands between it and the Sun, and the bodies that can eclipse it are those of the planetary system it is in: the planet it orbits, or whose moon it orbits, and every moon of that planet, each taken as a sphere. A vessel orbiting the Mun can be eclipsed by Kerbin, the Mun or Minmus; one orbiting Kerbin by the same three; one orbiting the Sun by nothing. No other body eclipses a vessel, wherever it stands.
 
