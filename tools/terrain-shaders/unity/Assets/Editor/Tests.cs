@@ -653,6 +653,8 @@ public static class Tests {
         double mean = c.Average(p => (double)p.linear.g), spread = Math.Sqrt(c.Average(p => (p.linear.g - mean) * (p.linear.g - mean)));
         return new[] { mean, spread };
       };
+      // Only the shader for weak cards draws them.
+      s.ground.EnableKeyword("NOVA_PLAIN");
       var blended = seen();
       s.ground.SetFloat("_Patches", 1);
       var patched = seen();

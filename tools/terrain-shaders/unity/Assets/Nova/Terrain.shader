@@ -64,7 +64,7 @@
 //               with its slope.
 //   _Beds       float, 0 to 1: beds of lighter and darker rock in faces.
 //   _Patches    float, 0 to 1: grass, wood, dry grass and sand lie in patches
-//               and are not blended (Cover.cginc).
+//               and are not blended (Cover.cginc). With NOVA_PLAIN only.
 //   _LawnAt, _Lawn   where stock's lawns are, and their grass (Cover.cginc).
 //   _DarkRock   float, 1: material 7 is a rock too, which steep ground keeps
 //               its share of (nova_terrain's Planet::dark_rock); 0: it is not.

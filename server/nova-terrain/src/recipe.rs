@@ -664,7 +664,10 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
     if woods > 0.0 {
         woods *= smoothstep(-0.30, 0.25, land.wooded) * lerp(0.16, 1.0, smoothstep(-0.55, 0.40, damp).max((4.0 * land.cleared).min(1.0)));
         // They leave steep ground, and have a ragged edge.
-        woods = frayed.edge(woods * (1.0 - 0.45 * smoothstep(0.25, 0.6, face)), 1.0);
+        // They cover whole countries: hard edges from as far away as rock and
+        // snow have them would make a planet in camouflage.
+        let near = Frayed { shown: frayed.shown * smoothstep(8.0, 32.0, 4_000.0 / detail.spacing_m), ..frayed };
+        woods = near.edge(woods * (1.0 - 0.45 * smoothstep(0.25, 0.6, face)), 1.0);
     }
     // Copses on the plain the space centre is on, off its lawns.
     woods = woods.max(0.45 * smoothstep(3_000.0, 4_800.0, site) * smoothstep(20_000.0, 12_000.0, site) * smoothstep(0.05, 0.6, damp) * (1.0 - thin));

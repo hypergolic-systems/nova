@@ -245,9 +245,11 @@ Ground ground (v2f i) {
   float upright = dot(n, g.up);
   float rock = smoothstep(_RockSlope.x, _RockSlope.y, upright) * (1 - _DarkRock * i.w1.w);
   float shade = lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
-  // What grows there, patch by patch (Cover.cginc), until there is a relief,
-  // which knows it from the land.
   float4 grown_w = i.w0;
+#ifdef NOVA_PLAIN
+  // What grows there, patch by patch (Cover.cginc), until there is a relief,
+  // which knows it from the land. The full shader's grounds meet by their
+  // heights, and patches on top of that cannot be seen.
   [branch] if (_ReliefX.w < 1) {
     float3 across = ddx(i.at.xyz), along = ddy(i.at.xyz);
     float broad = max(length(across), length(along)), slim = min(length(across), length(along));
@@ -256,6 +258,7 @@ Ground ground (v2f i) {
     float4 other = grown_w - i.w0;
     i.tint.rgb = max(i.tint.rgb + other.x * _Palette[0].rgb + other.y * _Palette[1].rgb + other.z * _Palette[2].rgb + other.w * _Palette[3].rgb, 0);
   }
+#endif
   float4 w0 = grown_w * (1 - rock), w1 = i.w1 * (1 - rock);
   w1.x += rock;
   float3 tint = i.tint.rgb * (1 - rock) + _Palette[4].rgb * (shade * w1.x);
