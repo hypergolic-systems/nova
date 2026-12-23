@@ -95,9 +95,12 @@ namespace Nova.Client.Planet {
       return m;
     }
 
-    // KSP's setting "Terrain shaders": its lower two for weak graphics cards.
+    // The plain ground is for a weak graphics card whose player has not asked
+    // for more. KSP's setting "Terrain shaders" does not say it alone: 0 is
+    // what every install has until somebody moves it.
+    const int WeakMemoryMb = 2000;
     public static void SetQuality(Material m, int quality) {
-      if (quality < 2) m.EnableKeyword("NOVA_PLAIN"); else m.DisableKeyword("NOVA_PLAIN");
+      if (quality < 2 && SystemInfo.graphicsMemorySize < WeakMemoryMb) m.EnableKeyword("NOVA_PLAIN"); else m.DisableKeyword("NOVA_PLAIN");
     }
 
     public static void SetOpacity(Material m, float opacity) => m.SetFloat(OpacityId, opacity);

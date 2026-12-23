@@ -1,5 +1,8 @@
 # Sourced by build.sh: what `draw` draws. view <name> <planet> <sun's height>
 # <its bearing from ahead> <morph> <haze per km> <terrain-export's arguments>
+view ksc-pad        Kerbin 40 150 0 0.011 --lat -0.0983 --lon -74.5536 --alt 18 --heading 285 --pitch 0
+view ksc-high       Kerbin 40 150 0 0.011 --lat -0.0972 --lon -74.5532 --alt 1200 --heading 280 --pitch -15
+view ksc-over       Kerbin 40 150 0 0.011 --lat -0.0972 --lon -74.62 --alt 350 --heading 40 --pitch -30
 view kerbin-close   Kerbin 40 -70 0 0.00 --lat 33.659 --lon 135.726 --alt 2     --heading 200 --pitch -10
 view kerbin-valley  Kerbin 35 150 0 0.01 --lat 9.473  --lon 148.70  --alt 1800  --heading 60  --pitch -14
 view kerbin-middle  Kerbin 35 140 0 0.01 --lat -40.774 --lon 121.5 --alt 2500 --heading 90  --pitch -14
