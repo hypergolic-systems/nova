@@ -65,6 +65,8 @@ namespace Nova.Client {
         // What drawing Nova's planets costs, since the last reset.
         case "planet_hidden": Planet.PlanetView.DrawHidden = Text(args, "drawn", "false") == "true"; Planet.PlanetView.AboutM = Number(args, "about", Planet.PlanetView.AboutM); Planet.PlanetView.JudgeAgain(); return true;
         case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true", Number(args, "rough", 0));
+        // What the view did in each frame, from `on=true` until `on=false`.
+        case "planet_trace": return Planet.PlanetView.HookTrace(Text(args, "on", "true") == "true");
         // Nova's globes in scaled space (on=true) or stock's (on=false), and
         // how each was made.
         case "globes": return Planet.Globes.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);

@@ -25,6 +25,8 @@ namespace Nova.Client.Planet {
     public bool Shown;
     // The frame it was last chosen in.
     public int Kept;
+    // And the frame it was last shown afresh in.
+    public int ShownIn;
     public float Morph = -1f;
     public Water Water;
     public Molten Molten;

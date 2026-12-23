@@ -99,6 +99,8 @@ namespace Nova.Client.Planet {
       public int Frames, Uploads, Built, Released, Failed;
       public int Judged;
       public double HideMs, WorstHideMs;
+      // The sea's, of the last frame.
+      public double SeaMs;
       public double Ms, WorstMs, UploadMs, WorstUploadMs, SelectMs, BuildMs, WorstBuildMs;
       public long Garbage;
       // What each piece of the cave's mesh took, ms.
@@ -174,6 +176,7 @@ namespace Nova.Client.Planet {
       }
       listMs = 0.0;
       watch?.Frame(this, camera, at);
+      trace?.Frame(this);
     }
 
     double HideTo(NovaTerrain.Ground at) => globes.Find(g => g.Ground == at)?.HideTo ?? 0.0;
@@ -193,7 +196,9 @@ namespace Nova.Client.Planet {
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
       LayReliefs(globe);
+      double beforeSea = clock.Elapsed.TotalMilliseconds;
       Sea.Draw(ground, eye, camera, opacity, shown);
+      figures.SeaMs = clock.Elapsed.TotalMilliseconds - beforeSea;
       // And what a new list took earlier in the frame (Change).
       double ms = clock.Elapsed.TotalMilliseconds + listMs;
       figures.SelectMs += clock.Elapsed.TotalMilliseconds - beforeSelect;
@@ -438,6 +443,7 @@ namespace Nova.Client.Planet {
         Patch p = ((Node)n).Patch;
         PatchPool.SetMorph(p, n.Morph);
         PatchPool.Draw(p, drawn);
+        if (!p.Shown) p.ShownIn = frame;
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);
