@@ -114,13 +114,15 @@ struct Eye {
     up: [f64; 3],
     east: [f64; 3],
     north: [f64; 3],
+    /// How far off what is under it may be, radians at the planet's centre.
+    about: f64,
 }
 
 impl Eye {
     fn see(&self, b: &Block) -> Option<Seen> {
         let dir = b.dir.map(f64::from);
         let (x, y, z) = (dot(dir, self.east), dot(dir, self.north), dot(dir, self.up));
-        let (t, wide) = ((x * x + y * y).sqrt(), b.wide as f64);
+        let (t, wide) = ((x * x + y * y).sqrt(), b.wide as f64 + self.about);
         if z <= 0.0 || t + wide > FARTHEST {
             return None;
         }
@@ -150,19 +152,21 @@ fn distance(step: usize) -> f64 {
     f32::from_bits((step as u32 + 127 * FINE) << SHIFT) as f64
 }
 
-/// `eye`: from the planet's centre, m, above the ground under it. All ground
-/// nearer than `known` (radians at the planet's centre from under the eye)
+/// `eye`: from the planet's centre, m, above the ground under it; what is told
+/// holds for any eye within `about` m of it. All ground nearer than `known` (radians at the planet's centre from under the eye)
 /// must be in `patches`. What stands on a patch, water, reaches `top` m above
 /// the radius (-infinity: nothing does). Tells `hidden` of each patch.
-pub fn hidden<'a>(grid: &mut Grid, radius_m: f64, eye: [f64; 3], known: f64, top: f32, patches: impl Iterator<Item = &'a Outline> + Clone, mut tell: impl FnMut(usize, bool)) {
+pub fn hidden<'a>(grid: &mut Grid, radius_m: f64, eye: [f64; 3], about: f64, known: f64, top: f32, patches: impl Iterator<Item = &'a Outline> + Clone, mut tell: impl FnMut(usize, bool)) {
     let d = dot(eye, eye).sqrt();
     let up = eye.map(|c| c / d);
     let across = if up[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
     let east = unit(cross(across, up));
-    let axes = Eye { up, east, north: cross(up, east) };
+    let axes = Eye { up, east, north: cross(up, east), about: 2.0 * about / d };
     let first = FIRST_M / radius_m;
-    // The slope up to a height at a distance, as a tangent.
-    let slope = |r: f64, t: f64| (r * (1.0 - t * t).sqrt() - d) / (r * t);
+    // The slope up to a height at a distance, as a tangent. What hides is
+    // seen from the highest the eye may be, what is hidden from the lowest.
+    let slope = |d: f64, r: f64, t: f64| (r * (1.0 - t * t).sqrt() - d) / (r * t);
+    let (lowest, highest) = (d - about, d + about);
 
     grid.low.fill(f32::INFINITY);
     for b in patches.clone().flatten() {
@@ -179,7 +183,7 @@ pub fn hidden<'a>(grid: &mut Grid, radius_m: f64, eye: [f64; 3], known: f64, top
             }
         }
     }
-    let known = known.clamp(0.0, FARTHEST.asin()).sin();
+    let known = (known - axes.about).clamp(0.0, FARTHEST.asin()).sin();
     let edges: [f64; STEPS + 1] = std::array::from_fn(|k| distance(k) * first);
     let steps = edges[1..].iter().take_while(|&&e| e <= known).count();
     for a in 0..AROUND {
@@ -188,7 +192,7 @@ pub fn hidden<'a>(grid: &mut Grid, radius_m: f64, eye: [f64; 3], known: f64, top
             let low = grid.low[a * STEPS + k];
             if k < steps && low.is_finite() {
                 let r = radius_m + low as f64;
-                most = most.max(slope(r, edges[k])).max(slope(r, edges[k + 1]));
+                most = most.max(slope(highest, r, edges[k])).max(slope(highest, r, edges[k + 1]));
             }
             grid.slope[a * STEPS + k] = (most - MARGIN) as f32;
         }
@@ -205,8 +209,8 @@ pub fn hidden<'a>(grid: &mut Grid, radius_m: f64, eye: [f64; 3], known: f64, top
             let r = radius_m + b.high.max(top) as f64;
             // Higher than the eye, it is steepest where it is nearest; lower,
             // where the line of sight touches a planet of that height.
-            let steepest = if r >= d { near } else { (1.0 - (r / d) * (r / d)).sqrt().clamp(near, far) };
-            let most = slope(r, steepest) as f32;
+            let steepest = if r >= lowest { near } else { (1.0 - (r / lowest) * (r / lowest)).sqrt().clamp(near, far) };
+            let most = slope(lowest, r, steepest) as f32;
             (s.around[0]..=s.around[1]).all(|a| most < grid.slope[a.rem_euclid(AROUND as i32) as usize * STEPS + (before as usize).min(STEPS - 1)])
         }));
     }

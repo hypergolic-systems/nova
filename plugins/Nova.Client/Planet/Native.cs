@@ -12,7 +12,7 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 5;
+    public const uint Version = 6;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Info {
@@ -69,7 +69,7 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_release(IntPtr h, ulong mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_stats(IntPtr h, out Stats stats);
     [DllImport(Lib)] static extern double nt_height(IntPtr h, double* dir);
-    [DllImport(Lib)] static extern uint nt_hidden(IntPtr h, double* eye, double known, float top, IntPtr[] outlines, uint count, byte[] hidden);
+    [DllImport(Lib)] static extern uint nt_hidden(IntPtr h, double* eye, double about, double known, float top, IntPtr[] outlines, uint count, byte[] hidden);
 
     // Why the library cannot be used, or null.
     public static string Problem() {
@@ -95,10 +95,10 @@ namespace Nova.Client.Planet {
 
     // Which of the first `count` patches are hidden behind the others from an
     // eye above the ground (body-fixed, m), and how many.
-    public static int Hidden(IntPtr h, double x, double y, double z, double known, float top, IntPtr[] outlines, int count, byte[] hidden) {
+    public static int Hidden(IntPtr h, double x, double y, double z, double about, double known, float top, IntPtr[] outlines, int count, byte[] hidden) {
       double* eye = stackalloc double[3];
       eye[0] = x; eye[1] = y; eye[2] = z;
-      return (int)nt_hidden(h, eye, known, top, outlines, (uint)count, hidden);
+      return (int)nt_hidden(h, eye, about, known, top, outlines, (uint)count, hidden);
     }
   }
 }

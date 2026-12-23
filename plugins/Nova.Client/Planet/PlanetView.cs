@@ -82,7 +82,7 @@ namespace Nova.Client.Planet {
     internal sealed class Figures {
       public int Frames, Uploads, Built, Released, Failed;
       public int Judged;
-      public double HideMs;
+      public double HideMs, WorstHideMs;
       public double Ms, WorstMs, UploadMs, WorstUploadMs, SelectMs, BuildMs, WorstBuildMs;
       public long Garbage;
       public readonly float[] Samples = new float[4096];
@@ -103,6 +103,9 @@ namespace Nova.Client.Planet {
     int hiddenCount;
     // For the test hooks.
     internal static bool DrawHidden;
+    // The camera of a craft that stands trembles by millimetres: a judgement
+    // holds for as long as the eye is within this of where it was made, m.
+    internal static double AboutM = 0.1;
 
     public static void Install(GameObject on) {
       if (NovaTerrain.On && instance == null) instance = on.AddComponent<PlanetView>();
@@ -365,7 +368,7 @@ namespace Nova.Client.Planet {
     // patches no line of sight reaches, in whatever shape they are.
     void Judge(PatchTree tree) {
       int count = tree.Drawn.Count;
-      if (eye == judgedFrom && count == judged.Count && hidden.Length >= count) {
+      if ((eye - judgedFrom).magnitude <= AboutM && count == judged.Count && hidden.Length >= count) {
         int i = 0;
         while (i < count && judged[i] == tree.Drawn[i]) i++;
         if (i == count) return;
@@ -381,8 +384,10 @@ namespace Nova.Client.Planet {
       if (DrawHidden || !tree.Whole || eye.magnitude < ground.Radius(eye.normalized) + 0.5) return;
       for (int i = 0; i < count; i++) outlines[i] = ((Node)tree.Drawn[i]).Patch.Outline;
       // The library's axes; and the sea stands on the patches beneath it.
-      hiddenCount = Native.Hidden(ground.Handle, eye.x, eye.z, eye.y, tree.Known, ground.Body.ocean ? 0f : float.NegativeInfinity, outlines, count, hidden);
-      figures.HideMs += clock.Elapsed.TotalMilliseconds - start;
+      hiddenCount = Native.Hidden(ground.Handle, eye.x, eye.z, eye.y, AboutM, tree.Known, ground.Body.ocean ? 0f : float.NegativeInfinity, outlines, count, hidden);
+      double took = clock.Elapsed.TotalMilliseconds - start;
+      figures.HideMs += took;
+      figures.WorstHideMs = Math.Max(figures.WorstHideMs, took);
       figures.Judged++;
     }
 
@@ -523,7 +528,7 @@ namespace Nova.Client.Planet {
       var answer = new Dictionary<string, object> {
         ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["waiting_for"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
-        ["drawn"] = v.shown.Count, ["hidden"] = v.hiddenCount, ["hide_ms"] = f.HideMs / Math.Max(1, f.Judged), ["held"] = held - kept, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
+        ["drawn"] = v.shown.Count, ["hidden"] = v.hiddenCount, ["judged"] = f.Judged, ["hide_ms"] = f.HideMs / Math.Max(1, f.Judged), ["hide_ms_a_frame"] = f.HideMs / Math.Max(1, f.Frames), ["worst_hide_ms"] = f.WorstHideMs, ["held"] = held - kept, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
         ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,
         ["levels"] = string.Join(" ", Array.ConvertAll(levels, l => l.ToString())),
         ["seconds"] = seconds, ["frames"] = f.Frames, ["ms_a_frame"] = f.Ms / frames, ["worst_ms"] = f.WorstMs,

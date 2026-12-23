@@ -68,15 +68,16 @@ fn build(h: *mut Handle, keys: &[PatchKey]) -> Vec<Drawn> {
     out
 }
 
-fn told(h: *mut Handle, eye: V, known: f64, top: f32, drawn: &[Drawn]) -> Vec<bool> {
+fn told(h: *mut Handle, eye: V, about: f64, known: f64, top: f32, drawn: &[Drawn]) -> Vec<bool> {
     let outlines: Vec<*const Outline> = drawn.iter().map(|d| &*d.outline as *const Outline).collect();
     let mut out = vec![9u8; drawn.len()];
-    let n = unsafe { nt_hidden(h, eye.as_ptr(), known, top, outlines.as_ptr(), drawn.len() as u32, out.as_mut_ptr()) };
+    let n = unsafe { nt_hidden(h, eye.as_ptr(), about, known, top, outlines.as_ptr(), drawn.len() as u32, out.as_mut_ptr()) };
     assert_eq!(out.iter().map(|&o| o as u32).sum::<u32>(), n);
     out.into_iter().map(|o| o == 1).collect()
 }
 
-/// Whether a triangle, a millimetre larger, is between the two.
+/// Whether a triangle, a millimetre larger, is between the two: no nearer to
+/// `to` than a centimetre, or a vertex would be behind its own triangles.
 fn between(from: V, to: V, [a, b, c]: [V; 3]) -> bool {
     let ray = sub(to, from);
     let (e, f) = (sub(b, a), sub(c, a));
@@ -91,49 +92,70 @@ fn between(from: V, to: V, [a, b, c]: [V; 3]) -> bool {
     let v = dot(ray, q) / det;
     let t = dot(f, q) / det;
     let slack = 1e-3 / len(e).min(len(f)).max(1e-3);
-    u > -slack && v > -slack && u + v < 1.0 + slack && t > 0.0 && t < 1.0
+    u > -slack && v > -slack && u + v < 1.0 + slack && t > 0.0 && t < 1.0 - 0.01 / len(ray)
 }
 
-fn check(planet: &str, lat: f64, lon: f64, seen_more: &mut usize) {
-    let h = unsafe { nt_open(CString::new(planet).unwrap().as_ptr(), 0) };
-    let t = Terrain::new(recipe::by_name(planet).unwrap(), Vec::new());
-    let r = t.planet().radius_m;
-    let (la, lo) = (lat.to_radians(), lon.to_radians());
-    let dir = [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()];
-    for above in [2.0, 300.0, 3000.0] {
-        let eye = scale(dir, r + t.height(dir) + above);
-        let (keys, known) = choose(&t, eye, 1.3);
-        let drawn = build(h, &keys);
-        let hidden = told(h, eye, known, f32::NEG_INFINITY, &drawn);
-        let n = hidden.iter().filter(|&&h| h).count();
-        println!("{planet} {lat} {lon} from {above} m: {n} of {} hidden", drawn.len());
-        if above == 2.0 {
-            *seen_more += (n * 5 > drawn.len()) as usize;
-        }
-        // Nothing within the eye's own reach is hidden.
-        for (d, &is) in drawn.iter().zip(&hidden) {
-            assert!(!is || len(sub(d.middle, eye)) > d.reach * 0.5, "{:?} is under the eye", d.key);
-        }
-        // Water on a hidden patch would show over a low rise.
-        let wet = told(h, eye, known, 1e5, &drawn);
-        assert!(wet.iter().zip(&hidden).all(|(w, h)| !w || *h));
-        for (i, d) in drawn.iter().enumerate().filter(|(i, _)| hidden[*i]) {
-            for (shape, k) in [(0, i * 37), (1, i * 53), (0, 0), (0, CELLS), (1, CELLS * (CELLS + 1)), (1, (CELLS + 1) * (CELLS + 1) - 1)] {
-                let p = d.shapes[shape][k % ((CELLS + 1) * (CELLS + 1))];
-                let way = norm(sub(p, eye));
-                for ground in 0..2 {
-                    let blocked = drawn.iter().any(|o| {
-                        let to = sub(o.middle, eye);
-                        let along = dot(to, way).clamp(0.0, len(sub(p, eye)));
-                        len(sub(to, scale(way, along))) <= o.reach && o.triangles.iter().any(|t| between(eye, p, t.map(|i| o.shapes[ground][i])))
-                    });
-                    // Itself counts: the far side of its own hill.
-                    assert!(blocked, "{planet} {lat} {lon} from {above} m: {:?} is told to be hidden, and vertex {k} in shape {shape} is seen", d.key);
-                }
+/// A triangle as drawn, its front towards the eye: no other is.
+fn faces(eye: V, [a, b, c]: [V; 3]) -> bool {
+    dot(cross(sub(b, a), sub(c, a)), sub(eye, a)) < 0.0
+}
+
+/// Every hidden patch, at `points` of its vertices: what of it is turned to
+/// the eye has ground before it that is turned to the eye too, or the rock of
+/// a cave: from any place within `about` m of the one it is judged from.
+/// Returns how many patches there are, and are hidden.
+fn check(planet: &str, h: *mut Handle, t: &Terrain, caves: &[[V; 3]], eye: V, about: f64, points: usize, what: &str) -> [usize; 2] {
+    let (keys, known) = choose(t, eye, 1.3);
+    let drawn = build(h, &keys);
+    let hidden = told(h, eye, about, known, f32::NEG_INFINITY, &drawn);
+    let n = hidden.iter().filter(|&&h| h).count();
+    println!("{planet} {what}: {n} of {} hidden", drawn.len());
+    // Nothing within the eye's own reach is hidden.
+    for (d, &is) in drawn.iter().zip(&hidden) {
+        assert!(!is || len(sub(d.middle, eye)) > d.reach * 0.5, "{:?} is under the eye", d.key);
+    }
+    // Water on a hidden patch would show over a low rise.
+    let wet = told(h, eye, about, known, 1e5, &drawn);
+    assert!(wet.iter().zip(&hidden).all(|(w, h)| !w || *h));
+    // Aside, up and down.
+    let (up, side) = (norm(eye), norm(cross(eye, [0.3, 0.5, 0.7])));
+    let ways = [side, scale(side, -1.0), cross(up, side), cross(side, up), up, scale(up, -1.0)];
+    const ALL: usize = (CELLS + 1) * (CELLS + 1);
+    for (i, d) in drawn.iter().enumerate().filter(|(i, _)| hidden[*i]) {
+        let from = add(eye, scale(ways[i % 6], about));
+        let eye = if t.is_open(from, 1.0) { from } else { eye };
+        let corners = [(0, 0), (0, CELLS), (1, CELLS * (CELLS + 1)), (1, ALL - 1)];
+        for (shape, k) in corners.into_iter().chain((0..points).map(|n| (n % 2, (i * 37 + n * 211) % ALL))) {
+            if !d.triangles.iter().any(|t| t.contains(&k) && faces(eye, t.map(|i| d.shapes[shape][i]))) {
+                continue;
+            }
+            let p = d.shapes[shape][k];
+            let away = len(sub(p, eye));
+            let way = norm(sub(p, eye));
+            for ground in 0..2 {
+                let blocked = drawn.iter().any(|o| {
+                    let to = sub(o.middle, eye);
+                    let along = dot(to, way).clamp(0.0, away);
+                    len(sub(to, scale(way, along))) <= o.reach
+                        && o.triangles.iter().any(|t| {
+                            let t = t.map(|i| o.shapes[ground][i]);
+                            faces(eye, t) && between(eye, p, t)
+                        })
+                });
+                assert!(blocked || caves.iter().any(|&t| between(eye, p, t)), "{planet} {what}: {:?} is told to be hidden, and vertex {k} in shape {shape} is seen, {away:.0} m away", d.key);
             }
         }
     }
-    unsafe { nt_close(h) };
+    [drawn.len(), n]
+}
+
+fn open(planet: &str) -> (*mut Handle, Terrain) {
+    (unsafe { nt_open(CString::new(planet).unwrap().as_ptr(), 0) }, Terrain::new(recipe::by_name(planet).unwrap(), Vec::new()))
+}
+
+fn caves(t: &Terrain) -> Vec<[V; 3]> {
+    let each = (0..t.volumes().len()).map(|i| t.volume_mesh(i));
+    each.flat_map(|m| m.triangles.iter().map(|t| t.map(|v| add(m.positions[v as usize].map(f64::from), m.centre))).collect::<Vec<_>>()).collect()
 }
 
 #[test]
@@ -141,7 +163,16 @@ fn what_is_told_to_be_hidden_is_behind_drawn_ground() {
     let mut places = 0;
     let all = [("Kerbin", -1.651, -130.329), ("Kerbin", -0.0972, -74.52), ("Mun", 28.602, 142.412), ("Duna", -8.621, -35.292)];
     for (planet, lat, lon) in all {
-        check(planet, lat, lon, &mut places);
+        let (h, t) = open(planet);
+        let (la, lo) = (f64::to_radians(lat), f64::to_radians(lon));
+        let dir = [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()];
+        let rock = caves(&t);
+        for (above, about) in [(2.0, 0.0), (2.0, 0.5), (300.0, 0.1), (3000.0, 0.1), (3000.0, 2500.0)] {
+            let eye = scale(dir, t.planet().radius_m + t.height(dir) + above);
+            let [all, hidden] = check(planet, h, &t, &rock, eye, about, if about > 1.0 { 24 } else { 4 }, &format!("{lat} {lon} from {above} m, give or take {about}"));
+            places += (about == 0.5 && hidden * 5 > all) as usize;
+        }
+        unsafe { nt_close(h) };
     }
     // And it is worth telling: in mountains a good part of the ground is.
     assert!(places >= 3, "a fifth is hidden at only {places} places");
@@ -179,11 +210,11 @@ fn a_bad_question_hides_nothing() {
     let mut out = [7u8];
     let at = [&outline as *const Outline];
     unsafe {
-        assert_eq!(nt_hidden(h, [f64::NAN; 3].as_ptr(), 1.0, 0.0, at.as_ptr(), 1, out.as_mut_ptr()), 0);
+        assert_eq!(nt_hidden(h, [f64::NAN; 3].as_ptr(), 0.0, 1.0, 0.0, at.as_ptr(), 1, out.as_mut_ptr()), 0);
         assert_eq!(out, [0]);
-        assert_eq!(nt_hidden(h, [3e5, 0.0, 0.0].as_ptr(), 1.0, 0.0, [std::ptr::null()].as_ptr(), 1, out.as_mut_ptr()), 0);
-        assert_eq!(nt_hidden(std::ptr::null(), [3e5, 0.0, 0.0].as_ptr(), 1.0, 0.0, at.as_ptr(), 1, out.as_mut_ptr()), 0);
-        assert_eq!(nt_hidden(h, std::ptr::null(), 1.0, 0.0, at.as_ptr(), 1, out.as_mut_ptr()), 0);
+        assert_eq!(nt_hidden(h, [3e5, 0.0, 0.0].as_ptr(), 0.0, 1.0, 0.0, [std::ptr::null()].as_ptr(), 1, out.as_mut_ptr()), 0);
+        assert_eq!(nt_hidden(std::ptr::null(), [3e5, 0.0, 0.0].as_ptr(), 0.0, 1.0, 0.0, at.as_ptr(), 1, out.as_mut_ptr()), 0);
+        assert_eq!(nt_hidden(h, std::ptr::null(), 0.0, 1.0, 0.0, at.as_ptr(), 1, out.as_mut_ptr()), 0);
         nt_close(h);
     }
 }
