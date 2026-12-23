@@ -8,6 +8,8 @@ What a vessel is, how vessels come into being and end, and which vessel the play
 
 **VES-3.** A part that strikes the ground or another vessel faster than its crash tolerance is destroyed, and shields the rest only a little: it takes no more out of the vessel's motion than its own mass moving at its crash tolerance has. What is left of the vessel keeps the rest of its speed, falls on, and strikes in its turn, each part judged by its own tolerance. So a crumpling engine and tank save the pod above them from a landing somewhat too hard, and nothing does from a fall at many times what its parts can take. At a speed below the tolerance of all that strikes, nothing gives way.
 
+**VES-4.** When a crash ends the flight (VES-1), its wreckage does not stop dead: every part of a vessel that is on the ground or in the water and cannot be controlled, and that moves over the ground faster than its crash tolerance at that moment, is destroyed, and the kerbals in it die (CREW-5). What stands, floats or moves slower is left where it is. A player who leaves the flight destroys nothing by it.
+
 ## 2. Joint stress
 
 **VES-2.** How hard each joint is working is known to the player while it is loaded: its load as a share of the load that breaks it (VES-1), as two figures, force (tension or shear) and torque (bending or torsion), smoothed over a tenth of a second so that a single jolt does not flash. A joint is shown from a tenth of its strength; below that it is not. Compression is not counted, since it never breaks a joint.

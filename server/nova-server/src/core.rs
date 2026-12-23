@@ -5456,7 +5456,37 @@ impl Core {
         }
         // Only now: what other wreckage lost in the same step is in pieces
         // too, which go on rails with the rest.
+        if self.end_flight.is_some() {
+            self.destroy_moving_wreckage();
+        }
         self.finish_flight();
+    }
+
+    /// A crash ends the flight (VES-4): of the wreckage on the ground (or water),
+    /// which rails would hold still from here on, what moves over it faster
+    /// than its crash tolerance is destroyed. Each part is judged by its own
+    /// motion, which a piece left of the vessel keeps, so once is enough.
+    fn destroy_moving_wreckage(&mut self) {
+        let mut moving: Vec<(VesselId, Vec<PartId>)> = Vec::new();
+        for v in self.world.vessels.values() {
+            if v.on_rails() || !v.landed() || v.controllable(&self.world.roster) {
+                continue;
+            }
+            let Some(b) = trajectory::body(&self.bodies, v.kinematics.body) else { continue };
+            let spin = nova_physics::V3::new(0.0, 0.0, world::spin(b));
+            let too_fast = |p: &&world::Part| {
+                let k = world::separated_kinematics(v, p.id).unwrap_or(v.kinematics);
+                let over_ground = nova_physics::V3::from_array(k.velocity) - spin.cross(nova_physics::V3::from_array(k.position));
+                p.def().is_some_and(|d| over_ground.length() > d.structure.crash_tolerance_m_s)
+            };
+            let parts: Vec<PartId> = v.parts.iter().filter(too_fast).map(|p| p.id).collect();
+            if !parts.is_empty() {
+                moving.push((v.id, parts));
+            }
+        }
+        for (vessel, parts) in moving {
+            self.destroy_parts(vessel, &parts, "moving as the flight ended");
+        }
     }
 
     /// Each parachute out (semi- or fully deployed) on a vessel the
