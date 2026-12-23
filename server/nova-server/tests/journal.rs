@@ -501,6 +501,19 @@ fn idle_at_menu(s: &mut Session) {
     }
 }
 
+/// The game just entered has a new game's kerbals (CREW-1) and KSP was told
+/// of each, so a replay that lost them would not give the same outputs.
+fn assert_new_games_kerbals(s: &Session) {
+    let roster = &s.core.world().roster;
+    assert!(!roster.is_empty());
+    assert_eq!(*roster, nova_server::world::World::new_game("Nova").roster);
+    let told = s.outs.last().unwrap().control.iter().find_map(|(_, m)| match &m.kind {
+        Some(cp::server_to_client::Kind::Reconcile(r)) => Some(r.crew.iter().map(|k| k.name.clone()).collect::<Vec<_>>()),
+        _ => None,
+    });
+    assert_eq!(told.expect("a desired world"), roster.iter().map(|k| k.name.clone()).collect::<Vec<_>>());
+}
+
 /// A game entered with no persistent save to resume starts fresh, as a new
 /// game: a journal begins (NEW_GAME, nothing read). A file left in the
 /// replay's own directory changes nothing: a replay empties its saves, and a
@@ -510,6 +523,7 @@ fn fresh_entry_replays() {
     let journals = record_and_replay("journal-fresh-entry", builtin, |s| {
         idle_at_menu(s);
         s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+        assert_new_games_kerbals(s);
         launch_dart(s);
         tick_for(s, 1.0);
         stage(s);
@@ -533,6 +547,7 @@ fn fresh_entry_replays() {
     let (now, input) = nova_server::journal::input_from_proto(first).unwrap();
     core.handle(now, input);
     assert!(core.world().vessels.is_empty(), "the entry did not resume the file in the core's directory");
+    assert_eq!(core.world().roster, nova_server::world::World::new_game("Nova").roster, "its kerbals are the journal's (CREW-1)");
     let replay = Replay::open(journals[0].clone(), cfg).unwrap();
     assert!(!dir.join("saves/persistent.nvs").exists(), "the replay emptied its saves");
     drop(replay);
@@ -551,6 +566,7 @@ fn corrupt_persistent_replays() {
         s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
         let noticed = s.outs.last().unwrap().control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Notice(_))));
         assert!(noticed, "the player is told the save could not be loaded");
+        assert_new_games_kerbals(s);
         launch_dart(s);
         tick_for(s, 1.0);
     });

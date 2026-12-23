@@ -979,8 +979,9 @@ impl Core {
     /// disk. Reading them is the caller's; the core does no such IO.
     pub fn with_catalog(cfg: Config, catalog: Catalog) -> Self {
         // No game yet: the client is at its main menu, and stays there until
-        // a game is started or loaded.
-        let mut world = World::new("Nova");
+        // a game is started or loaded. A game entered with nothing to resume
+        // keeps this world, so it is a new game's.
+        let mut world = World::new_game("Nova");
         world.scene = Scene::MainMenu;
         world.kerbal_mass_kg = catalog.kerbal_mass_kg();
         world.play_by(cfg.rules);
@@ -4260,10 +4261,7 @@ impl Core {
                 self.launch_snapshot = None;
                 self.prelaunch_snapshot = None;
                 let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
-                // A new game's kerbals (CREW-1).
-                let mut fresh = World::new(title);
-                fresh.roster = world::starting_roster();
-                self.replace_world(fresh);
+                self.replace_world(World::new_game(title));
                 self.save_persistent();
                 Outcome::ok()
             }
