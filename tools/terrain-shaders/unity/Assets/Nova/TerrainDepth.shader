@@ -9,9 +9,12 @@ Shader "Nova/TerrainDepth" {
     Tags { "Queue"="Geometry-1" "RenderType"="Opaque" "IgnoreProjector"="True" }
     Pass {
       ColorMask 0
-      // A hair behind: the ground's own depth must pass. Not by its slope: a
-      // skirt would show through the edge it hangs from.
-      Offset 0, 1
+      // A hair behind: the ground's own depth must pass. By no more of its
+      // slope than a fiftieth of a pixel's: with all of it a skirt would show
+      // through the edge it hangs from. With none a pixel on the far edge of
+      // a triangle moved below may take that triangle's depth, a little past
+      // the edge, where it is nearer than the ground: a hole one pixel wide.
+      Offset 0.02, 1
       CGPROGRAM
       #pragma target 3.5
       #pragma vertex vert
