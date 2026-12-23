@@ -12,10 +12,13 @@
 // The object may be scaled (scaled space). _Up: up at the lake's middle, and
 // its distance from the planet's centre, m. The rest is LavaLook.cginc's.
 // _LakeM: the lake's radius, m, within which only the lake is drawn.
+// _Left: how much of the lake the ground's edits left; under 1, _Cut has where
+// (LavaMeshes.Cut).
 // _Alone 1: no patches are drawn, near the eye or not.
 //
 // Its depth is a little nearer the eye than it is: far ground is coarse and
-// stands before it in places. Texture samples a pixel: at most 7.
+// stands before it in places. Texture samples a pixel: at most 7,
+// and one more of a lake that an edit cut.
 Shader "Nova/LavaRibbon" {
   Properties {
     _Crust ("Plates", 2D) = "gray" {}
@@ -24,6 +27,8 @@ Shader "Nova/LavaRibbon" {
     _PlanetRadius ("Planet radius, m", Float) = 600000
     _Slant ("Samples along a slant", Float) = 2
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)
+    _Cut ("How far a place is from where the lake is gone, m", 2D) = "white" {}
+    _Left ("How much of the lake is left", Range(0,1)) = 1
     _Alone ("No patches are drawn", Range(0,1)) = 0
   }
   SubShader {

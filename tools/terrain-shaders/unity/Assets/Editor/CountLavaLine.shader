@@ -5,6 +5,7 @@ Shader "Hidden/Nova/CountLavaLine" {
     _Slant ("", Float) = 2
     _Part ("", Float) = 0
     _Alone ("", Float) = 0
+    _Left ("", Float) = 1
     _LakeM ("", Float) = 0
     _PlanetRadius ("", Float) = 600000
   }

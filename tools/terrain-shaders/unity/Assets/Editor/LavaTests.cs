@@ -29,6 +29,7 @@ public static class LavaTests {
     A_skirt_is_the_surface_over_it();
     The_line_takes_over_unseen();
     The_lake_is_taken_over_unseen();
+    What_is_left_of_the_lake_is_seen_from_afar();
     The_ground_under_it_is_not_drawn();
     The_ground_is_drawn_wherever_it_shows();
     Its_light_is_the_same_near_and_far();
@@ -77,9 +78,9 @@ public static class LavaTests {
     double w = Math.Sqrt(R * R + z * z);
     return new NtLavaNode { DirectionX = 0, DirectionY = z / w, DirectionZ = R / w, LevelM = w - Sea, HalfWidthM = half, SpeedMS = 3, Crust = 0.45f, AlongM = along, Stream = stream, Marks = stream == 0 ? LavaRibbon.IsLake : 0 };
   }
-  static Renderer Line(LavaScene l, bool alone) {
+  static Renderer Line(LavaScene l, bool alone, bool flows = true) {
     var nodes = new List<NtLavaNode> { Node(-5030, 330, 0, 330), Node(-4970, 330, 0, 331) };
-    for (int z = -4600; z <= 4000; z += 100) nodes.Add(Node(z, Half, 1, 5330 + z));
+    for (int z = -4600; flows && z <= 4000; z += 100) nodes.Add(Node(z, Half, 1, 5330 + z));
     var r = LavaRibbon.Of(nodes.ToArray(), Sea);
     l.ribbon.SetFloat("_Alone", alone ? 1 : 0);
     // Level, whatever the planet's curve: LevelM only lifts it onto the plane.
@@ -219,6 +220,53 @@ public static class LavaTests {
       Line(l, false);
       var d = Apart(near, Keep("lake-far-" + off, s.Shoot(W, W)));
       Check("the line's lake is the patches' where it takes over, " + off + " m east of its middle", d[0] < 14, Said(d));
+    }
+  }
+
+  // An edit takes away the lake where it is, and no more: whatever is seen of
+  // it from afar, and by the light of all of it when that is a point.
+  static void What_is_left_of_the_lake_is_seen_from_afar() {
+    const int S = LavaRibbon.CutSide;
+    Vector3 east, north;
+    LavaMeshes.Level(Up, out east, out north);
+    // About its middle, with its middle under the edit, as wide.
+    var hole = new Vector3(60, 0, -40);
+    const float wide = 150;
+    var off = new float[S * S];
+    for (int k = 0; k < off.Length; k++) {
+      Func<int, float> at = i => (2f * i / (S - 1) - 1) * (float)LavaRibbon.CutOver * 330;
+      off[k] = (east * at(k % S) + north * at(k / S) - hole).magnitude - wide;
+    }
+    foreach (bool day in new[] { true, false }) foreach (float high in new[] { 3000f, 20000f }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
+      Line(l, true);
+      Look(s, high, 90, 2 * Mathf.Rad2Deg * Mathf.Atan(360 / high));
+      s.camera.transform.position += new Vector3(0, 0, -5000);
+      s.camera.nearClipPlane = 5;
+      var whole = s.Shoot(W, W);
+      LavaMeshes.Cut(l.ribbon, off);
+      var cut = Keep("cut-" + day + high, s.Shoot(W, W));
+      float inside = 0, was = 0; int other = 0, checkedOutside = 0;
+      for (int y = 0; y < W; y++) for (int x = 0; x < W; x++) {
+        var p = new Vector3((x + 0.5f - W / 2) / (W / 2) * 360, 0, (y + 0.5f - W / 2) / (W / 2) * 360);
+        Color a = whole.GetPixel(x, y), b = cut.GetPixel(x, y);
+        float d = (p - hole).magnitude - wide;
+        // Light spreads a little way over the edge, as past the lake's own.
+        if (d < -75) { inside += b.maxColorComponent; was += a.maxColorComponent; }
+        // A bank is black at its brink.
+        if (d > 25) { checkedOutside++; if (Mathf.Abs(a.r - b.r) + Mathf.Abs(a.g - b.g) > 0.02f) other++; }
+      }
+      Check((day ? "by day" : "at night") + " from " + high + " m the lake is gone where an edit took it, and only there", was > 100 && inside < 0.03f * was && other == 0 && checkedOutside > W * W / 4, "inside " + inside / was + " of its light, " + other + " of " + checkedOutside + " pixels changed outside");
+    }
+    using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Line(l, true, false);
+      Look(s, 600000, 90, 2);
+      s.camera.transform.position += new Vector3(0, 0, -5000);
+      s.camera.farClipPlane = 2e6f;
+      Func<float> light = () => s.Shoot(W / 8, W / 8).GetPixels().Sum(c => c.r);
+      float whole = light();
+      LavaMeshes.Cut(l.ribbon, off);
+      float left = light() / whole, want = LavaRibbon.Left(off);
+      Check("a point of light is as bright as the lake left", whole > 0.05f && Mathf.Abs(left - want) < 0.12f, left + " of its light for " + want + " of the lake, " + whole);
     }
   }
 

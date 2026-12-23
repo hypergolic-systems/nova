@@ -59,6 +59,10 @@ namespace Nova.Client.Planet {
       public MeshRenderer FarRenderer, PlumesRenderer;
       public Light Lake, Flow;
       public float NearEnds = -1f;
+      // How much of the lake the edits left, 0 to 1.
+      public float Left = 1f;
+      // The library once gave no lake for a change to the ground.
+      public bool Kept;
       public bool Scaled;
       // Where the lava nearest to the craft was last looked for, about the
       // lake's middle; and that lava.
@@ -80,10 +84,11 @@ namespace Nova.Client.Planet {
     static int frames, fills;
 
     static readonly int MorphId = Shader.PropertyToID("_Morph"), UpId = Shader.PropertyToID("_Up"), AboveId = Shader.PropertyToID("_Above"), FromLakeId = Shader.PropertyToID("_FromLake"),
-      ClockId = Shader.PropertyToID("_Clock"), SteamId = Shader.PropertyToID("_Steam"), NearEndsId = Shader.PropertyToID("_NearEnds"), AloneId = Shader.PropertyToID("_Alone"), SlantId = Shader.PropertyToID("_Slant");
+      ClockId = Shader.PropertyToID("_Clock"), SteamId = Shader.PropertyToID("_Steam"), NearEndsId = Shader.PropertyToID("_NearEnds"), AloneId = Shader.PropertyToID("_Alone"), SlantId = Shader.PropertyToID("_Slant"), LeftId = Shader.PropertyToID("_Left");
 
     [DllImport("NovaTerrain")] [return: MarshalAs(UnmanagedType.I1)] static extern bool nt_mesh_lava(IntPtr h, ulong mesh, out LavaView lava);
     [DllImport("NovaTerrain")] static extern uint nt_lava_nodes(IntPtr h, NtLavaNode* nodes, uint capacity);
+    [DllImport("NovaTerrain")] [return: MarshalAs(UnmanagedType.I1)] static extern bool nt_lava_lake(IntPtr h, Vector3d* middle, Vector3d* east, Vector3d* north, double halfM, uint side, float* off);
 
     // Loads its shaders; why it cannot be drawn, or null.
     public static string Problem() {
@@ -99,7 +104,7 @@ namespace Nova.Client.Planet {
       bundle.Unload(false);
       if (onGround == null || ribbon == null || steam == null) return "Nova's lava (" + File + ") is not whole.";
       // The newest of what is in it, and of what is set here.
-      if (skin[0] == null || skin[1] == null || !new Material(onGround).HasProperty(SlantId) || !new Material(ribbon).HasProperty(SlantId)) return "Nova's lava (" + File + ") is older than Nova.Client.dll beside it.";
+      if (skin[0] == null || skin[1] == null || !new Material(onGround).HasProperty(SlantId) || !new Material(ribbon).HasProperty(LeftId)) return "Nova's lava (" + File + ") is older than Nova.Client.dll beside it.";
       foreach (Shader s in new[] { onGround, ribbon, steam }) {
         if (!s.isSupported) return "Nova's lava (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
       }
@@ -114,7 +119,6 @@ namespace Nova.Client.Planet {
       b.Skinned = new[] { b.OnGround[0], b.OnGround[1], b.Ribbon };
       Renew(b);
       if (b.Shape == null) { Log.Error("lava: the library says of no node on " + ground.Body.bodyName + " that it is the lake's: there is no lava"); return; }
-      LavaMeshes.Level(Up(b), out b.East, out b.North);
       foreach (Material m in new[] { b.OnGround[0], b.OnGround[1], b.Ribbon, b.Steam }) {
         m.name = "Nova lava of " + ground.Body.bodyName;
         LavaMeshes.Wear(m, skin);
@@ -156,10 +160,18 @@ namespace Nova.Client.Planet {
     static void Renew(Body b) {
       var nodes = new NtLavaNode[nt_lava_nodes(b.Ground.Handle, null, 0)];
       fixed (NtLavaNode* n = nodes) nt_lava_nodes(b.Ground.Handle, n, (uint)nodes.Length);
-      b.Shape = LavaRibbon.Of(nodes, b.Ground.Info.Radius);
-      if (b.Shape == null) return;
+      LavaRibbon shape = LavaRibbon.Of(nodes, b.Ground.Info.Radius);
+      if (shape == null) {
+        // Better the lava as it was than none to draw about.
+        if (b.Shape != null && !b.Kept) Log.Error("lava: the library no longer says where the lake on " + b.Ground.Body.bodyName + " is: from afar the lava stays as it was before the last change to the ground");
+        b.Kept = true;
+        return;
+      }
+      b.Shape = shape;
       b.LitFrom = Vector3.positiveInfinity;
       Vector3 up = Up(b);
+      LavaMeshes.Level(up, out b.East, out b.North);
+      Cut(b);
       var up4 = new Vector4(up.x, up.y, up.z, (float)b.Shape.Middle.Length);
       foreach (Material m in b.Skinned) m.SetFloat("_LakeM", b.Shape.LakeM);
       b.Ribbon.SetVector(UpId, up4);
@@ -167,6 +179,18 @@ namespace Nova.Client.Planet {
       Far(ref b.Far, ref b.FarRenderer, LavaMeshes.Ribbon(b.Shape), b.Ribbon);
       Far(ref b.Plumes, ref b.PlumesRenderer, LavaMeshes.Steam(b.Shape), b.Steam);
     }
+    // The lake as the edits left it, for afar; the patches have their own.
+    static void Cut(Body b) {
+      Vector3d middle = Library(new Vector3d(b.Shape.Up.X, b.Shape.Up.Y, b.Shape.Up.Z)), east = Library(b.East), north = Library(b.North);
+      var off = new float[LavaRibbon.CutSide * LavaRibbon.CutSide];
+      bool cut;
+      fixed (float* o = off) cut = nt_lava_lake(b.Ground.Handle, &middle, &east, &north, LavaRibbon.CutOver * b.Shape.LakeM, LavaRibbon.CutSide, o);
+      LavaMeshes.Cut(b.Ribbon, cut ? off : null);
+      b.Left = b.Ribbon.GetFloat(LeftId);
+    }
+    // The PQS's axes to the library's: +Z north.
+    static Vector3d Library(Vector3d v) => new Vector3d(v.x, v.z, v.y);
+
     static void Far(ref GameObject o, ref MeshRenderer r, Mesh mesh, Material material) {
       if (o == null) {
         o = new GameObject("Nova lava") { layer = 15 };
@@ -267,7 +291,7 @@ namespace Nova.Client.Planet {
       float night = 1f - Mathf.SmoothStep(0f, 1f, (Vector3.Dot(up, ((Vector3)(Planetarium.fetch.Sun.position - lake)).normalized) + 0.12f) / 0.24f);
       if (on) {
         b.Lake.transform.position = (Vector3)lake + up * 60f;
-        b.Lake.intensity = Mathf.Lerp(0.5f, 2.4f, night);
+        b.Lake.intensity = Mathf.Lerp(0.5f, 2.4f, night) * b.Left;
       }
       if (vessel == null) { b.Flow.enabled = false; b.LitFrom = Vector3.positiveInfinity; return; }
       // From under the lava nearest to it: a craft on or beside a flow is lit

@@ -4,7 +4,11 @@
 #include "LavaLook.cginc"
 
 float4 _Up;
-float _Alone, _LakeM;
+float _Alone, _LakeM, _Left;
+sampler2D _Cut;
+// LavaRibbon.CutOver, CutSide.
+#define CUT_OVER 1.1
+#define CUT_SIDE 65.0
 // Half the least width; the least the halo reaches, pixels.
 #define LEAST 1.0
 #define HALO 7.0
@@ -90,13 +94,25 @@ float4 frag (v2f i) : SV_Target {
   clip(min(part - 1e-3, lake > 0.5 ? 1 : length(at) - _LakeM));
   float3 to = (eye - at) / away, sun = to_sun(up);
   float night = night_of(up, sun);
-  float d = length(i.across.xy) - i.across.z;
-  float cover = saturate(0.5 - d / max(fwidth(d), 1e-3));
-  float share = saturate(i.across.w / i.across.z);
-  // A dim line is still a line to an eye used to the dark.
-  float gain = share * lerp(1, 1 + 8 * (1 - share), night);
-  // The patches' (LavaOnGround.cginc).
+  float d = length(i.across.xy) - i.across.z, around = d, share = saturate(i.across.w / i.across.z);
   float2 q = float2(dot(at, _East), dot(at, _North)), qx, qy;
+  // What the edits took of the lake: a shore like its own, and from where a
+  // pixel is as wide as the lake, dimmer by as much.
+  float wide = length(fwidth(q)) * share, left = 1, lit = 1;
+  [branch] if (lake > 0.5 && _Left < 1) {
+    SAMPLED;
+    float off = tex2Dlod(_Cut, float4((q * share / (CUT_OVER * _LakeM) * (CUT_SIDE - 1) / CUT_SIDE + 1) * 0.5, 0, 0)).r;
+    float point_like = smoothstep(0.15, 0.6, wide / _LakeM);
+    d = lerp(max(d, -off / share), d, point_like);
+    left = lerp(1, _Left, point_like);
+    // Into it the light falls no farther than the patches' does.
+    float h = max(-off, 0) / max(44, HALO * wide);
+    lit = lerp(exp(-3.2 * h) * smoothstep(1, 0.5, h), 1, point_like);
+  }
+  float cover = saturate(0.5 - d / max(fwidth(d), 1e-3));
+  // A dim line is still a line to an eye used to the dark.
+  float gain = share * lerp(1, 1 + 8 * (1 - share), night) * left;
+  // The patches' (LavaOnGround.cginc).
   float pixel = pixel_on(to, up, away, qx, qy), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
   float far = lake > 0.5 ? 36 : 22;
   float crust = lake > 0.5 ? 0.30 : i.more.x;
@@ -112,11 +128,11 @@ float4 frag (v2f i) : SV_Target {
     }
     c = lerp(c, mean + rock, saturate((pixel - 1) / (far - 1)));
   }
-  float solid = cover * share;
+  float solid = cover * share * left;
   c *= cover * gain;
   // The halo: by night, and hardly by day.
-  float h = max(d, 0) / i.more.y;
-  c += mean * (exp(-3.2 * h) * smoothstep(1, 0.5, h) * (1 - cover) * gain * lerp(0.03, 0.42, night));
+  float h = max(around, 0) / i.more.y;
+  c += mean * (exp(-3.2 * h) * smoothstep(1, 0.5, h) * (1 - cover) * lit * gain * lerp(0.03, 0.42, night));
   [branch] if (_HazeDensity > 0) {
     float k = haze(length(_Up.xyz * _Up.w + eye) - _PlanetRadius, 300, away);
     c = c * (1 - k) + haze_colour(up, sun) * (k * solid);

@@ -139,6 +139,22 @@ namespace Nova.Client.Planet {
       m.SetTexture("_Crust", skin[0]);
       m.SetTexture("_Relief", skin[1]);
     }
+    // What the edits left of the lake (LavaRibbon.Left), for the ribbon's
+    // material; null: all of it.
+    public static void Cut(Material ribbon, float[] off) {
+      Texture was = ribbon.GetTexture("_Cut");
+      ribbon.SetTexture("_Cut", null);
+      if (was != null) Object.DestroyImmediate(was);
+      ribbon.SetFloat("_Left", off == null ? 1f : LavaRibbon.Left(off));
+      if (off == null) return;
+      // Half precision is filtered on every device.
+      var t = new Texture2D(LavaRibbon.CutSide, LavaRibbon.CutSide, TextureFormat.RHalf, false, true) { name = "Nova lava, the lake's cut", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+      var half = new ushort[off.Length];
+      for (int i = 0; i < off.Length; i++) half[i] = Mathf.FloatToHalf(Mathf.Clamp(off[i], -1000f, 1000f));
+      t.SetPixelData(half, 0);
+      t.Apply(false, true);
+      ribbon.SetTexture("_Cut", t);
+    }
     // LavaLook.cginc's _Clock.
     public static Vector4 Clock(double seconds) {
       double turned = LavaTime.Lake(seconds);

@@ -64,6 +64,24 @@ namespace Nova.Client.Planet {
     // The lake's radius, m.
     public float LakeM;
 
+    // What the edits left of the lake is asked for in so many places each way
+    // (nt_lava_lake), over a square so many of its radii each way about its
+    // middle (LavaFar.cginc has both).
+    public const int CutSide = 65;
+    public const double CutOver = 1.1;
+    // How much of the lake is left, 0 to 1, of how far each place is from
+    // where it is gone, m: less than 0 there.
+    public static float Left(float[] off) {
+      int all = 0, there = 0;
+      for (int k = 0; k < off.Length; k++) {
+        double x = (2.0 * (k % CutSide) / (CutSide - 1) - 1.0) * CutOver, y = (2.0 * (k / CutSide) / (CutSide - 1) - 1.0) * CutOver;
+        if (x * x + y * y > 1.0) continue;
+        all++;
+        if (off[k] > 0f) there++;
+      }
+      return (float)there / all;
+    }
+
     // Null if there is no lake for it to flow from.
     public static LavaRibbon Of(NtLavaNode[] nodes, double radius) {
       var r = new LavaRibbon();
@@ -87,7 +105,8 @@ namespace Nova.Client.Planet {
         NtLavaNode o = nodes[i];
         Vec3 p = o.Place(radius) - Middle;
         ReachM = Math.Max(ReachM, p.Length + 3.0 * o.HalfWidthM);
-        if ((o.Marks & IsGone) != 0) o.HalfWidthM = 0f;
+        // The lake is wider than an edit at its middle: its shader cuts it.
+        if ((o.Marks & IsGone) != 0 && !lake) o.HalfWidthM = 0f;
         // It ends at the sea's level.
         if (o.LevelM < 0.0 && line.Count > 0) {
           NtLavaNode b = line[line.Count - 1];

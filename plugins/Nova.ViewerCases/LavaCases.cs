@@ -83,7 +83,8 @@ namespace Nova.ViewerCases {
           if (a.InLake != b.InLake || a.X != b.X || a.AlongM != b.AlongM) return "a place is another's after an edit";
           var at = now.Middle + new Vec3(b.X, b.Y, b.Z);
           bool there = !gone.Any(g => (nodes[g].Place(R) - at).Length < 0.01);
-          if (b.HalfM != (there ? a.HalfM : 0f)) return Program.F("half the width is {0} m where it was {1} and an edit {2}", b.HalfM, a.HalfM, there ? "is not" : "is");
+          // The lake is as wide as it was, for its shader to cut (LavaRibbon.Cut).
+          if (b.HalfM != (there || b.InLake > 0 ? a.HalfM : 0f)) return Program.F("half the width is {0} m where it was {1} and an edit {2}", b.HalfM, a.HalfM, there ? "is not" : "is");
         }
       }
       return null;
