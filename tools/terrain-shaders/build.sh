@@ -5,11 +5,12 @@
 #   build.sh test       the shader's tests, on a Linux bundle built first
 #   build.sh draw [names]  the views of views.sh, or those named, to tmp/terrain-shaders/*.png
 #   build.sh textures   make the textures again
-#   build.sh scans      the ground's three bundles from scanned surfaces (scans.toml)
-#                       instead, to bundles-scans/; `scans extra` with the layers
-#                       no material draws yet. Downloads 0.8 GB the first time
-#   build.sh scans-test, scans-draw [names]    as test and draw, with them (the
-#                       pictures to tmp/terrain-shaders/scans/)
+# The ground's textures are made from scanned surfaces (prepare_scans.py) where
+# the submodule external/nova-assets is checked out, else from noise
+# (make_textures.py); with NOVA_GENERATED=1 from noise in any case.
+#   build.sh scans      the ground's three bundles alone, to bundles-scans/: stops
+#                       if there are no scans. `scans extra` with the layers no
+#                       material draws yet
 #   build.sh sea        the sea's three bundles alone (bundles makes them too)
 #   build.sh sea-test, sea-draw    as test and draw, for the sea
 #   build.sh lava, lava-test, lava-draw    and for the lava
@@ -49,28 +50,44 @@ unity() { # method, and the editor's own arguments
   fi
 }
 
-textures() { uv run -q "$here/make_textures.py" "$NOVA_TEXTURES"; }
-fresh_textures() { # the last file it writes is older than the script, or missing
-  if [ ! "$NOVA_TEXTURES/13-scrub-normal.png" -nt "$here/make_textures.py" ]; then textures; fi
+scans="$root/external/nova-assets/terrain"
+have_scans() { [ -f "$scans/NOTICE.md" ]; }
+# -I: they are other people's files, and nothing beside them is to be run.
+prepare() { # the scans, to a directory; and prepare_scans.py's options
+  local to=$1
+  rm -rf "$to"
+  uv run -q --no-project --python 3.12 --with numpy==2.1.3 --with scipy==1.14.1 --with pillow==11.0.0 \
+    python -I "$here/prepare_scans.py" prepare "$@"
 }
-
-scans() { # and `extra` for the layers beyond make_textures.py's
-  local from="$out/scans" extra=()
-  [ "${1:-}" != extra ] || extra=(--extra)
-  export NOVA_TEXTURES="$out/textures-scans"
-  # -I: they are other people's files, and nothing beside them is to be run.
-  local python=(uv run -q --no-project --python 3.12 --with numpy==2.1.3 --with scipy==1.14.1 --with pillow==11.0.0 python -I)
-  "${python[@]}" "$here/prepare_scans.py" fetch "$from"
-  rm -rf "$NOVA_TEXTURES"
-  "${python[@]}" "$here/prepare_scans.py" prepare "$from" "$NOVA_TEXTURES" "${extra[@]}"
+# Where the ground's textures are, which are not always the lava's.
+if have_scans && [ -z "${NOVA_GENERATED:-}" ]; then
+  ground="$out/textures-scans"
+else
+  ground="$NOVA_TEXTURES"
+fi
+textures() {
+  if [ "$ground" != "$NOVA_TEXTURES" ]; then prepare "$ground"; else uv run -q "$here/make_textures.py" "$ground"; fi
 }
+fresh_textures() { # the last file it writes is older than what makes it, or missing
+  local last="$ground/13-scrub-normal.png" from=("$here/make_textures.py")
+  if [ "$ground" != "$NOVA_TEXTURES" ]; then
+    echo "the ground's textures: from the scans in external/nova-assets"
+    from+=("$here/prepare_scans.py" "$here/scans.toml" "$scans")
+  elif have_scans; then
+    echo "the ground's textures: generated, as NOVA_GENERATED asks"
+  else
+    echo "the ground's textures: generated. For the scanned ones: git submodule update --init --checkout external/nova-assets"
+  fi
+  if [ ! -f "$last" ] || [ -n "$(find "${from[@]}" -type f -newer "$last" -print -quit)" ]; then textures; fi
+}
+ground_unity() { NOVA_TEXTURES="$ground" unity "$@"; }
 
 draw() {
   cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
   mkdir -p "$NOVA_VIEWS"
   : > "$NOVA_VIEWS/views.txt"
   source "$here/views.sh"
-  unity Build.Draw -force-glcore
+  ground_unity Build.Draw -force-glcore
 }
 
 view() { # name planet sun-height sun-bearing morph haze/km, then terrain-export's arguments
@@ -138,7 +155,7 @@ case "${1:-bundles}" in
   textures) textures ;;
   bundles)
     fresh_textures
-    unity Build.Bundles -nographics
+    ground_unity Build.Bundles -nographics
     rm -rf "$out/bundles"
     for p in linux macos windows; do
       install -D "$project/Bundles/$p/nova-terrain" "$out/bundles/$p/nova-terrain"
@@ -149,7 +166,7 @@ case "${1:-bundles}" in
     ;;
   test)
     fresh_textures
-    unity Build.Test -force-glcore
+    ground_unity Build.Test -force-glcore
     ;;
   draw) # and the names of those to draw, else all
     shift
@@ -158,23 +175,22 @@ case "${1:-bundles}" in
     draw
     ;;
   scans)
-    scans "${2:-}"
-    unity Build.Bundles -nographics
+    if ! have_scans; then
+      echo "the scans are not checked out: git submodule update --init --checkout external/nova-assets" >&2
+      exit 1
+    fi
+    if [ "${2:-}" = extra ]; then
+      ground="$out/textures-extra"
+      prepare "$ground" --extra
+    else
+      ground="$out/textures-scans"
+      prepare "$ground"
+    fi
+    ground_unity Build.Bundles -nographics
     for p in linux macos windows; do
       install -D "$project/Bundles/$p/nova-terrain" "$out/bundles-scans/$p/nova-terrain"
     done
     ls -l "$out"/bundles-scans/*/nova-terrain
     ;;
-  scans-test) # what the shader promises must hold with these pictures too
-    scans
-    unity Build.Test -force-glcore
-    ;;
-  scans-draw)
-    shift
-    ONLY="$*"
-    scans
-    NOVA_VIEWS="$NOVA_VIEWS/scans"
-    draw
-    ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

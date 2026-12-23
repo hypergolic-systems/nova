@@ -5,13 +5,15 @@
 """The ground's textures from scanned surfaces, as make_textures.py makes them
 from noise: the same files, for the same array.
 
-    prepare_scans.py fetch <downloads>            what scans.toml lists, checked by SHA-256
-    prepare_scans.py prepare <downloads> <out>    the array's pictures [--only rock,sand] [--extra]
-    prepare_scans.py credits                      CREDITS.md's table
+    prepare_scans.py prepare <out>    the array's pictures [--only rock,sand] [--extra]
+    prepare_scans.py fetch            downloads what scans.toml lists and is not there
+    prepare_scans.py credits          writes the scans' NOTICE.md
 
-build.sh runs it (`build.sh scans`) with Python's -I, because it reads files
-from elsewhere. Each file is downloaded into a directory of its own; an
-archive is never unpacked, only the pictures named in scans.toml are read.
+The scans are in a repository of their own, the submodule external/nova-assets,
+as they were downloaded, and are checked against scans.toml's SHA-256 before
+they are read. Only `fetch`, for adding one, uses the network. build.sh runs this (`build.sh scans`) with Python's -I, because it
+reads other people's files. An archive is never unpacked, only the pictures
+named in scans.toml are read.
 
 What a scan needs before it can be the ground:
   - Its colour is taken out, as the planet's palette gives that. Each channel
@@ -42,6 +44,7 @@ import numpy as np
 from PIL import Image
 
 here = os.path.dirname(os.path.abspath(__file__))
+root = os.path.normpath(os.path.join(here, "../../external/nova-assets/terrain"))
 spec = importlib.util.spec_from_file_location("make_textures", os.path.join(here, "make_textures.py"))
 made = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(made)
@@ -62,35 +65,61 @@ def listed():
         return tomllib.load(f)
 
 
-def path_of(root, scan, file):
+def path_of(scan, file):
     return os.path.join(root, scan["name"], os.path.basename(file["url"].split("file=")[-1]))
 
 
-def fetch(root):
+def sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def fetch():
+    unlisted = False
     for scan in listed()["scan"]:
         for file in scan["file"]:
-            path = path_of(root, scan, file)
-            if not os.path.exists(path):
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                ask = urllib.request.Request(file["url"], headers={"User-Agent": "texture-fetch/1.0"})
-                with urllib.request.urlopen(ask, timeout=120) as r, open(path + ".part", "wb") as f:
-                    while part := r.read(1 << 20):
-                        f.write(part)
-                os.rename(path + ".part", path)
-                time.sleep(1)
-            with open(path, "rb") as f:
-                have = hashlib.file_digest(f, "sha256").hexdigest()
-            if have != file["sha256"]:
-                sys.exit(f"{path} is not the file scans.toml lists: its SHA-256 is {have}")
+            path = path_of(scan, file)
+            if os.path.exists(path):
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            ask = urllib.request.Request(file["url"], headers={"User-Agent": "texture-fetch/1.0"})
+            with urllib.request.urlopen(ask, timeout=120) as r, open(path + ".part", "wb") as f:
+                while part := r.read(1 << 20):
+                    f.write(part)
+            have = sha256(path + ".part")
+            if have != file.get("sha256", have):
+                sys.exit(f"{file['url']} is no longer the file scans.toml lists: its SHA-256 is {have}, kept as {path}.part")
+            os.rename(path + ".part", path)
             print(f"{scan['name']}: {os.path.basename(path)}, {os.path.getsize(path) / 1e6:.0f} MB", flush=True)
+            if "sha256" not in file:
+                unlisted = True
+                print(f'  sha256 = "{have}"')
+            time.sleep(1)
+    if unlisted:
+        sys.exit("scans.toml lacks the SHA-256 printed above")
+    check()
 
 
-def pictures(root, scan):
+def check():
+    """Every file scans.toml lists is there, and is the one it lists."""
+    wrong = []
+    for scan in listed()["scan"]:
+        for file in scan["file"]:
+            path = path_of(scan, file)
+            if not os.path.exists(path):
+                wrong.append(f"{path} is missing")
+            elif (have := sha256(path)) != file.get("sha256"):
+                wrong.append(f"{path} is not the file scans.toml lists: its SHA-256 is {have}")
+    if wrong:
+        sys.exit("\n".join(wrong))
+
+
+def pictures(scan):
     """Its colour (as stored, 0 to 1), its normals and its height, each with
     rows running up, at the array's size."""
     found = {}
     for file in scan["file"]:
-        path = path_of(root, scan, file)
+        path = path_of(scan, file)
         for kind in ("colour", "normal", "height"):
             if kind not in file:
                 continue
@@ -125,10 +154,10 @@ def even(f, across):
     return made.unit(3 * np.tanh(f / 3))
 
 
-def scanned(root, scan, layer):
+def scanned(scan, layer):
     """Height (deviation 1), lightness, the difference in hue of red and blue
     from green, and the slopes of the ground, up to the right and up."""
-    colour, normal, height = pictures(root, scan)
+    colour, normal, height = pictures(scan)
     across = layer.get("even", 0.35)
     log = np.log(np.maximum(colour, 0.02))
     light = layer["contrast"] * even(log @ [0.3, 0.6, 0.1], across)
@@ -190,8 +219,8 @@ def generated(name):
     return height, light, [0.9 * hue, -1.0 * hue], slope, *cover
 
 
-def layer_of(root, scans, layer):
-    scan = scanned(root, scans[layer["scan"]], layer)
+def layer_of(scans, layer):
+    scan = scanned(scans[layer["scan"]], layer)
     if "over" not in layer:
         return bytes_of(*scan)
     under = generated(layer["over"])
@@ -200,7 +229,8 @@ def layer_of(root, scans, layer):
                     [keep * a + b for a, b in zip(under[2], scan[2])], [keep * a + b for a, b in zip(under[3], scan[3])], *under[4:])
 
 
-def prepare(root, out, only, extra):
+def prepare(out, only, extra):
+    check()
     os.makedirs(out, exist_ok=True)
     every = listed()
     scans = {s["name"]: s for s in every["scan"]}
@@ -213,7 +243,7 @@ def prepare(root, out, only, extra):
         if only and name not in only:
             continue
         layer = from_scan.get(name)
-        albedo, normal = layer_of(root, scans, layer) if layer else made.finish(*getattr(made, name)())
+        albedo, normal = layer_of(scans, layer) if layer else made.finish(*getattr(made, name)())
         made.save(f"{out}/{k:02}-{name}-albedo.png", albedo)
         made.save(f"{out}/{k:02}-{name}-normal.png", normal)
         lean = np.degrees(np.arccos(np.clip(normal[..., 2] / 127.5 - 1, -1, 1))).mean()
@@ -221,25 +251,57 @@ def prepare(root, out, only, extra):
               f"deviation {albedo[..., 1].std() / 255:.3f} slope {lean:.1f} deg", flush=True)
 
 
+NOTICE = """# Scanned surfaces: notice
+
+Written by Nova's `tools/terrain-shaders/prepare_scans.py credits` from the
+`scans.toml` beside it: change that, not this.
+
+These files are other people's work, given to the public domain with
+[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/), whose
+full text is [LICENSE](../LICENSE). They are not under Nova's own licence, and
+Nova claims no authorship of them.
+
+They are the originals, byte for byte as downloaded. What Nova builds from them
+is altered: resized, its colour taken out, evened, and
+partly laid over textures Nova generates. That is not what their authors made.
+
+Neither site requires credit or an annotation. Both say the files may be
+redistributed ([ambientCG](https://docs.ambientcg.com/license/),
+[Poly Haven](https://polyhaven.com/license)). Neither ambientCG nor Poly Haven
+has endorsed Nova. An archive also holds files Nova does not use, among them
+the site's own preview picture, which ambientCG gives under CC0 too.
+"""
+
+
 def credits():
-    print("| Scan | Site | Author | Licence | Downloaded | Used for |\n|---|---|---|---|---|---|")
     every = listed()
+    out = [NOTICE]
     for s in every["scan"]:
         used = ", ".join(l["name"] for l in every["layer"] if l.get("scan") == s["name"])
-        print(f"| [{s['title']}]({s['page']}) | {s['site']} | {s['author']} | {s['licence']} | {s['resolution']} | {used} |")
+        credit = (f"Created using {s['title']} from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License."
+                  if s["site"] == "ambientCG" else f"{s['title']} by {s['author']}, from Poly Haven (polyhaven.com), CC0 1.0.")
+        out.append(f"## {s['title']}\n\n{credit}\n\n- Page: <{s['page']}>\n- Site: {s['site']}\n- Author: {s['author']}\n"
+                   f"- Licence: {s['licence']}\n- Resolution: {s['resolution']}\n- Fetched: {s['fetched']}\n"
+                   f"- Changed: no, the original\n- Used for: {used}")
+        for file in s["file"]:
+            out[-1] += f"\n- File: `{s['name']}/{os.path.basename(path_of(s, file))}`\n  - from <{file['url']}>\n  - SHA-256 `{file['sha256']}`"
+        out[-1] += "\n"
+    with open(os.path.join(root, "NOTICE.md"), "w") as f:
+        f.write("\n".join(out))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["fetch", "prepare", "credits"])
-    ap.add_argument("downloads", nargs="?")
+    ap.add_argument("what", choices=["prepare", "fetch", "credits"])
     ap.add_argument("out", nargs="?")
     ap.add_argument("--only", default="")
     ap.add_argument("--extra", action="store_true")
     a = ap.parse_args()
     if a.what == "fetch":
-        fetch(a.downloads)
-    elif a.what == "prepare":
-        prepare(a.downloads, a.out, [s for s in a.only.split(",") if s], a.extra)
-    else:
+        fetch()
+    elif a.what == "credits":
         credits()
+    elif a.out:
+        prepare(a.out, [s for s in a.only.split(",") if s], a.extra)
+    else:
+        ap.error("prepare needs a directory to write to")

@@ -11,7 +11,7 @@ built() { # file, how to build it, its sources...
 
 built_bundles() { # linux, macos or windows
     local dir=target/terrain-shaders/bundles/$1 shaders=tools/terrain-shaders
-    built "$dir/nova-terrain" "$shaders/build.sh" "$shaders/unity" "$shaders/make_textures.py"
+    built "$dir/nova-terrain" "$shaders/build.sh" "$shaders/unity" "$shaders"/{make_textures.py,prepare_scans.py,scans.toml}
     built "$dir/nova-sea" "$shaders/build.sh sea" "$shaders"/unity/Assets/Nova/{Sea.shader,Sea.cginc,SeaWaves.shader}
     built "$dir/nova-lava" "$shaders/build.sh lava" "$shaders"/unity/Assets/Nova/Lava* "$shaders/unity/Assets/Editor/LavaCrust.shader"
 }

@@ -103,8 +103,10 @@ Game mechanics are specified in `specs/design/`, one file per system (start at [
 just test             # the Rust tests: cargo test --workspace (building HiGHS needs cmake and libclang)
 just viewer-cases     # the client's real-time channel, playout and prediction (plugins/Nova.Client/Viewer) against a recorded server stream and made-up ones, and the control channel's sending side (a command during an upload over a slow link) (plugins/Nova.ViewerCases, net8.0; `just viewer-stream` records a new stream)
 tools/terrain-shaders/build.sh  # the ground's, sea's and lava's shaders and textures for NOVA_TERRAIN=nova (needs Unity 2019.4 and an OpenGL display; `test`, `sea-test`, `lava-test` check them); `client-install` copies them if they are built
-                      #   `scans` makes the ground's from scanned surfaces instead (scans.toml, CREDITS.md: CC0, downloaded and
-                      #   never committed) into bundles-scans/; `scans-test`, `scans-draw`
+                      #   The ground's textures are made from scanned surfaces where the submodule external/nova-assets is checked out
+                      #   (0.8 GB, optional: git submodule update --init --checkout external/nova-assets), else from noise; it says
+                      #   which. The scans are CC0, unmodified and not under Nova's licence; tools/terrain-shaders/scans.toml lists
+                      #   them. Never commit a scan, a prepared texture or a bundle here
 just plugins-build    # Nova.Client, its Waterfall bridge and the test driver (client-dragonglass-build for the Dragonglass topic)
 just legacy-build     # proto + Waterfall + the old mod (legacy/Nova, legacy/Nova.Core)
 just proto            # regenerate the old mod's C# bindings from proto/nova.proto (output is gitignored)
