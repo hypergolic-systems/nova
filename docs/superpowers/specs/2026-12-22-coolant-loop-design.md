@@ -19,7 +19,7 @@ Goals:
 - Placement of fixed radiators matters, with no attitude to keep.
 - Figures at which radiator, coolant and evaporator each win somewhere.
 
-Non-goals, left for later pieces, in this order: reactors and the NaK (~800 K) loop; mining and ISRU; cold, heaters and loops shared by docked vessels. The ion engine itself (#46) is separate work; when it is built its heat goes on this loop as ENG-18 says. An RTG shedding in proportion to its temperature (#158) stays its own issue.
+Non-goals: damage and wear (§8). Left for later pieces, in this order: reactors and the NaK (~800 K) loop; mining and ISRU; cold, heaters and loops shared by docked vessels. The ion engine itself (#46) is separate work; when it is built its heat goes on this loop as ENG-18 says. An RTG shedding in proportion to its temperature (#158) stays its own issue.
 
 Anti-goals:
 - Per-part temperatures with conduction between parts.
@@ -141,14 +141,9 @@ A craft powered by fuel cells alone does lose power if it overheats: first for i
 
 ## 8. Overheating
 
-An overheated ship risks its parts, never the whole ship.
+Overheating holds equipment back and does nothing worse. Equipment that can be turned down is turned down; an RTG at its temperature limit loses the heat it cannot shed (THERM-4), as now.
 
-- Equipment that can be turned down is turned down, and comes to no harm.
-- Equipment that cannot be turned down is damaged by sitting at its temperature limit. The damage is to that part alone; it never destroys the part and never spreads.
-
-In this piece only the RTG cannot be turned down. **Proposed, to be confirmed:** while at its limit it permanently loses electrical output, 0.1 % of what is left for each day (86 400 s) spent there, about 30 % in an Earth year. Its decay heat is unchanged, so what it no longer turns into electricity is more waste heat. This answers THERM-4's open question. A lone new RTG with no radiator makes 75 W more than it sheds, so it would wear; a small radiator prevents it.
-
-Reactors, whose decay heat goes on after shutdown, are where the rule will bite.
+**No damage or wear in this piece** (owner's decision). The direction is that an overheated ship risks its parts, never the whole ship; but wear is to be one consistent system across every kind of hardware, with a design of its own, not a rule for RTGs. THERM-4's open question stays open until then.
 
 ## 9. Aerodynamic heating
 
