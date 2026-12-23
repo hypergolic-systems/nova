@@ -614,7 +614,9 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
     }
     // What grows, lies or stands bare has an edge, and a ragged one: how that
     // runs, and by how much more the gullies hold what the ribs shed.
-    let frayed = Frayed::at(s + 110, p, 4_000.0, detail);
+    let mut frayed = Frayed::at(s + 110, p, 4_000.0, detail);
+    // Stock's sites stand on an even mixture.
+    frayed.shown *= 1.0 - land.yard;
     let gully = ((shape.v - h) / 45.0).clamp(-1.0, 1.0);
     let mut snow = 0.0;
     if h > snows - 3_500.0 {
