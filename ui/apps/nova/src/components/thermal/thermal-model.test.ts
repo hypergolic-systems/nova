@@ -118,7 +118,28 @@ describe('the coolant and what cools it (THERM-6, THERM-7, THERM-8)', () => {
 
   it('POW-14: a fuel cell is a heat source by its title', () => {
     const m = thermalFromServer(create(VesselThermalSchema, { vessel: 3, fuelCells: [create(FuelCellHeatSchema, { part: 6, heat: 1667 })], made: 1667 }), structure, 0);
-    expect(m.cells).toEqual([{ part: 6, title: 'Fuel Cell', heat: 1667 }]);
+    expect(m.cells).toEqual([{ part: 6, title: 'Fuel Cell', heat: 1667, heldBack: false }]);
+  });
+
+  it('THERM-6: a cell is held back when the server says so, never by its figures', () => {
+    const cell = (heat: number, heldBack: boolean) => create(FuelCellHeatSchema, { part: 6, heat, heldBack });
+    const m = thermalFromServer(create(VesselThermalSchema, { vessel: 3, fuelCells: [cell(0, true), cell(0, false)] }), structure, 0);
+    expect(m.cells.map((c) => c.heldBack)).toEqual([true, false]);
+  });
+
+  it('THERM-6: what the evaporators take is totalled by itself, neither made nor rejected', () => {
+    const evaporator = (cooling: number) => create(EvaporatorStatusSchema, { part: 5, on: true, cooling, rated: 25_000 });
+    const m = thermalFromServer(create(VesselThermalSchema, { vessel: 3, made: 30_000, rejecting: 5000, evaporators: [evaporator(20_000), evaporator(5000)] }), structure, 0);
+    expect([m.made, m.rejecting, m.evaporating]).toEqual([30_000, 5000, 25_000]);
+    expect(thermalFromServer(create(VesselThermalSchema, { vessel: 3 }), structure, 0).evaporating).toBe(0);
+  });
+
+  it('THERM-8: an evaporator with no ammonia aboard is dry, on or off', () => {
+    const rows = (withAmmonia: boolean) => [true, false].map((on) => thermalFromServer(create(VesselThermalSchema, {
+      vessel: 3, coolant: withAmmonia ? coolant(0.5, 0) : undefined, evaporators: [create(EvaporatorStatusSchema, { part: 5, on, rated: 25_000 })],
+    }), structure, 0).evaporators[0].dry);
+    expect(rows(false)).toEqual([true, true]);
+    expect(rows(true)).toEqual([false, false]);
   });
 
   it('THERM-2: a radiator that sunlight costs something shows what it would do at its best', () => {
@@ -142,6 +163,13 @@ describe('the editor\'s thermal budget (THERM-9)', () => {
   it('has nothing to last when the radiators cope', () => {
     const b = craft({ ...none, made: 600, rejectedVacuum: 1000, rejectedSunlit: 623, coolantJ: CAPACITY })!;
     expect(b.short).toBeCloseTo(-23);
+    expect(b.lasts).toBeUndefined();
+  });
+
+  it('radiators that match the heat but for rounding are not short of it', () => {
+    const made = 0.1 + 0.2; // 0.30000000000000004
+    const b = craft({ ...none, made: made * 1000, rejectedVacuum: 300, rejectedSunlit: 300, coolantJ: CAPACITY })!;
+    expect(b.short).toBe(0);
     expect(b.lasts).toBeUndefined();
   });
 

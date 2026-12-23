@@ -14,7 +14,7 @@
 //   GET /nova-mock/files?set=none      the saved crafts: none, or a shelf of fixtures
 //   GET /nova-mock/power?name=low      launch the flight vessel again as a power
 //                                      fixture (world.ts POWER_FIXTURES: default,
-//                                      low, alert, fuelcell, shortage, night);
+//                                      low, alert, fuelcell, heat, shortage, night);
 //                                      any but `default` holds the flight script
 //   GET /nova-mock/thermal?name=warming  launch it again with a coolant loop
 //                                      (./thermal.ts THERMAL_FIXTURES: warming,

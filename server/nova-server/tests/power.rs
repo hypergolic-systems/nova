@@ -1112,11 +1112,10 @@ fn therm_6_the_coolant_as_it_was_told_is_the_servers_own_while_it_warms_and_as_a
     assert!(warm(&last, rig.core.ut()) < hot - 0.2);
 }
 
-#[test]
-fn therm_6_heat_made_counts_the_fuel_cells() {
+/// The relay with no panel and no radiator but its cryogenic tank's, so that
+/// its cell runs and makes more heat than is rejected; `ammonia` litres.
+fn cell_sat(name: &str, ammonia: f64) -> (Rig, u32) {
     use nova_server::catalog::{Catalog, CraftPart, TankDef, TIER_MLI};
-    // The relay with no panel and no radiator but its cryogenic tank's, so
-    // that its cell runs and makes more heat than is rejected, and ammonia.
     let mut c = Catalog::builtin().clone();
     let mut craft = nova_server::catalog::CraftDef::clone(c.craft("power-sat").unwrap());
     craft.name = "cell-sat".into();
@@ -1128,14 +1127,21 @@ fn therm_6_heat_made_counts_the_fuel_cells() {
             _ => Some(0),
         };
     }
-    craft.parts.push(CraftPart {
-        part: "serviceTank".into(),
-        parent: Some(0),
-        tanks: Some(vec![TankDef::full("Ammonia".to_string(), 100.0, TIER_MLI)]),
-        ..craft.parts[1].clone()
-    });
+    if ammonia > 0.0 {
+        craft.parts.push(CraftPart {
+            part: "serviceTank".into(),
+            parent: Some(0),
+            tanks: Some(vec![TankDef::full("Ammonia".to_string(), ammonia, TIER_MLI)]),
+            ..craft.parts[1].clone()
+        });
+    }
     c.insert_craft_for_test(craft);
-    let (mut rig, v) = hot_craft("cell-heat", Some(c), "cell-sat");
+    hot_craft(name, Some(c), "cell-sat")
+}
+
+#[test]
+fn therm_6_heat_made_counts_the_fuel_cells() {
+    let (mut rig, v) = cell_sat("cell-heat", 100.0);
     assert!(assert_heat_told(&rig, v).fuel_cells[0].heat == 0.0, "it launches with its batteries full");
     let mut running = 0;
     for k in 1..=60 {
@@ -1147,4 +1153,36 @@ fn therm_6_heat_made_counts_the_fuel_cells() {
         }
     }
     assert!(running > 0, "the cell never ran");
+}
+
+#[test]
+fn therm_6_a_cell_held_back_by_heat_is_told_so_on_both_topics_and_only_when_it_changes() {
+    let (mut rig, v) = cell_sat("cell-held", 0.0);
+    rig.subscribe(10, TopicKind::VesselPower, v);
+    let held = |rig: &Rig| {
+        let (heat, cell) = (assert_heat_told(rig, v).fuel_cells[0], *rig.device(PowerDeviceKind::FuelCell));
+        assert_eq!(cell.held_back, heat.held_back, "{cell:?}, {heat:?}");
+        assert!(!cell.held_back || (cell.on && cell.power < cell.rated_power), "{cell:?}");
+        (cell.held_back, cell.on)
+    };
+    assert_eq!(held(&rig), (false, false), "it launches with its batteries full");
+    let until = |rig: &mut Rig, state: (bool, bool)| {
+        let from = rig.core.ut();
+        for k in 1..=200 {
+            rig.frame(from + 200.0 * k as f64);
+            if held(rig) == state {
+                return;
+            }
+        }
+        panic!("never {state:?}");
+    };
+    until(&mut rig, (true, true));
+    // Nothing changes, and nothing is told, however many ticks go by.
+    let (frames, from) = (rig.messages.len(), rig.core.ut());
+    for k in 1..=100 {
+        rig.frame(from + 0.02 * k as f64);
+    }
+    assert!(rig.messages.len() - frames <= 2, "{} messages", rig.messages.len() - frames);
+    // With what it can give it fills the batteries in the end, and is off.
+    until(&mut rig, (false, false));
 }

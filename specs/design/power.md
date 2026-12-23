@@ -134,7 +134,7 @@ When each draws is set by another system: a leg while it moves (the landing legs
 ## 5. What there is to know, and what the player controls, in flight
 
 **POW-26.** In flight these figures exist for the player to read:
-- *Generation*: for each solar panel, what it gives now and what it could give now (zero in shadow or folded), and the panels' total and their rating now; for each RTG, its output, what is left of its output when new, and the loss expected over the next Kerbin year; for each fuel cell, its output against its rating, whether it is running or standing by, and the level of its reactant store and whether it is refilling; for each constant generator, its output.
+- *Generation*: for each solar panel, what it gives now and what it could give now (zero in shadow or folded), and the panels' total and their rating now; for each RTG, its output, what is left of its output when new, and the loss expected over the next Kerbin year; for each fuel cell, its output against its rating, whether it is running or standing by, whether want of anywhere for its heat holds it back (POW-14), and the level of its reactant store and whether it is refilling; for each constant generator, its output.
 - *Consumption*: for every consumer, its draw; for each reaction wheel, its torque and its energy store; for an ion engine, why it tripped; for each cryocooler, its stage, heat and boil-off; for the landing legs, how many are moving.
 - *Storage*: the vessel's total charge, stored against capacity, and its net rate; each battery's charge and rate.
 

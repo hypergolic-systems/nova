@@ -56,6 +56,7 @@
           <span class="thb__q">{budget.coolantJ > 0 ? fmtEta(budget.lasts) : 'no coolant'}</span>
         </div>
       {/if}
+      <div class="thb__fact"><span>All figures are for vacuum</span></div>
     </Subheading>
   </section>
 {/if}

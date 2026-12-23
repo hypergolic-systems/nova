@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 37;
+  PROTOCOL_VERSION_CURRENT = 38;
 }
 
 // ---------------------------------------------------------------------------
@@ -586,12 +586,12 @@ enum PowerDeviceKind {
   // An RTG: a generator whose output decays (`rtg`). Its rated power is
   // what it can give now.
   POWER_DEVICE_KIND_RTG = 8;
-  // Rated figures the editor's budget counts though the server does not
-  // simulate the device yet (specs/design/power.md POW-22, POW-24, ENG-18).
+  // In rated figures only, for the editor's budget (specs/design/power.md
+  // POW-22, POW-28, ENG-18).
   POWER_DEVICE_KIND_REACTION_WHEEL = 9;
   POWER_DEVICE_KIND_ION_ENGINE = 10;
-  POWER_DEVICE_KIND_RADIATOR_PUMP = 11;
-  POWER_DEVICE_KIND_LANDING_LEG = 12;
+  POWER_DEVICE_KIND_RADIATOR_PUMP = 11;  // draws for the heat rejected (POW-24)
+  POWER_DEVICE_KIND_LANDING_LEG = 12;    // draws while it moves
   // An antenna drawing transmit power in relay mode or while originating
   // (COMM-5, COMM-6).
   POWER_DEVICE_KIND_ANTENNA = 13;
@@ -649,7 +649,7 @@ message PowerDevice {
   // Wanted to run: a load or generator that is on, a solar panel in
   // sunlight, a fuel cell its controller has switched on. A device that is
   // wanted may still deliver less than its rating (no reactants, or nowhere
-  // for the power to go).
+  // for the power, or for a fuel cell's heat, to go).
   bool on = 4;
   // Fuel cells: the controller switches the cell on when the vessel's
   // batteries together fall to `start_below` of their capacity and off
@@ -665,6 +665,7 @@ message PowerDevice {
   Deploy deploy = 8;           // solar panels
   RtgDecay rtg = 9;            // RTGs
   Manifold manifold = 10;      // fuel cells with one
+  bool held_back = 11;         // fuel cells: FuelCellHeat.held_back
 }
 
 // VESSEL_COMMS: a vessel's path-to-home summary and per-antenna state
@@ -2011,6 +2012,11 @@ message EvaporatorStatus {
 message FuelCellHeat {
   uint32 part = 1;
   double heat = 2;       // heat it puts on the bus now
+  // It is on, has reactants and is asked for more than it gives, and gives
+  // no more because the bus has no room for its heat
+  // (specs/design/power.md POW-14). Not set for a cell turned down because
+  // its power is not wanted.
+  bool held_back = 3;
 }
 
 message RtgThermal {

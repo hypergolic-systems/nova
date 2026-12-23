@@ -108,7 +108,7 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 Rules: `specs/design/power.md` POW-7, -12, -13, -15, -16, -26, -27, -41, -61, -62, and those below. Three subheadings, each with its total in the summary.
 
 **POW-26.**
-- *GENERATION*: solar panels as a SOLAR group with their count, what they give now over what they could give now, and EXT ALL or RET ALL, opening to each panel with what it gives over what it could, its state, and EXT or RET; each RTG with its output, a gauge of its output against new and its loss over the next Kerbin year; each fuel cell with its output over its rating, ON or OFF, and a gauge of its reactant store.
+- *GENERATION*: solar panels as a SOLAR group with their count, what they give now over what they could give now, and EXT ALL or RET ALL, opening to each panel with what it gives over what it could, its state, and EXT or RET; each RTG with its output, a gauge of its output against new and its loss over the next Kerbin year; each fuel cell with its output over its rating, ON or OFF, a gauge of its reactant store, and "held back, no room for its heat" when that is why it gives less than is asked of it.
 - *CONSUMPTION*: a row per load: each pod's or core's avionics, and for the OKTO2 its stored-commands gauge; each reaction wheel, opening to its torque and energy store; each light with a LIGHT latch; ion engines, with TRIP·XE or TRIP·HOT when tripped; radiator pumps; cryocoolers with their stage chip, heat and boil-off; all landing legs as one row with how many are moving.
 - *STORAGE*: a gauge of the vessel's total charge, stored over capacity and the net rate, and the time to empty or full; then each battery with its gauge, charge and rate.
 
@@ -127,8 +127,8 @@ Rates are unsigned in rows; colour says whether power comes or goes: green for w
 ### 5.3 Thermal in flight
 
 **THERM-6.** Three subheadings; one with nothing under it is not drawn.
-- *HEAT*: in its summary, the heat made and the heat rejected. The coolant as one row, tagged NH3: its litres, a gauge of the cold left in it, how warm it is (amber above 70 %, red above 90 %), and whether it is warming or cooling with the time until it is full or cold; full, it says that it takes no more heat. With no ammonia aboard there is no coolant row. Then a row per evaporator: an ON / OFF latch, the heat it takes over its rating, and, while on, the ammonia it spends in litres per hour.
-- *HEAT SOURCES*: each RTG with its heat, a gauge of the headroom to its temperature limit, what it sheds and passes on, and the time to its limit; each fuel cell with its heat; ion engines with theirs; each cryocooler with its heat, and "held back" when it gets less than its stage asks.
+- *HEAT*: in its summary, the heat made, the heat rejected and, while an evaporator takes any, the heat evaporated. The coolant as one row, tagged NH3: its litres, a gauge of the cold left in it, how warm it is (amber above 70 %, red above 90 %), and whether it is warming or cooling with the time until it is full or cold; full, it says that it takes no more heat. With no ammonia aboard there is no coolant row. Then a row per evaporator: an ON / OFF latch, the heat it takes over its rating, and, while on, the ammonia it spends in litres per hour; with no ammonia aboard, on or off, "no ammonia".
+- *HEAT SOURCES*: each RTG with its heat, a gauge of the headroom to its temperature limit, what it sheds and passes on, and the time to its limit; each fuel cell with its heat, and "held back, no room for its heat" when that is why it gives less than is asked of it; each ion engine with its heat and its temperature against its limit; each cryocooler with its stage and its heat, and "held back" when it gets less than its stage asks.
 - *RADIATORS*: in the summary, what they reject over what those that are out could. Each with what it rejects over its rating where the vessel is, EXT or RET where it folds, and, when sunlight or air make that rating less than its best, both figures.
 
 The ammonia is a resource in Tanks like any other; how warm it is belongs here. Pointing at a row lights its part up. A refused command is shown under the section in the server's words, with DISMISS.
@@ -393,7 +393,7 @@ Mass              [ 2000   ] kg     10–200000
 
 ### 7.9 The editor's thermal section
 
-**THERM-9.** Drawn for a craft that makes heat or can take it. *HEAT MADE* with its total; *COOLING* with a row each for the radiators in Kerbin's sunlight, the radiators in shadow, the evaporators and the coolant (tagged NH3, in joules), the last two only where the craft has them. Under them, how far the heat goes beyond the radiators in sunlight, or what they have to spare; and, where it goes beyond them, how long the coolant alone takes it, in the Kerbin calendar, or "no coolant". No gauges or controls, as in the power section.
+**THERM-9.** Drawn for a craft that makes heat or can take it. *HEAT MADE* with its total; *COOLING* with a row each for the radiators in Kerbin's sunlight, the radiators in shadow, the evaporators and the coolant (tagged NH3, in joules), the last two only where the craft has them. Under them, how far the heat goes beyond the radiators in sunlight, or what they have to spare; and, where it goes beyond them, how long the coolant alone takes it, in the Kerbin calendar, or "no coolant". A last line says that all figures are for vacuum. No gauges or controls, as in the power section.
 
 ## 8. The tank loadout editor
 

@@ -1239,11 +1239,11 @@
     text-transform: uppercase;
     color: var(--fg-mute);
   }
-  .pwr__fact,
   /* While an alarm is raised the time to empty is its headline. */
   .pwr__store-eta--alarm { align-items: baseline; color: var(--fg-dim); }
   .pwr__store-eta--alarm .pwr__store-eta-time { font-size: 15px; font-weight: 500; color: var(--warn); }
   .pwr__store-eta--warning .pwr__store-eta-time { color: var(--alert); }
+  .pwr__fact,
   .pwr__store-eta {
     display: flex;
     justify-content: space-between;

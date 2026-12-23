@@ -70,7 +70,7 @@ if ((scene === 'editor' || scene === 'spacecenter') && !nova) {
 
 // The flight vessel's power on the mock server (packages/topic-client/mock/
 // power.ts):
-//   ?power=default|low|alert|fuelcell|shortage|night
+//   ?power=default|low|alert|fuelcell|heat|shortage|night
 // `default` plays the 90 s flight script; any other holds it.
 if (scene === 'flight' && !nova && params.has('power')) {
   await fetch(`/nova-mock/power?name=${encodeURIComponent(params.get('power')!)}`).catch(() => {});

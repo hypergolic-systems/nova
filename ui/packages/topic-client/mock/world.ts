@@ -229,7 +229,7 @@ interface PowerSetup {
   /** The panels that unfold start extended (a flight already under way). */
   extended: boolean;
   testLoad: boolean;
-  cell: { running: boolean; manifold: number; fed: boolean };
+  cell: { running: boolean; manifold: number; fed: boolean; heatRoom?: number };
 }
 
 export const POWER_FIXTURES: Record<string, PowerSetup> = {
@@ -245,6 +245,8 @@ export const POWER_FIXTURES: Record<string, PowerSetup> = {
   // The fuel cell running since the batteries fell below 20 %, turned down
   // to what the loads and the batteries' rates take (POW-15, POW-41).
   fuelcell: { charge: 0.18, sun: 'night', rtg: false, extended: false, testLoad: false, cell: { running: true, manifold: 0.6, fed: true } },
+  // The same with radiators for a twentieth of the cell's heat (POW-14).
+  heat: { charge: 0.18, sun: 'night', rtg: false, extended: false, testLoad: false, cell: { running: true, manifold: 0.6, fed: true, heatRoom: 0.05 } },
   // The test load on at night with nothing to generate: the batteries give
   // their 350 W, the avionics are served first and the light and the test
   // load share the rest (POW-4, POW-18, POW-21).

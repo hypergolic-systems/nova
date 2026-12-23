@@ -83,7 +83,7 @@
   {#if hasThermal(model)}
     <Subheading title="Heat">
       {#snippet summary()}
-        <span class="thm__total">{@render watts(model.made)} made · {@render watts(model.rejecting)} rejected</span>
+        <span class="thm__total">{@render watts(model.made)} made · {@render watts(model.rejecting)} rejected{#if model.evaporating > 0}{' · '}{@render watts(model.evaporating)} evaporated{/if}</span>
       {/snippet}
       {#if model.coolant || model.evaporators.length > 0}
         <ul class="thm__rows">
@@ -121,7 +121,9 @@
                 />
                 {@render pair(e.cooling, e.rated)}
               </div>
-              {#if e.on}
+              {#if e.dry}
+                <div class="thm__detail">no ammonia</div>
+              {:else if e.on}
                 <div class="thm__detail">spends {fmtMag(e.litresPerHour)} L/h of {NH3.code}</div>
               {/if}
             </li>
@@ -154,10 +156,15 @@
           </li>
         {/each}
         {#each model.cells as c (c.part)}
-          <li class="thm__row" onmouseenter={() => highlightOn(c.part)} onmouseleave={highlightOff}>
-            <span class="thm__icon"><ComponentIcon kind="fuelCell" /></span>
-            <span class="thm__name">{c.title}</span>
-            {@render watts(c.heat)}
+          <li class="thm__row thm__row--stack" onmouseenter={() => highlightOn(c.part)} onmouseleave={highlightOff}>
+            <div class="thm__line">
+              <span class="thm__icon"><ComponentIcon kind="fuelCell" /></span>
+              <span class="thm__name">{c.title}</span>
+              {@render watts(c.heat)}
+            </div>
+            {#if c.heldBack}
+              <div class="thm__detail" title="It would give more power if the radiators, the coolant or an evaporator could take its heat">held back, no room for its heat</div>
+            {/if}
           </li>
         {/each}
         {#each model.coolers as c (`${c.part}/${c.tank}`)}

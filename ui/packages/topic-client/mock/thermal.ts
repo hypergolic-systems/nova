@@ -135,7 +135,7 @@ export class MockThermal {
       evaporators: [{
         part: THERMAL_PARTS.evaporator, on: this.on, cooling: this.boiling, rated: EVAPORATOR_W, litresPerS: this.boiling / BOILED_J_PER_L,
       }],
-      fuelCells: [{ part: THERMAL_PARTS.cell, heat: this.cell }],
+      fuelCells: [{ part: THERMAL_PARTS.cell, heat: this.cell, heldBack: this.cell < this.setup.cell }],
     };
   }
 }

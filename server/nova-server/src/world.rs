@@ -270,6 +270,9 @@ pub struct Devices {
     pub generator: f64,
     pub solar: f64,
     pub fuel_cell: f64,
+    /// A fuel cell gives less than its rating, and less than is wanted of
+    /// it, because the loop has no room for its heat (POW-14).
+    pub fuel_cell_held_back: bool,
     pub test_load: f64,
     pub light: f64,
     pub antenna: f64,

@@ -581,6 +581,7 @@ pub(crate) fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64, sun: f64) 
                     capacity: m.capacity,
                     refilling: m.refilling,
                 }),
+                held_back: p.devices.fuel_cell_held_back,
                 ..device(Kind::FuelCell, cell.watts, p.devices.fuel_cell, 1.0, running && p.fuel_cell_running)
             });
         }
@@ -795,7 +796,7 @@ fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
         }
         if let Some(cell) = d.fuel_cell.as_ref().filter(|c| c.waste_heat_w > 0.0) {
             let heat = cell.waste_heat_w * p.devices.fuel_cell;
-            out.fuel_cells.push(pb::FuelCellHeat { part: p.id, heat });
+            out.fuel_cells.push(pb::FuelCellHeat { part: p.id, heat, held_back: p.devices.fuel_cell_held_back });
             out.made += heat;
         }
         if let Some(e) = &d.evaporator {
