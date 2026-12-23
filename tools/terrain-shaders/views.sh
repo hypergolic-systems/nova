@@ -1,5 +1,6 @@
 # Sourced by build.sh: what `draw` draws. view <name> <planet> <sun's height>
 # <its bearing from ahead> <morph> <air: 0 or 1> <terrain-export's arguments>
+# A new planet's are in a file of their own, views/<planet>.sh.
 view kerbin-close   Kerbin 40 -70 0 1 --lat 33.659 --lon 135.726 --alt 2     --heading 200 --pitch -10
 view kerbin-valley  Kerbin 35 150 0 1 --lat 9.473  --lon 148.70  --alt 1800  --heading 60  --pitch -14
 view kerbin-middle  Kerbin 35 140 0 1 --lat -40.774 --lon 121.5 --alt 2500 --heading 90  --pitch -14
