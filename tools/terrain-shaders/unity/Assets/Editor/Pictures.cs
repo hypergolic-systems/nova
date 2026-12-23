@@ -25,9 +25,10 @@ public static class Pictures {
       Vector3 up = v3(), ahead = v3();
       var palette = new Vector4[8];
       for (int i = 0; i < 8; i++) palette[i] = v3();
-      using (var s = new Scene(planet == "Kerbin" ? Scene.Kerbin : planet == "Mun" ? Scene.Mun : Scene.Duna, palette)) {
+      var look = Looks.Of(planet);
+      if (look == null) throw new Exception("nothing says how " + planet + " looks (Looks.cs)");
+      using (var s = new Scene(look, palette)) {
         s.ground.SetFloat("_PlanetRadius", radius);
-        s.ground.SetFloat("_Patches", planet == "Kerbin" ? 1 : planet == "Duna" ? 0.7f : 0);
         var relief = File.Exists(path + ".relief") ? new BinaryReader(File.OpenRead(path + ".relief")) : null;
         float nearest = 1e9f, farthest = 0, high_up = 0;
         for (int k = 0; k < count; k++) {
@@ -61,7 +62,7 @@ public static class Pictures {
         s.camera.nearClipPlane = Mathf.Max(0.3f, nearest * 0.4f);
         s.camera.farClipPlane = farthest * 1.1f;
         QualitySettings.shadowDistance = Mathf.Clamp(nearest * 60, 300, 10000);
-        if (air > 0) { s.Air(planet, radius); s.Sky(up, high_up, toSun); }
+        if (air > 0 && look.SkyTop > 0) { s.Air(planet, radius); s.Sky(up, high_up, toSun); }
         var shot = s.Shoot(w, h, 4);
         var samples = s.Samples(w, h);
         File.WriteAllBytes(path + ".png", shot.EncodeToPNG());

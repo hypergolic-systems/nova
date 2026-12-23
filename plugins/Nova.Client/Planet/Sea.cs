@@ -115,6 +115,9 @@ namespace Nova.Client.Planet {
       b.Ocean.SetFloat("_PlanetRadius", (float)ground.Info.Radius);
       Air.Copy(bed, b.Ocean);
       b.Ocean.SetColor("_Below", b.Inside);
+      SeaLook look = Looks.Of(body.bodyName)?.Sea;
+      if (look == null) Log.Error("sea: nothing says how " + body.bodyName + "'s looks (Looks.cs): it is drawn as Kerbin's");
+      else look.Wear(b.Ocean);
       bodies.Add(b);
     }
 

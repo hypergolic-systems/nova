@@ -9,13 +9,15 @@ using UnityEngine.Rendering;
 // bundle, as KSP takes it.
 public class Scene : IDisposable {
   static AssetBundle bundle;
-  public static readonly float[] Kerbin = { 0, 1, 2, 3, 4, 5, 6, 7 }, Mun = { 8, 9, 8, 9, 4, 8, 8, 8 }, Duna = { 10, 9, 3, 10, 4, 5, 4, 7 };
+  public static readonly float[] Kerbin = Looks.Of("Kerbin").Numbers();
 
   public readonly GameObject root = new GameObject("scene");
   public readonly Material ground, depth;
   public readonly Camera camera;
   public readonly Light sun;
 
+  // As the client draws the planet.
+  public Scene(PlanetLook look, Vector4[] palette) : this(look.Numbers(), palette) { look.Wear(ground); }
   public Scene(float[] layers, Vector4[] palette) {
     if (bundle == null) bundle = AssetBundle.LoadFromFile("Bundles/linux/nova-terrain");
     var shader = bundle.LoadAsset<Shader>("Terrain");
@@ -47,12 +49,11 @@ public class Scene : IDisposable {
     QualitySettings.pixelLightCount = 8;
   }
 
-  // The air as the client sets it, and stock's sky behind the ground. The
-  // wavelengths are stock's (AtmosphereFromGround).
+  // The air as the client sets it, and stock's sky behind the ground.
   public void Air(string planet, float radius) {
-    Nova.Client.Planet.Air.Set(ground, radius, planet == "Duna" ? DunaSky : new Color(0.65f, 0.57f, 0.475f), planet == "Duna" ? 1.035f : 1.025f, Nova.Client.Planet.Air.Near(planet));
+    var look = Looks.Of(planet);
+    if (look.SkyTop > 0) Nova.Client.Planet.Air.Set(ground, radius, look.SkyWave, look.SkyTop, look.NearAir);
   }
-  public static readonly Color DunaSky = new Color(0.5095f, 0.5884f, 0.6431f);
   public void Sky(Vector3 up, float from_centre, Vector3 sun) {
     var g = GameObject.CreatePrimitive(PrimitiveType.Sphere);
     g.transform.SetParent(root.transform, false);

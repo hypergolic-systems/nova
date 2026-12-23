@@ -13,11 +13,11 @@ public static class SeaPictures {
     var dir = Environment.GetEnvironmentVariable("NOVA_VIEWS");
     foreach (var line in File.ReadAllLines(Path.Combine(dir, "sea-views.txt"))) {
       var f = line.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-      if (f.Length > 0) View(Path.Combine(dir, f[0]), Array.ConvertAll(f, x => { float v; return float.TryParse(x, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : 0; }));
+      if (f.Length > 0) View(Path.Combine(dir, f[0]), f[1], Array.ConvertAll(f, x => { float v; return float.TryParse(x, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : 0; }));
     }
   }
 
-  static void View(string path, float[] a) {
+  static void View(string path, string planet, float[] a) {
     float high = a[2], bearing = a[3], air = a[5];
     using (var r = new BinaryReader(File.OpenRead(path + ".bin"))) {
       Func<Vector3> v3 = () => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
@@ -26,10 +26,11 @@ public static class SeaPictures {
       Vector3 up = v3(), ahead = v3();
       var palette = new Vector4[8];
       for (int i = 0; i < 8; i++) palette[i] = v3();
-      using (var s = new Scene(Scene.Kerbin, palette)) {
+      using (var s = new Scene(Looks.Of(planet), palette)) {
         s.ground.SetFloat("_PlanetRadius", radius);
-        if (air > 0) s.Air("Kerbin", radius);
+        if (air > 0) s.Air(planet, radius);
         using (var sea = new SeaScene(s)) {
+          if (Looks.Of(planet).Sea != null) Looks.Of(planet).Sea.Wear(sea.ocean);
           float nearest = 1e9f, farthest = 0;
           var all = new List<KeyValuePair<Mesh, object[]>>();
           for (int k = 0; k < count; k++) {

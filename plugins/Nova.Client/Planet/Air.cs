@@ -14,13 +14,10 @@ namespace Nova.Client.Planet {
     const double Inner = 0.975;
     static readonly int ShapeId = Shader.PropertyToID("_AirShape"), ScatterId = Shader.PropertyToID("_AirScatter"), LossId = Shader.PropertyToID("_AirLoss");
 
-    // How much for a planet. Stock's air is thickest 3 km up on Duna.
-    public static float Near(string planet) { return planet == "Duna" ? 0.45f : 0.55f; }
-
     // `wave`: the sky's wavelengths, red, green and blue, in micrometres
     // (AtmosphereFromGround.waveLength); `top`: the top of the air over the
     // planet's radius (its scaleToApply); `near`: how much of the air near by
-    // is drawn (Air.cginc).
+    // is drawn (Air.cginc; PlanetLook.NearAir).
     public static void Set(Material m, double radius, Color wave, float top, float near) {
       double outer = radius * top, inner = outer * Inner;
       m.SetVector(ShapeId, new Vector4((float)(4.0 / (outer - inner)), (float)inner, (float)outer, (float)(1.0 / (outer - inner))));

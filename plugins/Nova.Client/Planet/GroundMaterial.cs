@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using UnityEngine;
@@ -16,14 +15,6 @@ namespace Nova.Client.Planet {
     static Shader shader, depth;
     static Texture2DArray albedo, normal;
     static Texture3D noise;
-
-    // What the recipe's eight materials (nova-terrain's recipe.rs) look like:
-    // layers of the bundle's textures.
-    static readonly Dictionary<string, float[]> Layers = new Dictionary<string, float[]> {
-      ["Kerbin"] = new float[] { 0, 1, 2, 3, 4, 5, 6, 7 },
-      ["Mun"] = new float[] { 8, 9, 8, 9, 4, 8, 8, 8 },
-      ["Duna"] = new float[] { 10, 9, 3, 10, 4, 5, 4, 7 },
-    };
 
     static readonly int OpacityId = Shader.PropertyToID("_Opacity");
 
@@ -67,10 +58,13 @@ namespace Nova.Client.Planet {
       m.SetVectorArray("_Palette", palette);
       m.SetVector("_RockSlope", new Vector4(info.RockSlope[0], info.RockSlope[1], 0f, 0f));
       m.SetVector("_RockShade", new Vector4(info.RockShade[0], info.RockShade[1], info.RockShade[2], 0f));
-      // Where water or wind laid the rock down.
-      m.SetFloat("_Beds", name == "Duna" ? 0.6f : 0f);
-      // Where grass, wood, dry grass and sand meet, they meet in patches.
-      m.SetFloat("_Patches", name == "Kerbin" ? 1f : name == "Duna" ? 0.7f : 0f);
+      PlanetLook look = Looks.Of(name);
+      if (look == null) {
+        Log.Error("terrain: nothing says how " + name + " looks (Looks.cs)");
+        look = Looks.Of("Mun");
+      }
+      look.Wear(m);
+      if (System.Array.Exists(look.Layers, l => (int)l >= albedo.depth)) Log.Error("terrain: " + File + " has " + albedo.depth + " textures, fewer than " + name + " asks for: it is older than Nova.Client.dll beside it");
       // Stock's lawns round the space centre, measured beside our grass in
       // KSP at noon.
       if (ground.Body.isHomeWorld) {
@@ -78,17 +72,10 @@ namespace Nova.Client.Planet {
         m.SetVector("_LawnAt", new Vector4(site.x, site.y, site.z, 2500f));
         m.SetVector("_Lawn", new Vector4(1.35f, 1.20f, 1.25f, 0f));
       }
-      // nova_terrain's Planet::dark_rock.
-      m.SetFloat("_DarkRock", name == "Kerbin" ? 1f : 0f);
-      if (!Layers.TryGetValue(name, out float[] layers)) {
-        Log.Error("terrain: no textures are chosen for " + name + "'s materials");
-        layers = Layers["Mun"];
-      }
-      m.SetFloatArray("_LayerOf", layers);
       m.SetFloat("_PlanetRadius", (float)info.Radius);
       // Stock's own sky says what the air is; a body without one has none.
       AtmosphereFromGround sky = ground.Body.scaledBody != null ? ground.Body.scaledBody.GetComponentInChildren<AtmosphereFromGround>(true) : null;
-      if (sky != null) Air.Set(m, ground.Info.Radius, sky.waveLength, sky.scaleToApply > 0f ? sky.scaleToApply : 1.025f, Air.Near(name));
+      if (sky != null) Air.Set(m, ground.Info.Radius, sky.waveLength, sky.scaleToApply > 0f ? sky.scaleToApply : 1.025f, look.NearAir);
       SetOpacity(m, 1f);
       return m;
     }

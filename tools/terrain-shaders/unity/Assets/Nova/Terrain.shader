@@ -37,12 +37,10 @@
 //   _Palette    vector[8] (SetVectorArray)  recipe.rs `palette`, as it is
 //               there (linear). It is the mean colour of the ground.
 //   _LayerOf    float[8] (SetFloatArray)  the texture layer of each material:
-//                 0 grass  1 forest  2 steppe  3 sand  4 rock  5 snow
-//                 6 beach  7 volcanic  8 regolith  9 mare  10 red dust
-//               Three more are 0 to 2 seen from tens of metres and farther,
-//               which the shader takes by itself: 11 meadow  12 canopy  13 scrub
-//               Kerbin 0 1 2 3 4 5 6 7;  the Mun 8 9 8 9 4 8 8 8;
-//               Duna 10 9 3 10 4 5 4 7.
+//               the numbers of the client's GroundLayer.cs, chosen in the
+//               planet's own file beside it. Known here by number: 0 to 2
+//               are what grows, seen from tens of metres and farther as 11 to
+//               13, which the shader takes by itself; 4 is rock.
 //   _PlanetRadius  float, metres: altitude 0, for the haze and
 //               for how low the Sun may stand (lower, seen from a height).
 //   _RockSlope  vector xy: the cosine of the slope where rock begins, and
