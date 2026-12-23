@@ -33,7 +33,7 @@ unity() { # method, and the editor's own arguments
     --exclude '*.meta' --exclude '/Assets/Nova/*.asset' "$here/unity/" "$project/"
   # The client's own waves, which the sea's shaders are tested against.
   mkdir -p "$project/Assets/Client"
-  cp "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes}.cs "$project/Assets/Client/"
+  cp "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/ReliefFrame,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes}.cs "$project/Assets/Client/"
   LD_LIBRARY_PATH="$unity_libs" DISPLAY="${DISPLAY:-:1}" /usr/bin/unity --no-banner --non-interactive run "$project" \
     --editor-version 2019.4.18f1 --timeout 1500 --log-file "$log" --no-tail -- "$@" -executeMethod "$method" || rc=$?
   grep -E '^NOVA|error CS|[Ss]hader error' "$log" | awk '!seen[$0]++' || true
@@ -53,8 +53,8 @@ view() { # name planet sun-height sun-bearing morph haze/km, then terrain-export
   local name=$1 planet=$2 set="$3 $4 $5 $6"
   shift 6
   [ -z "$ONLY" ] || [[ " $ONLY " == *" $name "* ]] || return 0
-  "$here/export/target/release/terrain-export" "$planet" "$@" -o "$NOVA_VIEWS/$name.bin"
-  echo "$name $planet $set 1280 720" >> "$NOVA_VIEWS/views.txt"
+  "$here/export/target/release/terrain-export" "$planet" "$@" -o "$NOVA_VIEWS/$name.bin" ${RELIEF---relief}
+  echo "$name $planet $set ${SIZE:-1280 720} ${FOV:-55}" >> "$NOVA_VIEWS/views.txt"
 }
 
 sea_bundles() {

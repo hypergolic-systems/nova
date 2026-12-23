@@ -1,4 +1,5 @@
-//! The patches nova-terrain gives for a view, in a file for `Pictures.cs`.
+//! The patches nova-terrain gives for a view, in a file for `Pictures.cs`,
+//! and with --relief the relief of each, in another beside it (.relief).
 //!
 //!   terrain-export <planet> --lat --lon --alt [--heading --pitch] -o view.bin
 //!
@@ -23,7 +24,9 @@ fn select(t: &Terrain, eye: V, ahead: V, out: &mut Vec<PatchKey>, key: PatchKey)
     if d - bound > horizon || (dot(away, ahead) < 0.35 * d - 1.6 * bound && key.level > 2) {
         return;
     }
-    if key.level < t.planet().max_level && (key.level < 3 || d < 1.7 * side) {
+    // As the client's PatchTree.ReachOf does, at its highest terrain detail.
+    let rough = |t: &Terrain| if key.level < 7 { 0.0 } else { (t.sample(key.centre(), t.spacing(key.level)).omitted_m / 0.012).min(3.0 * side) };
+    if key.level < t.planet().max_level && (key.level < 3 || d < 1.7 * side || d < 3.0 * side && d < rough(t)) {
         key.children().into_iter().for_each(|c| select(t, eye, ahead, out, c));
     } else {
         out.push(key);
@@ -106,6 +109,36 @@ fn main() {
             out.extend((n.wide_m > 300.0).then_some(1i32).unwrap_or(0).to_le_bytes());
         }
     }
-    std::fs::write(text("-o").expect("-o"), out).unwrap();
+    let path = text("-o").expect("-o");
+    std::fs::write(path, out).unwrap();
+    let relief = path.replace(".bin", ".relief");
+    let _ = std::fs::remove_file(&relief);
+    if a.iter().any(|x| x == "--relief") {
+        // Each one's key; its centre, in doubles; the key its relief is of
+        // (level 255: none) and that.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let made: Vec<std::sync::OnceLock<Vec<u8>>> = patches.iter().map(|_| Default::default()).collect();
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| while let Some((k, p)) = patches.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let i = patches.binary_search_by_key(k, |p| p.0).unwrap();
+                    let mut of = *k;
+                    while !t.has_relief(of.level) {
+                        of = of.parent().unwrap();
+                    }
+                    let mut out = Vec::new();
+                    for k in [*k, of] {
+                        [k.face as i32, k.level as i32, k.x as i32, k.y as i32].iter().for_each(|c| out.extend(c.to_le_bytes()));
+                    }
+                    [p.centre[0], p.centre[2], p.centre[1]].iter().for_each(|c| out.extend(c.to_le_bytes()));
+                    let r = nova_terrain_ffi::relief::relief(&t, of);
+                    out.extend(r.colour);
+                    out.extend(r.lean);
+                    made[i].set(out).unwrap();
+                });
+            }
+        });
+        std::fs::write(relief, made.into_iter().flat_map(|m| m.into_inner().unwrap()).collect::<Vec<u8>>()).unwrap();
+    }
     println!("{} patches, levels {} to {}", patches.len(), patches.iter().map(|p| p.0.level).min().unwrap(), patches.iter().map(|p| p.0.level).max().unwrap());
 }

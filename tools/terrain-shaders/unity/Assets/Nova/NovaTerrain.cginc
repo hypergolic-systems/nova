@@ -5,6 +5,7 @@
 #include "UnityCG.cginc"
 #include "Lighting.cginc"
 #include "AutoLight.cginc"
+#include "Relief.cginc"
 
 UNITY_DECLARE_TEX2DARRAY(_Albedo);
 UNITY_DECLARE_TEX2DARRAY(_Normal);
@@ -233,6 +234,10 @@ Ground ground (v2f i) {
   float4 w0 = i.w0 * (1 - rock), w1 = i.w1 * (1 - rock);
   w1.x += rock;
   float3 tint = i.tint.rgb * (1 - rock) + _Palette[4].rgb * (shade * w1.x);
+  if (relief(i.at.xyz, n, w0, w1, tint)) {
+    upright = dot(n, g.up);
+    shade = lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
+  }
 
   // The two that count most are textured, less the third's share, so that
   // nothing jumps where one takes another's place.

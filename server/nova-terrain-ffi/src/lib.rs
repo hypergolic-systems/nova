@@ -20,6 +20,7 @@ mod hidden;
 mod lava;
 mod mesh;
 mod queue;
+pub mod relief;
 
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};

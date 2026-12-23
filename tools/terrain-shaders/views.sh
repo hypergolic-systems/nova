@@ -14,3 +14,7 @@ view duna-close     Duna   30  60 0 0    --lat 30 --lon 20 --alt 2       --headi
 view duna-dunes     Duna   20  75 0 0.01 --lat -33 --lon -103.2 --alt 300 --heading 60 --pitch -10
 view duna-middle    Duna   25  80 0 0.01 --lat -8 --lon -80 --alt 1500   --heading 90  --pitch -14
 view duna-far       Duna   25  80 0 0.01 --lat -8 --lon -84 --alt 50000  --heading 90  --pitch -30
+# From the launch pad, as the owner stood: the hills 5 to 30 km off, then closer to the eye.
+view pad-hills      Kerbin 60 150 0 0.011 --lat -0.0972 --lon -74.5577 --alt 30 --heading 285 --pitch 1
+FOV=20 view pad-hills-near Kerbin 60 150 0 0.011 --lat -0.0972 --lon -74.5577 --alt 30 --heading 285 --pitch 3
+FOV=20 view pad-hills-low  Kerbin 25 100 0 0.011 --lat -0.0972 --lon -74.5577 --alt 30 --heading 285 --pitch 3

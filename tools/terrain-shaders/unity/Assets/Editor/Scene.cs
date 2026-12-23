@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using Nova.Client.Planet;
+using Nova.Client.Viewer;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -72,6 +74,31 @@ public class Scene : IDisposable {
     p.SetFloat("_Morph", morph);
     r.SetPropertyBlock(p);
     return r;
+  }
+
+  // A patch's relief, as the client lays it on: read from what terrain-export
+  // wrote of it.
+  public static void Relief(Renderer r, BinaryReader from, float morph) {
+    Func<PatchKey> key = () => new PatchKey(from.ReadUInt32(), from.ReadUInt32(), from.ReadUInt32(), from.ReadUInt32());
+    PatchKey own = key(), of = key();
+    var frame = new ReliefFrame(of, new Vec3(from.ReadDouble(), from.ReadDouble(), from.ReadDouble()));
+    Func<TextureFormat, Texture2D> texture = format => {
+      var t = new Texture2D(ReliefFrame.Texels, ReliefFrame.Texels, format, true, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4 };
+      t.LoadRawTextureData(from.ReadBytes(ReliefFrame.Bytes));
+      t.Apply(false, true);
+      return t;
+    };
+    var p = new MaterialPropertyBlock();
+    r.GetPropertyBlock(p);
+    p.SetTexture("_ReliefColour", texture(TextureFormat.DXT5));
+    p.SetTexture("_ReliefLean", texture(TextureFormat.BC5));
+    Func<Vec3, double, Vector4> v = (a, w) => new Vector4((float)a.X, (float)a.Y, (float)a.Z, (float)w);
+    p.SetVector("_ReliefU", v(frame.U, frame.Uw));
+    p.SetVector("_ReliefV", v(frame.V, frame.Vw));
+    p.SetVector("_ReliefW", v(frame.W, 1));
+    p.SetVector("_ReliefX", v(frame.X, 1));
+    p.SetVector("_ReliefY", v(frame.Y, own.Equals(of) ? morph : 0));
+    r.SetPropertyBlock(p);
   }
 
   // As the client draws a patch while the ground fades.

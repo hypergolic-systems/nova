@@ -9,3 +9,4 @@ publish = false
 
 [dependencies]
 nova-terrain = { path = "../../../server/nova-terrain" }
+nova-terrain-ffi = { path = "../../../server/nova-terrain-ffi" }

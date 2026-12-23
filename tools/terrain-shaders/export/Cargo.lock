@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "libc"
+version = "0.2.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16,8 +22,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nova-terrain-ffi"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "nova-terrain",
+]
+
+[[package]]
 name = "terrain-export"
 version = "0.0.0"
 dependencies = [
  "nova-terrain",
+ "nova-terrain-ffi",
 ]
