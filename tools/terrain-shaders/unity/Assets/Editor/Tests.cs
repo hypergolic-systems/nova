@@ -126,6 +126,7 @@ public static class Tests {
     Patches_keep_the_shares();
     No_repeat_shows_at_any_distance();
     No_distance_is_blurred();
+    Two_grounds_make_no_third_colour();
     if (failures.Count > 0) throw new Exception(failures.Count + " failed: " + string.Join(", ", failures.ToArray()));
   }
 
@@ -192,6 +193,40 @@ public static class Tests {
       }
     }
   }
+  // Where one ground stops and another starts there is the one or the other or
+  // what they mix to: never a green more vivid than the wood's by a beach, or
+  // a purple among the rocks.
+  static void Two_grounds_make_no_third_colour() {
+    using (var s = Lit()) {
+      s.sun.enabled = false;
+      s.Ambient(1);
+      const float high = 300;
+      Func<Vector4, Vector4, float[]> greens = (w0, w1) => {
+        var mesh = Ground(0, 0, high * 2, (x, z) => 0, (x, z) => 0);
+        mesh.SetUVs(0, Enumerable.Repeat(w0, mesh.vertexCount).ToList());
+        mesh.SetUVs(1, Enumerable.Repeat(w1, mesh.vertexCount).ToList());
+        Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
+        var g = s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
+        var p = s.Shoot(2 * W, 2 * W).GetPixels().Select(c => 2 * c.g / (c.r + c.b + 0.01f)).OrderBy(x => x).ToArray();
+        UnityEngine.Object.DestroyImmediate(g.gameObject);
+        return new[] { p[p.Length / 200], p[p.Length - 1 - p.Length / 200] };
+      };
+      Func<int, float, int, float, float[]> of = (a, x, b, y) => {
+        var w = new float[8]; w[a] += x; w[b] += y;
+        return greens(new Vector4(w[0], w[1], w[2], w[3]), new Vector4(w[4], w[5], w[6], w[7]));
+      };
+      foreach (var two in new[] { new[] { 1, 6 }, new[] { 1, 4 }, new[] { 1, 7 }, new[] { 0, 4 }, new[] { 2, 3 } }) {
+        float[] one = of(two[0], 1, two[0], 0), other = of(two[1], 1, two[1], 0);
+        float low = Mathf.Min(one[0], other[0]), top = Mathf.Max(one[1], other[1]);
+        foreach (float share in new[] { 0.2f, 0.35f, 0.65f, 0.8f }) {
+          var mix = of(two[0], share, two[1], 1 - share);
+          Check("materials " + two[0] + " and " + two[1] + " at " + share + " make no third colour", mix[0] > low * 0.95f && mix[1] < top * 1.05f,
+            "green against red and blue " + mix[0] + " to " + mix[1] + ", of the two " + low + " to " + top);
+        }
+      }
+    }
+  }
+
   static float Fine(Texture2D t) {
     var p = t.GetPixels(); int w = t.width; double sum = 0, light = 0; int n = 0;
     for (int y = w / 4; y < 3 * w / 4; y++) for (int x = w / 4; x < 3 * w / 4; x++) {

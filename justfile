@@ -483,7 +483,8 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     fi
     if [ -z "$terrain_missing" ]; then
         cp "$terrain" "$nova/libNovaTerrain.$library"
-        cp target/terrain-shaders/bundles/$platform/nova-{terrain,sea,lava} "$nova/"
+        cp "$terrain_ground" target/terrain-shaders/bundles/$platform/nova-{sea,lava} "$nova/"
+        echo "The ground's textures: $terrain_look"
     fi
     # Mono's C# evaluator, for development commands only (DevEval.cs).
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
@@ -569,7 +570,6 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     # where any is not built, or is older than its sources, none is installed
     # and earlier ones go.
     library=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
-    bundle=target/terrain-shaders/bundles/macos/nova-terrain
     sea=target/terrain-shaders/bundles/macos/nova-sea
     lava=target/terrain-shaders/bundles/macos/nova-lava
     . tools/terrain-shaders/built.sh
@@ -577,7 +577,8 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     built_bundles macos
     if [ -z "$terrain_missing" ]; then
         put "$library" "$nova/libNovaTerrain.dylib"
-        put "$bundle" "$nova/nova-terrain"
+        put "$terrain_ground" "$nova/nova-terrain"
+        echo "  the ground's textures: $terrain_look"
         put "$sea" "$nova/nova-sea"
         put "$lava" "$nova/nova-lava"
     else

@@ -362,7 +362,11 @@ Ground ground (v2f i) {
   shown = pair;
   from.y = 0;
 #endif
-  tint = max(tint + (shown.x - from.x) * from.y * both * (tint_a - tint_b), 0);
+  // No more of either than the tint has of it: `pair` is set apart from the
+  // shares, and what was taken beyond them left a vivid green by the beaches
+  // and purple among the rocks.
+  float2 has = lerp(float2(first, second), float2(from.x, 1 - from.x), saturate(_ReliefX.w));
+  tint = max(tint + clamp((shown.x - from.x) * from.y * both, -has.x, max(has.y, 0)) * (tint_a - tint_b), 0);
 
   float fades = smoothstep(200000, 30000, away);
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;

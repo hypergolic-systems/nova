@@ -3,8 +3,14 @@
 #
 #   build.sh            textures if they are missing or old, then the three bundles
 #   build.sh test       the shader's tests, on a Linux bundle built first
-#   build.sh draw [name...]   the views of views.sh, to tmp/terrain-shaders/*.png, likewise
+#   build.sh draw [names]  the views of views.sh, or those named, to tmp/terrain-shaders/*.png
 #   build.sh textures   make the textures again
+#   build.sh scans      the ground's three bundles from scanned surfaces (scans.toml)
+#                       instead, to bundles-scans/, which are installed
+#                       where there are any (built.sh); `scans extra` with the layers
+#                       no material draws yet. Downloads 0.8 GB the first time
+#   build.sh scans-test, scans-draw [names]    as test and draw, with them (the
+#                       pictures to tmp/terrain-shaders/scans/)
 #   build.sh sea        the sea's three bundles alone (bundles makes them too)
 #   build.sh sea-test, sea-draw    as test and draw, for the sea
 #   build.sh lava, lava-test, lava-draw    and for the lava
@@ -47,6 +53,25 @@ unity() { # method, and the editor's own arguments
 textures() { uv run -q "$here/make_textures.py" "$NOVA_TEXTURES"; }
 fresh_textures() { # the last file it writes is older than the script, or missing
   if [ ! "$NOVA_TEXTURES/13-scrub-normal.png" -nt "$here/make_textures.py" ]; then textures; fi
+}
+
+scans() { # and `extra` for the layers beyond make_textures.py's
+  local from="$out/scans" extra=()
+  [ "${1:-}" != extra ] || extra=(--extra)
+  export NOVA_TEXTURES="$out/textures-scans"
+  # -I: they are other people's files, and nothing beside them is to be run.
+  local python=(uv run -q --no-project --python 3.12 --with numpy==2.1.3 --with scipy==1.14.1 --with pillow==11.0.0 python -I)
+  "${python[@]}" "$here/prepare_scans.py" fetch "$from"
+  rm -rf "$NOVA_TEXTURES"
+  "${python[@]}" "$here/prepare_scans.py" prepare "$from" "$NOVA_TEXTURES" "${extra[@]}"
+}
+
+draw() {
+  cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+  mkdir -p "$NOVA_VIEWS"
+  : > "$NOVA_VIEWS/views.txt"
+  source "$here/views.sh"
+  unity Build.Draw -force-glcore
 }
 
 view() { # name planet sun-height sun-bearing morph air, then terrain-export's arguments
@@ -131,11 +156,26 @@ case "${1:-bundles}" in
     shift
     ONLY="$*"
     fresh_textures
-    cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
-    mkdir -p "$NOVA_VIEWS"
-    : > "$NOVA_VIEWS/views.txt"
-    source "$here/views.sh"
-    unity Build.Draw -force-glcore
+    draw
     ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  scans)
+    scans "${2:-}"
+    unity Build.Bundles -nographics
+    for p in linux macos windows; do
+      install -D "$project/Bundles/$p/nova-terrain" "$out/bundles-scans/$p/nova-terrain"
+    done
+    ls -l "$out"/bundles-scans/*/nova-terrain
+    ;;
+  scans-test) # what the shader promises must hold with these pictures too
+    scans
+    unity Build.Test -force-glcore
+    ;;
+  scans-draw)
+    shift
+    ONLY="$*"
+    scans
+    NOVA_VIEWS="$NOVA_VIEWS/scans"
+    draw
+    ;;
+  *) sed -n '2,17p' "$0"; exit 2 ;;
 esac
