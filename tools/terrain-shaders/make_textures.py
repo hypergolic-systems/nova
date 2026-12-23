@@ -413,14 +413,17 @@ def meadow():
     wet = noise(200, 4, 60, 0.6)
     worn = step(0.5, 1.1, noise(202, 7, 160, 0.6))
     tuft, tv = bushes(203, 9000, 0.0022, 0.007, 0.35 + 0.65 * step(-1.2, 0.8, noise(204, 4, 40, 0.5)))
-    bush, bv = bushes(206, 900, 0.0045, 0.014, step(0.3, 1.5, wet))
+    # No wider than a tree in the tiles of 500 m: wider, they are dark discs.
+    bush, bv = bushes(206, 2600, 0.0018, 0.0055, step(0.3, 1.5, wet))
+    # Lush and thin grass by turns, many times in a tile.
+    lush = noise(211, 22, 260, 0.35)
     grain = noise(208, 60, 500, 0.4)
     on, big = tuft > 0, bush > 0
     # What is wide in it is quiet: seen from above, a field's blotches are the
     # first thing to look painted.
-    light = -0.035 * wet + 0.03 * worn + 0.045 * grain + np.where(on, 0.16 * (tv - 0.55) + 0.10 * tuft, -0.03)
-    light = np.where(big, -0.34 + 0.32 * bush + 0.14 * bv, light)
-    hue = 0.014 * noise(209, 6, 60, 0.6) + 0.022 * worn - 0.008 * wet
+    light = -0.03 * wet + 0.03 * worn + 0.045 * grain - 0.07 * lush + np.where(on, 0.16 * (tv - 0.55) + 0.10 * tuft, -0.03)
+    light = np.where(big, -0.30 + 0.30 * bush + 0.14 * bv, light)
+    hue = 0.014 * noise(209, 6, 60, 0.6) + 0.022 * worn - 0.008 * wet - 0.030 * lush
     hue = np.where(big, -0.02, hue)
     height = 0.030 * tuft + 0.095 * bush + 0.020 * noise(210, 3, 60, 1.0) + 0.0015 * grain
     return height, light, hue, 0.8 * unit(wet) + 0.45 * unit(height)

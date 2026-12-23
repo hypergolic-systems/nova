@@ -370,8 +370,9 @@ Ground ground (v2f i) {
   float grown = saturate(shown.x * (layer_a <= 2) + shown.y * (layer_b <= 2));
   detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - 0.05 * max(x, 0)));
   // Lighter and darker by the patch, half a tile wide: one even grey has no
-  // scale. In a face, by its beds.
-  detail *= exp2(patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
+  // scale. Less of it where things grow, which have scale enough. In a face, by
+  // its beds.
+  detail *= exp2(patchy * lerp(lerp(0.4, 0.2, grown), lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
   float faced = _Beds * rocky * smoothstep(0.86, 0.6, upright);
   [branch] if (faced > 0) {
     float rise = dot(p.at, _Up.xyz);

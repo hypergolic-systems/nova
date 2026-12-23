@@ -7,6 +7,7 @@ view kerbin-far     Kerbin 35 -60 0 1 --lat -40    --lon 119     --alt 50000 --h
 view ksc-pad        Kerbin 40 150 0 1 --lat -0.0983 --lon -74.5536 --alt 18 --heading 285 --pitch 0
 view ksc-high       Kerbin 40 150 0 1 --lat -0.0972 --lon -74.5532 --alt 1200 --heading 280 --pitch -15
 view ksc-over       Kerbin 40 150 0 1 --lat -0.0972 --lon -74.62 --alt 350 --heading 40 --pitch -30
+view ksc-meadow     Kerbin 40 150 0 1 --lat -0.0972 --lon -74.5532 --alt 1200 --heading 280 --pitch -35
 view mun-close      Mun    18 -70 0 0    --lat 20 --lon 100 --alt 2      --heading 200 --pitch -12
 view mun-middle     Mun    18 -70 0 0    --lat -40 --lon -11 --alt 1500  --heading 180 --pitch -16
 view mun-far        Mun    18 -70 0 0    --lat -36 --lon -11 --alt 50000 --heading 180 --pitch -35
