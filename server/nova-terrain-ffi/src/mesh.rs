@@ -85,7 +85,10 @@ pub fn build(terrain: &Terrain, key: PatchKey) -> Built {
     }
     let from_centre = |v: [f32; 3]| std::array::from_fn(|c| mesh.centre[c] + v[c] as f64);
     let radius_m = terrain.planet().radius_m;
-    let outline = Box::new(if surface {
+    // A patch with a hole has every vertex too, and fewer triangles: what is
+    // seen through it is not hidden.
+    let whole = surface && mesh.triangles.len() == CELLS * CELLS * 2;
+    let outline = Box::new(if whole {
         hidden::outline(radius_m, [&|i| from_centre(mesh.positions[i]), &|i| from_centre(mesh.morph[i])])
     } else {
         hidden::open(radius_m, mesh.positions.iter().chain(&mesh.morph).map(|&v| from_centre(v)))

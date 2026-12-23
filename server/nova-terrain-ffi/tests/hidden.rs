@@ -158,6 +158,27 @@ fn caves(t: &Terrain) -> Vec<[V; 3]> {
     each.flat_map(|m| m.triangles.iter().map(|t| t.map(|v| add(m.positions[v as usize].map(f64::from), m.centre))).collect::<Vec<_>>()).collect()
 }
 
+/// The eye in and over the opening of the Mun's cave: the patches with a hole
+/// in them hide nothing seen through it.
+#[test]
+fn ground_is_seen_out_of_a_skylight() {
+    let (h, t) = open("Mun");
+    let v = &t.volumes()[0];
+    let (r, up) = (t.planet().radius_m, v.opening);
+    let across = norm(cross(up, [0.0, 0.0, 1.0]));
+    let beside = |a: f64, m: f64| norm(add(scale(up, r), add(scale(across, m * a.cos()), scale(cross(up, across), m * a.sin()))));
+    // The ground round the hole, where it is lowest.
+    let rim = (0..32).map(|k| t.height(beside(k as f64 * 0.196, v.opening_m))).fold(f64::MAX, f64::min);
+    let rock = caves(&t);
+    let off = 0.3 * v.opening_m;
+    for (above, a, m) in [(10.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.2, 0.0, 0.0), (-0.5, 0.0, 0.0), (-1.0, 0.0, off), (-1.0, 3.0, off), (-3.0, 0.0, 0.0), (-25.0, 0.0, 0.0)] {
+        let eye = scale(beside(a, m), r + rim + above);
+        assert!(t.is_open(eye, 0.0), "in the rock");
+        check("Mun", h, &t, &rock, eye, 0.1, 16, &format!("{above} m over the skylight's rim, {m:.0} m from its middle"));
+    }
+    unsafe { nt_close(h) };
+}
+
 #[test]
 fn what_is_told_to_be_hidden_is_behind_drawn_ground() {
     let mut places = 0;
