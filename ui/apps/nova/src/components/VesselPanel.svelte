@@ -39,6 +39,7 @@
   import ScienceViewServer from './science/ScienceViewServer.svelte';
   import CrewView from './crew/CrewView.svelte';
   import CrewViewServer from './crew/CrewViewServer.svelte';
+  import LegsViewServer from './legs/LegsViewServer.svelte';
   import { RACK_DEFAULTS, RACK_STORAGE_KEY, readRackSections, type SectionId } from './rack-storage';
 
   let open = $state<Record<SectionId, boolean>>({ ...RACK_DEFAULTS });
@@ -57,6 +58,7 @@
     tank: true,
     science: true,
     crew: true,
+    legs: true,
   });
 
   onMount(() => {
@@ -78,6 +80,7 @@
       tank: open.tank,
       science: open.science,
       crew: open.crew,
+      legs: open.legs,
     };
     try {
       localStorage.setItem(RACK_STORAGE_KEY, JSON.stringify(snapshot));
@@ -168,6 +171,18 @@
         <PrpView vesselId={flight.vesselId} bind:hasContent={has.prp} />
       {/if}
     </AccordionSection>
+
+    <!-- LANDING LEGS — out or in, what each bears. The server's only:
+         the old mod served none. -->
+    {#if hasNovaServer}
+      <AccordionSection
+        id="legs" title="Landing legs"
+        bind:open={open.legs}
+        vacant={!has.legs}
+      >
+        <LegsViewServer bind:hasContent={has.legs} />
+      </AccordionSection>
+    {/if}
 
     <!-- TANKS — by-resource flow rates + per-tank breakdown. -->
     <AccordionSection

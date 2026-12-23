@@ -434,7 +434,7 @@ fn craft_of(name: &str, parts: &[(&str, bool)]) -> CraftDef {
                 feeds: vec![],
                 placement: Default::default(),
                 tanks: None,
-                antenna_relay: *relay,
+                antenna_relay: *relay, legs_extended: false,
                 shape: Default::default(),
                 seat_titles: Vec::new(), source: (0, 0),
             })

@@ -95,8 +95,8 @@ fn part_geometry(a: &Actuator) -> nova_proto::control::PartGeometry {
     }
 }
 
-/// What KSP would report of the `attitude-stock` craft's parts, for flying
-/// and landing it with no KSP: send it after the client's own report
+/// What KSP would report of the `attitude-stock`, `pod-hopper` and `pod-lander` crafts'
+/// parts, for flying and landing them with no KSP: send it after the client's own report
 /// ([`geometry_report`]), which knows the LV-T45 as a plain cylinder whose
 /// engine does not swivel, and nothing of the RCS. Actuators and sizes are
 /// read off stock's models (transforms, and the extents of the base
@@ -125,14 +125,70 @@ pub fn attitude_stock_report() -> nova_proto::control::ReportPartGeometry {
         gimbal: None,
         wheel: false,
     };
-    let meshes = vec![
+    let mut meshes = vec![
         solid("probeCoreOcto.v2", vec![cylinder(0.339, -0.192, 0.192, 8)]),
+        solid("mk1pod.v2", vec![frustum(0.625, 0.33, -0.405, 0.642, 16)]),
         solid("fuelTank", vec![cylinder(0.625, -0.9125, 0.9817, 16)]),
         solid("liquidEngine2.v2", vec![cylinder(0.625, -0.464, 0.0, 16), cylinder(0.316, -1.63, -0.464, 24)]),
         solid("RCSblock.01.small", vec![slab([-0.106, -0.066, -0.068], [-0.031, 0.066, 0.068])]),
         solid("radialRCSTank", vec![cylinder(0.28, -0.33, 0.33, 16)]),
     ];
-    nova_proto::control::ReportPartGeometry { parts: [engine, block].iter().map(part_geometry).collect(), meshes }
+    meshes.extend(legs().iter().flat_map(leg_meshes));
+    let parts = [engine, block].iter().map(part_geometry).chain(legs().iter().map(leg_geometry)).collect();
+    nova_proto::control::ReportPartGeometry { parts, meshes }
+}
+
+/// One of stock's landing legs, KSP part axes: read off its model.
+struct Leg {
+    part: &'static str,
+    /// What its foot turns about, how far above the sole, and the way up
+    /// the strut, the leg out.
+    foot: V3,
+    sole: f64,
+    axis: V3,
+    /// The share of its animation at which the foot is on that axis, how
+    /// far up it then is, and the share at which it is out.
+    on_axis: f64,
+    drawn: f64,
+    out: f64,
+}
+
+fn legs() -> [Leg; 3] {
+    [
+        Leg { part: "landingLeg1", foot: [0.0, -1.849, 0.277], sole: 0.076, axis: [0.0, 1.0, 0.0], on_axis: 0.30, drawn: 0.97, out: 0.80 },
+        Leg { part: "landingLeg1-2", foot: [0.0, -2.012, 0.104], sole: 0.111, axis: [0.0, 1.0, 0.0], on_axis: 0.72, drawn: 0.63, out: 0.90 },
+        Leg { part: "miniLandingLeg", foot: [-0.586, -0.885, 0.0], sole: 0.0, axis: [0.272, 0.962, 0.0], on_axis: 0.50, drawn: 0.40, out: 1.0 },
+    ]
+}
+
+fn leg_geometry(l: &Leg) -> nova_proto::control::PartGeometry {
+    use nova_proto::control as cp;
+    let v = |a: V3| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    let drawn = (0..=100)
+        .map(|i| f64::from(i) / 100.0)
+        .map(|x| if x < l.on_axis { -1.0 } else { l.drawn * ((l.out - x) / (l.out - l.on_axis)).max(0.0) })
+        .collect();
+    cp::PartGeometry { name: l.part.into(), leg: Some(cp::LegGeometry { foot: v(l.foot), axis: v(l.axis), drawn, sole: l.sole }), ..Default::default() }
+}
+
+/// Its housing against the part it is on, and its strut: folded up beside
+/// it, or out.
+fn leg_meshes(l: &Leg) -> [nova_proto::control::PartMeshes; 2] {
+    use nova_proto::control as cp;
+    let housing = slab([-0.1, -0.5, -0.05], [0.1, 0.5, 0.2]);
+    let pole = |lo: f64, hi: f64| {
+        let (x, z) = (l.foot[0] as f32, l.foot[2] as f32);
+        slab([x - 0.05, lo as f32, z - 0.05], [x + 0.05, hi as f32, z + 0.05])
+    };
+    let state = |state: cp::ShapeState, strut: cp::MeshTriangles| {
+        let mut of = solid(l.part, vec![housing.clone(), strut]);
+        of.state = state as i32;
+        for m in &mut of.meshes[2..] {
+            m.strut = true;
+        }
+        of
+    };
+    [state(cp::ShapeState::Folded, slab([-0.05, -0.5, 0.2], [0.05, 0.5, 0.25])), state(cp::ShapeState::Extended, pole(l.foot[1], -0.4))]
 }
 
 /// `part` made of closed `shapes`, each a renderer and a mesh collider.
@@ -193,8 +249,13 @@ pub fn stock_meshes() -> Vec<nova_proto::control::PartMeshes> {
 /// A closed cylinder about KSP's +Y from `bottom` to `top`, triangles facing
 /// out.
 fn cylinder(r: f64, bottom: f64, top: f64, n: u32) -> nova_proto::control::MeshTriangles {
+    frustum(r, r, bottom, top, n)
+}
+
+/// The same, narrowing from `r_bottom` to `r_top`.
+fn frustum(r_bottom: f64, r_top: f64, bottom: f64, top: f64, n: u32) -> nova_proto::control::MeshTriangles {
     let mut vertices = Vec::new();
-    for y in [bottom, top] {
+    for (y, r) in [(bottom, r_bottom), (top, r_top)] {
         for i in 0..n {
             let a = std::f64::consts::TAU * i as f64 / n as f64;
             vertices.extend([(r * a.cos()) as f32, y as f32, (r * a.sin()) as f32]);

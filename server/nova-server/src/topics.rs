@@ -123,6 +123,9 @@ pub struct Pending {
     /// Vessels whose loaded joints changed, due a `VESSEL_STRESS` frame
     /// (the core caps the rate).
     pub stress: BTreeSet<VesselId>,
+    /// Vessels whose landing legs are due a `VESSEL_LEGS` frame (as
+    /// `stress`).
+    pub legs: BTreeSet<VesselId>,
     /// The editor's craft document changed, appeared or went.
     pub editor: bool,
     /// The definitions in use changed.
@@ -162,6 +165,7 @@ impl Pending {
             && self.science.is_empty()
             && self.control.is_empty()
             && self.stress.is_empty()
+            && self.legs.is_empty()
             && self.tanks.is_empty()
             && self.power.is_empty()
     }
@@ -472,6 +476,7 @@ fn has_power(p: &crate::world::Part) -> bool {
                 || d.antenna.is_some()
                 || d.radiator.as_ref().is_some_and(|r| r.pump_w_per_w > 0.0)
                 || d.thermometer_watts.is_some()
+                || d.leg.as_ref().is_some_and(|l| l.motor_power_w > 0.0)
         })
 }
 
@@ -514,6 +519,9 @@ fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
         }
         if d.light_watts > 0.0 {
             devices.push(device(Kind::Light, d.light_watts, p.devices.light, -1.0, running));
+        }
+        if let Some(l) = d.leg.as_ref().filter(|l| l.motor_power_w > 0.0) {
+            devices.push(device(Kind::LandingLeg, l.motor_power_w, p.devices.leg, -1.0, running && p.leg.is_some_and(|l| l.wants())));
         }
         if d.generator_watts > 0.0 {
             match (d.rtg_half_life, p.rtg_since) {
@@ -635,6 +643,10 @@ pub fn control_payload(v: &Vessel, roster: &[crate::world::Kerbal]) -> Payload {
         torque_neg: vec(a.torque_neg),
         force_pos: vec(a.force_pos),
         force_neg: vec(a.force_neg),
+        frame: match v.attitude.frame {
+            crate::world::ReferenceFrame::Surface => pb::ReferenceFrame::Surface,
+            crate::world::ReferenceFrame::Orbit => pb::ReferenceFrame::Orbit,
+        } as i32,
     })
 }
 
@@ -892,6 +904,40 @@ fn stress_payload(v: &Vessel, gauges: &BTreeMap<PartId, (f32, f32)>) -> Payload 
     })
 }
 
+/// A vessel's landing legs (LEG-17), its figures in steps of 0.02 of their
+/// range so that one frame differs from the next only where a readout does.
+pub fn vessel_legs(v: &Vessel, ut: f64) -> pb::VesselLegs {
+    let step = |x: f64, of: f64| (x / of / 0.02).round() * 0.02 * of;
+    let legs = v
+        .parts
+        .iter()
+        .filter_map(|p| {
+            let (d, l) = p.def()?.leg.as_ref().zip(p.leg.as_ref())?;
+            let position = l.deploy.position.at(ut, 1.0);
+            let end = if l.extend { 1.0 } else { 0.0 };
+            let state = match (position == end, l.deploy.moving(), l.extend) {
+                (true, _, true) => pb::LegState::Out,
+                (true, _, false) => pb::LegState::Folded,
+                (_, false, _) => pb::LegState::Stalled,
+                (_, _, true) => pb::LegState::Extending,
+                (_, _, false) => pb::LegState::Retracting,
+            };
+            Some(pb::Leg {
+                part: p.id,
+                state: state as i32,
+                extended: l.extend,
+                position: if position == end { end } else { step(position, 1.0) },
+                down: l.down,
+                load: step(l.load_n, d.strength_n),
+                strength: d.strength_n,
+                pressed: step(if l.out { l.up_m - l.short_m } else { 0.0 }, d.travel_m),
+                travel: d.travel_m,
+            })
+        })
+        .collect();
+    pb::VesselLegs { vessel: v.id, legs }
+}
+
 /// The full state of one topic, or its absence.
 pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: u32) -> pb::ServerEvent {
     let world = view.world;
@@ -1010,6 +1056,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
         },
         TopicKind::VesselStress => match world.vessels.get(&id) {
             Some(v) => data(sub, false, stress_payload(v, view.gauges)),
+            None => absent(sub, AbsentReason::Unknown, 0),
+        },
+        TopicKind::VesselLegs => match world.vessels.get(&id) {
+            Some(v) => data(sub, false, Payload::Legs(vessel_legs(v, world.ut))),
             None => absent(sub, AbsentReason::Unknown, 0),
         },
         TopicKind::Unspecified => absent(sub, AbsentReason::Unknown, 0),
@@ -1141,6 +1191,8 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
                     battery_capacity: def.and_then(|d| d.battery).unwrap_or(0.0),
                     has_antenna: def.is_some_and(|d| d.antenna.is_some()),
                     antenna_relay: p.config.antenna_relay,
+                    has_leg: p.def.as_deref().is_some_and(|d| d.leg.is_some()),
+                    legs_extended: p.config.legs_extended,
                     shape: p.config.shape.clone(),
                     seat_titles: p.config.seat_titles.clone(),
                 }
@@ -1234,6 +1286,7 @@ fn part_info(def: &crate::catalog::PartDef, catalog: &Catalog) -> pb::PartInfo {
             .iter()
             .map(|s| pb::SeatInfo { console: s.console.map_or("", |c| c.key()).to_string(), remote_command_bytes_per_s: s.remote_command_bytes_per_s })
             .collect(),
+        leg: def.leg.as_ref().map(|l| pb::LegInfo { rated_load: l.rated_load_n(), strength: l.strength_n, travel: l.travel_m, deploy_seconds: l.deploy_s }),
     }
 }
 
@@ -1311,6 +1364,7 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
             | TopicKind::VesselCrew
             | TopicKind::VesselControl
             | TopicKind::VesselStress
+            | TopicKind::VesselLegs
             | TopicKind::VesselScience => {
                 if let Some(&(reason, successor)) = pending.removed.get(&id) {
                     out.push(absent(sub, reason, successor));
@@ -1338,6 +1392,10 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                 } else if kind == TopicKind::VesselStress {
                     // A structure change is a new set of joints.
                     if pending.structure.contains(&id) || pending.stress.contains(&id) {
+                        out.push(snapshot(view, clock, sub, kind, id));
+                    }
+                } else if kind == TopicKind::VesselLegs {
+                    if pending.structure.contains(&id) || pending.legs.contains(&id) {
                         out.push(snapshot(view, clock, sub, kind, id));
                     }
                 } else if kind == TopicKind::VesselCrew {

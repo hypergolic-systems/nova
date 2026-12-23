@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { RACK_DEFAULTS, readRackSections } from './rack-storage';
 
-const DEFAULTS = { system: false, power: true, thermal: false, prp: false, tank: false, science: false, crew: false };
+const DEFAULTS = { system: false, power: true, thermal: false, prp: false, tank: false, science: false, crew: false, legs: false };
 
 describe('the rack disposition read from storage', () => {
   it('opens Power and closes the rest when nothing is stored', () => {

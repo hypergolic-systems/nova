@@ -1,23 +1,25 @@
 //! One planet's physics: Rapier's sets, the vessels in them, and the
-//! ground, carried by one kinematic body turned with the planet.
+//! ground, which turns with the planet.
 
+use crate::contact::{Ground, VesselGround, FRICTION};
+use crate::ground::{GroundMesh as Mesh, Hull};
+use crate::leg::Leg;
 use crate::loads::{gauge, joint_loads, Contact, Inertial, Motion};
-use crate::vessel::{hull_shapes, Before, Part, Vessel};
+use crate::vessel::{hull_shapes, Before, LegBody, LegShape, Part, Vessel};
 use crate::*;
 use rapier3d_f64::prelude::*;
-use std::collections::BTreeMap;
+use rapier3d_f64::pipeline::SubstepBody;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
-/// Friction and restitution of every collider (the spike's).
-const FRICTION: f64 = 0.8;
+/// Restitution of every collider, as of the ground: none.
 const RESTITUTION: f64 = 0.0;
-/// The grid the planet's centre of mass is put on, among its vessels, m
-/// ([`World::centre_planet`]): a vessel 10 km from it has its ground off by
-/// 2 µm/s.
-const PLANET_CENTRE_GRID_M: f64 = 1000.0;
-/// A contact point counts as touching within this distance, m.
+/// A contact point counts as touching within this distance, m: of another
+/// vessel (Rapier holds two bodies up to so far apart), and of the ground.
 const TOUCH_M: f64 = 0.01;
+const TOUCH_GROUND_M: f64 = 1e-4;
 /// `user_data` of a vessel's collider: this bit, the vessel's handle and
-/// the part's index. Ground colliders have none of it.
+/// the part's index.
 const VESSEL_BIT: u128 = 1 << 64;
 
 pub struct World {
@@ -25,10 +27,12 @@ pub struct World {
     rapier: PhysicsWorld,
     vessels: BTreeMap<u32, Vessel>,
     next_vessel: u32,
-    /// The planet: a kinematic body at the origin, its pose the planet's
-    /// rotation; every ground collider is on it in body-fixed axes.
-    planet: RigidBodyHandle,
-    ground: BTreeMap<u64, ColliderHandle>,
+    /// The planet's rotation at the start of the next step (body-fixed to
+    /// inertial axes) and its angular velocity through it.
+    rotation: Q,
+    spin: V3,
+    /// Terrain and scenery, body-fixed axes.
+    ground: BTreeMap<u64, GroundMesh>,
     /// Pairs of colliders of two vessels that do not collide with each
     /// other: the overlapping hulls of pieces of one split
     /// ([`World::keep_apart`]).
@@ -38,49 +42,32 @@ pub struct World {
 }
 
 /// A piece of the ground as the physics takes it, in body-fixed axes: made
-/// apart from any [`World`] (its search tree is most of the work, and may be
-/// done on another thread) and put into one by [`World::add_ground`].
+/// apart from any [`World`] (its search tree and its edges are most of the
+/// work, and may be done on another thread) and put into one by
+/// [`World::add_ground`]. A clone shares it. `None` from either way of
+/// making one: nothing to stand on (no triangle with an area, an index out
+/// of range, a vertex that is not a number).
 #[derive(Clone)]
-pub struct GroundMesh {
-    shape: SharedShape,
-    /// The mesh is held about its own centre, not the planet's: its
-    /// vertices stay small numbers, and Rapier's bound on how far a
-    /// contact pair moved (relative rotation times the shapes' extent
-    /// from their origins) is not multiplied by the planet's radius,
-    /// which made every resting contact on it a full update each step.
-    centre: V3,
-}
+pub struct GroundMesh(Arc<Mesh>);
 
 impl GroundMesh {
-    /// Scenery: triangles that may face any way. `None`: no triangles, an
-    /// index out of range, or a vertex that is not a number.
-    pub fn scenery(vertices: Vec<V3>, triangles: Vec<[u32; 3]>) -> Option<GroundMesh> {
-        GroundMesh::about_centre(vertices, triangles, TriMeshFlags::empty())
+    /// Scenery. Its winding is not read: a closed surface is a solid, an
+    /// open one a sheet met from either side.
+    pub fn scenery(vertices: &[V3], triangles: &[[u32; 3]]) -> Option<GroundMesh> {
+        GroundMesh::of(vertices, triangles, false)
     }
 
-    /// Terrain. Each triangle is turned to face away from the body's
-    /// centre, and contacts on the mesh's internal edges are taken along
-    /// its faces (parry's `FIX_INTERNAL_EDGES`), so that what slides over
-    /// the ground does not catch where two of its triangles meet. `None` as
-    /// for scenery.
-    pub fn terrain(vertices: Vec<V3>, mut triangles: Vec<[u32; 3]>) -> Option<GroundMesh> {
-        for t in &mut triangles {
-            let [a, b, c] = *t;
-            let (pa, pb, pc) = (*vertices.get(a as usize)?, *vertices.get(b as usize)?, *vertices.get(c as usize)?);
-            if (pb - pa).cross(pc - pa).dot(pa + pb + pc) < 0.0 {
-                *t = [a, c, b];
-            }
-        }
-        GroundMesh::about_centre(vertices, triangles, TriMeshFlags::ORIENTED | TriMeshFlags::FIX_INTERNAL_EDGES)
+    /// Terrain: a surface that faces away from the body's centre whatever
+    /// its winding.
+    pub fn terrain(vertices: &[V3], triangles: &[[u32; 3]]) -> Option<GroundMesh> {
+        GroundMesh::of(vertices, triangles, true)
     }
 
-    fn about_centre(vertices: Vec<V3>, triangles: Vec<[u32; 3]>, flags: TriMeshFlags) -> Option<GroundMesh> {
-        if triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) || vertices.is_empty() || vertices.iter().any(|v| !v.is_finite()) {
+    fn of(vertices: &[V3], triangles: &[[u32; 3]], terrain: bool) -> Option<GroundMesh> {
+        if vertices.iter().any(|v| !v.is_finite()) || triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
             return None;
         }
-        let centre = vertices.iter().copied().sum::<V3>() / vertices.len() as f64;
-        let local = vertices.into_iter().map(|v| v - centre).collect();
-        Some(GroundMesh { shape: SharedShape::trimesh_with_flags(local, triangles, flags).ok()?, centre })
+        Mesh::new(vertices, triangles, terrain).map(|m| GroundMesh(Arc::new(m)))
     }
 }
 
@@ -108,15 +95,13 @@ impl World {
         rapier.integration_parameters.num_solver_iterations = params.solver_iterations;
         // Rapier clamps every body to 400 m/s by default; orbits are faster.
         rapier.integration_parameters.normalized_max_linear_velocity = f64::MAX;
-        // The planet: its centre of mass is put where its vessels are
-        // ([`World::step`]), not at its centre.
-        let planet = rapier.insert_body(RigidBodyBuilder::kinematic_position_based());
         World {
             params,
             rapier,
             vessels: BTreeMap::new(),
             next_vessel: 1,
-            planet,
+            rotation: Q::IDENTITY,
+            spin: V3::ZERO,
             ground: BTreeMap::new(),
             apart: BTreeMap::new(),
             steps: 0,
@@ -143,6 +128,7 @@ impl World {
             .map(|i| crate::loads::joint_model(&parts, i))
             .collect();
         let mut out = Vec::with_capacity(parts.len());
+        let mut hulls = Vec::new();
         for ((i, spec), joint) in parts.into_iter().enumerate().zip(joints) {
             let shapes = hull_shapes(&spec.hulls);
             let unit = shapes
@@ -150,23 +136,15 @@ impl World {
                 .map(|s| s.mass_properties(1.0))
                 .reduce(|a, b| a + b);
             let pose = Pose::from_parts(spec.pose.0, spec.pose.1);
-            let hull_root = shapes
+            let mine: Vec<Hull> = shapes
                 .iter()
                 .filter_map(|s| s.as_convex_polyhedron())
-                .flat_map(|h| h.points().iter().map(|&p| pose * p))
+                .map(|h| Hull::new(i, h, &pose))
                 .collect();
+            let hull_root = mine.iter().flat_map(|h| h.points.iter().copied()).collect();
+            hulls.extend(mine);
             for shape in shapes {
-                self.rapier.insert_collider(
-                    ColliderBuilder::new(shape)
-                        .position(pose)
-                        // Mass is the vessel's, set on the body.
-                        .mass_properties(MassProperties::default())
-                        .friction(FRICTION)
-                        .restitution(RESTITUTION)
-                        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
-                        .user_data(VESSEL_BIT | (id as u128) << 32 | i as u128),
-                    Some(body),
-                );
+                self.rapier.insert_collider(vessel_collider(shape, pose, id, i), Some(body));
             }
             out.push(Part {
                 spec,
@@ -180,6 +158,9 @@ impl World {
                 },
                 contacts: Vec::new(),
                 solved: Vec::new(),
+                pressed: false,
+                foot_pressed: false,
+                foot_down: false,
                 shown: (0.0, 0.0),
                 held: (0.0, 0.0),
                 broken: false,
@@ -190,6 +171,10 @@ impl World {
         let vessel = Vessel {
             body,
             parts: out,
+            hulls,
+            ground: VesselGround::default(),
+            legs: Vec::new(),
+            leaning: false,
             age: 0,
             on_ground,
             fresh: true,
@@ -240,6 +225,135 @@ impl World {
         b.set_linvel(carried.com_velocity, true);
         b.set_angvel(state.angular_velocity, true);
         h
+    }
+
+    /// Gives a vessel just added its landing legs, `(part, leg)`: at most
+    /// one a part. Its root's motion stays; for a vessel that carries on
+    /// ([`World::add_vessel_carried`]) `carried` is given again. A leg of a
+    /// part the vessel lacks is ignored. Panics on a handle not in this
+    /// world.
+    pub fn fit_legs(&mut self, h: VesselHandle, legs: Vec<(usize, LegSpec)>, carried: Option<&Carried>) {
+        let state = self.state(h);
+        let v = self.vessels.get_mut(&h.0).expect("a vessel of this world");
+        for (part, spec) in legs {
+            let Some(p) = v.parts.get(part) else { continue };
+            let pose = Pose::from_parts(p.spec.pose.0, p.spec.pose.1);
+            let mine = |c: &ColliderHandle| self.rapier.colliders[*c].user_data as u32 as usize == part;
+            let folded = LegShape {
+                hulls: v.hulls.iter().enumerate().filter(|(_, h)| h.part == part).map(|(i, _)| i).collect(),
+                colliders: self.rapier.bodies[v.body].colliders().iter().copied().filter(mine).collect(),
+                unit: p.unit,
+                root: p.hull_root.clone(),
+            };
+            let leg = Leg::new(part, spec, p.spec.pose);
+            let index = v.ground.legs.len();
+            let mut out = LegShape::default();
+            let mut strut = Vec::new();
+            let housing = hull_shapes(&leg.spec.housing).into_iter().map(|s| (s, false));
+            let struts = hull_shapes(std::slice::from_ref(&leg.spec.strut)).into_iter().map(|s| (s, true));
+            for (shape, slides) in housing.chain(struts) {
+                let mp = shape.mass_properties(1.0);
+                out.unit = Some(out.unit.map_or(mp, |u| u + mp));
+                if let Some(poly) = shape.as_convex_polyhedron() {
+                    let mut hull = Hull::new(part, poly, &pose);
+                    hull.leg = slides.then_some(index);
+                    out.root.extend(hull.points.iter().copied());
+                    out.hulls.push(v.hulls.len());
+                    v.hulls.push(hull);
+                }
+                let c = self.rapier.insert_collider(vessel_collider(shape, pose, h.0, part), Some(v.body));
+                out.colliders.push(c);
+                if slides {
+                    strut.push(c);
+                }
+            }
+            v.legs.push(LegBody { shapes: [folded, out], strut, pose, drawn: V3::ZERO });
+            v.ground.legs.push(leg);
+            v.show_leg(index, &mut self.rapier.colliders);
+        }
+        self.update_mass(h);
+        let b = &mut self.rapier.bodies[self.vessels[&h.0].body];
+        let com = b.center_of_mass();
+        b.set_linvel(carried.map_or(state.velocity + state.angular_velocity.cross(com - state.position), |c| c.com_velocity), true);
+        b.set_angvel(state.angular_velocity, true);
+    }
+
+    /// What the legs' motors do in the next step. A leg whose foot has not
+    /// the room to swing out ([`LegDrive::give_m`]) stays folded; its
+    /// [`LegReport`] says so. A vessel touching nothing keeps its centre of
+    /// mass, its momentum and its angular momentum as a leg swings; one that
+    /// stands on something keeps its place.
+    pub fn drive_legs(&mut self, h: VesselHandle, drives: &[LegDrive]) {
+        let Some(v) = self.vessels.get_mut(&h.0) else { return };
+        let mut swung = false;
+        for d in drives {
+            let Some(i) = v.ground.legs.iter().position(|l| l.part == d.part) else { continue };
+            let leg = &mut v.ground.legs[i];
+            (leg.short, leg.rate) = (d.short_m, d.rate_m_s);
+            if leg.out == d.out {
+                if !leg.out {
+                    leg.up = leg.short;
+                } else {
+                    leg.up = leg.up.max(leg.short);
+                }
+                continue;
+            }
+            leg.up = d.short_m;
+            if d.out {
+                // How far in its foot is at once, for the ground under it.
+                let pose = self.rapier.bodies[v.body].position();
+                let back = self.rotation.inverse();
+                let top = leg.foot + leg.axis * (d.short_m + leg.spec.travel_m);
+                let length = leg.spec.travel_m;
+                let (from, down) = (back * (pose * top), back * (pose.rotation * -leg.axis));
+                let room = self.ground.values().filter_map(|m| m.0.cast(from, down, length)).min_by(f64::total_cmp).unwrap_or(length);
+                let pressed = (length - room).max(0.0);
+                if pressed > d.give_m.min(length) {
+                    continue;
+                }
+                leg.up += pressed;
+            }
+            leg.out = d.out;
+            v.show_leg(i, &mut self.rapier.colliders);
+            swung = true;
+        }
+        if !swung {
+            return;
+        }
+        let standing = v.touching.iter().any(|&t| t);
+        let b = &self.rapier.bodies[v.body];
+        let (com, velocity, spin) = (b.center_of_mass(), b.linvel(), b.angvel());
+        let turning = b.mass_properties().effective_angular_inertia() * spin;
+        let (body, at) = (v.body, b.translation());
+        self.update_mass(h);
+        let b = &mut self.rapier.bodies[body];
+        if standing {
+            b.set_linvel(velocity + spin.cross(b.center_of_mass() - com), true);
+        } else {
+            b.set_translation(at + com - b.center_of_mass(), true);
+            b.set_linvel(velocity, true);
+            let (rot, inverse) = (*b.rotation(), b.mass_properties().local_mprops.reconstruct_inverse_inertia_matrix());
+            b.set_angvel(rot * (inverse * (rot.inverse() * turning)), true);
+        }
+    }
+
+    /// Every leg after the last step, in the order they were given; empty
+    /// for a handle not in this world.
+    pub fn legs(&self, h: VesselHandle) -> Vec<LegReport> {
+        let Some(v) = self.vessels.get(&h.0) else { return Vec::new() };
+        let rotation = *self.rapier.bodies[v.body].rotation();
+        v.ground
+            .legs
+            .iter()
+            .map(|l| LegReport {
+                part: l.part,
+                out: l.out,
+                up_m: l.up,
+                load_n: l.load_n(self.params.dt),
+                down: v.parts[l.part].foot_down,
+                force: rotation * l.impulse / self.params.dt,
+            })
+            .collect()
     }
 
     /// What the vessel carries from step to step beyond its state. Panics
@@ -506,85 +620,84 @@ impl World {
         b.set_linvel(velocity, true);
     }
 
+    /// Move the vessel by `by` as it is, its motion and what it is kept
+    /// apart from unchanged. Before a step only.
+    pub fn shift(&mut self, h: VesselHandle, by: V3) {
+        let Some(v) = self.vessels.get_mut(&h.0) else { return };
+        // Its loads are not read across the move.
+        v.fresh = true;
+        let b = &mut self.rapier.bodies[v.body];
+        let pose = Pose::from_parts(b.translation() + by, *b.rotation());
+        b.set_position(pose, true);
+        let colliders = b.colliders().to_vec();
+        for c in colliders {
+            if let Some(c) = self.rapier.colliders.get_mut(c) {
+                if let Some(local) = c.position_wrt_parent().copied() {
+                    c.set_position(pose * local);
+                }
+            }
+        }
+    }
+
+    /// Whether `a` and `b` have hulls no further apart than `within`, m, or
+    /// would come to if `a` moved by `by` past `b`.
+    pub fn meet(&self, a: VesselHandle, b: VesselHandle, by: V3, within: f64) -> bool {
+        use rapier3d_f64::parry::query::{self, ShapeCastOptions};
+        let (Some(va), Some(vb)) = (self.vessels.get(&a.0), self.vessels.get(&b.0)) else { return false };
+        // Each where it is on its body now: a leg's shape as it stands, its
+        // strut where the last step left it (Rapier puts a collider that has
+        // moved on its body in its place in the next).
+        let shapes = |v: &Vessel| -> Vec<(Pose, &dyn Shape)> {
+            let b = &self.rapier.bodies[v.body];
+            let mine = b.colliders().iter().filter_map(|&c| self.rapier.colliders.get(c)).filter(|c| c.is_enabled());
+            mine.map(|c| (c.position_wrt_parent().map_or(*c.position(), |&local| *b.position() * local), c.shape())).collect()
+        };
+        let others = shapes(vb);
+        let options = ShapeCastOptions { max_time_of_impact: 1.0, target_distance: within, ..Default::default() };
+        shapes(va).into_iter().any(|(at, x)| {
+            let near = x.compute_aabb(&at).loosened(within);
+            let near = near.merged(&Aabb::new(near.mins + by, near.maxs + by));
+            others.iter().filter(|(to, y)| near.intersects(&y.compute_aabb(to))).any(|&(to, y)| {
+                query::distance(&at, x, &to, y).is_ok_and(|d| d.distance <= within)
+                    || (by != V3::ZERO && matches!(query::cast_shapes(&at, by, x, &to, V3::ZERO, y, options), Ok(Some(_))))
+            })
+        })
+    }
+
     /// The planet's rotation now (body-fixed to inertial axes) and its
     /// angular velocity: the ground is put there and turns at that rate
     /// through the next step.
     pub fn set_planet_rotation(&mut self, rotation: Q, angular_velocity: V3) {
-        let next = Q::from_scaled_axis(angular_velocity * self.params.dt) * rotation;
-        let b = &mut self.rapier.bodies[self.planet];
-        b.set_position(Pose::from_parts(V3::ZERO, rotation), true);
-        b.set_next_kinematic_position(Pose::from_parts(V3::ZERO, next.normalize()));
-    }
-
-    /// Put the planet's centre of mass (it has no mass to speak of: a
-    /// kinematic body's only use for one is the point its velocity is
-    /// taken at) at the middle of its vessels, to the nearest point of a
-    /// [`PLANET_CENTRE_GRID_M`] grid. Rapier moves a kinematic
-    /// body over a step by the straight line its centre of mass travels
-    /// and a turn about it: at the centre of mass the ground's velocity is
-    /// exactly how it moves over the step, and a point `d` from it is off
-    /// by the turn's curvature, ω²·d·dt/2 (at the planet's centre, 600 km
-    /// from its surface, 0.5 mm/s at Kerbin's rate: a vessel at rest on it
-    /// crept at 2 mm/s and its support was off by 2 % of its weight). With
-    /// no vessels it stays where it was.
-    fn centre_planet(&mut self) {
-        let turn = *self.rapier.bodies[self.planet].rotation();
-        let (mut sum, mut n) = (V3::ZERO, 0.0);
-        for v in self.vessels.values() {
-            let at = turn.inverse() * self.rapier.bodies[v.body].center_of_mass();
-            if at.is_finite() {
-                sum += at;
-                n += 1.0;
-            }
-        }
-        if n == 0.0 {
-            return;
-        }
-        // On a fixed grid, so that where it is follows from the vessels
-        // now and not from the steps before.
-        let middle = ((sum / n) / PLANET_CENTRE_GRID_M).round() * PLANET_CENTRE_GRID_M;
-        let b = &mut self.rapier.bodies[self.planet];
-        if b.mass_properties().local_mprops.local_com != middle {
-            b.set_additional_mass_properties(MassProperties::new(middle, 1.0, V3::ONE), false);
-        }
+        self.rotation = rotation;
+        self.spin = angular_velocity;
     }
 
     /// Static scenery as a triangle mesh in body-fixed axes
-    /// ([`GroundMesh::scenery`]). A mesh Rapier cannot take (no triangles, an
-    /// index out of range) is not added. An `id` already in use is replaced.
+    /// ([`GroundMesh::scenery`]). A mesh of nothing to stand on is not
+    /// added. An `id` already in use is replaced.
     pub fn add_scenery(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
-        self.remove_ground(id);
-        if let Some(mesh) = GroundMesh::scenery(vertices, triangles) {
-            self.add_ground(id, &mesh);
-        }
+        self.replace_ground(id, GroundMesh::scenery(&vertices, &triangles));
     }
 
     /// A piece of terrain (one of a body's PQS quads, design §5.8) as a
-    /// triangle mesh in body-fixed axes ([`GroundMesh::terrain`]). A mesh
-    /// Rapier cannot take (no triangles, an index out of range, a vertex
-    /// that is not a number) is not added. An `id` already in use is
-    /// replaced.
+    /// triangle mesh in body-fixed axes ([`GroundMesh::terrain`]). A mesh of
+    /// nothing to stand on is not added, and an `id` already in use is
+    /// replaced, as scenery's.
     pub fn add_terrain(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
-        self.remove_ground(id);
-        if let Some(mesh) = GroundMesh::terrain(vertices, triangles) {
-            self.add_ground(id, &mesh);
-        }
+        self.replace_ground(id, GroundMesh::terrain(&vertices, &triangles));
     }
 
-    /// A mesh made ahead, put on the ground: its triangles are shared, not
-    /// copied, so it costs little however many there are. An `id` already in
-    /// use is replaced.
+    /// A mesh made ahead, put on the ground: it is shared, not copied. An
+    /// `id` already in use is replaced.
     pub fn add_ground(&mut self, id: u64, mesh: &GroundMesh) {
-        self.remove_ground(id);
-        let builder = ColliderBuilder::new(mesh.shape.clone()).position(Pose::from_translation(mesh.centre));
-        let c = self.rapier.insert_collider(
-            builder
-                .mass_properties(MassProperties::default())
-                .friction(FRICTION)
-                .restitution(RESTITUTION),
-            Some(self.planet),
-        );
-        self.ground.insert(id, c);
+        self.replace_ground(id, Some(mesh.clone()));
+    }
+
+    fn replace_ground(&mut self, id: u64, mesh: Option<GroundMesh>) {
+        match mesh {
+            Some(mesh) => self.ground.insert(id, mesh),
+            None => self.ground.remove(&id),
+        };
     }
 
     /// Where a ray from `from` along the unit `direction`, both in the
@@ -594,20 +707,11 @@ impl World {
         if !(from.is_finite() && direction.is_finite() && max_m > 0.0) {
             return None;
         }
-        let ray = rapier3d_f64::parry::query::Ray::new(from, direction);
-        self.ground
-            .values()
-            .filter_map(|&c| {
-                let c = &self.rapier.colliders[c];
-                c.shape().cast_ray(c.position_wrt_parent()?, &ray, max_m, true)
-            })
-            .min_by(f64::total_cmp)
+        self.ground.values().filter_map(|m| m.0.cast(from, direction, max_m)).min_by(f64::total_cmp)
     }
 
     pub fn remove_ground(&mut self, id: u64) {
-        if let Some(c) = self.ground.remove(&id) {
-            self.rapier.remove_collider(c);
-        }
+        self.ground.remove(&id);
     }
 
     /// One step of `dt`: each vessel's loads and gravity applied, then
@@ -616,7 +720,6 @@ impl World {
     /// lacks, are ignored.
     pub fn step(&mut self, inputs: &[VesselInput]) -> StepReport {
         let dt = self.params.dt;
-        self.centre_planet();
         for v in self.vessels.values_mut() {
             let b = &mut self.rapier.bodies[v.body];
             b.reset_forces(true);
@@ -631,7 +734,6 @@ impl World {
                 angvel: b.angvel(),
                 dv: V3::ZERO,
                 dw: V3::ZERO,
-                com: b.center_of_mass(),
                 pose: *b.position(),
             };
         }
@@ -684,8 +786,40 @@ impl World {
             v.before.dw = rot * (inv_i * (rot.inverse() * torque)) * dt;
         }
 
-        let hooks = KeepApart(&self.apart);
+        // The contacts with the ground are Nova's (`contact`), solved in
+        // each of Rapier's substeps; Rapier's are those between vessels.
+        let ground = Ground { rotation: self.rotation, spin: self.spin, meshes: self.ground.values().map(|m| &*m.0).collect(), rocking: self.params.rocking_damping };
+        let mut standing = BTreeMap::new();
+        for v in self.vessels.values_mut() {
+            let last = std::mem::take(&mut v.ground);
+            let (push, mut legs) = (last.push, last.legs);
+            legs.iter_mut().for_each(Leg::begin_step);
+            let b = &self.rapier.bodies[v.body];
+            let com = b.mass_properties().local_mprops.local_com;
+            v.ground = VesselGround::new(&v.hulls, &ground, b.position(), com, (b.linvel(), b.angvel()), (v.before.dv, v.before.dw), dt, legs);
+            if !v.ground.is_empty() {
+                if v.leaning {
+                    v.ground.push = push;
+                }
+                standing.insert(raw_body(v.body), Mutex::new((&mut v.ground, v.hulls.as_slice())));
+            }
+        }
+        let hooks = Hooks { apart: &self.apart, ground: &ground, standing };
         self.rapier.step_with_events(&hooks, &());
+        drop(hooks);
+        let turned = Q::from_scaled_axis(self.spin * dt) * self.rotation;
+        let substeps = self.params.solver_iterations.max(1);
+        for v in self.vessels.values_mut() {
+            if v.ground.is_empty() {
+                v.ground.legs.iter_mut().for_each(|l| l.relax(dt / substeps as f64, substeps));
+            }
+            v.ground.finish(&v.hulls, &ground, turned, self.rapier.bodies[v.body].position(), TOUCH_GROUND_M);
+            (0..v.legs.len()).for_each(|i| v.slide_leg(i, &mut self.rapier.colliders));
+        }
+        let spin = self.spin;
+        // Until it is told otherwise the planet stays where it is now.
+        self.rotation = turned;
+        self.spin = V3::ZERO;
         self.steps += 1;
         // A pair kept apart is let go once its shapes no longer intersect,
         // once they have moved into each other deeper than they were (a
@@ -706,14 +840,16 @@ impl World {
         let touches = self.touches();
         // A part the solver meets something with for the first time has hit
         // it at the speed it closed on it, from the motion before the step.
-        // (A fast part is stopped from Rapier's prediction distance: by the
-        // step's end it may have bounced clear of touching.)
+        // (A part stopped from another vessel by Rapier is stopped from its
+        // prediction distance: by the step's end it may have bounced clear
+        // of touching.)
         let mut impacts: BTreeMap<(u32, usize), f64> = BTreeMap::new();
-        for t in &touches {
+        for t in touches.iter().filter(|t| t.pressed) {
             let Some(v) = self.vessels.get(&t.vessel) else {
                 continue;
             };
-            if t.part >= v.parts.len() || !v.parts[t.part].solved.is_empty() {
+            // A leg that stands on its foot has not struck with the rest of it.
+            if v.parts.get(t.part).is_none_or(|p| if t.leg.is_some() { p.foot_pressed } else { p.pressed }) {
                 continue;
             }
             // The contact is where the step left it, the motion from before
@@ -721,47 +857,56 @@ impl World {
             // now there, where it was then. (On Kerbin's turning ground a
             // body moves 3.5 m in a step: taken at its new place, a body
             // turning at 3 rad/s closes 10 m/s too fast or too slow.)
-            let at = |v: &Vessel, x: V3| {
-                let b = &v.before;
-                let now = self.rapier.bodies[v.body].position();
-                b.linvel + b.angvel.cross(b.pose * (now.inverse() * x) - b.com)
+            let at = |v: &Vessel| {
+                let b = &self.rapier.bodies[v.body];
+                let on_body = b.position().inverse() * t.contact.point;
+                let arm = on_body - b.mass_properties().local_mprops.local_com;
+                v.before.linvel + v.before.angvel.cross(v.before.pose.rotation * arm)
             };
-            let mine = at(v, t.contact.point);
+            let mine = at(v);
             let theirs = match t.other {
-                Other::Vessel(o) => self
-                    .vessels
-                    .get(&o)
-                    .map_or(V3::ZERO, |o| at(o, t.contact.point)),
-                Other::Body(Some(b)) => self
-                    .rapier
-                    .bodies
-                    .get(b)
-                    .map_or(V3::ZERO, |b| b.velocity_at_point(t.contact.point)),
-                Other::Body(None) => V3::ZERO,
+                Other::Vessel(o) => self.vessels.get(&o).map_or(V3::ZERO, at),
+                Other::Ground => spin.cross(t.contact.point),
             };
-            let speed = (-(mine - theirs).dot(t.contact.normal)).max(0.0);
+            let mut speed = (-(mine - theirs).dot(t.contact.normal)).max(0.0);
+            if let Some(l) = t.leg {
+                // Along its axis a leg gives way: what strikes it is what
+                // comes across it.
+                let along = (self.rapier.bodies[v.body].rotation() * v.ground.legs[l].axis).dot(t.contact.normal);
+                speed *= (1.0 - along * along).max(0.0).sqrt();
+            }
             let e = impacts.entry((t.vessel, t.part)).or_insert(0.0);
             *e = e.max(speed);
         }
+        let given_way = self.crush(&impacts, &touches, spin);
         for v in self.vessels.values_mut() {
+            v.leaning = false;
+            v.grounded = false;
             for p in &mut v.parts {
                 p.contacts.clear();
                 p.solved.clear();
+                p.pressed = false;
+                p.foot_pressed = false;
+                p.foot_down = false;
             }
-        }
-        for v in self.vessels.values_mut() {
-            v.grounded = false;
+            v.ground.legs.iter_mut().for_each(|l| l.held = false);
         }
         for t in touches {
-            if let Some(v) = self.vessels.get_mut(&t.vessel) {
-                v.grounded |= t.touching && matches!(t.other, Other::Body(_));
+            let Some(v) = self.vessels.get_mut(&t.vessel) else { continue };
+            v.grounded |= t.touching && matches!(t.other, Other::Ground);
+            v.leaning |= matches!(t.other, Other::Vessel(_));
+            if matches!(t.other, Other::Vessel(_)) {
+                v.ground.legs.iter_mut().filter(|l| l.part == t.part).for_each(|l| l.held = true);
             }
-            if let Some(p) = self
-                .vessels
-                .get_mut(&t.vessel)
-                .and_then(|v| v.parts.get_mut(t.part))
-            {
+            if let Some(p) = v.parts.get_mut(t.part) {
+                if t.leg.is_some() {
+                    // What it bears is known (`Leg::impulse`).
+                    p.foot_pressed |= t.pressed;
+                    p.foot_down |= t.touching;
+                    continue;
+                }
                 p.solved.push(t.contact);
+                p.pressed |= t.pressed;
                 if t.touching {
                     p.contacts.push(t.contact);
                 }
@@ -774,23 +919,28 @@ impl World {
         let mut report = StepReport::default();
         for (&id, v) in self.vessels.iter_mut() {
             for (t, p) in v.touching.iter_mut().zip(&v.parts) {
-                *t = !p.contacts.is_empty();
+                *t = !p.contacts.is_empty() || p.foot_down;
             }
             let b = &mut self.rapier.bodies[v.body];
-            if !v.touching.iter().any(|&t| t) && v.gravity != V3::ZERO {
+            if !v.touching.iter().any(|&t| t) && !v.parts.iter().any(|p| p.pressed || p.foot_pressed) && v.gravity != V3::ZERO {
                 // The rest of velocity Verlet (above): Rapier moved the body
                 // (n+1)/(2n)·g·dt² for gravity, Verlet ½·g·dt². Only in free
-                // flight; in contact the ground holds the position.
+                // flight all the step; in contact the ground holds the
+                // position (a craft it let go of within the step would be
+                // lifted, and given energy, for the part it stood).
                 let shift = -v.gravity * (dt * dt / (2.0 * n));
                 b.set_translation(b.translation() + shift, true);
             }
-            let jump_v = (b.linvel() - v.before.linvel - v.before.dv).length();
-            let jump_w = (b.angvel() - v.before.angvel - v.before.dw).length();
+            // What the ground did through the legs is no jolt, and known.
+            let on_legs = v.leg_loads(b, dt);
+            let (legs_dv, legs_dw) = change_of_motion(b, &on_legs, dt);
+            let jump_v = (b.linvel() - v.before.linvel - v.before.dv - legs_dv).length();
+            let jump_w = (b.angvel() - v.before.angvel - v.before.dw - legs_dw).length();
             let cut = v.fresh || jump_v > CUT_DV_M_S || jump_w > CUT_DW_RAD_S;
             // What the step's contacts did to the body: its change of
             // motion beyond what the known forces make (Rapier keeps the
             // normal impulses it applied, not the friction).
-            let (contact_force, contact_torque) = if v.parts.iter().any(|p| !p.solved.is_empty()) {
+            let (contact_force, contact_torque) = if v.parts.iter().any(|p| !p.solved.is_empty() || p.pressed || p.foot_pressed) {
                 let rot = v.before.pose.rotation;
                 let inertia = b.mass_properties().local_mprops.reconstruct_inertia_matrix();
                 let dw = b.angvel() - v.before.angvel - v.before.dw;
@@ -822,6 +972,7 @@ impl World {
                         + motion.rotation * (v.before.pose.inverse() * l.at - motion.local_com),
                     ..*l
                 })
+                .chain(on_legs)
                 .collect();
             v.loads_out = joint_loads(&motion, &v.parts, &applied, k_ground);
 
@@ -859,10 +1010,28 @@ impl World {
             for (&(vid, i), &speed) in impacts.range((id, 0)..=(id, usize::MAX)) {
                 debug_assert_eq!(vid, id);
                 let p = &mut v.parts[i];
-                if !p.crashed && speed > p.spec.crash_tolerance_m_s {
+                if p.crashes_at(speed) {
                     p.crashed = true;
                     crashed.push(i);
                     impact_speeds.push(speed);
+                }
+            }
+            // A leg pressed through its stop is destroyed.
+            for l in v.ground.legs.iter().filter(|l| l.through()) {
+                let p = &mut v.parts[l.part];
+                if !p.crashed {
+                    p.crashed = true;
+                    crashed.push(l.part);
+                    impact_speeds.push(impacts.get(&(id, l.part)).copied().unwrap_or(0.0));
+                }
+            }
+
+            // What stood under it gave way: whatever of it meets the ground
+            // or another vessel from here strikes at the speed it has left,
+            // though it was against it in this step.
+            if given_way.contains(&id) {
+                for p in &mut v.parts {
+                    (p.pressed, p.foot_pressed) = (false, false);
                 }
             }
 
@@ -891,15 +1060,127 @@ impl World {
         report
     }
 
-    /// Every contact point of the pairs Rapier solved in the step, each with
-    /// the normal into the vessel's part, and whether it touches (within
-    /// `TOUCH_M`) after the step.
+    /// A part destroyed by its impact stops its vessel only as far as it
+    /// could: by the energy its own mass has at its crash tolerance. The
+    /// step just taken has stopped the vessel whole (nothing in it gave
+    /// way); where parts are destroyed and that took more energy than they
+    /// had to give, every contact impulse of the step is cut down, all by
+    /// one share, to what they had. Vessels against each other are taken
+    /// together, so that what each gives the other stays equal.
+    ///
+    /// What the legs that still stand gave through their struts in the step
+    /// (LEG-9, LEG-14) is theirs, and not of this: their suspension passes
+    /// on what it bears and no more, whatever crumples beside it. It is a
+    /// known force on the motion, as gravity is. A leg destroyed by its
+    /// strike is a part like any other, and what it bore is cut down with
+    /// the rest.
+    ///
+    /// Between the motion with no contact and the one with all of it, the
+    /// energy falls all the way (the contacts only take it out), so there is
+    /// one such share, a crash never adds energy, and no point closes faster
+    /// than it would have with nothing in its way.
+    ///
+    /// Returns the vessels whose contacts were cut down.
+    fn crush(&mut self, impacts: &BTreeMap<(u32, usize), f64>, touches: &[Touch], spin: V3) -> BTreeSet<u32> {
+        let mut given: BTreeMap<u32, f64> = BTreeMap::new();
+        for (&(vessel, part), &speed) in impacts {
+            let p = &self.vessels[&vessel].parts[part];
+            if p.crashes_at(speed) {
+                *given.entry(vessel).or_default() += 0.5 * p.spec.mass_kg.max(0.0) * p.spec.crash_tolerance_m_s.max(0.0).powi(2);
+            }
+        }
+        let wrecked = |v: &Vessel, id: u32, part: usize| impacts.get(&(id, part)).is_some_and(|&speed| v.parts[part].crashes_at(speed));
+        let mut cut = BTreeSet::new();
+        while let Some((&first, _)) = given.first_key_value() {
+            let mut group = BTreeSet::from([first]);
+            loop {
+                let n = group.len();
+                for t in touches {
+                    if let Other::Vessel(o) = t.other {
+                        if group.contains(&t.vessel) || group.contains(&o) {
+                            group.extend([t.vessel, o]);
+                        }
+                    }
+                }
+                if group.len() == n {
+                    break;
+                }
+            }
+            let budget: f64 = group.iter().filter_map(|v| given.remove(v)).sum();
+            // Each vessel's motion had it met nothing, and what its contacts
+            // changed of it; and the energy they took, about the ground:
+            // `a` − `b` of all of them, `a`·s − `b`·s² of a share s.
+            let (mut a, mut b) = (0.0, 0.0);
+            let mut motions = Vec::with_capacity(group.len());
+            for &id in &group {
+                let v = &self.vessels[&id];
+                let body = &self.rapier.bodies[v.body];
+                let inertia = body.mass_properties().local_mprops.reconstruct_inertia_matrix();
+                let inverse = body.mass_properties().local_mprops.reconstruct_inverse_inertia_matrix();
+                let (was, now) = (v.before.pose.rotation, *body.rotation());
+                let about = |q: Q, m: &Matrix, w: V3| q * (*m * (q.inverse() * w));
+                let free = (
+                    v.before.linvel + v.before.dv,
+                    about(now, &inverse, about(was, &inertia, v.before.angvel + v.before.dw)),
+                );
+                let mut stand = v.leg_loads(body, self.params.dt);
+                stand.retain(|l| !wrecked(v, id, l.part));
+                let legs = change_of_motion(body, &stand, self.params.dt);
+                let free = (free.0 + legs.0, free.1 + legs.1);
+                let change = (body.linvel() - free.0, body.angvel() - free.1);
+                let over = (free.0 - spin.cross(body.center_of_mass()), free.1 - spin);
+                let turned = about(now, &inertia, change.1);
+                a -= body.mass() * over.0.dot(change.0) + over.1.dot(turned);
+                b += 0.5 * (body.mass() * change.0.length_squared() + change.1.dot(turned));
+                motions.push((id, free, change));
+            }
+            if !(a - b > budget) {
+                continue;
+            }
+            let share = 2.0 * budget / (a + (a * a - 4.0 * b * budget).max(0.0).sqrt());
+            if !share.is_finite() {
+                continue;
+            }
+            for (id, free, change) in motions {
+                let v = self.vessels.get_mut(&id).expect("in the group");
+                let body = &mut self.rapier.bodies[v.body];
+                body.set_linvel(free.0 + change.0 * share, true);
+                body.set_angvel(free.1 + change.1 * share, true);
+                let standing: Vec<bool> = v.ground.legs.iter().map(|l| !wrecked(v, id, l.part)).collect();
+                for (l, _) in v.ground.legs.iter_mut().zip(&standing).filter(|(_, &stands)| !stands) {
+                    (l.impulse, l.moment) = (l.impulse * share, l.moment * share);
+                }
+                for t in v.ground.touched.iter_mut().filter(|t| !t.leg.is_some_and(|l| standing[l])) {
+                    t.impulse *= share;
+                }
+            }
+            cut.append(&mut group);
+        }
+        cut
+    }
+
+    /// Every contact point solved in the step, with the ground and between
+    /// vessels, each with the normal into the vessel's part, and whether it
+    /// touches (within `TOUCH_M`, `TOUCH_GROUND_M`) after the step.
     fn touches(&self) -> Vec<Touch> {
         let mut out = Vec::new();
+        for (&vessel, v) in &self.vessels {
+            let pose = self.rapier.bodies[v.body].position();
+            out.extend(v.ground.touched.iter().map(|t| Touch {
+                vessel,
+                part: t.part,
+                contact: Contact { point: pose * t.body, normal: t.normal },
+                other: Other::Ground,
+                touching: t.near,
+                pressed: t.pressed,
+                leg: t.leg,
+                depth: -t.gap,
+                impulse: t.impulse,
+            }));
+        }
         let vessel_of = |c: ColliderHandle| {
             let co = self.rapier.colliders.get(c)?;
-            let data = co.user_data;
-            Some((data, *co.position(), co.parent()))
+            Some((((co.user_data >> 32) as u32, co.user_data as u32 as usize), *co.position()))
         };
         for pair in self.rapier.narrow_phase.contact_pairs() {
             if !pair.has_any_active_contact() {
@@ -909,22 +1190,10 @@ impl World {
             else {
                 continue;
             };
-            let other = |(data, _, body): (u128, Pose, Option<RigidBodyHandle>)| {
-                if data & VESSEL_BIT != 0 {
-                    Other::Vessel((data >> 32) as u32)
-                } else {
-                    Other::Body(body)
-                }
-            };
             for (me, them, first) in [(c1, c2, true), (c2, c1, false)] {
-                let (data, pose, _) = me;
-                if data & VESSEL_BIT == 0 {
-                    continue;
-                }
-                let (vessel, part) = ((data >> 32) as u32, data as u32 as usize);
+                let ((vessel, part), pose) = me;
                 for m in pair.manifolds() {
                     for pt in &m.points {
-                        let (depth, impulse) = (-pt.dist, pt.data.impulse);
                         let (local, normal) = if first {
                             (pt.local_p1, -m.data.normal)
                         } else {
@@ -937,10 +1206,12 @@ impl World {
                                 point: pose * local,
                                 normal,
                             },
-                            other: other(them),
+                            other: Other::Vessel(them.0 .0),
                             touching: pt.dist <= TOUCH_M,
-                            depth,
-                            impulse,
+                            pressed: true,
+                            leg: None,
+                            depth: -pt.dist,
+                            impulse: pt.data.impulse,
                         });
                     }
                 }
@@ -957,8 +1228,8 @@ impl World {
             .map_or_else(Vec::new, |v| v.loads_out.clone())
     }
 
-    /// Every contact point of the pairs Rapier solved for the vessel in
-    /// the last step, as it left them; empty for a handle not in this
+    /// Every point the vessel was on the ground or against another vessel at
+    /// in the last step, as the step left them; empty for a handle not in this
     /// world.
     pub fn contacts(&self, h: VesselHandle) -> Vec<ContactPoint> {
         if !self.vessels.contains_key(&h.0) {
@@ -966,7 +1237,7 @@ impl World {
         }
         self.touches()
             .into_iter()
-            .filter(|t| t.vessel == h.0)
+            .filter(|t| t.vessel == h.0 && (t.touching || t.pressed))
             .map(|t| ContactPoint {
                 part: t.part,
                 point: t.contact.point,
@@ -975,6 +1246,13 @@ impl World {
                 impulse_n_s: t.impulse,
             })
             .collect()
+    }
+
+    /// How hard the vessel's contacts with the ground were to solve in the
+    /// last step: the most iterations one solve took, and how many solves
+    /// ran into their bound. Zeros for a handle not in this world.
+    pub fn contact_effort(&self, h: VesselHandle) -> (usize, usize) {
+        self.vessels.get(&h.0).map_or((0, 0), |v| (v.ground.iterations, v.ground.unconverged))
     }
 
     /// Every joint's strength (one per part with a joint, in part order)
@@ -1006,6 +1284,18 @@ impl World {
     fn vessel_mut(&mut self, h: VesselHandle) -> &mut Vessel {
         self.vessels.get_mut(&h.0).expect("a vessel of this world")
     }
+}
+
+/// A hull of part `part` of vessel `id`, for contacts with other vessels.
+fn vessel_collider(shape: SharedShape, pose: Pose, id: u32, part: usize) -> ColliderBuilder {
+    ColliderBuilder::new(shape)
+        .position(pose)
+        // Mass is the vessel's, set on the body.
+        .mass_properties(MassProperties::default())
+        .friction(FRICTION)
+        .restitution(RESTITUTION)
+        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
+        .user_data(VESSEL_BIT | (id as u128) << 32 | part as u128)
 }
 
 /// Progressive failure: of the joints `over` their strength (part, held
@@ -1048,19 +1338,34 @@ fn progressive(parts: &[Part], over: &[(usize, f64)]) -> Vec<usize> {
         .collect()
 }
 
-/// The contact filter: vessels kept apart do not collide; everything else
-/// is solved as it would be with no filter (the only bodies that could be
-/// filtered by default, two that are not dynamic, have no vessel collider
-/// and are never asked about).
-struct KeepApart<'a>(&'a BTreeMap<PairKey, Apart>);
+/// What Rapier asks of Nova in a step: which vessels' colliders collide
+/// (all but those kept apart), and each vessel's contacts with the ground.
+struct Hooks<'a> {
+    apart: &'a BTreeMap<PairKey, Apart>,
+    ground: &'a Ground<'a>,
+    /// By body: the vessels near the ground.
+    standing: BTreeMap<(u32, u32), Mutex<(&'a mut VesselGround, &'a [Hull])>>,
+}
 
-impl PhysicsHooks for KeepApart<'_> {
+impl PhysicsHooks for Hooks<'_> {
     fn filter_contact_pair(&self, c: &PairFilterContext) -> Option<SolverFlags> {
         let (x, y) = (raw(c.collider1), raw(c.collider2));
-        if self.0.contains_key(&(x.min(y), x.max(y))) {
+        if self.apart.contains_key(&(x.min(y), x.max(y))) {
             return None;
         }
         Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
+
+    fn solves_bodies(&self) -> bool {
+        !self.standing.is_empty()
+    }
+
+    fn solve_body(&self, body: &mut SubstepBody) {
+        if let Some(v) = self.standing.get(&raw_body(body.handle)) {
+            let mut v = v.lock().unwrap_or_else(|e| e.into_inner());
+            let (contacts, hulls) = &mut *v;
+            contacts.solve(body, hulls, self.ground);
+        }
     }
 }
 
@@ -1069,6 +1374,10 @@ type PairKey = ((u32, u32), (u32, u32));
 
 fn raw(c: ColliderHandle) -> (u32, u32) {
     c.into_raw_parts()
+}
+
+fn raw_body(b: RigidBodyHandle) -> (u32, u32) {
+    b.into_raw_parts()
 }
 
 /// A collider pair kept apart: the vessels of its two colliders (in key
@@ -1105,8 +1414,13 @@ struct Touch {
     contact: Contact,
     other: Other,
     touching: bool,
+    /// It was pushed there in the step (rather than only near, or about to
+    /// strike and stopped with what did).
+    pressed: bool,
+    /// It is on the strut of a leg that slides (`VesselGround::legs`).
+    leg: Option<usize>,
     /// How deep the shapes overlap, m (negative: apart), and the normal
-    /// impulse Rapier applied at the point over the step, N·s.
+    /// impulse applied at the point over the step, N·s.
     depth: f64,
     impulse: f64,
 }
@@ -1114,5 +1428,17 @@ struct Touch {
 /// What a part touches.
 enum Other {
     Vessel(u32),
-    Body(Option<RigidBodyHandle>),
+    Ground,
+}
+
+/// What `loads` on the body `b` over a step of `dt` change of its velocity
+/// and its rate.
+fn change_of_motion(b: &RigidBody, loads: &[PartLoad], dt: f64) -> (V3, V3) {
+    if loads.is_empty() {
+        return (V3::ZERO, V3::ZERO);
+    }
+    let (com, rot, own) = (b.center_of_mass(), *b.rotation(), b.mass_properties().local_mprops);
+    let force = loads.iter().map(|l| l.force).sum::<V3>();
+    let torque = loads.iter().map(|l| (l.at - com).cross(l.force) + l.torque).sum::<V3>();
+    (force * (dt * own.inv_mass), rot * (own.reconstruct_inverse_inertia_matrix() * (rot.inverse() * torque)) * dt)
 }

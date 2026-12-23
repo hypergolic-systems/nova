@@ -9,6 +9,8 @@ pub use event_handler::ChannelEventCollector;
 pub use event_handler::EventHandler;
 #[cfg(feature = "alloc")]
 pub use physics_hooks::ActiveHooks;
+#[cfg(all(feature = "alloc", feature = "dim3"))]
+pub use physics_hooks::{SolvePass, SubstepBody};
 #[cfg(feature = "alloc")]
 pub use physics_hooks::{
     ContactModificationContext, ModifiableContacts, ModifiableManifold, PairFilterContext,

@@ -22,6 +22,7 @@ import {
   type VesselComms,
   type VesselPropulsion,
   type VesselThermal,
+  type VesselLegs,
   type VesselCrew,
   type VesselScience,
   type VesselControl,
@@ -136,6 +137,10 @@ export const VesselPropulsionTopic: TopicDef<VesselPropulsion, 'propulsion'> =
  */
 export const VesselThermalTopic: TopicDef<VesselThermal, 'thermal'> =
   plain(TopicKind.VESSEL_THERMAL, 'vessel', 'thermal');
+
+/** A vessel's landing legs (specs/design/landing-legs.md LEG-17). Never a delta. */
+export const VesselLegsTopic: TopicDef<VesselLegs, 'legs'> =
+  plain(TopicKind.VESSEL_LEGS, 'vessel', 'legs');
 
 /** Who is aboard a vessel, part by part (specs/design/crew.md CREW-7). Never a delta. */
 export const VesselCrewTopic: TopicDef<VesselCrew, 'crew'> =

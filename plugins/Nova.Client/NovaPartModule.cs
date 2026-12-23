@@ -21,6 +21,8 @@ namespace Nova.Client {
   //   the server gives (Sounds.cs).
   // - Control: a command part reports itself as a control source, which is
   //   what stock derives "controllable" from.
+  // - A landing leg: its deploy animation, its strut as far in as the
+  //   server's physics has it, its foot flat on the ground (Legs.cs).
   // - A panel's deploy animation and a parachute's canopy, drawn from the
   //   server's ramps and state.
   //
@@ -50,6 +52,17 @@ namespace Nova.Client {
     public string fullAnimation = "";
     public string canopyTransform = "";
 
+    // A landing leg's strut and foot (Install, from Legs.Rig); empty
+    // strut: none.
+    public bool leg;
+    public string strutTransform = "", footTransform = "";
+    public Vector3 strutAxis, footHinge, footUp, footPoint;
+    public float footMinPitch, footMaxPitch, footPitchRate, footSole;
+
+    LegPose legPose;
+    // For the test hooks.
+    public LegPose Leg => legPose;
+
     Animation deployAnim;
     Animation semiAnim, fullAnim;
     Transform canopy;
@@ -72,6 +85,10 @@ namespace Nova.Client {
       if (!string.IsNullOrEmpty(deployAnimation)) {
         Animation[] found = part.FindModelAnimators(deployAnimation);
         deployAnim = found != null && found.Length > 0 ? found[0] : null;
+        Transform strut = string.IsNullOrEmpty(strutTransform) ? null : part.FindModelTransform(strutTransform);
+        if (strut != null)
+          legPose = new LegPose(part, strut, string.IsNullOrEmpty(footTransform) ? null : part.FindModelTransform(footTransform),
+            strutAxis, footHinge, footUp, footMinPitch, footMaxPitch, footPitchRate, footSole, footPoint);
         // In the editor a panel that unfolds is shown extended (power.md
         // POW-69 has it folded when placed: issue #119); in flight it is
         // posed from the server.
@@ -127,7 +144,9 @@ namespace Nova.Client {
       s.weight = 1f;
       s.speed = 0f;
       s.normalizedTime = fraction;
+      legPose?.Release();
       deployAnim.Sample();
+      legPose?.Sampled();
       s.enabled = false;
       posed = fraction;
     }
@@ -136,6 +155,21 @@ namespace Nova.Client {
       if (string.IsNullOrEmpty(clip)) return null;
       Animation[] found = part.FindModelAnimators(clip);
       return found != null && found.Length > 0 ? found[0] : null;
+    }
+
+    // A leg is drawn where the drawn pose of its vessel has it, which
+    // NovaClient.Update places: after it.
+    void LateUpdate() {
+      if (!leg || deployAnim == null || part == null) return;
+      if (HighLogic.LoadedSceneIsEditor) {
+        // As it is set to launch (EDIT-38).
+        P.PartShape shape = Shapes.Of(part.persistentId);
+        if (shape != null && shape.Dims.TryGetValue("extended", out double extended)) Pose((float)extended);
+        return;
+      }
+      if (!HighLogic.LoadedSceneIsFlight || !NovaClient.LegDrawn(part, out float position, out float pressed)) return;
+      Pose(Mathf.Clamp01(position));
+      legPose?.Draw(posed, pressed);
     }
 
     void Update() {
@@ -147,7 +181,7 @@ namespace Nova.Client {
       PoseGimbal(output);
       DrawCanopy(output);
       Sound?.Update(output);
-      if (deployAnim == null || output == null || output.Deploy == null) return;
+      if (leg || deployAnim == null || output == null || output.Deploy == null) return;
       P.Ramp r = output.Deploy;
       double at = r.Value + r.Rate * Math.Max(0.0, Planetarium.GetUniversalTime() - r.Ut);
       Pose((float)Math.Min(1.0, Math.Max(0.0, at)));

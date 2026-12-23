@@ -178,10 +178,10 @@ namespace Nova.Client {
   //         (the debug toolbar's reload) would put stock's crew mass back.
   //
   // H. Attitude control is the server's (specs/design/control.md).
-  //    30-31. ActionGroupList.ToggleGroup / SetGroup, for the SAS and RCS
+  //    30-31. ActionGroupList.ToggleGroup / SetGroup, for the SAS, RCS and gear
   //         groups of a vessel the server knows, in flight: the one funnel
-  //         under stock's T and R keys, the F key's hold, and the lamps'
-  //         buttons. They become the SetSas and SetRcs commands, which name
+  //         under stock's T, R and G keys, the F key's hold, and the lamps'
+  //         buttons. They become the SetSas, SetRcs and SetLegs commands, which name
   //         the state wanted (Switches.cs; SetGroup only when it would change
   //         it), and the group stays as it is; the server's answer comes
   //         back in VesselOutput.control, which
@@ -190,6 +190,15 @@ namespace Nova.Client {
   //    32.  VesselAutopilot.Update: stock's SAS switches itself on from the
   //         SAS group and then flies the vessel through fly-by-wire. It
   //         never acts: SAS is the server's, and so is every actuator.
+  //    45.  FlightGlobals.CycleSpeedModes, the one funnel under a click on
+  //         the speed display (the navball's and the cockpit's): it becomes
+  //         the SetReferenceFrame command (CTL-25). The display changes
+  //         when the server's answer comes back (FrameExchange.
+  //         MirrorControl, through SetSpeedMode).
+  //    46.  FlightGlobals.UpdateSpeedMode (private): stock's own switch
+  //         between surface and orbit with altitude, and to target near
+  //         one. It never acts: the server switches the frame. So stock's
+  //         Target display is not reached: the server has no targets yet.
   //
   // I. Heat is the server's (AERO-18, D27). Stock's thermal model still
   //    runs on a puppet (FlightIntegrator works on a packed vessel too),
@@ -238,6 +247,12 @@ namespace Nova.Client {
   //         staging and the SAS and RCS keys would stay locked for the whole
   //         flight. The physics is the server's, and what the player's input
   //         does before it holds the vessel is the server's to decide.
+  //
+  // K. How KSP draws the home body (HomeFrame.cs, where they are and why).
+  //    47-48. PSystemSetup.SetSpaceCentre and SetFlight (private), and
+  //    49.    Planetarium.UpdateCBsRecursive (private): the home body stands
+  //         at angle 0 in every scene loaded.
+  //    50.  FloatingOrigin.setOffset: its centre on a grid.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -633,9 +648,9 @@ namespace Nova.Client {
     }
 
     // H. Attitude control is the server's.
-    static bool IsSwitch(KSPActionGroup group) => group == KSPActionGroup.SAS || group == KSPActionGroup.RCS;
+    static bool IsSwitch(KSPActionGroup group) => group == KSPActionGroup.SAS || group == KSPActionGroup.RCS || group == KSPActionGroup.Gear;
 
-    // The player flipped SAS or RCS on `list`'s vessel, or set it to `to`:
+    // The player flipped SAS, RCS or the landing gear on `list`'s vessel, or set it to `to`:
     // the server is asked for the state that comes to, unless it is in it.
     static void AskSwitch(ActionGroupList list, KSPActionGroup group, bool? to = null) {
       NovaClient nova = NovaClient.Instance;
@@ -644,7 +659,7 @@ namespace Nova.Client {
         Log.Info(group + " switched on a vessel the server does not know; ignored");
         return;
       }
-      Switches.Which which = group == KSPActionGroup.SAS ? Switches.Which.Sas : Switches.Which.Rcs;
+      Switches.Which which = group == KSPActionGroup.SAS ? Switches.Which.Sas : group == KSPActionGroup.RCS ? Switches.Which.Rcs : Switches.Which.Legs;
       bool expected = nova.SwitchExpected(id, which, list[group]);
       bool on = to ?? !expected;
       if (on != expected) nova.SetSwitch(id, which, on);
@@ -670,6 +685,23 @@ namespace Nova.Client {
 
     [HarmonyPatch(typeof(VesselAutopilot), nameof(VesselAutopilot.Update))]
     static class StockSas {
+      static bool Prefix() => !InCharge;
+    }
+
+    [HarmonyPatch(typeof(FlightGlobals), nameof(FlightGlobals.CycleSpeedModes))]
+    static class CycleSpeedModes {
+      static bool Prefix() {
+        if (!InCharge) return true;
+        NovaClient nova = NovaClient.Instance;
+        uint id = nova.ServerIdOf(FlightGlobals.ActiveVessel);
+        const Switches.Which frame = Switches.Which.OrbitFrame;
+        if (id != 0) nova.SetSwitch(id, frame, !nova.SwitchExpected(id, frame, FlightGlobals.speedDisplayMode == FlightGlobals.SpeedDisplayModes.Orbit));
+        return false;
+      }
+    }
+
+    [HarmonyPatch(typeof(FlightGlobals), "UpdateSpeedMode")]
+    static class StockSpeedMode {
       static bool Prefix() => !InCharge;
     }
 

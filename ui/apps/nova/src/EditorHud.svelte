@@ -47,6 +47,7 @@
   import EditorVesselPanel from './components/editor/EditorVesselPanel.svelte';
   import PartInfoPopup from './components/editor/PartInfoPopup.svelte';
   import SeatsPopup from './components/editor/SeatsPopup.svelte';
+  import { useCommands } from '@nova/topic-client/svelte';
   import ShapePopup from './components/editor/ShapePopup.svelte';
   import PartsBrowser from './components/editor/parts/PartsBrowser.svelte';
   import type { DocPart } from './staging/model';
@@ -110,6 +111,8 @@
     (window as unknown as { __novaShape: (id: number) => void }).__novaShape = (id) => (shaping = { id, x: 320, y: 140 });
   }
 
+  const commands = useCommands();
+
   // The crewed part whose seats are open (its id) and where.
   let seating = $state<{ id: number; x: number; y: number } | null>(null);
   const seatPart = $derived(seating ? craft.doc?.parts.find((p) => p.id === seating!.id) : undefined);
@@ -134,6 +137,15 @@
     }
     if ((craft.loadout.catalog?.parts?.get(part.name)?.seats.length ?? 0) > 0) {
       items.push({ label: 'Seats…', onSelect: () => (seating = { id: part.id, x, y }) });
+    }
+    if (part.hasLeg) {
+      // The leg and its symmetry counterparts, as they were placed.
+      const extended = !part.legsExtended;
+      const parts = [part.id, ...part.symmetry.filter((id) => id !== part.id && craft.doc?.parts.find((p) => p.id === id)?.hasLeg)];
+      items.push({
+        label: extended ? 'Launch extended' : 'Launch folded',
+        onSelect: () => void commands.run(`legs:${part.id}`, { case: 'setLegsAtLaunch', value: { parts, extended } }),
+      });
     }
     return items;
   }

@@ -6,11 +6,13 @@ using P = Nova.Protocol.Control;
 
 namespace Nova.Client {
 
-  // The sounds of engines and RCS thrusters (specs/design/engines.md ENG-23,
+  // The sounds of engines, RCS thrusters and landing legs (engines.md ENG-23,
+  // landing-legs.md,
   // specs/architecture.md §5.12). Which clip, how loud and at what pitch is
   // the install's: the part's config, as an effects pack left it. When it
   // sounds is the server's: a loop follows the thrust given, and ignition,
-  // shutdown and flameout are changes of the engine's state.
+  // shutdown and flameout are changes of the engine's state; a leg's motor
+  // sounds while the leg moves, and its stop when it is all the way out or in.
   //
   // Stock plays them from its engine and RCS modules, through part.Effect,
   // which come off every simulated part; Waterfall plays none (a pack such
@@ -36,7 +38,11 @@ namespace Nova.Client {
       public readonly List<Clip> Ignition = new List<Clip>();
       public readonly List<Clip> Shutdown = new List<Clip>();
       public readonly List<Clip> Flameout = new List<Clip>();
-      public bool Empty => Thrust.Count + Rcs.Count + Ignition.Count + Shutdown.Count + Flameout.Count == 0;
+      // A leg's: played as it starts, looped as it moves, played as it stops.
+      public readonly List<Clip> Extend = new List<Clip>(), Extending = new List<Clip>(), Extended = new List<Clip>();
+      public readonly List<Clip> Retract = new List<Clip>(), Retracting = new List<Clip>(), Retracted = new List<Clip>();
+      public bool Empty => Thrust.Count + Rcs.Count + Ignition.Count + Shutdown.Count + Flameout.Count
+        + Extend.Count + Extending.Count + Extended.Count + Retract.Count + Retracting.Count + Retracted.Count == 0;
     }
 
     static readonly Dictionary<string, Set> sets = new Dictionary<string, Set>();
@@ -72,12 +78,20 @@ namespace Nova.Client {
       }
       ModuleRCSFX rcs = prefab.FindModuleImplementing<ModuleRCSFX>();
       if (rcs != null) FromEffects(effects, rcs.runningEffectName, set.Rcs);
+      var leg = prefab.FindModuleImplementing<ModuleWheels.ModuleWheelDeployment>();
+      if (leg != null) {
+        FromEffects(effects, leg.fxDeploy, set.Extend, set.Extending);
+        FromEffects(effects, leg.fxDeployed, set.Extended);
+        FromEffects(effects, leg.fxRetract, set.Retract, set.Retracting);
+        FromEffects(effects, leg.fxRetracted, set.Retracted);
+      }
       if (!set.Empty) sets[info.name] = set;
     }
 
     // The sounds of one effect: its AUDIO nodes, of any of stock's kinds
-    // (they differ in how stock keeps their sources), without the rest.
-    static void FromEffects(ConfigNode effects, string effect, List<Clip> into) {
+    // (they differ in how stock keeps their sources), without the rest. Those
+    // stock loops go into `loops` where that is given.
+    static void FromEffects(ConfigNode effects, string effect, List<Clip> into, List<Clip> loops = null) {
       ConfigNode node = effects != null && !string.IsNullOrEmpty(effect) ? effects.GetNode(effect) : null;
       if (node == null) return;
       foreach (ConfigNode audio in node.GetNodes()) {
@@ -86,7 +100,7 @@ namespace Nova.Client {
         if (string.IsNullOrEmpty(url)) continue;
         AudioClip found = GameDatabase.Instance.GetAudioClip(url) ?? GameDatabase.Instance.GetAudioClip(Path.ChangeExtension(url, null));
         if (found == null) {
-          Log.Warn("the sound " + url + " of an engine or thruster (effect " + effect + ") is not installed; it will be silent");
+          Log.Warn("the sound " + url + " (effect " + effect + ") is not installed; it will be silent");
           continue;
         }
         var clip = new Clip { Audio = found };
@@ -94,7 +108,7 @@ namespace Nova.Client {
         if (audio.HasValue("pitch")) clip.Pitch.Load("pitch", audio);
         audio.TryGetEnum("channel", ref clip.Channel, AudioFX.AudioChannel.Ship);
         audio.TryGetValue("maxVolumeDistance", ref clip.MaxDistance);
-        into.Add(clip);
+        (loops != null && audio.name == "AUDIO_LOOP" ? loops : into).Add(clip);
       }
     }
 
@@ -146,6 +160,8 @@ namespace Nova.Client {
     uint timeline;
     P.EngineState heard = P.EngineState.EngineStateUnspecified;
     bool held;
+    // What a leg was doing: null before anything is known of it.
+    string leg;
 
     public PartSounds(Part part, Sounds.Set set) {
       this.part = part;
@@ -154,6 +170,12 @@ namespace Nova.Client {
       Add(set.Ignition, "ignition", false);
       Add(set.Shutdown, "shutdown", false);
       Add(set.Flameout, "flameout", false);
+      Add(set.Extend, "extend", false);
+      Add(set.Extending, "extending", true);
+      Add(set.Extended, "extended", false);
+      Add(set.Retract, "retract", false);
+      Add(set.Retracting, "retracting", true);
+      Add(set.Retracted, "retracted", false);
     }
 
     void Add(List<Sounds.Clip> clips, string role, bool loop) {
@@ -164,6 +186,7 @@ namespace Nova.Client {
       if (timeline != NovaClient.Timeline) {
         timeline = NovaClient.Timeline;
         heard = P.EngineState.EngineStateUnspecified;
+        leg = null;
         foreach (Voice v in voices) if (!v.Loop) Stop(v);
       }
       // Paused, the world stands still and is silent. (Unity's sound does
@@ -179,9 +202,18 @@ namespace Nova.Client {
       if (held) return;
 
       float thrust = Effects.ThrustFraction(output), rcs = Effects.RcsPeak(output);
+      string doing = Leg(output);
       foreach (Voice v in voices) {
-        if (v.Loop) Follow(v, v.Role == "rcs" ? rcs : thrust);
+        if (v.Loop) Follow(v, v.Role == "rcs" ? rcs : v.Role == "thrust" ? thrust : v.Role == doing ? 1f : 0f);
         else if (v.Source != null && v.Source.isPlaying) v.Source.volume = Volume(v);
+      }
+
+      if (doing != leg) {
+        // Starting to move, and coming to the end of the way; a leg that
+        // stalls between only falls silent.
+        string once = leg == null ? null : doing == "extending" ? "extend" : doing == "retracting" ? "retract" : doing;
+        if (doing != null) leg = doing;
+        if (once != null) foreach (Voice v in voices) if (v.Role == once) Start(v);
       }
 
       P.EngineState state = Effects.State(output);
@@ -190,6 +222,19 @@ namespace Nova.Client {
       heard = state;
       if (change == null) return;
       foreach (Voice v in voices) if (v.Role == change) Start(v);
+    }
+
+    // What a leg is doing: moving, at rest at an end of its way ("extended",
+    // "retracted"), "stalled" between, or null for a part that has none. It
+    // has arrived when the server says it stands at the end, not when its
+    // last ramp would have it there: a leg whose pace changes on the way
+    // (another's motor stopping leaves it more power) is restated short of
+    // the end, and would be heard to arrive twice.
+    static string Leg(P.PartOutput output) {
+      if (output == null || output.Deploy == null) return null;
+      P.Ramp r = output.Deploy;
+      if (r.Rate != 0.0) return r.Rate > 0.0 ? "extending" : "retracting";
+      return r.Value >= 1.0 ? "extended" : r.Value <= 0.0 ? "retracted" : "stalled";
     }
 
     // The sound a change of an engine's state makes, or null. Opening and

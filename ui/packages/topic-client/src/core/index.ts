@@ -33,6 +33,7 @@ export {
   VesselCommsTopic,
   VesselPropulsionTopic,
   VesselThermalTopic,
+  VesselLegsTopic,
   VesselCrewTopic,
   VesselScienceTopic,
   VesselControlTopic,

@@ -334,6 +334,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.TerrainEdits:
           Planet.PlanetView.OnEdits(message.TerrainEdits);
           break;
+        case P.ServerToClient.KindOneofCase.SceneryWanted:
+          OnSceneryWanted(message.SceneryWanted);
+          break;
         case P.ServerToClient.KindOneofCase.DevEval:
           OnDevEval(message.DevEval);
           break;
@@ -385,10 +388,16 @@ namespace Nova.Client {
     public void Launch(string craft, string site) =>
       Send("launch", new P.Command { Launch = new P.Launch { Craft = craft, Site = site ?? "LaunchPad" } });
 
-    public void Stage() => Send("stage", new P.Command { Stage = new P.Stage() });
+    // The picture stands from here until what the stage did has arrived
+    // (Viewer/StageHold.cs). Whatever the server answers, the hold is told.
+    public void Stage() {
+      uint id = 0;
+      id = Send("stage", new P.Command { Stage = new P.Stage() }, r => playout.Hold.Answered(id));
+      if (id != 0 && HighLogic.LoadedSceneIsFlight) playout.Stage(id);
+    }
 
-    // The player's SAS and RCS switches (specs/design/control.md CTL-7,
-    // CTL-11): the server's. KSP's lamps change when the server's answer
+    // The player's SAS, RCS and landing leg switches (specs/design/control.md
+    // CTL-7, CTL-11, landing-legs.md LEG-1): the server's. KSP's lamps change when the server's answer
     // says the switch changed (VesselOutput.control, MirrorControl). What is
     // asked for is a state, not a change (Switches.cs).
     readonly Switches switches = new Switches();
@@ -397,22 +406,35 @@ namespace Nova.Client {
     // done what it was asked; `lamp` is what KSP shows, for a vessel the
     // server has said nothing of yet.
     internal bool SwitchExpected(uint vessel, Switches.Which which, bool lamp) {
-      if (controlStates.TryGetValue(vessel, out P.VesselControlState served)) lamp = which == Switches.Which.Sas ? served.Sas : served.Rcs;
+      if (controlStates.TryGetValue(vessel, out P.VesselControlState served)) lamp = Served(served, which);
       return switches.Expected(vessel, which, lamp);
     }
 
+    static bool Served(P.VesselControlState s, Switches.Which which) =>
+      which == Switches.Which.Sas ? s.Sas : which == Switches.Which.Rcs ? s.Rcs : which == Switches.Which.Legs ? s.Legs : s.Frame == P.ReferenceFrame.ReferenceFrameOrbit;
+
     internal void SetSwitch(uint vessel, Switches.Which which, bool on) {
-      bool sas = which == Switches.Which.Sas;
-      var command = sas
-        ? new P.Command { SetSas = new P.SetSas { Vessel = vessel, On = on } }
-        : new P.Command { SetRcs = new P.SetRcs { Vessel = vessel, On = on } };
+      P.ReferenceFrame frame = on ? P.ReferenceFrame.ReferenceFrameOrbit : P.ReferenceFrame.ReferenceFrameSurface;
+      string name;
+      P.Command command;
+      switch (which) {
+        case Switches.Which.Sas: name = "set_sas"; command = new P.Command { SetSas = new P.SetSas { Vessel = vessel, On = on } }; break;
+        case Switches.Which.Rcs: name = "set_rcs"; command = new P.Command { SetRcs = new P.SetRcs { Vessel = vessel, On = on } }; break;
+        case Switches.Which.Legs: name = "set_legs"; command = new P.Command { SetLegs = new P.SetLegs { Vessel = vessel, Extended = on } }; break;
+        default: name = "set_reference_frame"; command = new P.Command { SetReferenceFrame = new P.SetReferenceFrame { Vessel = vessel, Frame = frame } }; break;
+      }
       uint id = 0;
-      id = Send(sas ? "set_sas" : "set_rcs", command, r => {
+      id = Send(name, command, r => {
         switches.Answered(vessel, which, id);
         // Done: the server's state is this, though its PartUpdates that says
         // so may be a moment behind the answer.
         if (r.Status != P.Status.StatusOk || !controlStates.TryGetValue(vessel, out P.VesselControlState served)) return;
-        if (sas) served.Sas = on; else served.Rcs = on;
+        switch (which) {
+          case Switches.Which.Sas: served.Sas = on; break;
+          case Switches.Which.Rcs: served.Rcs = on; break;
+          case Switches.Which.Legs: served.Legs = on; break;
+          default: served.Frame = frame; break;
+        }
       });
       if (id != 0) switches.Ask(vessel, which, on, id);
     }

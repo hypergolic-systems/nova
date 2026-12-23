@@ -822,6 +822,9 @@ fn held_in_air(name: &str, altitude_m: f64, speed: f64, sas: bool, pitch_first: 
         let next = s.core.ut() + 0.02;
         s.tick_to(next);
     };
+    // The state is the same against the stars at every step: SAS holds it
+    // in the frame in which it is still (CTL-25).
+    s.ui(tp::command::Op::SetReferenceFrame(tp::SetReferenceFrame { vessel: v, frame: tp::ReferenceFrame::Orbit as i32 }));
     // SAS switched on where the vessel is flown, so that it holds that
     // attitude (CTL-9), not the pad's.
     s.core.set_motion_for_test(v, state);
@@ -865,7 +868,8 @@ fn answer_with(s: &Session, before: &nova_server::world::Vessel, after: &nova_se
     let w = s.core.world();
     let mut copy = as_met(before, after);
     let mass = s.core.physics().attitude_mass(w, after.id, w.ut - dt);
-    nova_server::attitude::control_vessel_with(&mut copy, &w.roster, w.kerbal_mass_kg, Some(&[0.0; 6]), w.ut - dt, dt, external, mass)
+    let frame = nova_server::attitude::frame::axes(&copy, s.core.bodies(), w.ut - dt);
+    nova_server::attitude::control_vessel_with(&mut copy, &w.roster, w.kerbal_mass_kg, Some(&[0.0; 6]), w.ut - dt, dt, &frame, external, mass)
         .expect("a controlled vessel")
 }
 

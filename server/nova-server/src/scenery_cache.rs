@@ -27,6 +27,13 @@ pub struct SceneryRecord {
     pub facilities: String,
     pub vertices: Vec<[f64; 3]>,
     pub triangles: Vec<u32>,
+    /// What names this geometry (`Scenery.name`).
+    pub name: Vec<u8>,
+}
+
+/// Whether bytes can name scenery (`OfferScenery.name`).
+pub fn is_name(name: &[u8]) -> bool {
+    (1..=64).contains(&name.len())
 }
 
 impl SceneryRecord {
@@ -37,11 +44,12 @@ impl SceneryRecord {
             facilities: self.facilities.clone(),
             vertices: self.vertices.iter().flatten().copied().collect(),
             triangles: self.triangles.clone(),
+            name: self.name.clone(),
         }
     }
 
     pub(crate) fn from_proto(c: pb::SceneryCache) -> Option<SceneryRecord> {
-        if c.site.is_empty() || c.vertices.len() % 3 != 0 {
+        if c.site.is_empty() || !is_name(&c.name) || c.vertices.len() % 3 != 0 {
             return None;
         }
         Some(SceneryRecord {
@@ -50,11 +58,13 @@ impl SceneryRecord {
             facilities: c.facilities,
             vertices: c.vertices.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect(),
             triangles: c.triangles,
+            name: c.name,
         })
     }
 }
 
-fn dir(data_dir: &Path) -> PathBuf {
+/// Where a data directory keeps sites' scenery.
+pub fn dir(data_dir: &Path) -> PathBuf {
     data_dir.join("scenery")
 }
 

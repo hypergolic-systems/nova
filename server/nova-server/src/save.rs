@@ -209,6 +209,12 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
             rcs: v.attitude.rcs,
             control_point: v.attitude.control_point.unwrap_or(0),
             hold: v.attitude.hold.and_then(q4),
+            frame: match v.attitude.frame {
+                crate::world::ReferenceFrame::Surface => 0,
+                crate::world::ReferenceFrame::Orbit => 1,
+            },
+            high: !v.attitude.low,
+            hold_body: v.attitude.hold_body,
         }),
         situation: situation_to_i32(k.situation),
         stages: v.stages.iter().map(|s| pb::Stage { part_ids: s.parts.clone(), id: s.id }).collect(),
@@ -269,6 +275,18 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     relay_mode: p.antenna_relay,
                     tripped: p.antenna_tripped,
                 }),
+                landing_leg: p.leg.as_ref().map(|l| pb::LandingLegState {
+                    position: segment(&l.deploy.position),
+                    extend: l.extend,
+                    settled_out: l.settled_out,
+                    out: l.out,
+                    up_m: l.up_m,
+                    pace: l.pace,
+                    power: l.power,
+                    load_n: l.load_n,
+                    down: l.down,
+                    short_m: l.short_m,
+                }),
                 engine: p
                     .def()
                     .is_some_and(|d| d.engine.is_some())
@@ -324,6 +342,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 wings: c.wings.iter().map(|(&part_index, &stall)| pb::WingStall { part_index, stall }).collect(),
             }),
             placed: v.placed,
+            stood: v.stood.map(|s| pb::Stood { position: v3(s.position), rotation: q4(s.rotation) }),
             ..Default::default()
         }),
         ..Default::default()
@@ -666,6 +685,35 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             }),
             None => None,
         };
+        let leg = match def.as_deref().and_then(|d| d.leg.as_ref()) {
+            Some(d) => Some(match st.and_then(|s| s.landing_leg.as_ref()) {
+                None => crate::world::LegState::at_rest(ut, false),
+                Some(l) => {
+                    let seg = l.position.as_ref();
+                    let end = if l.extend { 1.0 } else { 0.0 };
+                    let far = 2.0 * d.travel_m + d.stop_m;
+                    crate::world::LegState {
+                        deploy: crate::world::Deploy {
+                            position: Level {
+                                ut: finite(seg.map_or(ut, |s| s.ut), "landing leg")?,
+                                value: finite(seg.map_or(end, |s| s.value), "landing leg")?.clamp(0.0, 1.0),
+                                rate: finite(seg.map_or(0.0, |s| s.rate), "landing leg")?,
+                            },
+                        },
+                        extend: l.extend,
+                        settled_out: l.settled_out,
+                        out: l.out,
+                        short_m: finite(l.short_m, "landing leg")?.clamp(0.0, far),
+                        up_m: finite(l.up_m, "landing leg")?.clamp(0.0, far),
+                        pace: finite(l.pace, "landing leg")?.clamp(0.0, 1.0),
+                        power: finite(l.power, "landing leg")?.clamp(0.0, 1.0),
+                        load_n: finite(l.load_n, "landing leg")?,
+                        down: l.down,
+                    }
+                }
+            }),
+            None => None,
+        };
         let has_antenna = def.as_deref().is_some_and(|d| d.antenna.is_some());
         let saved_ant = st.and_then(|s| s.antenna.as_ref());
         parts.push(Part {
@@ -697,6 +745,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             deploy,
             antenna_deploy,
             chute,
+            leg,
             antenna_relay: has_antenna && saved_ant.is_some_and(|a| a.relay_mode),
             antenna_tripped: has_antenna && saved_ant.is_some_and(|a| a.tripped),
             antenna_originating: false,
@@ -792,11 +841,24 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         held_for_ground: false,
         carried: None,
         placed: flight.placed,
+        stood: match &flight.stood {
+            Some(s) => {
+                let position = from_v3(&s.position);
+                for x in &position {
+                    finite(*x, "where it was stood")?;
+                }
+                Some(crate::world::Stood { position, rotation: from_q4(&s.rotation) })
+            }
+            None => None,
+        },
         attitude: crate::world::Attitude {
             sas: control.sas,
             sas_mode: crate::world::SasMode::Hold,
             rcs: control.rcs,
             control_point: Some(control.control_point).filter(|id| ids.contains(id)),
+            frame: if control.frame == 1 { crate::world::ReferenceFrame::Orbit } else { crate::world::ReferenceFrame::Surface },
+            low: !control.high,
+            hold_body: control.hold_body,
             hold: control.hold.as_ref().filter(|q| [q.x, q.y, q.z, q.w].iter().all(|x| x.is_finite())).map(|q| [q.x, q.y, q.z, q.w]),
             ..Default::default()
         },
@@ -1107,6 +1169,7 @@ mod tests {
             gauges: flown.parts.iter().enumerate().map(|(i, _)| [0.1 * i as f64, 0.2, 0.3, 0.4]).collect(),
             wings: [(2, 0.5), (3, 0.0)].into_iter().collect(),
         });
+        flown.stood = Some(crate::world::Stood { position: [600_000.5, 1.25, -2.0], rotation: [0.0, 0.6, 0.0, 0.8] });
         w.clock_anchor = (480.0, 1_000);
         w
     }

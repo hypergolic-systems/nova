@@ -25,7 +25,7 @@ use crate::staging;
 use crate::topics::{self, ClockFrame, ConnId, Pending, TopicConn};
 use crate::attitude::{self, Allocation, Authority, PartSetting};
 use crate::world::{
-    self, Kerbal, Kinematics, Orbit, PartId, Scene, Situation, Vessel, VesselId, VesselKind, World,
+    self, Kerbal, Kinematics, Orbit, PartId, ReferenceFrame, Scene, Situation, Vessel, VesselId, VesselKind, World,
     WorldError,
 };
 use crate::catalog::{self, Catalog};
@@ -443,10 +443,16 @@ fn topic_status(s: cp::Status) -> tp::CommandStatus {
     }
 }
 
-/// A procedural part's shape as the client is sent it: every dimension,
-/// defaults included. `None` for any other part.
+/// What the client draws of a part's configuration: a procedural part's
+/// every dimension, defaults included, or how a landing leg launches
+/// (EDIT-38). `None` for any other part.
 fn part_shape(p: &craft::DocPart) -> Option<cp::PartShape> {
-    let def = p.def.as_deref()?.shape.as_ref()?;
+    let def = p.def.as_deref()?;
+    if def.leg.is_some() {
+        let extended = if p.config.legs_extended { 1.0 } else { 0.0 };
+        return Some(cp::PartShape { part: p.id, kind: "leg".into(), dims: [("extended".to_string(), extended)].into() });
+    }
+    let def = def.shape.as_ref()?;
     Some(cp::PartShape { part: p.id, kind: def.kind.name().to_string(), dims: crate::shape::resolved_values(def, &p.config.shape) })
 }
 
@@ -615,6 +621,7 @@ fn drop_stale_answers(v: &mut Vessel) {
     let a = &mut v.attitude;
     a.revision = v.revision;
     a.integral = [0.0; 3];
+    a.rest = Default::default();
     a.told = Allocation::default();
     if std::mem::take(&mut a.applied) != Allocation::default() {
         v.dirty = true;
@@ -835,6 +842,8 @@ pub struct Core {
     /// Per vessel watched on `VESSEL_STRESS`: when its last frame went
     /// (server time) and the joints it listed (topic-protocol §5.15).
     stress_sent: BTreeMap<VesselId, (f64, Vec<(PartId, (f32, f32))>)>,
+    /// The last `VESSEL_LEGS` frame of each watched vessel, and when.
+    legs_sent: BTreeMap<VesselId, (f64, tp::VesselLegs)>,
     /// The UT of the last snapshot.
     last_snapshot_ut: f64,
     /// What each part was last told to do by attitude control, as it was
@@ -1038,6 +1047,7 @@ impl Core {
             gauges: BTreeMap::new(),
             gauges_now: BTreeMap::new(),
             stress_sent: BTreeMap::new(),
+            legs_sent: BTreeMap::new(),
             last_snapshot_ut: 0.0,
             told: BTreeMap::new(),
             launch_snapshot: None,
@@ -2048,6 +2058,7 @@ impl Core {
                         | K::VesselCrew
                         | K::VesselControl
                         | K::VesselScience
+                        | K::VesselLegs
                 )
             })
             .map(|(_, id)| *id)
@@ -2183,6 +2194,38 @@ impl Core {
     /// Owe a `VESSEL_STAGING` frame for every watched vessel whose burning
     /// stage's figures are stale: an engine started or stopped burning, or
     /// one has burnt for [`FIGURES_REFRESH`] since they were worked out.
+    /// The same for `VESSEL_LEGS` (landing-legs.md LEG-17), at the same
+    /// most.
+    fn refresh_legs(&mut self, pending: &mut topics::Pending) {
+        let watched: BTreeSet<VesselId> = self
+            .topic_conns
+            .values()
+            .filter(|c| c.welcomed)
+            .flat_map(|c| c.subs.values())
+            .filter(|(kind, _)| *kind == tp::TopicKind::VesselLegs)
+            .map(|(_, id)| *id)
+            .collect();
+        self.legs_sent.retain(|v, _| watched.contains(v));
+        for id in watched {
+            let Some(v) = self.world.vessels.get(&id) else {
+                self.legs_sent.remove(&id);
+                continue;
+            };
+            let legs = topics::vessel_legs(v, self.world.ut);
+            let answered = pending.reset || pending.upserted.contains(&id) || pending.structure.contains(&id);
+            let owed = match self.legs_sent.get(&id) {
+                _ if answered => false,
+                Some((_, sent)) if *sent == legs => continue,
+                Some((at, _)) if self.now - at < STRESS_INTERVAL => continue,
+                _ => true,
+            };
+            if owed {
+                pending.legs.insert(id);
+            }
+            self.legs_sent.insert(id, (self.now, legs));
+        }
+    }
+
     fn refresh_burning_figures(&mut self, pending: &mut topics::Pending) {
         let watched: BTreeSet<VesselId> = self
             .topic_conns
@@ -2209,6 +2252,7 @@ impl Core {
         let mut pending = std::mem::take(&mut self.pending);
         self.refresh_burning_figures(&mut pending);
         self.refresh_stress(&mut pending);
+        self.refresh_legs(&mut pending);
         let mut results = std::mem::take(&mut self.topic_results);
         if pending.is_empty() && results.is_empty() {
             return;
@@ -3092,6 +3136,7 @@ impl Core {
                     v.set_surface(&self.bodies, ut);
                 }
             }
+            attitude::frame::follow_altitude(v, &self.bodies, ut);
             log::info!(target: "control", "DEV: placed {} (vessel {id}, craft {}) on rails: {:?}", v.name, place.craft, v.kinematics.situation);
         }
         self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), true);
@@ -3431,6 +3476,11 @@ impl Core {
                 sas: v.attitude.sas,
                 rcs: v.attitude.rcs,
                 control_point: v.control_point(&self.world.roster).unwrap_or(0),
+                legs: v.parts.iter().any(|p| p.leg.is_some()) && v.parts.iter().filter_map(|p| p.leg.as_ref()).all(|l| l.extend),
+                frame: match v.attitude.frame {
+                    ReferenceFrame::Surface => cp::ReferenceFrame::Surface,
+                    ReferenceFrame::Orbit => cp::ReferenceFrame::Orbit,
+                } as i32,
             };
             let control_changed = self.out_control.get(&v.id) != Some(&state);
             if !is_full && changed.is_none() && !control_changed {
@@ -3605,9 +3655,10 @@ impl Core {
                 // The moment its model gives in the air where it is, which
                 // SAS takes out (CTL-10).
                 let mass = masses.get(id).copied();
+                let frame = attitude::frame::axes(v, bodies, *ut);
                 match aero_moment(models, bodies, v, *ut) {
-                    Some(moment) => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &moment, mass, explain),
-                    None => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &|_, _| [0.0; 3], mass, explain),
+                    Some(moment) => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &frame, &moment, mass, explain),
+                    None => attitude::control_vessel_explained(v, roster, *kerbal_mass_kg, input, *ut, dt, &frame, &|_, _| [0.0; 3], mass, explain),
                 }
             } else {
                 v.attitude.authority = Authority::default();
@@ -3656,6 +3707,17 @@ impl Core {
         }
         self.told = told;
         traced
+    }
+
+    /// Every vessel's reference frame in line with its height now (CTL-25),
+    /// and the attitude SAS holds in the axes of its frame.
+    fn follow_frames(&mut self) {
+        let ut = self.world.ut;
+        for (id, v) in self.world.vessels.iter_mut() {
+            if attitude::frame::follow_altitude(v, &self.bodies, ut) {
+                self.pending.control.insert(*id);
+            }
+        }
     }
 
     /// The `allocate` records of [`Core::control_attitude`], each with what
@@ -3739,6 +3801,7 @@ impl Core {
         // sample changed, an engine just lit), before the allocation cancels
         // their lean with it (CTL-15); then what the allocation asks for.
         self.solve_dirty();
+        self.follow_frames();
         let traced = self.control_attitude(&held, &input, dt);
         self.solve_dirty();
         self.trace_attitude(traced);
@@ -4181,6 +4244,7 @@ impl Core {
             Op::DevTerrainEdit(e) => self.op_dev_terrain_edit(&e),
             Op::TerrainQuads(t) => self.op_terrain_quads(&t),
             Op::Scenery(s) => self.op_scenery(&s),
+            Op::OfferScenery(o) => self.op_offer_scenery(&o),
             Op::BelowTerrain(b) => self.op_below_terrain(b.vessel),
             Op::SwitchTo(s) => self.op_switch_to(s.vessel),
             Op::Stage(_) => self.op_stage(),
@@ -4208,6 +4272,13 @@ impl Core {
             }
             Op::SetSas(c) => self.op_set_sas(self.control_target_id(c.vessel), c.on),
             Op::SetRcs(c) => self.op_set_rcs(self.control_target_id(c.vessel), c.on),
+            // The gear key, on a vessel with legs or without.
+            Op::SetLegs(c) => self.op_set_legs(self.control_target_id(c.vessel), c.extended, &[]),
+            Op::SetReferenceFrame(c) => match cp::ReferenceFrame::try_from(c.frame) {
+                Ok(cp::ReferenceFrame::Surface) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Surface),
+                Ok(cp::ReferenceFrame::Orbit) => self.op_set_reference_frame(self.control_target_id(c.vessel), ReferenceFrame::Orbit),
+                Err(_) => Outcome::new(cp::Status::InvalidArgument, "there is no such reference frame"),
+            },
             Op::ReportInstall(r) => self.op_report_install(r),
             Op::ReportPartGeometry(r) => self.op_report_part_geometry(&r),
             Op::NewCraft(_) => self.op_new_craft(),
@@ -4295,7 +4366,7 @@ impl Core {
         }
         let Some(doc) = self.world.editor.as_ref() else { return };
         for p in &doc.parts {
-            if before.part(p.id).is_none_or(|old| old.config.shape != p.config.shape || old.name != p.name) {
+            if before.part(p.id).is_none_or(|old| old.config.shape != p.config.shape || old.config.legs_extended != p.config.legs_extended || old.name != p.name) {
                 if let Some(shape) = part_shape(p) {
                     self.editor_shapes.insert(p.id, shape);
                 }
@@ -5273,6 +5344,7 @@ impl Core {
             .parts()
             .map(|p| cp::SimulatedPart {
                 name: p.name.clone(),
+                leg_animation: p.leg.as_ref().map(|l| l.deploy.animation.clone()).unwrap_or_default(),
                 command: p.command,
                 thrust_transform: p.engine.as_ref().map(|e| e.thrust_transform.clone()).unwrap_or_default(),
                 solar: p.solar.as_ref().map(|s| cp::SolarModel {
@@ -5358,6 +5430,7 @@ impl Core {
                 .map(|d| d.name.clone())
                 .collect();
             redefined.extend(taken.actuated);
+            redefined.extend(taken.legs);
             self.redefine(&redefined, true);
             self.comms.invalidate();
         }
@@ -5706,15 +5779,34 @@ impl Core {
         }
     }
 
+    /// The client has a site's scenery (`OfferScenery`): asked for unless
+    /// it is what the server holds.
+    fn op_offer_scenery(&mut self, o: &cp::OfferScenery) -> Outcome {
+        if self.catalog.site(&o.site).is_none_or(|site| site.name != o.site) {
+            return Outcome::new(cp::Status::UnknownTarget, format!("there is no launch site {:?}", o.site));
+        }
+        if !crate::scenery_cache::is_name(&o.name) {
+            return Outcome::new(cp::Status::InvalidArgument, format!("scenery named by {} bytes", o.name.len()));
+        }
+        if self.scenery.get(&o.site).is_none_or(|r| r.name != o.name) {
+            log::info!(target: "ground", "the scenery of {} is asked for", o.site);
+            self.send_control(cp::server_to_client::Kind::SceneryWanted(cp::SceneryWanted { site: o.site.clone(), name: o.name.clone() }));
+        }
+        Outcome::ok()
+    }
+
     fn op_scenery(&mut self, s: &cp::Scenery) -> Outcome {
         let Some(site) = self.catalog.site(&s.site).filter(|site| site.name == s.site).cloned() else {
             return Outcome::new(cp::Status::UnknownTarget, format!("there is no launch site {:?}", s.site));
         };
+        if !crate::scenery_cache::is_name(&s.name) {
+            return Outcome::new(cp::Status::InvalidArgument, format!("scenery named by {} bytes", s.name.len()));
+        }
         let vertices: Vec<[f64; 3]> = s.vertices.iter().map(|v| [v.x, v.y, v.z]).collect();
         match self.physics.scenery(&site, &vertices, &s.triangles) {
             Ok(()) => {
-                self.stand_again_on(&site);
-                let record = crate::scenery_cache::SceneryRecord { site: site.name.clone(), body: site.body, facilities: s.facilities.clone(), vertices, triangles: s.triangles.clone() };
+                self.settle_at(&site);
+                let record = crate::scenery_cache::SceneryRecord { site: site.name.clone(), body: site.body, facilities: s.facilities.clone(), vertices, triangles: s.triangles.clone(), name: s.name.clone() };
                 if self.scenery.get(&site.name) != Some(&record) {
                     self.scenery.insert(site.name.clone(), record.clone());
                     self.out.scenery.push(record);
@@ -5748,44 +5840,27 @@ impl Core {
     }
 
     /// A site's scenery replaced what stood for it (the stand-in pad, or
-    /// older scenery). A vessel standing at the site before its launch is
-    /// stood on the new by its colliders, as a launch is (architecture
-    /// §5.10), not let fall onto it or pushed out of it: the first launch
-    /// of a session meets this, KSP sending the pad's scenery a few seconds
-    /// into the flight. Any other vessel on the ground within the
-    /// scenery's reach (a landed vessel loaded into a server that has only
-    /// the stand-in pads, since scenery is not saved) is lifted out of the
-    /// scenery only if it is in it, by its penetration
-    /// ([`crate::physics::Physics::lift_out_of_scenery`]); one resting on it
-    /// or clear of it is not moved.
-    fn stand_again_on(&mut self, site: &crate::catalog::LaunchSite) {
-        let Some(b) = crate::trajectory::body(&self.bodies, site.body).cloned() else { return };
+    /// older scenery): every vessel off rails within its reach is settled
+    /// on it by the rule of architecture §5.10
+    /// ([`crate::physics::Physics::scenery_came`]). A launch still standing
+    /// as it was launched is stood on it again, not let fall onto it or
+    /// pushed out of it; anything changed since (staged, broken, moved)
+    /// keeps its place, and is lifted only out of scenery it is in,
+    /// together with what it stands on or in and what stands on it.
+    fn settle_at(&mut self, site: &crate::catalog::LaunchSite) {
+        let Some(b) = crate::trajectory::body(&self.bodies, site.body) else { return };
         let (lat, lon) = (site.latitude, site.longitude);
         let site_up = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
-        let back = nova_physics::Q::from_rotation_z(world::meridian(&b, self.world.ut)).inverse();
-        let (mut again, mut lift) = (Vec::new(), Vec::new());
-        for v in self.world.vessels.values_mut() {
-            if v.kinematics.body != site.body || !v.landed() || v.on_rails() {
-                continue;
-            }
-            let fixed = back * nova_physics::V3::from_array(v.kinematics.position);
-            if fixed.normalize_or_zero().angle_between(site_up) * b.radius >= SCENERY_REACH_M {
-                continue;
-            }
-            if v.kinematics.situation == Situation::Prelaunch {
-                v.placed = true;
-                v.carried = None;
-                again.push(v.id);
-            } else {
-                lift.push(v.id);
-            }
-        }
-        for id in again {
-            self.physics.forget(id);
-        }
-        for id in lift {
-            self.physics.lift_out_of_scenery(&mut self.world, &self.bodies, id);
-        }
+        let back = nova_physics::Q::from_rotation_z(world::meridian(b, self.world.ut)).inverse();
+        let near: Vec<VesselId> = self
+            .world
+            .vessels
+            .values()
+            .filter(|v| v.kinematics.body == site.body && !v.on_rails())
+            .filter(|v| (back * nova_physics::V3::from_array(v.kinematics.position)).normalize_or_zero().angle_between(site_up) * b.radius < SCENERY_REACH_M)
+            .map(|v| v.id)
+            .collect();
+        self.physics.scenery_came(&mut self.world, &self.bodies, &near);
     }
 
     /// KSP found `vessel` deep below its ground (architecture §5.10): it is
@@ -6093,6 +6168,15 @@ impl Core {
                     cut,
                     air_density: air_density as f32,
                     mach: mach as f32,
+                    legs: v
+                        .parts
+                        .iter()
+                        .filter_map(|p| {
+                            let l = p.leg.as_ref()?;
+                            let pressed = if l.out { l.up_m - l.short_m } else { 0.0 };
+                            (l.wants() || pressed.abs() > 1e-4).then(|| rp::LegMotion { part: p.id, position: l.deploy.position.at(ut, 1.0) as f32, pressed: pressed as f32 })
+                        })
+                        .collect(),
                 });
             }
         }
@@ -6176,11 +6260,12 @@ impl Core {
         let u0 = if authority { self.input } else { [0.0; 6] };
         let (models, bodies) = (&self.aero, &self.bodies);
         let mass = self.physics.attitude_mass(&self.world, id, ut);
+        let frame = attitude::frame::axes(v, bodies, ut);
         let wrench = |u: &[f64; 6]| -> (nova_physics::V3, nova_physics::V3) {
             let mut c = base.clone();
             let alloc = match aero_moment(models, bodies, &c, ut) {
-                Some(moment) => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &moment, mass),
-                None => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &|_, _| [0.0; 3], mass),
+                Some(moment) => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &frame, &moment, mass),
+                None => attitude::control_vessel_with(&mut c, roster, kerbal_kg, Some(u), ut, TICK_STEP, &frame, &|_, _| [0.0; 3], mass),
             };
             c.attitude.applied = alloc.unwrap_or_default();
             let axes = attitude::actuators::control_axes(&c, roster);
@@ -6279,6 +6364,7 @@ impl Core {
         let from = self.world.ut;
         self.advance_to(ut);
         self.propagate(from);
+        self.follow_frames();
         // In flight, what is materialised still follows the active
         // vessel's distance, on rails as off them (D22).
         self.proximity();
@@ -6508,6 +6594,11 @@ impl Core {
                         self.stress_sent.insert(topic.id, (self.now, topics::stress_joints(v, &self.gauges)));
                     }
                 }
+                if kind == tp::TopicKind::VesselLegs && !self.legs_sent.contains_key(&topic.id) {
+                    if let Some(v) = self.world.vessels.get(&topic.id) {
+                        self.legs_sent.insert(topic.id, (self.now, topics::vessel_legs(v, self.world.ut)));
+                    }
+                }
                 let staging = if kind == tp::TopicKind::VesselStaging {
                     let burning = self.burning(topic.id);
                     self.figures_at.insert(topic.id, (self.now, burning));
@@ -6562,6 +6653,13 @@ impl Core {
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
             Op::SetSas(c) => self.op_set_sas(c.vessel, c.on),
             Op::SetRcs(c) => self.op_set_rcs(c.vessel, c.on),
+            Op::SetLegs(c) => self.op_set_legs(c.vessel, c.extended, &c.parts),
+            Op::SetLegsAtLaunch(c) => self.op_document(|doc, _| doc.set_legs_at_launch(&c.parts, c.extended)),
+            Op::SetReferenceFrame(c) => match tp::ReferenceFrame::try_from(c.frame) {
+                Ok(tp::ReferenceFrame::Surface) => self.op_set_reference_frame(c.vessel, ReferenceFrame::Surface),
+                Ok(tp::ReferenceFrame::Orbit) => self.op_set_reference_frame(c.vessel, ReferenceFrame::Orbit),
+                Err(_) => Outcome::new(cp::Status::InvalidArgument, "there is no such reference frame"),
+            },
             Op::SetExperimentEnabled(c) => self.op_set_experiment_enabled(&c),
             Op::SetTestLoad(c) => self.op_set_test_load(&c),
             Op::SetAntennaDeployed(c) => self.op_set_antenna_deployed(&c),
@@ -6720,8 +6818,9 @@ impl Core {
     }
 
     /// Switch SAS on or off (control.md CTL-7). On, it holds the attitude
-    /// the vessel has now (CTL-9).
+    /// the vessel has now, fixed in its reference frame (CTL-9).
     fn op_set_sas(&mut self, vessel: VesselId, on: bool) -> Outcome {
+        let ut = self.world.ut;
         let Some(v) = self.world.vessels.get_mut(&vessel) else {
             return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
         };
@@ -6729,8 +6828,13 @@ impl Core {
             return Outcome::ok();
         }
         v.attitude.sas = on;
-        v.attitude.hold = on.then_some(v.kinematics.rotation);
+        // On the ground on rails it has turned with the body since its
+        // kinematics were last brought up to date.
+        let rotation = v.rails_kinematics(&self.bodies, ut).map_or(v.kinematics.rotation, |k| k.rotation);
+        attitude::frame::settle(v, &self.bodies, ut);
+        v.attitude.hold = on.then(|| attitude::frame::axes(v, &self.bodies, ut).within(rotation));
         v.attitude.integral = [0.0; 3];
+        v.attitude.rest = Default::default();
         v.dirty = true;
         self.pending.control.insert(vessel);
         Outcome::ok()
@@ -6744,6 +6848,54 @@ impl Core {
         if v.attitude.rcs != on {
             v.attitude.rcs = on;
             v.dirty = true;
+            self.pending.control.insert(vessel);
+        }
+        Outcome::ok()
+    }
+
+    /// Extend or retract landing legs, all of `vessel`'s or `parts` alone
+    /// (landing-legs.md LEG-1). One on its way the other way turns back.
+    fn op_set_legs(&mut self, vessel: VesselId, extended: bool, parts: &[PartId]) -> Outcome {
+        let ut = self.world.ut;
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
+        };
+        for id in parts {
+            match v.part(*id) {
+                Some(p) if p.leg.is_some() => {}
+                Some(p) => return Outcome::new(cp::Status::UnknownTarget, format!("{} is not a landing leg", p.title())),
+                None => return Outcome::new(cp::Status::UnknownTarget, format!("no part {id} on the vessel")),
+            }
+        }
+        if v.parts.iter().all(|p| p.leg.is_none()) {
+            return Outcome::new(cp::Status::UnknownTarget, format!("{} has no landing legs", v.name));
+        }
+        let mut turned = Vec::new();
+        for p in v.parts.iter_mut().filter(|p| parts.is_empty() || parts.contains(&p.id)) {
+            let Some(leg) = p.leg.as_mut().filter(|l| l.extend != extended) else { continue };
+            // Its motor starts with the power the next advance gives it.
+            leg.deploy.position = world::Level { ut, value: leg.deploy.position.at(ut, 1.0), rate: 0.0 };
+            leg.extend = extended;
+            leg.pace = 1.0;
+            leg.power = 0.0;
+            turned.push(p.id);
+        }
+        if !turned.is_empty() {
+            v.dirty = true;
+            self.pending.power_changed(vessel, turned.iter().copied());
+            self.out_parts.entry(vessel).or_default().extend(turned);
+        }
+        Outcome::ok()
+    }
+
+    /// Put a vessel in the reference frame the player chose (CTL-25).
+    fn op_set_reference_frame(&mut self, vessel: VesselId, frame: ReferenceFrame) -> Outcome {
+        let ut = self.world.ut;
+        let Some(v) = self.world.vessels.get_mut(&vessel) else {
+            return Outcome::new(cp::Status::UnknownTarget, "there is no such vessel");
+        };
+        if v.attitude.frame != frame {
+            attitude::frame::choose(v, &self.bodies, ut, frame);
             self.pending.control.insert(vessel);
         }
         Outcome::ok()
@@ -7095,8 +7247,8 @@ fn explained_json(e: &attitude::Explained, result: serde_json::Value, rotation: 
         })
         .collect();
     let sas = match &e.sas {
-        Some(s) => serde_json::json!({ "mode": s.mode, "target": s.target, "error": s.error, "foreseen_moment": s.foreseen }),
-        None => serde_json::json!({ "mode": "off", "target": null, "error": null, "foreseen_moment": null }),
+        Some(s) => serde_json::json!({ "mode": s.mode, "rest": s.rest, "target": s.target, "error": s.error, "foreseen_moment": s.foreseen }),
+        None => serde_json::json!({ "mode": "off", "rest": null, "target": null, "error": null, "foreseen_moment": null }),
     };
     serde_json::json!({
         "rotation": rotation,

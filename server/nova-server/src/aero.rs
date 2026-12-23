@@ -384,6 +384,9 @@ fn rest_pose(p: &Placement) -> Pose {
 /// (`Deploy::start` keeps the start in `position.value` until
 /// `Deploy::settle`), so a panel unfolding is still `Folded`.
 pub fn shape_key(p: &Part) -> ShapeKey {
+    if let Some(leg) = &p.leg {
+        return if leg.settled_out { ShapeKey::Extended } else { ShapeKey::Folded };
+    }
     match p.deploy_ramp() {
         None => ShapeKey::Fixed,
         Some(d) if d.position.value >= 1.0 => ShapeKey::Extended,
@@ -392,11 +395,14 @@ pub fn shape_key(p: &Part) -> ShapeKey {
 }
 
 /// The state a part of the document flies in when launched: folded, if it
-/// unfolds at all. `World::launch_craft` folds exactly the parts
+/// unfolds at all, but a landing leg the craft has out (EDIT-38).
+/// `World::launch_craft` folds exactly the parts
 /// [`PartDef::deployable`] names (POW-12, THERM-3, COMM-3), so the editor
 /// sees the shape flight starts with (AERO-15).
-fn doc_shape_key(def: &PartDef) -> ShapeKey {
-    if def.deployable() {
+fn doc_shape_key(def: &PartDef, legs_extended: bool) -> ShapeKey {
+    if def.leg.is_some() && legs_extended {
+        ShapeKey::Extended
+    } else if def.deployable() {
         ShapeKey::Folded
     } else {
         ShapeKey::Fixed
@@ -499,7 +505,7 @@ pub fn doc_shape(doc: &CraftDoc) -> VesselShape {
             let def = p.def.as_deref();
             let shape = def.and_then(|d| match &d.shape {
                 Some(procedural) => Some((Arc::new(crate::shape::aero_mesh(procedural, &p.config.shape)), None)),
-                None => d.shape(doc_shape_key(d)).map(|s| (s.clone(), None)),
+                None => d.shape(doc_shape_key(d, p.config.legs_extended)).map(|s| (s.clone(), None)),
             });
             let parent = adapters.get(&p.parent).copied().unwrap_or(p.parent);
             take(p.id, parent, def, origin.then(&rest_pose(&p.placement)), shape).part

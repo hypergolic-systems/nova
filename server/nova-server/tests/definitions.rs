@@ -1869,7 +1869,7 @@ fn the_install_answer_names_the_actuator_transforms() {
     assert!(simulated.iter().filter(|p| p.name != "rcsBlock").all(|p| p.rcs_transform.is_empty()));
 }
 
-/// `attitude-stock`, the craft `nova-attitude` flies in KSP: on the shipped
+/// `attitude-stock`, the craft `flight/attitude` flies in KSP: on the shipped
 /// definitions and the extracted attach nodes, its RCS blocks and its
 /// hydrazine tank sit on the FL-T400's side as stock's editor puts a part
 /// on a surface: each part's surface node on the tank's surface and the

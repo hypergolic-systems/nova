@@ -98,6 +98,14 @@ pub fn quads(w: &cp::TerrainWanted, bodies: &nova_sim::Ephemeris, sites: &[Launc
     Some(cp::TerrainQuads { request_id: w.request_id, body: w.body, quads })
 }
 
+/// Scenery with its name: a digest of what it holds, as KSP's is.
+pub fn named(s: cp::Scenery) -> cp::Scenery {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    prost::Message::encode_to_vec(&s).hash(&mut h);
+    cp::Scenery { name: h.finish().to_le_bytes().to_vec(), ..s }
+}
+
 /// A launch site's pad as KSP sends its colliders (`Scenery`): a square
 /// slab, its top face at the site's altitude, body-fixed axes.
 pub fn site_scenery(body: &nova_sim::Body, site: &LaunchSite) -> cp::Scenery {
@@ -120,7 +128,7 @@ pub fn site_scenery(body: &nova_sim::Body, site: &LaunchSite) -> cp::Scenery {
     for [a, b, c, d] in quads {
         triangles.extend([a, b, c, a, c, d]);
     }
-    cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }
+    named(cp::Scenery { site: site.name.clone(), vertices, triangles, ..Default::default() })
 }
 
 /// A body's quad lattice as KSP reports it (`BodyDef.lattice`).

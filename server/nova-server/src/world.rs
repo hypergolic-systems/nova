@@ -288,6 +288,8 @@ pub struct Devices {
     /// it while it runs (POW-22). With its store empty, what the wheel can
     /// draw, whatever it was asked for.
     pub wheel_refill: f64,
+    /// A landing leg's motor (LEG-2).
+    pub leg: f64,
 }
 
 /// A probe core's store of commands, bytes (command.md CMD-1 to CMD-4):
@@ -423,6 +425,8 @@ pub struct Part {
     pub antenna_deploy: Option<Deploy>,
     /// Parachutes: where it is in its deployment (aero.md AERO-16).
     pub chute: Option<ChuteState>,
+    /// Landing legs.
+    pub leg: Option<LegState>,
     /// Antenna relay mode on/off (COMM-4).
     pub antenna_relay: bool,
     /// Antenna tripped offline due to power shortage (COMM-7).
@@ -434,6 +438,79 @@ pub struct Part {
     /// Engines: fraction of maximum thrust being delivered, from the solver.
     pub thrust_fraction: f64,
     pub devices: Devices,
+}
+
+/// A landing leg (landing-legs.md LEG-18): what the player asked of it, how
+/// far its motor has it, and what its strut does.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LegState {
+    pub deploy: Deploy,
+    /// What was asked for last (LEG-1).
+    pub extend: bool,
+    /// The shape it last came to rest in: out, or folded.
+    pub settled_out: bool,
+    /// It has swung out and stands on what it meets (LEG-3).
+    pub out: bool,
+    /// How far up its axis from fully extended its strut would be with no
+    /// load, and is, m.
+    pub short_m: f64,
+    pub up_m: f64,
+    /// The share of its motor's pace its load lets it have (LEG-4), and the
+    /// share of its power it gets (LEG-2).
+    pub pace: f64,
+    pub power: f64,
+    /// What it bore along its axis in the last step, N, and whether its foot
+    /// is on the ground.
+    pub load_n: f64,
+    pub down: bool,
+}
+
+impl LegState {
+    /// At rest, folded or out.
+    pub fn at_rest(ut: f64, out: bool) -> LegState {
+        LegState {
+            deploy: if out { Deploy::extended(ut) } else { Deploy::folded(ut) },
+            extend: out,
+            settled_out: out,
+            out,
+            short_m: 0.0,
+            up_m: 0.0,
+            pace: 1.0,
+            power: 0.0,
+            load_n: 0.0,
+            down: false,
+        }
+    }
+
+    /// It has way to go, whether or not it moves: its motor draws (LEG-2).
+    pub fn wants(&self) -> bool {
+        let p = &self.deploy.position;
+        p.rate != 0.0 || p.value != if self.extend { 1.0 } else { 0.0 }
+    }
+
+    /// Its motor's speed from `ut` on, `deploy_s` the whole way at full pace.
+    pub fn drive(&mut self, deploy_s: f64, ut: f64) {
+        let way = if !self.wants() {
+            0.0
+        } else if self.extend {
+            1.0
+        } else {
+            -1.0
+        };
+        let rate = way * self.pace * self.power / deploy_s;
+        if self.deploy.position.rate != rate {
+            self.deploy.position = Level { ut, value: self.deploy.position.at(ut, 1.0), rate };
+        }
+    }
+
+    /// It rests as it was asked to be at the end of its way.
+    pub fn settle(&mut self, ut: f64) -> bool {
+        let done = self.deploy.settle(ut);
+        if done {
+            self.settled_out = self.extend;
+        }
+        done
+    }
 }
 
 /// Where a parachute is in its deployment (aero.md AERO-16).
@@ -500,10 +577,10 @@ impl Part {
         self.antenna_deployed() && !self.antenna_tripped && (self.antenna_relay || self.antenna_originating)
     }
 
-    /// The deploy ramp to report to KSP for animation posing (solar panel or
-    /// deployable antenna).
+    /// The deploy ramp to report to KSP for animation posing (solar panel,
+    /// deployable antenna or landing leg).
     pub fn deploy_ramp(&self) -> Option<&Deploy> {
-        self.deploy.as_ref().or(self.antenna_deploy.as_ref())
+        self.deploy.as_ref().or(self.antenna_deploy.as_ref()).or(self.leg.as_ref().map(|l| &l.deploy))
     }
 
     /// Thrust in newtons.
@@ -590,9 +667,20 @@ pub enum SasMode {
     Hold,
 }
 
+/// What a vessel's attitude and motion are measured against, by SAS and by
+/// the navball alike (CTL-25). *Target* waits for targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReferenceFrame {
+    /// Turns with the body below.
+    #[default]
+    Surface,
+    /// Does not turn.
+    Orbit,
+}
+
 /// How a vessel is flown: what the player set (saved) and what attitude
 /// control works out each step (not saved).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Attitude {
     /// CTL-7.
     pub sas: bool,
@@ -602,8 +690,16 @@ pub struct Attitude {
     /// The part it is controlled from, if the player chose one; `None`:
     /// the default (CTL-12).
     pub control_point: Option<PartId>,
-    /// The attitude SAS holds, inertial (CTL-9); set when SAS is switched on.
+    /// CTL-25: the switch with altitude's or the player's choice.
+    pub frame: ReferenceFrame,
+    /// The side of the switch with altitude it is on: close to the ground.
+    /// Passing to the other sets `frame` ([`crate::attitude::frame`]).
+    pub low: bool,
+    /// The attitude SAS holds (CTL-9), in the axes that turn with
+    /// `hold_body`; inertial for none. Set when SAS is switched on.
     pub hold: Option<[f64; 4]>,
+    /// Kept by [`crate::attitude::frame::settle`], with or without a hold.
+    pub hold_body: Option<u32>,
     // Not saved.
     /// The answer the server's physics applies in the step being advanced,
     /// and the resource simulation books for it (control.md CTL-22).
@@ -616,11 +712,42 @@ pub struct Attitude {
     /// `authority` with what it was worked out from, kept until that moves.
     pub authority_kept: Option<crate::attitude::allocate::KeptAuthority>,
     pub integral: [f64; 3],
+    /// Whether it stands on the ground by itself, or SAS holds it there
+    /// (CTL-9).
+    pub rest: crate::attitude::rest::Rest,
+    /// What SAS's hold asked for in the last step, all of it, root axes,
+    /// N m.
+    pub sas_torque: [f64; 3],
     /// The vessel's `revision` the answers above were worked out for: a
     /// change of structure drops them.
     pub revision: u64,
     /// The control point `integral` was gathered about.
     pub controlled_from: Option<PartId>,
+}
+
+/// A new vessel's, standing on the ground.
+impl Default for Attitude {
+    fn default() -> Attitude {
+        Attitude {
+            sas: false,
+            sas_mode: SasMode::Hold,
+            rcs: false,
+            control_point: None,
+            frame: ReferenceFrame::Surface,
+            low: true,
+            hold: None,
+            hold_body: None,
+            applied: Allocation::default(),
+            told: Allocation::default(),
+            authority: Authority::default(),
+            authority_kept: None,
+            integral: [0.0; 3],
+            rest: Default::default(),
+            sas_torque: [0.0; 3],
+            revision: 0,
+            controlled_from: None,
+        }
+    }
 }
 
 impl Attitude {
@@ -633,16 +760,31 @@ impl Attitude {
             sas_mode,
             rcs,
             control_point,
+            frame,
+            low,
             hold,
+            hold_body,
             applied: _,
             told: _,
             authority: _,
             authority_kept: _,
             integral: _,
+            rest: _,
+            sas_torque: _,
             revision: _,
             controlled_from: _,
         } = self;
-        Attitude { sas: *sas, sas_mode: *sas_mode, rcs: *rcs, control_point: *control_point, hold: *hold, ..Default::default() }
+        Attitude {
+            sas: *sas,
+            sas_mode: *sas_mode,
+            rcs: *rcs,
+            control_point: *control_point,
+            frame: *frame,
+            low: *low,
+            hold: *hold,
+            hold_body: *hold_body,
+            ..Default::default()
+        }
     }
 }
 
@@ -708,6 +850,19 @@ pub struct Vessel {
     /// such as an engine's bell can reach below). Every other vessel on the
     /// ground resumes exactly where it stood.
     pub placed: bool,
+    /// Where a launch was stood on its ground, before its launch, until its
+    /// structure changes, as its landing legs have moved it since: a vessel
+    /// still there has not moved otherwise
+    /// (`stands_as_launched` in physics.rs).
+    pub stood: Option<Stood>,
+}
+
+/// Where a vessel was stood on the ground: its root's place and attitude in
+/// the body's turning frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stood {
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
 }
 
 /// What a vessel in the server's physics carries from step to step beyond
@@ -927,6 +1082,7 @@ impl Vessel {
         self.surface = None;
         self.kinematics.body = orbit.body;
         self.kinematics.situation = orbit_situation(bodies, &orbit);
+        crate::attitude::frame::settle(self, bodies, ut);
         self.dirty = true;
     }
 
@@ -1635,6 +1791,8 @@ impl World {
                 antenna_deploy: pd.antenna_deploy().map(|_| Deploy::folded(ut)),
                 // Packed until its stage fires (AERO-16).
                 chute: pd.parachute.as_ref().map(|_| ChuteState::Stowed),
+                // Folded, or as the craft asks (EDIT-38).
+                leg: pd.leg.as_ref().map(|_| LegState::at_rest(ut, cp.legs_extended)),
                 antenna_relay: pd.antenna.is_some() && cp.antenna_relay,
                 antenna_tripped: false,
                 antenna_originating: false,
@@ -1674,6 +1832,7 @@ impl World {
                 held_for_ground: false,
                 carried: None,
                 placed: true,
+                stood: None,
                 attitude: Default::default(),
             },
         );
@@ -1774,12 +1933,16 @@ impl World {
                 held_for_ground: false,
                 carried: None,
                 placed: false,
-                // A vessel that separates keeps the switches (CTL-7); SAS
-                // holds what the piece has at its first controlled frame.
+                stood: None,
+                // A vessel that separates keeps the switches (CTL-7) and
+                // the frame (CTL-25); SAS holds what the piece has at its
+                // first controlled frame.
                 attitude: Attitude {
                     sas: v.attitude.sas,
                     sas_mode: v.attitude.sas_mode,
                     rcs: v.attitude.rcs,
+                    frame: v.attitude.frame,
+                    low: v.attitude.low,
                     ..Default::default()
                 },
             };
@@ -1789,6 +1952,7 @@ impl World {
         }
         if let Some(v) = self.vessels.get_mut(&vessel) {
             v.revision += 1;
+            v.stood = None;
             v.dirty = true;
             v.normalise();
             v.kind = v.classify(&self.roster);
@@ -1835,6 +1999,7 @@ impl World {
         self.crew_lost(&aboard);
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
         v.parts.retain(|p| !gone.contains(&p.id));
+        v.stood = None;
         let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = heads.into_iter().map(|(head, k)| (subtree(v, head), k)).collect();
         v.revision += 1;
         v.dirty = true;
@@ -1992,7 +2157,7 @@ pub fn spin(b: &nova_sim::Body) -> f64 {
     }
 }
 
-fn quat_about_z(angle: f64) -> [f64; 4] {
+pub(crate) fn quat_about_z(angle: f64) -> [f64; 4] {
     [0.0, 0.0, (0.5 * angle).sin(), (0.5 * angle).cos()]
 }
 
@@ -2305,7 +2470,7 @@ mod tests {
                 feeds: vec![],
                 placement: Default::default(),
                 tanks: None,
-                antenna_relay: false,
+                antenna_relay: false, legs_extended: false,
                 shape: Default::default(),
                 seat_titles: Vec::new(), source: (0, 0),
             }],

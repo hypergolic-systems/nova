@@ -265,6 +265,11 @@ fn sas_holds_against_an_aerodynamic_moment() {
     put(&mut c, v, position, velocity, IDENTITY);
     let hold = |c: &mut ScriptedClient| set_motion(c, v, position, velocity, None);
 
+    // Low, the frame has gone to surface: back to orbit, in which what SAS
+    // holds is still in the inertial frame too (CTL-25).
+    c.step().unwrap();
+    hold(&mut c);
+    c.command_ok(cp::command::Op::SetReferenceFrame(cp::SetReferenceFrame { vessel: v, frame: cp::ReferenceFrame::Orbit as i32 })).unwrap();
     sas_on(&mut c, v);
     for _ in 0..(10.0 / DT) as usize {
         c.step().unwrap();

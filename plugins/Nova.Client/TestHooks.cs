@@ -41,6 +41,18 @@ namespace Nova.Client {
           };
           return true;
         }
+        // A pilot outside KSP: the stick as `input` sets it and stock's
+        // throttle, in one call, answered with the newest snapshot as it
+        // came (nova_realtime.proto Snapshot, base64) and the tick of the
+        // last input sent (the next is for a later one).
+        case "fly": {
+          inputOverride = new[] {
+            Number(args, "pitch", 0), Number(args, "yaw", 0), Number(args, "roll", 0),
+            Number(args, "x", 0), Number(args, "y", 0), Number(args, "z", 0),
+          };
+          FlightInputHandler.state.mainThrottle = (float)Number(args, "throttle", 0);
+          return HookPilotView();
+        }
         // Each puppet as stock has it after the frame (latitude, longitude,
         // altitude of its root part, read in LateUpdate) against where the
         // pose it was placed from is at its UT, and the viewer's clocks.
@@ -105,9 +117,14 @@ namespace Nova.Client {
         case "planet_film": return args.ContainsKey("directory") ? Planet.HeldCamera.Film(Text(args, "directory", ""), (int)Number(args, "frames", 60), Number(args, "step", 1.0 / 30)) : Planet.HeldCamera.Filmed();
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
-        // what was recorded and clears it.
+        // what was recorded and clears it, and `heard` the snapshots that
+        // arrived meanwhile, each as `snapshot` gives the newest. `frames`
+        // gives every frame KSP drew meanwhile, and whether the picture
+        // stood in it: what a puppet's own frames are counted against.
         case "track": return HookTrack(args);
         case "tracked": return HookTracked();
+        case "heard": return HookHeard();
+        case "frames": return HookFrames();
         // The player's warp, as stock's warp keys set it (Patches.cs 40):
         // stock's setRate called with the change marked the player's. With
         // `button`, through stock's own warp button instead
@@ -159,10 +176,7 @@ namespace Nova.Client {
             for (int i = 0; i < state.Meshes.Count; i++) request.Wanteds.Add(new P.MeshWanted { Part = part, State = state.State, Mesh = (uint)i });
           var answers = new List<object>();
           foreach (P.PartMeshes answer in PartMeshes.Answer(request)) {
-            using (var buffer = new System.IO.MemoryStream()) {
-              ProtoBuf.Serializer.Serialize(buffer, answer);
-              answers.Add(Convert.ToBase64String(buffer.ToArray()));
-            }
+            answers.Add(Encoded(answer));
           }
           return answers;
         }
@@ -324,9 +338,24 @@ namespace Nova.Client {
         // `lon` (degrees) also the surface there both ways: as a patch
         // samples it and as stock's TerrainAltitude has it.
         case "terrain": return HookTerrain(args);
+        // What the last look at a launch site's scenery found (`site`, by
+        // default the launch pad) against where KSP draws it now; with
+        // `again=true`, look at the sites once more in this scene.
+        case "scenery":
+          if (Text(args, "again", "false").ToLowerInvariant() == "true") sceneryGatheredIn.Clear();
+          return SceneryAsDrawn(Text(args, "site", "LaunchPad"));
         // Every finest-level quad stock has built against the same quad
         // built as the server is sent it (StockQuads.cs).
         case "terrain_quads": return HookTerrainQuads();
+        // One quad as a TerrainWanted for it would be answered now
+        // (TerrainQuad, base64; nothing is sent).
+        case "terrain_quad": {
+          var body = FlightGlobals.Bodies[(int)Number(args, "body", FlightGlobals.GetHomeBodyIndex())];
+          var key = new Viewer.QuadKey((uint)Number(args, "face", 0), (uint)Number(args, "level", 0), (uint)Number(args, "x", 0), (uint)Number(args, "y", 0));
+          P.TerrainQuad quad = StockQuads.Build(body, key, out string why, out bool _);
+          if (quad == null) throw new ArgumentException("no quad " + key + " of " + body.bodyName + ": " + why);
+          return Encoded(quad);
+        }
         // ---- The world beyond the flight scene ------------------------------
         case "ksp_vessels": return HookKspVessels();
         case "tracking": return HookTracking();
@@ -473,6 +502,7 @@ namespace Nova.Client {
         ["building_frames"] = t.BuildingFrames,
         ["total_ms"] = t.TotalMs,
         ["scenery_looks"] = t.SceneryLooks,
+        ["scenery_offered"] = t.SceneryOffered,
         ["scenery_sent"] = t.ScenerySent,
         ["last_scenery"] = t.LastScenery,
         ["below_terrain_sent"] = t.BelowTerrainSent,
@@ -494,6 +524,14 @@ namespace Nova.Client {
         answer["radius_max_m"] = body.pqsController != null ? body.pqsController.radiusMax - body.pqsController.radius : 0.0;
       }
       return answer;
+    }
+
+    // A message as its bytes, base64.
+    static string Encoded<T>(T message) {
+      using (var buffer = new System.IO.MemoryStream()) {
+        ProtoBuf.Serializer.Serialize(buffer, message);
+        return Convert.ToBase64String(buffer.ToArray());
+      }
     }
 
     // Each finest-level quad stock has built (and not subdivided) on any
@@ -720,7 +758,7 @@ namespace Nova.Client {
           ["ocean"] = body.ocean,
           ["highest_terrain_m"] = HighestTerrain(body),
           // Stock's own air, for the harness to hold Nova's data against
-          // (nova-ephemeris); nothing of Nova's reads it.
+          // (fleet/ephemeris); nothing of Nova's reads it.
           ["air"] = StockAir(body),
           // Where the scene has it now, from its transform: what is drawn,
           // and what a vessel's position is measured from.
@@ -1092,6 +1130,9 @@ namespace Nova.Client {
           entry["sas"] = v.ActionGroups[KSPActionGroup.SAS];
           entry["rcs"] = v.ActionGroups[KSPActionGroup.RCS];
           entry["control_point"] = controlStates.TryGetValue(lv.Id, out P.VesselControlState control) ? control.ControlPoint : 0;
+          // The frame the server named, and stock's speed display (CTL-25).
+          entry["frame"] = control != null ? control.Frame.ToString() : null;
+          if (v == FlightGlobals.ActiveVessel) entry["speed_mode"] = FlightGlobals.speedDisplayMode.ToString();
           Part reference = v.GetReferenceTransformPart();
           entry["reference_part"] = reference != null ? reference.persistentId : 0;
           double kspMass = 0, serverMass = 0, thrust = 0;
@@ -1127,6 +1168,11 @@ namespace Nova.Client {
                 ["engine_state"] = output != null ? output.EngineState.ToString() : P.EngineState.EngineStateUnspecified.ToString(),
                 // Where the deploy animation is posed, 0..1; -1 if none.
                 ["deploy"] = nova != null ? nova.DeployPosed : -1.0,
+                // A landing leg: how far its strut is drawn pressed in, and
+                // its sole above the ground KSP draws under it, m (null: none near).
+                ["leg_out"] = output != null && output.Deploy != null ? Math.Min(1.0, Math.Max(0.0, output.Deploy.Value + output.Deploy.Rate * (ut - output.Deploy.Ut))) : -1.0,
+                ["leg_pressed"] = nova != null && nova.Leg != null ? (object)nova.Leg.Pressed : null,
+                ["leg_gap"] = nova != null && nova.Leg != null && !float.IsNaN(nova.Leg.Gap) ? (object)nova.Leg.Gap : null,
                 // Attitude control's settings, as the server last sent them.
                 ["gimbal"] = output != null && output.Gimbal != null ? new List<object> { output.Gimbal.X, output.Gimbal.Y } : new List<object> { 0.0, 0.0 },
                 ["rcs_throttles"] = Objects(output != null ? output.RcsThrottles : null),

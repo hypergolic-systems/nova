@@ -64,6 +64,8 @@ namespace Nova.Client {
     readonly List<uint> drawnIds = new List<uint>();
     long restartsSeen;
     bool viewerPaused;
+    // The wall this frame is drawn for.
+    double viewerNow;
     // What becomes of stock's warp changes (Viewer/Warp.cs).
     readonly WarpRule warpRule = new WarpRule();
     // Who is calling stock's TimeWarp.setRate now (Patches.cs 39): the
@@ -79,8 +81,8 @@ namespace Nova.Client {
     sealed class Placed {
       public ulong Revision;
       public uint Body;
-      public double Ut;
-      public Vector3d Inertial, Velocity;
+      public double Ut, Tau;
+      public Vector3d Inertial, Velocity, Correction;
       public PoseMode Mode;
       public int Frame;
     }
@@ -144,12 +146,14 @@ namespace Nova.Client {
         FollowActive();
         MirrorControl();
       }
-      double now = Clock.Now();
+      double now = viewerNow = Clock.Now();
       arrivals.Clear();
       realtime.Drain(arrivals);
       bool paused = flight && FlightDriver.Pause;
       if (paused) {
-        // Nothing is ticked, sent or drawn.
+        // Nothing is ticked, sent or drawn; what the server did before the
+        // pause reached it is still taken in.
+        foreach (Arrival a in arrivals) playout.Observe(a.Snapshot, a.At);
         viewerPaused = true;
         return;
       }
@@ -165,17 +169,22 @@ namespace Nova.Client {
 
       foreach (KeyValuePair<uint, P.VesselControlState> kv in controlStates) prediction.Sas[kv.Key] = kv.Value.Sas;
       drawnIds.Clear();
-      if (flight) foreach (LiveVessel lv in live.Values) if (lv.Vessel != null) drawnIds.Add(lv.Id);
+      if (flight) {
+        foreach (LiveVessel lv in live.Values) {
+          playout.Structure[lv.Id] = lv.Revision;
+          if (lv.Vessel != null) drawnIds.Add(lv.Id);
+        }
+      }
       uint flown = flight ? serverActive : 0;
       Dictionary<uint, Drawn> drawn = playout.Frame(now, arrivals, drawnIds, prediction, flown);
+      if (tracking) foreach (Arrival a in arrivals) if (a.Snapshot.Epoch == epoch && heard.Count < 20000) heard.Add(SnapshotRecord(a.Snapshot));
       if (playout.Restarts != restartsSeen) {
         restartsSeen = playout.Restarts;
         realtime.Forget();
-        prediction.Restart();
       }
 
-      // KSP's UT is the playout's.
-      double ut = playout.UtAt(playout.Tau);
+      // KSP's UT is the playout's, and stands while its drawing does.
+      double ut = playout.Ut;
       if (Num.IsFinite(ut)) {
         Planetarium.SetUniversalTime(ut);
         // Outside flight stock does not turn the bodies; in flight they
@@ -228,8 +237,31 @@ namespace Nova.Client {
       Vector3d velocity = new Vector3d(d.Pose.Velocity.X, d.Pose.Velocity.Y, d.Pose.Velocity.Z);
       Quat q = d.Pose.Rotation;
       PlaceAt(v, body, inertial, velocity, new Frames.Quat(q.X, q.Y, q.Z, q.W), d.Ut);
-      lastPlaced[lv.Id] = new Placed { Revision = d.Revision, Body = d.Body, Ut = d.Ut, Inertial = inertial, Velocity = velocity, Mode = d.Mode, Frame = Time.frameCount };
+      lastPlaced[lv.Id] = new Placed { Revision = d.Revision, Body = d.Body, Ut = d.Ut, Tau = d.Tau, Inertial = inertial, Velocity = velocity, Mode = d.Mode, Frame = Time.frameCount, Correction = new Vector3d(d.Correction.X, d.Correction.Y, d.Correction.Z) };
       stats.Placements++;
+    }
+
+    // A landing leg as its vessel was last placed: how far out its motor has
+    // it, 0..1, and how far the ground has its strut in, m. False before
+    // the server has said anything of it.
+    internal static bool LegDrawn(Part part, out float position, out float pressed) {
+      position = pressed = 0f;
+      NovaClient nova = Instance;
+      if (nova == null || part.vessel == null) return false;
+      uint id = nova.ServerIdOf(part.vessel);
+      double ut = Planetarium.GetUniversalTime();
+      if (id != 0 && nova.lastPlaced.TryGetValue(id, out Placed p)) {
+        ut = p.Ut;
+        if (nova.playout.Leg(id, p.Tau, part.persistentId, out double x, out double y)) {
+          position = (float)x;
+          pressed = (float)Math.Max(0.0, y);
+          return true;
+        }
+      }
+      P.PartOutput output = Output(part.persistentId);
+      if (output == null || output.Deploy == null) return false;
+      position = (float)(output.Deploy.Value + output.Deploy.Rate * Math.Max(0.0, ut - output.Deploy.Ut));
+      return true;
     }
 
     // Place `v` at an inertial position, velocity and attitude of the
@@ -367,17 +399,25 @@ namespace Nova.Client {
     // camera, the floating origin): where stock has each puppet's root
     // part, as latitude, longitude and altitude, against where the pose it
     // was placed from is at its UT (Frames.Surface): the frame rule
-    // checked end to end (Task 16's nova-placement).
+    // checked end to end (Task 16's viewer/placement).
     internal void ViewerLate() {
       if (!Active || !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) return;
       Observe();
+      if (tracking && frames.Count < 20000)
+        frames.Add(new Dictionary<string, object> { ["frame"] = Time.frameCount, ["stands"] = viewerPaused || playout.Hold.Holding });
       foreach (LiveVessel lv in live.Values) {
         Vessel v = lv.Vessel;
         if (v == null || v.state == Vessel.State.DEAD || v.rootPart == null || !lastPlaced.TryGetValue(lv.Id, out Placed p)) continue;
         if (tracking && p.Frame == Time.frameCount && tracked.Count < 20000)
           tracked.Add(new Dictionary<string, object> {
+            ["frame"] = Time.frameCount, ["real"] = viewerNow, ["velocity"] = Triple(p.Velocity.x, p.Velocity.y, p.Velocity.z), ["scene_ut"] = Planetarium.GetUniversalTime(),
+            ["newest_ut"] = playout.Newest != null ? playout.Newest.Ut : p.Ut,
             ["vessel"] = lv.Id, ["ut"] = p.Ut, ["body"] = p.Body, ["mode"] = p.Mode.ToString(),
             ["position"] = Triple(p.Inertial.x, p.Inertial.y, p.Inertial.z),
+            ["rotation"] = DrawnRotation(v, p),
+            // As Unity has it, of the part the vessel is controlled from.
+            ["reference"] = Four(v.ReferenceTransform.rotation),
+            ["correction"] = Triple(p.Correction.x, p.Correction.y, p.Correction.z),
           });
         if (FlightGlobals.Bodies == null || p.Body >= FlightGlobals.Bodies.Count) continue;
         CelestialBody body = FlightGlobals.Bodies[(int)p.Body];
@@ -400,15 +440,49 @@ namespace Nova.Client {
       }
     }
 
-    // TEST HOOKS ONLY (op=track, op=tracked): every pose a puppet was
-    // placed at, frame by frame, in the server's inertial frame at its UT.
+    // TEST HOOKS ONLY (op=track, op=tracked, op=heard, op=frames): every pose a puppet
+    // was placed at, frame by frame, in the server's inertial frame at its
+    // UT, with the attitude its root part's transform has and the correction
+    // still in it (Drawn.Correction); every snapshot that arrived
+    // meanwhile; and every frame KSP drew, puppets or none, with whether the
+    // picture stood in it (paused, or held from a stage), when a puppet
+    // left alone is where it belongs.
     bool tracking;
     readonly List<object> tracked = new List<object>();
+    readonly List<object> heard = new List<object>();
+    readonly List<object> frames = new List<object>();
+
+    // The attitude KSP draws `v` at, read off its root part's transform and
+    // taken back to the server's inertial frame at the UT it was placed for
+    // (PlaceAt, the other way).
+    static List<object> DrawnRotation(Vessel v, Placed p) {
+      if (FlightGlobals.Bodies == null || p.Body >= FlightGlobals.Bodies.Count) return null;
+      CelestialBody body = FlightGlobals.Bodies[(int)p.Body];
+      double turn = DrawnMeridian(body) - Frames.MeridianAngle(body, p.Ut);
+      Frames.Quat q = Frames.Quat.AboutZ(-turn) * Frames.RotationToInertial(v.rootPart.transform.rotation);
+      return new List<object> { q.X, q.Y, q.Z, q.W };
+    }
 
     object HookTrack(Dictionary<string, object> args) {
       tracking = Text(args, "on", "true").ToLowerInvariant() == "true";
-      if (tracking) tracked.Clear();
+      if (tracking) {
+        tracked.Clear();
+        heard.Clear();
+        frames.Clear();
+      }
       return tracking;
+    }
+
+    object HookFrames() {
+      var list = new List<object>(frames);
+      frames.Clear();
+      return list;
+    }
+
+    object HookHeard() {
+      var list = new List<object>(heard);
+      heard.Clear();
+      return list;
     }
 
     object HookTracked() {
@@ -445,11 +519,22 @@ namespace Nova.Client {
       return PlacedNow(lv) && ServerPhysicsHolds(serverActive);
     }
 
+    static List<object> Four(Quaternion q) => new List<object> { q.x, q.y, q.z, q.w };
     static List<object> Triple(double x, double y, double z) => new List<object> { x, y, z };
 
-    object HookSnapshot() {
+    // What a pilot outside KSP flies on (TestHooks, `fly`).
+    object HookPilotView() {
       R.Snapshot s = playout.Newest;
-      if (s == null) return null;
+      int sent = realtime != null ? realtime.Sent.Count : 0;
+      return new Dictionary<string, object> {
+        ["snapshot"] = s != null ? Encoded(s) : null,
+        ["tag"] = sent > 0 ? realtime.Sent.Keys[sent - 1] : 0ul,
+      };
+    }
+
+    object HookSnapshot() => playout.Newest != null ? SnapshotRecord(playout.Newest) : null;
+
+    Dictionary<string, object> SnapshotRecord(R.Snapshot s) {
       var vessels = new List<object>();
       foreach (R.VesselMotion m in s.Vessels) {
         vessels.Add(new Dictionary<string, object> {
@@ -482,6 +567,12 @@ namespace Nova.Client {
           ["centre_of_mass"] = r.CentreOfMass != null ? Triple(r.CentreOfMass.X, r.CentreOfMass.Y, r.CentreOfMass.Z) : Triple(0, 0, 0),
           ["contact"] = r.Contact,
           ["supply_limited"] = r.SupplyLimited,
+          // Its principal moments of inertia, kg m², and the rotation
+          // taking their axes into the root's frame.
+          ["inertia"] = r.Inertia != null ? Triple(r.Inertia.X, r.Inertia.Y, r.Inertia.Z) : null,
+          ["inertia_axes"] = r.InertiaAxes != null ? new List<object> { r.InertiaAxes.X, r.InertiaAxes.Y, r.InertiaAxes.Z, r.InertiaAxes.W } : null,
+          // The player's input the server applied last: pitch, yaw, roll, x, y, z.
+          ["controls"] = r.Controls != null ? new List<object> { r.Controls.Pitch, r.Controls.Yaw, r.Controls.Roll, r.Controls.X, r.Controls.Y, r.Controls.Z } : null,
         },
       };
     }
@@ -521,6 +612,9 @@ namespace Nova.Client {
         ["delay_ms"] = playout.Delay * 1e3,
         ["lead_ms"] = playout.Lead * 1e3,
         ["restarts"] = playout.Restarts,
+        ["holds"] = playout.Hold.Holds,
+        ["holds_timed_out"] = playout.Hold.TimedOut,
+        ["last_hold_ms"] = playout.Hold.LastLength * 1e3,
         ["received"] = playout.Received,
         ["malformed"] = realtime != null ? realtime.Malformed : 0,
         ["flown_fallback"] = prediction != null && serverActive != 0 ? prediction.LastFallback : null,

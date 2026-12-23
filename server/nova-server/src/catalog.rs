@@ -493,6 +493,8 @@ pub struct PartDef {
     pub shape: Option<crate::shape::ShapeDef>,
     /// A lifting panel (aero.md AERO-10 to AERO-12).
     pub wing: Option<WingDef>,
+    /// A landing leg (landing-legs.md).
+    pub leg: Option<LandingLegDef>,
     /// A parachute (aero.md AERO-16).
     pub parachute: Option<ParachuteDef>,
     /// The part's shape for the air, in its own axes, by state ([`crate::meshes`]):
@@ -697,6 +699,92 @@ pub struct SolarDef {
     pub axis: Option<[f64; 3]>,
 }
 
+/// A landing leg (landing-legs.md): its motor, its strut's suspension and
+/// its strength.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandingLegDef {
+    pub deploy: DeployDef,
+    pub motor_power_w: f64,
+    /// The whole way, unloaded and at full power (LEG-2).
+    pub deploy_s: f64,
+    /// The load along the leg its motor stalls at (LEG-4).
+    pub lift_n: f64,
+    pub travel_m: f64,
+    pub preload_n: f64,
+    pub spring_n_per_m: f64,
+    pub damping_in_n_s_per_m: f64,
+    pub damping_out_n_s_per_m: f64,
+    pub strength_n: f64,
+    pub stop_m: f64,
+    /// From KSP's model (`PartGeometry.leg`): until it says, the leg moves
+    /// and bears as a solid part.
+    pub geometry: Option<Arc<LegGeometry>>,
+}
+
+impl LandingLegDef {
+    /// The weight a leg is for: two thirds of its preload (LEG-12), so
+    /// that a craft standing on it leans on something stiff.
+    pub fn rated_load_n(&self) -> f64 {
+        self.preload_n * 2.0 / 3.0
+    }
+}
+
+/// Where a leg's strut is on its part, part axes (KSP's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LegGeometry {
+    /// What the foot turns about, the leg fully out, and how far below it
+    /// the sole of a level foot is, m.
+    pub foot: [f64; 3],
+    pub sole: f64,
+    /// The way the strut is pushed in, unit.
+    pub axis: [f64; 3],
+    /// How far up the axis the foot is from there, m, at even shares of the
+    /// leg's way, the last (0) fully out; it never grows.
+    drawn: Vec<f64>,
+    /// The first share at which the foot is on its axis.
+    from: f64,
+}
+
+impl LegGeometry {
+    /// `drawn` as KSP reports it: negative where the foot is off its axis.
+    pub fn new(foot: [f64; 3], sole: f64, axis: [f64; 3], drawn: &[f64]) -> Result<LegGeometry, String> {
+        let size = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if !(foot.iter().chain(&axis).chain(drawn).chain([&sole]).all(|x| x.is_finite() && x.abs() < 1e3)) {
+            return Err("a value that is not a number".into());
+        }
+        if !(size > 0.5) || drawn.len() < 2 || drawn.len() > 4096 {
+            return Err("no axis, or no way out".into());
+        }
+        let mut drawn = drawn.to_vec();
+        *drawn.last_mut().expect("two at least") = 0.0;
+        let first = drawn.iter().rposition(|d| *d < 0.0).map_or(0, |i| i + 1);
+        for i in (first..drawn.len() - 1).rev() {
+            drawn[i] = drawn[i].max(drawn[i + 1]);
+        }
+        let from = first as f64 / (drawn.len() - 1) as f64;
+        Ok(LegGeometry { foot, sole: sole.max(0.0), axis: axis.map(|x| x / size), drawn, from })
+    }
+
+    /// How far the strut of a leg `position` of its way out is up its axis
+    /// with no load; `None` while it swings (LEG-3).
+    pub fn drawn_at(&self, position: f64) -> Option<f64> {
+        if position < self.from {
+            return None;
+        }
+        let x = position.clamp(0.0, 1.0) * (self.drawn.len() - 1) as f64;
+        let i = (x as usize).min(self.drawn.len() - 2);
+        Some(self.drawn[i] + (self.drawn[i + 1] - self.drawn[i]) * (x - i as f64)).map(|d| d.max(0.0))
+    }
+
+    /// How far the strut slides for a whole way at the pace it has at
+    /// `position`, m.
+    pub fn slide_at(&self, position: f64) -> f64 {
+        let last = (self.drawn.len() - 1) as f64;
+        let i = ((position.clamp(0.0, 1.0) * last) as usize).min(self.drawn.len() - 2);
+        (self.drawn[i] - self.drawn[i + 1]).max(0.0) * last
+    }
+}
+
 /// A panel's unfolding.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeployDef {
@@ -753,9 +841,9 @@ impl PartDef {
 
     /// It has a deploy animation (a panel, a folding radiator, an antenna
     /// that unfolds): its shape is `Folded` or `Extended`, never `Fixed`
-    /// (aero Decision 12).
+    /// (aero Decision 12). A landing leg's does too.
     pub fn deployable(&self) -> bool {
-        self.panel_deploy().is_some() || self.antenna_deploy().is_some()
+        self.panel_deploy().is_some() || self.antenna_deploy().is_some() || self.leg.is_some()
     }
 
     /// The deploy animation of its solar panel or folding radiator.
@@ -856,6 +944,8 @@ pub struct CraftPart {
     pub tanks: Option<Vec<TankDef>>,
     /// Antenna relay mode at launch (COMM-4, COMM-18).
     pub antenna_relay: bool,
+    /// A landing leg is out at launch (EDIT-38).
+    pub legs_extended: bool,
     /// A procedural part's dimensions, by key: those the craft sets; the
     /// rest are its definition's defaults ([`crate::shape`]).
     pub shape: crate::shape::ShapeValues,
@@ -1011,6 +1101,8 @@ pub struct Catalog {
     reported_colliders: BTreeMap<String, BTreeMap<ShapeKey, Arc<Vec<PartShape>>>>,
     /// What KSP's models say of actuators (`ReportPartGeometry`), by part.
     actuator_geometry: BTreeMap<String, ActuatorGeometry>,
+    /// What KSP's models say of landing legs, by part.
+    leg_geometry: BTreeMap<String, Arc<LegGeometry>>,
 
     /// What a kerbal weighs, kg (`Crew/kerbal.toml`); `None` when no file
     /// says.
@@ -1389,6 +1481,9 @@ impl Catalog {
                     deploy.seconds = Some(*seconds);
                 }
             }
+            if let Some(leg) = part.leg.as_mut() {
+                leg.geometry = self.leg_geometry.get(&def.name).cloned();
+            }
             part.shapes = self.reported_shapes.get(&def.name).cloned().unwrap_or_default();
             part.colliders = self.reported_colliders.get(&def.name).cloned().unwrap_or_default();
             if let std::collections::btree_map::Entry::Vacant(fixed) = part.colliders.entry(ShapeKey::Fixed) {
@@ -1588,6 +1683,25 @@ impl Catalog {
                 }
                 None => log::warn!(target: "install", "the actuator geometry of {} is not a number: ignored", g.name),
             }
+            if let Some(part) = next.parts.get(&g.name).filter(|p| p.leg.is_some()).cloned() {
+                let v = |v: &Option<cp::Vec3d>| v.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+                let geometry = match g.leg.as_ref().map(|l| LegGeometry::new(v(&l.foot), l.sole, v(&l.axis), &l.drawn)) {
+                    Some(Ok(l)) => Some(Arc::new(l)),
+                    why => {
+                        let why = why.map_or("KSP found no strut on its model".to_string(), |e| e.err().unwrap_or_default());
+                        log::warn!(target: "install", "{}: {why}: it has no suspension", part.title);
+                        None
+                    }
+                };
+                match &geometry {
+                    Some(l) => next.leg_geometry.insert(g.name.clone(), l.clone()),
+                    None => next.leg_geometry.remove(&g.name),
+                };
+                let mut part = PartDef::clone(&part);
+                part.leg.as_mut().expect("a leg").geometry = geometry;
+                next.parts.insert(g.name.clone(), Arc::new(part));
+                taken.legs.insert(g.name.clone());
+            }
             let axis = g.sun_axis.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
             if next.set_solar_geometry(&g.name, axis, g.deploy_seconds) {
                 taken.deployable += 1;
@@ -1687,6 +1801,8 @@ pub struct GeometryTaken {
     pub wanted: Vec<cp::MeshWanted>,
     /// The parts whose actuators KSP described.
     pub actuated: BTreeSet<String>,
+    /// The landing legs KSP described.
+    pub legs: BTreeSet<String>,
     /// How many deployable parts KSP described.
     pub deployable: usize,
 }

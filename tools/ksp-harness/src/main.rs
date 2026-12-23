@@ -3,8 +3,9 @@ use clap::{Parser, Subcommand};
 use ksp_harness::cond::Cond;
 use ksp_harness::driver::Driver;
 use ksp_harness::process::{FASTBOOT_ENV, ksp_log_problems, running_ksp_pids, tail, Ksp, LaunchOptions};
-use ksp_harness::scenario::{self, RunOptions};
-use ksp_harness::{scenarios, AUTO_PORT};
+use ksp_harness::flight::{Over, Settings};
+use ksp_harness::scenario::{self, Install, Job, Run, RunOptions};
+use ksp_harness::{runner, scenarios, AUTO_PORT};
 use serde_json::{json, Map, Value};
 use ksp_harness::clone::{clone_install, parts_in_craft, CloneOptions};
 use std::collections::BTreeSet;
@@ -49,8 +50,44 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Boot KSP, run the scenarios in it one after another (back to the main
-    /// menu in between), quit KSP. Exit code 0 if all pass, 1 otherwise.
+    /// Run scenarios and suites (`landing/flat`, `viewer`), each where it
+    /// needs to be run: flights with no KSP, the others in test installs made
+    /// for them, one KSP for all with the same needs. Exit code 0 if none
+    /// fails.
+    Scenario {
+        #[arg(required = true)]
+        scenarios: Vec<String>,
+        /// Fly flights with KSP in the loop.
+        #[arg(long)]
+        ksp: bool,
+        /// The ground flights with no KSP are flown over: real ground kept
+        /// from a KSP run, the synthetic one, or real if there is some.
+        #[arg(long, value_enum, default_value = "any")]
+        ground: Over,
+        /// Run each this many times, in one KSP.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..))]
+        repeat: u16,
+        /// Use the test installs as they are, without making them again.
+        #[arg(long)]
+        no_install: bool,
+        /// Do not fail on errors/exceptions logged during a scenario.
+        #[arg(long)]
+        allow_log_errors: bool,
+        /// Put a network between KSP and its server: the harness starts the
+        /// install's nova-server itself, and both the control and the
+        /// real-time channel take this round trip, milliseconds.
+        #[arg(long, value_name = "MS")]
+        rtt_ms: Option<f64>,
+    },
+    /// Make a test install again (stock, pruned, aero, full) and say where
+    /// it is.
+    Install {
+        #[arg(value_parser = Install::ALL.map(Install::name))]
+        install: String,
+    },
+    /// Boot the KSP of --ksp-dir, run the scenarios in it one after another
+    /// (back to the main menu in between), quit it. The install and its
+    /// environment are the caller's; `scenario` sees to them itself.
     Run {
         #[arg(required = true)]
         scenarios: Vec<String>,
@@ -64,7 +101,28 @@ enum Command {
         #[arg(long)]
         boot_profile: bool,
     },
-    /// List scenarios.
+    /// One touchdown on level ground with no KSP, with one thing about it
+    /// changed, and what the ground then does: for finding what makes it
+    /// misbehave. It judges nothing (`landing/flat` does).
+    Touchdown {
+        #[command(flatten)]
+        touch: ksp_harness::flight::probe::Touch,
+        #[arg(long, value_enum, default_value = "any")]
+        ground: Over,
+        /// Fly without these of the kept world: with the synthetic one's.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        without: Vec<ksp_harness::flight::Kept>,
+        /// A new directory for the server's files and the trace.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Keep the real ground a KSP run's journals hold, for flights with no
+    /// KSP (stock's data: it stays under target/), and say what is there.
+    KeepGround {
+        #[arg(required = true)]
+        journals: Vec<PathBuf>,
+    },
+    /// List scenarios, by suite.
     List,
     /// Make a derived install at DIR: symlinks into --ksp-dir plus its own
     /// logs, settings and saves. Clones run side by side with the base and
@@ -185,10 +243,52 @@ fn real_main() -> Result<bool> {
         }
     };
     match cli.command {
+        Command::Touchdown { touch, ground, without, out } => {
+            ksp_harness::flight::probe::run(&Settings { base: cli.ksp_dir.clone(), over: ground, without }, &touch, out)?;
+            Ok(true)
+        }
+        Command::KeepGround { journals } => {
+            ksp_harness::flight::keep_ground(&journals)?;
+            Ok(true)
+        }
         Command::List => {
-            for s in scenarios::all() {
-                println!("{:10} {}", s.name, s.about);
+            let mut all: Vec<_> = scenarios::all().into_iter().collect();
+            // By suite, each where its first scenario stands.
+            let place = |suite: &str| scenarios::all().into_iter().position(|s| s.suite() == suite);
+            all.sort_by_key(|s| place(s.suite()));
+            let mut suite = "";
+            for s in all {
+                if s.suite() != suite {
+                    suite = s.suite();
+                    println!("\n{suite}");
+                }
+                let runs_in = match s.run {
+                    Run::Flight(_) => " [no KSP needed]",
+                    Run::Ksp(_) => "",
+                };
+                let blocked = s.blocked_by.map_or(String::new(), |issue| format!(" [blocked by #{issue}]"));
+                println!("  {:22}{runs_in}{blocked} {}", s.name, s.about);
             }
+            Ok(true)
+        }
+        Command::Scenario { scenarios: names, ksp, ground, repeat, no_install, allow_log_errors, rtt_ms } => {
+            let selected = ksp_harness::plan::select(&names, &scenarios::all().collect::<Vec<_>>())?;
+            runner::run(
+                &selected,
+                &runner::Options {
+                    base: cli.ksp_dir.clone(),
+                    ksp,
+                    repeat: repeat.into(),
+                    no_install,
+                    allow_log_errors,
+                    rtt_s: rtt_ms.map(|ms| ms / 1e3),
+                    flight: Settings { base: cli.ksp_dir.clone(), over: ground, without: Vec::new() },
+                },
+            )
+        }
+        Command::Install { install } => {
+            let install = Install::ALL.into_iter().find(|i| i.name() == install).context("no such install")?;
+            println!("{}", ksp_harness::install::prepare(install, &cli.ksp_dir)?.display());
             Ok(true)
         }
         Command::Clone { dir, no_expansions, no_kspedia, keep_parts, keep_craft, force } => {
@@ -222,14 +322,16 @@ fn real_main() -> Result<bool> {
             Ok(true)
         }
         Command::Run { scenarios: names, attach, allow_log_errors, boot_profile } => {
-            let mut list = Vec::new();
+            let mut jobs = Vec::new();
             for name in &names {
-                let Some(scn) = scenarios::find(name) else {
+                let Some(scenario) = scenarios::find(name) else {
                     bail!("unknown scenario '{name}' (see `ksp-harness list`)");
                 };
-                list.push(scn);
+                println!("=== scenario {}: {}", scenario.name, scenario.about);
+                jobs.push(Job { scenario, repeat: 1, dir: cli.run_dir.join("results").join(name) });
             }
-            scenario::run(&list, &RunOptions { launch: launch(false), attach, allow_log_errors, boot_profile })
+            let results = scenario::run_in_ksp(&jobs, &RunOptions { launch: launch(false), attach, allow_log_errors, boot_profile })?;
+            Ok(scenario::summarise(&jobs, &results))
         }
         Command::Start { no_wait } => {
             let started = Instant::now();

@@ -309,9 +309,9 @@ fn how_long_the_cave_takes() {
     let m = terrain.volume_mesh(0);
     println!("mesh of {} vertices, {} triangles: {:.0} ms", m.positions.len(), m.triangles.len(), ms(t));
     let centre = V3::from_array(m.centre);
-    let vertices = m.positions.iter().map(|p| centre + V3::new(p[0].into(), p[1].into(), p[2].into())).collect();
+    let vertices: Vec<V3> = m.positions.iter().map(|p| centre + V3::new(p[0].into(), p[1].into(), p[2].into())).collect();
     let t = std::time::Instant::now();
-    let mesh = nova_physics::GroundMesh::scenery(vertices, m.triangles).unwrap();
+    let mesh = nova_physics::GroundMesh::scenery(&vertices, &m.triangles).unwrap();
     println!("as the physics takes it: {:.0} ms", ms(t));
     let mut world = nova_physics::World::new(nova_physics::Params::default());
     let t = std::time::Instant::now();

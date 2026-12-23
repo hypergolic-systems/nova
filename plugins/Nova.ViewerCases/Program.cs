@@ -45,11 +45,30 @@ namespace Nova.ViewerCases {
       Run("the flown vessel predicted as the server later had it", () => Cases.Predicted(stream));
       Run("prediction gives way to the playout where its model does not hold", Cases.PredictionFallback);
       Run("the flown vessel drawn predicted, the others played out", Cases.PredictedFrame);
+      Run("the flown vessel drawn where it was when the prediction's clock is behind the snapshots", Cases.PredictionClockBehind);
+      Run("a frame says what correction is in the attitude it draws, and corrects no pose the snapshots have", Cases.CorrectionTold);
       Run("a pause restarts the clocks", Cases.Pause);
+      Run("a game unpaused goes on from what was drawn", ClockCases.Unpause);
+      Run("the stream silent for longer than is extrapolated", ClockCases.Silence);
+      Run("staging: the drawing stands until the split has arrived, and both pieces go on from one instant", ClockCases.StageDecouple);
+      Run("staging an engine, or refused: it stands until the answer", ClockCases.StageEngine);
+      Run("staging, the channels in any order and snapshots lost", ClockCases.StageOrders);
+      Run("staging, the pieces knocking on each other", ClockCases.StageKnocks);
+      Run("staging, the server standing while it works out the pieces", ClockCases.StageStall);
+      Run("staging, the pieces parted by the air and meeting again", ClockCases.StageMeets);
+      Run("staging on a loaded machine", ClockCases.StageLoaded);
+      Run("staging on a loaded machine, a piece pushed tick after tick", ClockCases.StagePushed);
+      Run("a joint breaking in flight, nobody pressing anything", ClockCases.Break);
+      Run("staging with no answer: it goes on after the limit", ClockCases.StageLimit);
+      Run("staging pressed again and again", ClockCases.StageAgain);
+      Run("staging while paused, and a pause in a stage's hold", ClockCases.StagePaused);
+      Run("staging under warp", ClockCases.StageWarp);
+      Run("a quickload or a switch of vessel in a stage's hold", ClockCases.StageOvertaken);
       Run("at physics warp the clock runs at the server's pace and poses match their UT", Cases.PhysicsWarp);
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
       Run("no interpolation or correction across a cut", Cases.Cut);
       Run("a change of structure revision is a cut", Cases.Revision);
+      Run("a knock between two snapshots held is no jump", Cases.Knock);
       Run("a new timeline within one frame holds nothing of the old", Cases.EpochInFrame);
       Run("an interpolated velocity is the interpolated position's rate", Cases.Velocity);
       Run("extrapolation capped at 0.5 s", Cases.ExtrapolationCap);
@@ -92,6 +111,7 @@ namespace Nova.ViewerCases {
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);
+      Run("a landing leg is drawn with its vessel", Cases.Legs);
       Run("a press of SAS or RCS asks for a state", ConnectionCases.SwitchPresses);
       if (failures > 0) {
         Console.Error.WriteLine(failures + " case(s) failed");
@@ -443,6 +463,83 @@ namespace Nova.ViewerCases {
       return null;
     }
 
+    // The prediction's clock is trimmed by at most 2 %, so after a change of
+    // lead it can stand behind the newest snapshot for seconds. The vessel
+    // is then drawn where the snapshots have it at that time, not where the
+    // newest has it: the pose is of the UT it is given for.
+    public static string PredictionClockBehind() {
+      var p = new Playout();
+      Pose At(double tick) => new Pose { Position = new Vec3(700000, 2200 * tick * Dt, 0), Rotation = Quat.Exp(new Vec3(0.2, 0, 0) * (tick * Dt)) };
+      for (ulong tick = 10; tick <= 13; tick++) {
+        Snapshot s = Flown(false, false, 0);
+        s.Tick = tick; s.ServerTime = tick * Dt; s.Ut = 1000 + tick * Dt;
+        Pose at = At(tick);
+        s.Vessels[0].Position = new Vec3d { X = at.Position.X, Y = at.Position.Y };
+        s.Vessels[0].Rotation = new Quatd { X = at.Rotation.X, Y = at.Rotation.Y, Z = at.Rotation.Z, W = at.Rotation.W };
+        s.Vessels[0].AngularVelocity = new Vec3f { X = 0.2f };
+        p.Observe(s, s.ServerTime);
+      }
+      var pr = new Prediction(p, new SortedList<ulong, ControlSample>(), b => KerbinMu);
+      foreach (double tick in new[] { 11.3, 12.9, 13.0 }) {
+        if (!pr.PredictAt(5, tick * Dt, out Drawn d)) return F("not drawn at tick {0}: {1}", tick, pr.LastFallback);
+        Pose want = At((d.Ut - 1000) / Dt);
+        if (Math.Abs(d.Ut - 1000 - tick * Dt) > 1e-9) return F("asked for tick {0}, drawn for UT {1}", tick, d.Ut);
+        double off = (d.Pose.Position - want.Position).Length, turned = d.Pose.Rotation.AngleTo(want.Rotation);
+        if (off > 1e-3 || turned > 1e-6) return F("at tick {0} drawn {1:F3} m and {2:E1} rad from where it was", tick, off, turned);
+      }
+      return null;
+    }
+
+    // Two vessels turning ever faster, their snapshots stopping now and then:
+    // Drawn.Correction taken out of the attitude drawn leaves what the
+    // snapshots held have at that time, also in the frames after a pause's
+    // stand. With the flown vessel's prediction clock behind the snapshots
+    // it is drawn from them, and what came of being ahead is corrected once.
+    public static string CorrectionTold() {
+      foreach (double lead in new[] { 0.04, -0.12 }) {
+        var p = new Playout();
+        var pr = new Prediction(p, new SortedList<ulong, ControlSample>(), b => 0);
+        Quat Turned(double t) => Quat.Exp(new Vec3(0.5 * t * t, 0, 0));
+        double most = 0, wall = 0, last = double.NaN;
+        ulong tick = 0;
+        for (int frame = 0; frame < 900; frame++) {
+          wall += 1.0 / 90;
+          bool silent = frame % 100 > 80;
+          var got = new List<Arrival>();
+          while (!silent && (tick + 1) * Dt <= wall) {
+            tick++;
+            double t = tick * Dt;
+            Snapshot s = Flown(false, false, 0);
+            s.Tick = tick; s.ServerTime = t; s.Ut = 1000 + t;
+            s.Vessels.Add(Moving(7, 0, 0));
+            foreach (VesselMotion m in s.Vessels) {
+              Quat q = Turned(t);
+              m.Position = new Vec3d { X = 700000 }; m.Velocity = new Vec3d();
+              m.Rotation = new Quatd { X = q.X, Y = q.Y, Z = q.Z, W = q.W };
+              m.AngularVelocity = new Vec3f { X = (float)t };
+            }
+            s.EchoClientTime = t; s.EchoArrivedTick = (ulong)Math.Max(0, tick + Math.Round(lead / Dt));
+            got.Add(new Arrival(s, t));
+          }
+          if (frame == 450) p.Restart();
+          Dictionary<uint, Drawn> d = p.Frame(wall, got, new uint[] { 5, 7 }, pr, 5);
+          if (frame < 400) continue;
+          foreach (KeyValuePair<uint, Drawn> kv in d) {
+            most = Math.Max(most, kv.Value.Correction.Length);
+            if (kv.Value.Mode == PoseMode.Predicted || p.Hold.Holding || !p.HasBaseline || !p.Sample(kv.Key, kv.Value.Tau, out Drawn has)) continue;
+            double off = (Quat.Exp(kv.Value.Correction).Conj * kv.Value.Pose.Rotation).AngleTo(has.Pose.Rotation);
+            if (off > 1e-6) return F("lead {0}, frame {1}, vessel {2}: {3:E1} rad off what the snapshots have, the correction taken out", lead, frame, kv.Key, off);
+          }
+          if (d.TryGetValue(5, out Drawn f)) {
+            if (f.Tau < last) return F("lead {0}, frame {1}: the flown vessel drawn back", lead, frame);
+            last = f.Tau;
+          }
+        }
+        if (most < 1e-3) return F("lead {0}: nothing was ever corrected", lead);
+      }
+      return null;
+    }
+
     // Architecture §6: across a pause the server sends nothing and its time
     // stands. After it the tags are again a lead ahead of the server, not a
     // pause's length further: at once when the client resumed it (Restart),
@@ -533,6 +630,33 @@ namespace Nova.ViewerCases {
       var p = new Playout();
       foreach (Snapshot s in snaps) p.Observe(s, s.ServerTime);
       return p;
+    }
+
+    // VesselMotion.legs: a leg at the server time its vessel's pose is drawn
+    // for, between what the snapshots around it say; still, and with nothing
+    // on it, in one that says nothing; not across a cut; and not known at
+    // all where neither says anything.
+    public static string Legs() {
+      VesselMotion With(ulong tick, bool cut, params LegMotion[] legs) {
+        VesselMotion m = Moving(1, tick * Dt, 0, 1, cut);
+        m.Legs.AddRange(legs);
+        return m;
+      }
+      LegMotion Leg(uint part, float position, float pressed) => new LegMotion { Part = part, Position = position, Pressed = pressed };
+      Playout p = Fed(
+        Snap(10, 1, With(10, false, Leg(7, 0.5f, 0f))),
+        Snap(11, 1, With(11, false, Leg(7, 0.6f, 0.1f))),
+        Snap(12, 1, With(12, false)),
+        Snap(13, 1, With(13, true, Leg(7, 0.2f, 0.3f), Leg(8, 1f, 0.2f))));
+      string At(double ticks, uint part, double position, double pressed) {
+        if (!p.Leg(1, ticks * Dt, part, out double x, out double y)) return F("leg {0} at tick {1} not known", part, ticks);
+        return Math.Abs(x - position) < 1e-6 && Math.Abs(y - pressed) < 1e-6 ? null : F("leg {0} at tick {1}: {2}, pressed {3}; not {4}, {5}", part, ticks, x, y, position, pressed);
+      }
+      string wrong = At(10, 7, 0.5, 0) ?? At(10.5, 7, 0.55, 0.05) ?? At(11.5, 7, 0.6, 0.05) ?? At(13, 7, 0.2, 0.3) ?? At(20, 8, 1, 0.2);
+      if (wrong != null) return wrong;
+      if (p.Leg(1, 12.5 * Dt, 7, out _, out _)) return "a leg drawn from beyond a cut";
+      if (p.Leg(1, 10.5 * Dt, 8, out _, out _) || p.Leg(2, 11 * Dt, 7, out _, out _)) return "a leg nothing was said of";
+      return null;
     }
 
     // Architecture §6: at physics warp the server runs more ticks a second
@@ -633,6 +757,57 @@ namespace Nova.ViewerCases {
       double offset = (after[1].Pose.Position - raw.Pose.Position).Length;
       if (offset > 1e-9) return F("a correction of {0} m carried across the cut", offset);
       if (Math.Abs(after[1].Pose.Position.X - (-10 + 100 * q.Tau)) > 1e-6) return F("after the cut drawn at x = {0}", after[1].Pose.Position.X);
+      return null;
+    }
+
+    // Architecture §5.11: a cut that changes a vessel's motion and not its
+    // place is seen as no jump, though both snapshots around it are held
+    // before the picture gets there and nothing new corrects it. A piece the
+    // air brakes at 138 m/s² is knocked 4.1 m/s forward by the stage behind
+    // it, and turned by 0.5 rad/s, within one tick, whose way it goes at the
+    // speed it has after (flight/stage-hold). Drawn at 120 frames a second
+    // from every phase of the tick: each frame is where the velocities of the
+    // two around it take the last.
+    public static string Knock() {
+      const double brake = -138, knock = 4.1, spin = 0.5;
+      const int at = 40;
+      for (int phase = 0; phase < 10; phase++) {
+        var p = new Playout();
+        double x = 0, v = 340, turn = 0, w0 = 10 + phase * 0.0008;
+        ulong tick = 0;
+        double worst = 0, worstTurn = 0;
+        Drawn last = default(Drawn);
+        bool any = false;
+        for (int frame = 0; frame < 150; frame++) {
+          double wall = 10 + frame / 120.0;
+          var got = new List<Arrival>();
+          while (w0 + (tick + 1) * Dt <= wall) {
+            tick++;
+            bool hit = tick == at;
+            double was = v;
+            v += brake * Dt + (hit ? knock + -brake * Dt : 0);
+            x += hit ? v * Dt : 0.5 * (was + v) * Dt;
+            double w = tick >= at ? spin : 0;
+            turn += w * Dt;
+            got.Add(new Arrival(Snap(tick, 1, new VesselMotion {
+              Vessel = 1, StructureRevision = 1, Body = 1, Cut = hit,
+              Position = new Vec3d { X = x, Y = 700000 }, Velocity = new Vec3d { X = v }, Acceleration = new Vec3f { X = hit ? 0 : (float)brake },
+              Rotation = new Quatd { Z = Math.Sin(turn / 2), W = Math.Cos(turn / 2) }, AngularVelocity = new Vec3f { Z = (float)w },
+            }), w0 + tick * Dt));
+          }
+          if (!p.Frame(wall, got, new uint[] { 1 }).TryGetValue(1, out Drawn d)) continue;
+          if (any && frame > 20) {
+            double dt = d.Ut - last.Ut, step = d.Pose.Position.X - last.Pose.Position.X;
+            double low = Math.Min(last.Pose.Velocity.X, d.Pose.Velocity.X) * dt, high = Math.Max(last.Pose.Velocity.X, d.Pose.Velocity.X) * dt;
+            worst = Math.Max(worst, Math.Max(low - step, step - high));
+            double turned = (d.Pose.Rotation * last.Pose.Rotation.Conj).Log().Z;
+            worstTurn = Math.Max(worstTurn, Math.Max(-turned, turned - spin * dt));
+          }
+          last = d;
+          any = true;
+        }
+        if (worst > 0.005 || worstTurn > 5e-4) return F("phase {0}: a frame {1:F4} m and {2:F5} rad off the path of the one before", phase, worst, worstTurn);
+      }
       return null;
     }
 

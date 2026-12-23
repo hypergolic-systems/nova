@@ -417,7 +417,7 @@ mod stress {
                     feeds: vec![],
                     placement: Placement { org_pos: Some(pb::Vec3 { x: 0.0, y, z: 0.0 }), org_rot: Some(pb::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }), attachment: None },
                     tanks: None,
-                    antenna_relay: false,
+                    antenna_relay: false, legs_extended: false,
                     shape: Default::default(),
                     seat_titles: Vec::new(),
                     source: (0, 0),

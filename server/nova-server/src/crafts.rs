@@ -73,6 +73,15 @@
 //! `slice` is; the radial parts as stock's editor puts a part on a
 //! surface ([`on_surface`]).
 //!
+//! `pod-hopper`: the smallest crewed craft that hops: Mk1 command pod,
+//! FL-T400, LV-T45, for landing on its engine bell. It has a high
+//! thrust-to-weight ratio and no RCS. Firing order: the engine. Stacked by
+//! attach nodes as `slice` is.
+//!
+//! `pod-lander`: `pod-hopper` with four LT-2 landing struts round its
+//! tank, their feet below the engine's bell: for landing on its legs
+//! (landing-legs.md). Firing order: the engine; the legs are folded.
+//!
 //! `drop`: a Mk16 parachute on an OKTO probe core, for bringing a probe
 //! down through the air in KSP (aero.md AERO-16, AERO-17). Firing order:
 //! the chute. Stacked by attach nodes as `slice` is, and rooted at the
@@ -88,6 +97,8 @@ use crate::world::NEVER_DISCARDED;
 
 pub const SLICE: &str = "slice";
 pub const ATTITUDE_STOCK: &str = "attitude-stock";
+pub const POD_HOPPER: &str = "pod-hopper";
+pub const POD_LANDER: &str = "pod-lander";
 pub const DROP: &str = "drop";
 
 /// How the slice craft fills its FL-T100 (500 L): methane and oxygen at
@@ -135,7 +146,7 @@ fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 fn part(name: &str, parent: Option<usize>, stage: Option<usize>) -> CraftPart {
-    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
+    CraftPart { part: name.to_string(), parent, stage, feeds: Vec::new(), placement: Placement::default(), tanks: None, antenna_relay: false, legs_extended: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
 }
 
 /// A part at rest pose `at`: stock's `orgPos` (KSP part axes, Y up the
@@ -193,7 +204,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
                 attachment,
             },
             tanks: None,
-            antenna_relay: false,
+            antenna_relay: false, legs_extended: false,
             shape: Default::default(),
             seat_titles: crate::craft::default_seat_titles(def), source: (0, 0),
         });
@@ -210,8 +221,7 @@ pub fn stack(catalog: &Catalog, name: &str, title: &str, parts: &[(&str, Option<
 /// own surface node is (KSP's report). Stock turns the part by
 /// `LookRotation(normal, up) * LookRotation(srfAttach.orientation, up)` and
 /// puts its node on the surface (EditorLogic, surface attachment). `None`
-/// if either part has no surface node, or the child's faces out of the
-/// horizontal plane (a turn about the stack axis is all this does).
+/// if either part has no surface node, or the child's faces up or down.
 pub fn on_surface(catalog: &Catalog, craft: &CraftDef, parent: usize, name: &str, azimuth: f64, height: f64, stage: Option<usize>) -> Option<CraftPart> {
     let base = craft.parts.get(parent)?;
     let radius = {
@@ -221,20 +231,24 @@ pub fn on_surface(catalog: &Catalog, craft: &CraftDef, parent: usize, name: &str
     let def = catalog.part(name)?;
     let node = def.surface_node.as_ref()?;
     let o = node.orientation;
-    if o[1].abs() > 1e-6 {
+    let level = (o[0] * o[0] + o[2] * o[2]).sqrt();
+    if level < 1e-6 {
         return None;
     }
-    // Unity's LookRotation(f, up) with f level is a turn about +Y taking
-    // +Z to f: by atan2(f.x, f.z).
+    // Unity's LookRotation(f, up) turns about +Y by atan2(f.x, f.z), after
+    // a turn about +X that raises +Z by as much as f is raised: a landing
+    // strut's node is raised, which is what splays it.
     let normal = [azimuth.cos(), 0.0, azimuth.sin()];
     let turn = normal[0].atan2(normal[2]) + o[0].atan2(o[2]);
-    let q = [0.0, (turn / 2.0).sin(), 0.0, (turn / 2.0).cos()];
+    let raise = -o[1].atan2(level);
+    let ((s, c), (sr, cr)) = ((turn / 2.0).sin_cos(), (raise / 2.0).sin_cos());
+    let q = [c * sr, s * cr, -s * sr, c * cr];
     let node_at = rotate(q, node.position);
     // As the editor reports it (Editor.cs): the node's orientation, turned
     // with the part, reversed.
     let facing = rotate(q, o);
-    let length = (facing[0] * facing[0] + facing[2] * facing[2]).sqrt();
-    let reported_normal = [-facing[0] / length, 0.0, -facing[2] / length];
+    let length = facing.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let reported_normal = facing.map(|x| -x / length);
     let at = base.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x as f64, v.y as f64, v.z as f64]);
     let position = [at[0] + radius * normal[0] - node_at[0], at[1] + height - node_at[1], at[2] + radius * normal[2] - node_at[2]];
     let v3 = |v: [f64; 3]| pb::Vec3 { x: v[0] as f32, y: v[1] as f32, z: v[2] as f32 };
@@ -407,12 +421,28 @@ pub fn add_known(catalog: &mut Catalog) {
         slice.parts[2].tanks = Some(slice_upper_tanks());
         catalog.insert_craft(slice);
     }
+    if let Some(craft) = stack(catalog, POD_HOPPER, "Pod Hopper", &[("mk1pod.v2", None), ("fuelTank", None), ("liquidEngine2.v2", Some(0))]) {
+        catalog.insert_craft(craft);
+    }
+    if let Some(craft) = pod_lander(catalog) {
+        catalog.insert_craft(craft);
+    }
     if let Some(craft) = attitude_stock(catalog) {
         catalog.insert_craft(craft);
     }
     if let Some(craft) = drop(catalog) {
         catalog.insert_craft(craft);
     }
+}
+
+/// The `pod-lander` craft.
+fn pod_lander(catalog: &Catalog) -> Option<CraftDef> {
+    let mut craft = stack(catalog, POD_LANDER, "Pod Lander", &[("mk1pod.v2", None), ("fuelTank", None), ("liquidEngine2.v2", Some(0))])?;
+    for i in 0..4 {
+        let azimuth = std::f64::consts::FRAC_PI_4 + f64::from(i) * std::f64::consts::FRAC_PI_2;
+        craft.parts.push(on_surface(catalog, &craft, 1, "landingLeg1-2", azimuth, -0.6, None)?);
+    }
+    Some(craft)
 }
 
 /// The `drop` craft: stacked chute first, then rooted at the probe core,
@@ -427,7 +457,7 @@ pub fn add_known(catalog: &mut Catalog) {
 /// destroyed, `Core::choose_active_after`), never when a split leaves it
 /// uncontrollable, though VES-1 says wreckage is never flown. That is a
 /// defect of the active-vessel rule, not of the parachute; the harness's
-/// `nova-aero-chute` checks AERO-17, so it flies the craft that leaves the
+/// `aero/chute` checks AERO-17, so it flies the craft that leaves the
 /// rule out of it.
 fn drop(catalog: &Catalog) -> Option<CraftDef> {
     let stacked = stack(catalog, DROP, "Nova Drop", &[("parachuteSingle", Some(0)), ("probeCoreOcto.v2", None)])?;

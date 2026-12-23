@@ -16,6 +16,7 @@ use nova_server::core::{Config, Core, Input, Output, MAX_PHYSICS_WARP};
 
 mod common;
 use common::flat_quads;
+use nova_scripted_client::ground::named;
 
 const KSP: u64 = 1;
 const UI: u64 = 2;
@@ -37,6 +38,8 @@ struct Rig {
     ground: Option<Box<dyn Fn(nova_physics::V3) -> f64>>,
     /// Every `TerrainWanted` the server sent.
     wanted: Vec<cp::TerrainWanted>,
+    /// Every `SceneryWanted` the server sent in answer to a command.
+    scenery_wanted: Vec<cp::SceneryWanted>,
 }
 
 fn data_dir(name: &str) -> PathBuf {
@@ -88,7 +91,7 @@ impl Rig {
             nova_terrain: false,
             rules: Default::default(),
         };
-        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
+        let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new(), scenery_wanted: Vec::new() };
         // As main.rs starts a server: the scenery cached in its data
         // directory.
         nova_server::scenery_cache::load_into(&mut rig.core);
@@ -142,6 +145,11 @@ impl Rig {
         let out = self.core.handle(self.now, Input::Control(KSP, cp::ClientToServer { kind: Some(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })) }));
         for r in &out.scenery {
             nova_server::scenery_cache::write(self.core.data_dir(), r).expect("the scenery cached");
+        }
+        for (_, m) in &out.control {
+            if let Some(cp::server_to_client::Kind::SceneryWanted(w)) = &m.kind {
+                self.scenery_wanted.push(w.clone());
+            }
         }
         out.control
             .iter()
@@ -892,7 +900,7 @@ fn placed_craft(name: &str, parts: &[(&str, Option<usize>, Option<usize>, [f32; 
                     attachment: None,
                 },
                 tanks: None,
-                antenna_relay: false,
+                antenna_relay: false, legs_extended: false,
                 shape: Default::default(),
                 seat_titles: Vec::new(),
                 source: (0, 0),
@@ -1179,7 +1187,7 @@ fn dev_overload_joint_is_refused_where_it_cannot_act() {
         nova_terrain: false,
         rules: Default::default(),
     };
-    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new() };
+    let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new(), scenery_wanted: Vec::new() };
     off.feed(Input::ControlOpened(KSP));
     off.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
     let (r, _) = off.command_out(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: 1, part: 2, factor: 0.5 }));
@@ -1205,7 +1213,7 @@ fn crash_destroys_parts_and_kills_crew() {
             feeds: vec![],
             placement: Default::default(),
             tanks: None,
-            antenna_relay: false,
+            antenna_relay: false, legs_extended: false,
             shape: Default::default(),
             seat_titles: nova_server::craft::default_seat_titles(&pod),
             source: (0, 0),
@@ -1467,8 +1475,14 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
         v,
         nova_server::world::Kinematics { position: add(k.position, scale(up, 2.0)), velocity: add(k.velocity, scale(up, -3.0 * tolerance)), situation: nova_server::world::Situation::Flying, ..k },
     );
+    let tank_kg = {
+        let w = rig.core.world();
+        w.vessels[&v].parts[0].mass(w.ut, w.kerbal_mass_kg).at(w.ut, f64::INFINITY)
+    };
     let mut crash = None;
+    let mut mass_kg = 0.0;
     for _ in 0..50 {
+        mass_kg = rig.core.world().vessel_mass(v);
         let out = rig.tick_out();
         if let Some(d) = destroys(&out).pop() {
             crash = Some((d, out));
@@ -1485,6 +1499,14 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
     for id in &new {
         assert!(*id > v && w.vessels.contains_key(id), "piece {id} is a new vessel");
         assert!(rig.core.physics().holds(*id), "piece {id} is in the server's physics");
+    }
+    // VES-3: the tank took no more than it is worth out of their fall.
+    let worth_j = 0.5 * tank_kg * tolerance * tolerance;
+    let least = ((3.0 * tolerance).powi(2) - 2.0 * worth_j / mass_kg).sqrt();
+    for id in &new {
+        // (Over the pad, which moves as the vessel standing on it did.)
+        let down = -dot(add(rig.kinematics(*id).velocity, scale(k.velocity, -1.0)), up);
+        assert!(down > least - 0.05, "piece {id} falls at {down} m/s, not {least}");
     }
     assert!(w.vessels[&new[0]].controllable(&w.roster) && !w.vessels[&new[1]].controllable(&w.roster));
     assert_eq!(w.active_vessel, new[0], "the player flies the piece with the probe core");
@@ -1516,6 +1538,45 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
     assert!(new.iter().all(|id| listed.contains(id)), "listed {listed:?}");
     assert!(removed.contains(&v), "removed {removed:?}");
     assert_eq!(absent, Some((tp::AbsentReason::Destroyed as i32, 0)));
+}
+
+/// VES-3: a crash, its pieces' falls and what they lose in their turn are
+/// the same bytes on any number of workers: all that is sent, and the world.
+#[test]
+fn a_crash_is_the_same_on_any_number_of_workers() {
+    use prost::Message;
+    let crash = |workers: usize| {
+        let mut rig = Rig::open(data_dir(&format!("crash-workers-{workers}")), stack_catalog());
+        rig.core.set_sim_workers(workers);
+        let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "tee".into(), ..Default::default() }));
+        for _ in 0..60 {
+            rig.tick();
+        }
+        let k = rig.kinematics(v);
+        let up = scale(k.position, 1.0 / norm(k.position));
+        // Turning as it falls, so that it does not strike squarely.
+        let falling = nova_server::world::Kinematics {
+            position: add(k.position, scale(up, 4.0)),
+            velocity: add(k.velocity, scale(up, -30.0)),
+            angular_velocity: [0.3, 1.1, 0.7],
+            situation: nova_server::world::Situation::Flying,
+            ..k
+        };
+        rig.core.set_motion_for_test(v, falling);
+        let (mut sent, mut lost) = (Vec::new(), 0);
+        for _ in 0..100 {
+            let out = rig.tick_out();
+            lost += destroys(&out).iter().map(|d| d.parts.len()).sum::<usize>();
+            sent.extend(out.control.iter().map(|(_, m)| m.encode_to_vec()));
+            sent.extend(out.topics.iter().map(|(_, m)| m.encode_to_vec()));
+        }
+        assert!(lost > 1, "{lost} parts destroyed");
+        (sent, nova_server::save::encode(rig.core.world()))
+    };
+    let one = crash(1);
+    for workers in [3, 0] {
+        assert!(crash(workers) == one, "1 worker against {workers}");
+    }
 }
 
 // ---- The ground (architecture §5.10, D33; design §5.8) ----------------------
@@ -1770,8 +1831,23 @@ fn ksp_pad_scenery_at(rig: &mut Rig, offset_m: f64) {
     }
     let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
     let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
+    offer(rig, named(cp::Scenery { site: site.name.clone(), vertices, triangles, ..Default::default() }));
+}
+
+/// Scenery offered as KSP offers it, and sent if the server asks for it.
+/// Whether it asked.
+fn offer(rig: &mut Rig, s: cp::Scenery) -> bool {
+    let before = rig.scenery_wanted.len();
+    let r = rig.command_result(cp::command::Op::OfferScenery(cp::OfferScenery { site: s.site.clone(), name: s.name.clone() }));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    let wanted = rig.scenery_wanted[before..].to_vec();
+    if wanted.is_empty() {
+        return false;
+    }
+    assert_eq!(wanted, vec![cp::SceneryWanted { site: s.site.clone(), name: s.name.clone() }]);
+    let r = rig.command_result(cp::command::Op::Scenery(s));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    true
 }
 
 /// KSP sends the pad's scenery a few seconds into the first flight of a
@@ -1800,6 +1876,236 @@ fn a_vessel_stands_on_its_pads_scenery_when_it_comes() {
     println!("on the stand-in at {before:.4} m; on the scenery {lo:.4} to {hi:.4} m");
     assert!(hi - lo < 0.01, "it stands still on the scenery: {lo} to {hi}");
     assert!((before - hi - 0.3).abs() < 0.01, "on the scenery, 30 cm lower: {} m", before - hi);
+}
+
+/// A two-stage craft on the server's stand-in pad, its decoupler staged
+/// (engines cold) and `ticks` ticks run since: the two vessels.
+fn staged_on_the_pad(name: &str, ticks: usize) -> (Rig, [u32; 2]) {
+    let mut rig = Rig::new(name);
+    let upper = rig.command(cp::command::Op::Launch(cp::Launch { craft: "two-stage".into(), ..Default::default() }));
+    for _ in 0..100 {
+        rig.tick();
+    }
+    for _ in 0..3 {
+        if rig.core.world().vessels.len() == 1 {
+            rig.command(cp::command::Op::Stage(cp::Stage {}));
+        }
+    }
+    let ids: Vec<u32> = rig.core.world().vessels.keys().copied().collect();
+    assert_eq!(ids.len(), 2, "the decoupler made two vessels");
+    let lower = *ids.iter().find(|id| **id != upper).unwrap();
+    for _ in 0..ticks {
+        rig.tick();
+    }
+    (rig, [upper, lower])
+}
+
+/// Where `b` is from `a`, and how it moves past it, world axes.
+fn between(rig: &Rig, [a, b]: [u32; 2]) -> ([f64; 3], [f64; 3]) {
+    let (a, b) = (rig.kinematics(a), rig.kinematics(b));
+    (sub(b.position, a.position), sub(b.velocity, a.velocity))
+}
+
+fn part_count(rig: &Rig) -> usize {
+    rig.core.world().vessels.values().map(|v| v.parts.len()).sum()
+}
+
+/// Architecture §5.10: the pad's scenery comes just after a staging on the
+/// stand-in pad. Both pieces are still before their launch, but neither
+/// stands as it was launched: they keep their places relative to each
+/// other, are lifted together where the scenery stands higher, gain no
+/// speed by it, and nothing breaks.
+#[test]
+fn scenery_that_comes_after_a_staging_keeps_the_pieces_together() {
+    for ticks in [0, 1, 2, 50] {
+        for offset in [-0.3, 0.0, 0.3, 1.0] {
+            let name = format!("scenery-staged-{ticks}-{}", (offset * 10.0) as i32);
+            // The same flight with no scenery, for what it would have done.
+            let (mut plain, pair) = staged_on_the_pad(&format!("{name}-plain"), ticks);
+            let (mut rig, same) = staged_on_the_pad(&name, ticks);
+            assert_eq!(pair, same);
+            let parts = part_count(&rig);
+            let (at, moving) = between(&rig, pair);
+            let height = norm(rig.kinematics(pair[1]).position);
+            ksp_pad_scenery_at(&mut rig, offset);
+            let (at_then, moving_then) = between(&rig, pair);
+            assert!(norm(sub(at_then, at)) < 1e-6 && norm(sub(moving_then, moving)) < 1e-6, "{name}: moved past each other by {} m", norm(sub(at_then, at)));
+            let lift = norm(rig.kinematics(pair[1]).position) - height;
+            assert!((lift - offset.max(0.0)).abs() < 0.02, "{name}: lifted by {lift} m");
+            let (mut fastest, mut fastest_plain) = (0.0f64, 0.0f64);
+            for _ in 0..50 {
+                for v in pair {
+                    let (f, _) = over_the_ground(&mut rig, v, 1);
+                    fastest = fastest.max(f);
+                    let (f, _) = over_the_ground(&mut plain, v, 1);
+                    fastest_plain = fastest_plain.max(f);
+                }
+            }
+            println!("{name}: lifted {lift:.4} m; fastest {fastest:.3} m/s, {fastest_plain:.3} with no scenery");
+            assert_eq!(part_count(&rig), parts, "{name}: nothing is destroyed");
+            // Where the scenery is lower they fall to it, no faster than
+            // the fall gives.
+            let fall = (2.0 * G0 * (-offset).max(0.0)).sqrt();
+            assert!(fastest < fastest_plain + fall + 0.1, "{name}: {fastest} m/s against {fastest_plain}");
+        }
+    }
+}
+
+
+/// The vessel's root put `east` and `up` metres from where it is, still
+/// over the ground.
+fn put_aside(rig: &mut Rig, v: u32, from: nova_server::world::Kinematics, east: f64, up: f64) {
+    let p = nova_physics::V3::from_array(from.position);
+    let u = p.normalize();
+    let e = nova_physics::V3::Z.cross(u).normalize();
+    let p = p + e * east + u * up;
+    let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&kerbin(&rig.core)));
+    let w = spin.cross(p);
+    let v3 = |a: nova_physics::V3| Some(cp::Vec3d { x: a.x, y: a.y, z: a.z });
+    let r = from.rotation;
+    rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel: v,
+        position: v3(p),
+        velocity: v3(w),
+        rotation: Some(cp::Quatd { x: r[0], y: r[1], z: r[2], w: r[3] }),
+        angular_velocity: v3(spin),
+        translation_only: false,
+    }));
+}
+
+fn launch_dart(rig: &mut Rig) -> u32 {
+    rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }))
+}
+
+/// Architecture §5.10, two vessels at one site when its scenery comes. A
+/// launch still standing is stood on it, up or down; one moved by hand
+/// since its launch is not set down on lower scenery, but is lifted out of
+/// higher. Neither moves the other.
+#[test]
+fn only_a_launch_that_still_stands_is_set_down_on_lower_scenery() {
+    for offset in [-0.3, 0.3] {
+        let mut rig = Rig::new(&format!("scenery-two-{}", (offset * 10.0) as i32));
+        let moved = launch_dart(&mut rig);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        let k = rig.kinematics(moved);
+        put_aside(&mut rig, moved, k, 3.5, 0.0);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        let stands = launch_dart(&mut rig);
+        assert_ne!(moved, stands);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        let parts = part_count(&rig);
+        let height = |rig: &Rig, v: u32| norm(rig.kinematics(v).position);
+        let before = [moved, stands].map(|v| height(&rig, v));
+        ksp_pad_scenery_at(&mut rig, offset);
+        let by = [height(&rig, moved) - before[0], height(&rig, stands) - before[1]];
+        println!("scenery at {offset}: the moved one by {:.4} m, the launch by {:.4} m", by[0], by[1]);
+        assert!((by[1] - offset).abs() < 0.01, "the launch is stood on it: {} m", by[1]);
+        assert!((by[0] - offset.max(0.0)).abs() < 0.01, "the one moved is only lifted: {} m", by[0]);
+        for _ in 0..200 {
+            rig.tick();
+        }
+        assert_eq!(part_count(&rig), parts, "nothing is destroyed");
+        for (v, was) in [(moved, before[0]), (stands, before[1])] {
+            assert!((height(&rig, v) - was - offset).abs() < 0.02, "vessel {v} rests on the scenery");
+        }
+    }
+}
+
+/// Architecture §5.10: a vessel resting on a launch that still stands. The
+/// launch is not set down from under it, nor lifted into it.
+#[test]
+fn a_launch_with_a_vessel_on_it_moves_with_it() {
+    for offset in [-0.3, 0.3] {
+        let mut rig = Rig::new(&format!("scenery-upon-{}", (offset * 10.0) as i32));
+        let over = launch_dart(&mut rig);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        let k = rig.kinematics(over);
+        // Out of the way while the other is launched, then just over it.
+        put_aside(&mut rig, over, k, 20.0, 0.0);
+        let under = launch_dart(&mut rig);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        // Let down onto it from above, too slowly to break anything.
+        let mut up = 14.0;
+        loop {
+            up -= 0.02;
+            assert!(up > 1.0, "it met the other's top");
+            let k = rig.kinematics(under);
+            put_aside(&mut rig, over, k, 0.0, up);
+            rig.tick();
+            if rig.core.world().vessels[&over].landed() {
+                break;
+            }
+        }
+        assert_eq!(rig.core.world().vessels.len(), 2);
+        let k = rig.kinematics(under);
+        let (at, moving) = between(&rig, [under, over]);
+        ksp_pad_scenery_at(&mut rig, offset);
+        let (at_then, moving_then) = between(&rig, [under, over]);
+        assert!(norm(sub(at_then, at)) < 1e-6 && norm(sub(moving_then, moving)) < 1e-6, "they moved as one");
+        let lift = norm(rig.kinematics(under).position) - norm(k.position);
+        assert!((lift - offset.max(0.0)).abs() < 0.02, "by {lift} m");
+    }
+}
+
+/// Architecture §5.10: an engine burning too weakly to lift its craft has
+/// not moved it: it is stood on the scenery as any launch is.
+#[test]
+fn a_launch_whose_engine_burns_but_has_not_moved_it_is_stood_on_the_scenery() {
+    let mut rig = Rig::new("scenery-burning");
+    let v = launch_dart(&mut rig);
+    for _ in 0..100 {
+        rig.tick();
+    }
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    rig.frame(Some(controls(0.1, 0.0)));
+    for _ in 0..25 {
+        rig.tick();
+    }
+    assert!(rig.core.world().vessels[&v].landed() && rig.core.world().vessels[&v].parts.iter().any(|p| p.thrust_fraction > 0.0), "it burns on the pad");
+    let before = norm(rig.kinematics(v).position);
+    ksp_pad_scenery_at(&mut rig, -0.3);
+    let by = norm(rig.kinematics(v).position) - before;
+    assert!((by + 0.3).abs() < 0.01, "set down on it: {by} m");
+}
+
+/// Architecture §5.10: a joint broken on the pad leaves two pieces standing
+/// in each other: neither is stood on its own.
+#[test]
+fn scenery_that_comes_after_a_break_on_the_pad_keeps_the_pieces_together() {
+    let mut rig = Rig::new("scenery-broken");
+    let v = launch_dart(&mut rig);
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let part = rig.core.world().vessels[&v].parts.iter().find(|p| p.parent != 0 && p.name.to_lowercase().contains("fin")).expect("a fin").id;
+    rig.command(cp::command::Op::DevOverloadJoint(cp::DevOverloadJoint { vessel: v, part, factor: 1e-6 }));
+    for _ in 0..10 {
+        if rig.core.world().vessels.len() == 2 {
+            break;
+        }
+        rig.tick();
+    }
+    let ids: Vec<u32> = rig.core.world().vessels.keys().copied().collect();
+    let pair = [ids[0], ids[1]];
+    let parts = part_count(&rig);
+    let (at, _) = between(&rig, pair);
+    ksp_pad_scenery_at(&mut rig, 0.3);
+    let (at_then, _) = between(&rig, pair);
+    assert!(norm(sub(at_then, at)) < 1e-6, "they moved as one");
+    for _ in 0..200 {
+        rig.tick();
+    }
+    assert_eq!(part_count(&rig), parts, "nothing is destroyed");
 }
 
 /// The dart placed landed on the launch pad (not before its launch: as
@@ -1962,6 +2268,43 @@ fn newer_scenery_replaces_the_cached() {
     assert!((cached_height - stand_in - 0.5).abs() < 0.01, "on the newer scenery, 50 cm above the stand-in: {} m", cached_height - stand_in);
 }
 
+/// Architecture §5.10, D33: a site's scenery is sent once to a data
+/// directory. A server that has what it is offered asks for nothing, in the
+/// same session or as a new process; it asks when the scenery differs (a
+/// facility at another level), when it has none, when a cache cannot be read
+/// (one of before scenery had names), and again when an upload it asked for
+/// never came.
+#[test]
+fn scenery_is_asked_for_once_a_data_directory() {
+    let catalog = || nova_server::catalog::Catalog::builtin().clone();
+    let slab = |level: &str| {
+        let v = |x: f64, y: f64| cp::Vec3d { x: 600_000.0, y, z: x };
+        named(cp::Scenery { site: "LaunchPad".into(), vertices: vec![v(0.0, 0.0), v(1.0, 0.0), v(0.0, 1.0)], triangles: vec![0, 1, 2], facilities: level.into(), ..Default::default() })
+    };
+    let dir = data_dir("scenery-once");
+    let mut rig = Rig::open(dir.clone(), catalog());
+    // Asked for, and the connection lost before it came: asked for again.
+    let first = slab("pad=1");
+    let o = |s: &cp::Scenery| cp::command::Op::OfferScenery(cp::OfferScenery { site: s.site.clone(), name: s.name.clone() });
+    rig.command_result(o(&first));
+    assert_eq!(rig.scenery_wanted.len(), 1);
+    assert!(offer(&mut rig, first.clone()), "never came: asked for again");
+    assert!(!offer(&mut rig, first.clone()), "it has it");
+    let mut rig = Rig::open(dir.clone(), catalog());
+    assert!(!offer(&mut rig, first.clone()), "a new server has it");
+    let upgraded = slab("pad=2");
+    assert!(offer(&mut rig, upgraded.clone()), "a facility at another level is asked for");
+    let mut rig = Rig::open(dir.clone(), catalog());
+    assert!(!offer(&mut rig, upgraded.clone()), "once");
+    // A cache as it was before scenery had names.
+    let old = nova_proto::save::SceneryCache { site: "LaunchPad".into(), body: KERBIN, vertices: vec![0.0; 9], triangles: vec![0, 1, 2], ..Default::default() };
+    std::fs::write(nova_server::scenery_cache::path(&dir, "LaunchPad"), prost::Message::encode_to_vec(&old)).unwrap();
+    let mut rig = Rig::open(dir.clone(), catalog());
+    assert!(offer(&mut rig, upgraded.clone()), "asked for in place of it");
+    let mut rig = Rig::open(dir, catalog());
+    assert!(!offer(&mut rig, upgraded), "and then never again");
+}
+
 /// A launch site's scenery from KSP is not the ground: it replaces the
 /// server's stand-in pad, and a launch waits for its pad's patch.
 #[test]
@@ -2113,7 +2456,7 @@ fn below_terrain_destroys() {
         feeds: vec![],
         placement: Default::default(),
         tanks: None,
-        antenna_relay: false,
+        antenna_relay: false, legs_extended: false,
         shape: Default::default(),
         seat_titles: nova_server::craft::default_seat_titles(&pod),
         source: (0, 0),
@@ -2198,7 +2541,7 @@ fn malformed_ground_refused() {
     assert_eq!(r.status, invalid, "a quad its request did not ask for: {}", r.message);
     assert!(rig.core.world().terrain.is_empty(), "nothing of that answer kept");
     let v = |x: f64| cp::Vec3d { x, y: 0.0, z: 0.0 };
-    let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles, facilities: String::new() };
+    let scenery = |vertices: Vec<cp::Vec3d>, triangles: Vec<u32>| cp::Scenery { site: "LaunchPad".into(), vertices, triangles, name: vec![1], ..Default::default() };
     let bad_scenery = [
         ("an index past the vertices", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1, 3])),
         ("a part of a triangle", scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1])),
@@ -2209,8 +2552,17 @@ fn malformed_ground_refused() {
         let r = rig.command_result(cp::command::Op::Scenery(s));
         assert_eq!(r.status, invalid, "{what}: {}", r.message);
     }
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2], facilities: String::new() }));
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: "Nowhere".into(), vertices: vec![v(0.0), v(1.0), v(2.0)], triangles: vec![0, 1, 2], name: vec![1], ..Default::default() }));
     assert_eq!(r.status, cp::Status::UnknownTarget as i32);
+    // Offers: a site there is not, no name, a name too long; none is asked
+    // for, nor is scenery with such a name taken.
+    let offer = |site: &str, name: Vec<u8>| cp::command::Op::OfferScenery(cp::OfferScenery { site: site.into(), name });
+    for (o, status) in [(offer("Nowhere", vec![1]), cp::Status::UnknownTarget), (offer("LaunchPad", vec![]), cp::Status::InvalidArgument), (offer("LaunchPad", vec![1; 65]), cp::Status::InvalidArgument)] {
+        assert_eq!(rig.command_result(o).status, status as i32);
+    }
+    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { name: vec![], ..scenery(vec![v(0.0), v(1.0), v(2.0)], vec![0, 1, 2]) }));
+    assert_eq!(r.status, invalid, "scenery with no name: {}", r.message);
+    assert!(rig.scenery_wanted.is_empty(), "nothing asked for");
     // The server still runs, and takes a good quad it asked for.
     let centre = nova_server::ground::quad_centre(&lattice, key).normalize() * body.radius;
     rig.core.ask_ground_for_test(KERBIN, nova_physics::Q::from_rotation_z(nova_server::world::meridian(&body, rig.core.ut())) .mul_vec3(centre).to_array(), 1.0).expect("asked");
@@ -2590,7 +2942,7 @@ fn a_vessel_under_an_overhang_is_not_put_on_it() {
         let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
         triangles.extend(quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).map(|i| i + first));
     }
-    let r = rig.command_result(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
+    let r = rig.command_result(cp::command::Op::Scenery(named(cp::Scenery { site: site.name.clone(), vertices, triangles, ..Default::default() })));
     assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
     let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }));
     for _ in 0..200 {

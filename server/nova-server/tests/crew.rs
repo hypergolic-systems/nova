@@ -55,7 +55,7 @@ fn catalog() -> Catalog {
                 feeds: vec![],
                 placement: Default::default(),
                 tanks: None,
-                antenna_relay: false,
+                antenna_relay: false, legs_extended: false,
                 shape: Default::default(),
                 seat_titles: Vec::new(), source: (0, 0),
             })

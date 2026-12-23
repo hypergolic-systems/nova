@@ -61,6 +61,8 @@ export interface PartDef {
     deployable: boolean;
     retractable: boolean;
   };
+  /** A landing leg (LEG-12, LEG-14): newtons, metres, seconds. */
+  leg?: { ratedLoad: number; strength: number; travel: number; deploySeconds: number };
 }
 
 export function partDefFromWire(w: PartInfoWire): PartDef {
@@ -97,6 +99,7 @@ export function partDefFromWire(w: PartInfoWire): PartDef {
           retractable: w.antenna.retractable,
         }
       : undefined,
+    leg: w.leg ? { ratedLoad: w.leg.ratedLoad, strength: w.leg.strength, travel: w.leg.travel, deploySeconds: w.leg.deploySeconds } : undefined,
   };
 }
 
@@ -208,6 +211,19 @@ export function partSheet(def: PartDef): PartSheet {
     // catalogue does not carry it, so it is not shown.
     groups.push({ label: 'Battery', figures: [{ label: 'Capacity', value: `${q(def.batteryCapacity, 'J')} (${q(def.batteryCapacity / 3600, 'Wh')})` }] });
   }
+  if (def.leg) {
+    const l = def.leg;
+    groups.push({
+      label: 'Landing leg',
+      hint: 'per leg',
+      figures: [
+        { label: 'Rated load', value: q(l.ratedLoad, 'N') },
+        { label: 'Strength', value: q(l.strength, 'N') },
+        { label: 'Travel', value: q(l.travel, 'm') },
+        { label: 'Deploys in', value: `${Number(l.deploySeconds.toPrecision(2))} s` },
+      ],
+    });
+  }
   for (const p of power) {
     groups.push({
       label: POWER_LABEL[p.kind] ?? 'Electrical device',
@@ -271,6 +287,9 @@ export function partSheet(def: PartDef): PartSheet {
         { label: 'Ref dist', value: q(def.antenna.refDistanceM, 'm') },
         { label: 'Tx', value: q(def.antenna.txPowerW, 'W') },
       );
+    } else if (def.leg) {
+      kind = 'Landing leg';
+      headline.push({ label: 'Rated', value: q(def.leg.ratedLoad, 'N') }, { label: 'Travel', value: q(def.leg.travel, 'm') });
     } else if (power.length > 0 && def.tankVolume === 0) {
       kind = POWER_LABEL[power[0].kind] ?? 'Electrical part';
       headline.push({ label: 'Draws', value: q(-power[0].watts, 'W') });

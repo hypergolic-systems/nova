@@ -335,7 +335,7 @@ fn caves(terrain: &Terrain) -> Vec<Cave> {
 /// The walls, roof and floor of a planet's volume `i`, as scenery.
 fn cave_mesh(terrain: &Terrain, i: usize) -> Option<GroundMesh> {
     let m = terrain.volume_mesh(i);
-    GroundMesh::scenery(vertices(&m), m.triangles)
+    GroundMesh::scenery(&vertices(&m), &m.triangles)
 }
 
 /// A mesh's vertices, body-fixed.
@@ -664,7 +664,7 @@ impl MadeGround {
 
 /// [`meshes`] as the physics takes them.
 fn ground_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Option<GroundMesh>> {
-    pool.map(&mut meshes(terrain, quads, pool), |(vertices, triangles)| GroundMesh::terrain(std::mem::take(vertices), std::mem::take(triangles)))
+    pool.map(&mut meshes(terrain, quads, pool), |(vertices, triangles)| GroundMesh::terrain(vertices, triangles))
 }
 
 /// [`MadeGround::meshes`], of `terrain`.

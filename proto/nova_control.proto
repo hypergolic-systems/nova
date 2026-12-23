@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 42;
+  PROTOCOL_VERSION_CURRENT = 46;
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +166,8 @@ message ServerToClient {
     SendMeshes send_meshes = 24;
     DestroyParts destroy_parts = 27;
     TerrainWanted terrain_wanted = 28;
-    TerrainEdits terrain_edits = 29;
+    SceneryWanted scenery_wanted = 29;
+    TerrainEdits terrain_edits = 30;
   }
 }
 
@@ -407,9 +408,10 @@ message VesselOutput {
   // for the vessel is replaced. false: merge by part id.
   bool full = 2;
   repeated PartOutput parts = 3;
-  // The vessel's SAS and RCS switches and control point: sent when one
-  // changes, and with `full`. KSP mirrors the lamps and takes the control
-  // point's transform as its reference.
+  // The vessel's SAS and RCS switches, control point and reference frame:
+  // sent when one changes, and with `full`. KSP mirrors the lamps, takes the
+  // control point's transform as its reference, and shows the flown vessel's
+  // speed and navball in the frame.
   VesselControlState control = 4;
 }
 
@@ -417,6 +419,16 @@ message VesselControlState {
   bool sas = 1;
   bool rcs = 2;
   uint32 control_point = 3;  // part id; 0: none
+  ReferenceFrame frame = 4;
+  // It has landing legs and every one is out or was asked out (landing-legs.md
+  // LEG-1): KSP's gear lamp, and what its gear key asks the opposite of.
+  bool legs = 5;
+}
+
+// What SAS and the navball measure against (specs/design/control.md CTL-25).
+enum ReferenceFrame {
+  REFERENCE_FRAME_SURFACE = 0;  // turns with the body below
+  REFERENCE_FRAME_ORBIT = 1;    // does not turn
 }
 
 message PartOutput {
@@ -568,6 +580,10 @@ message Command {
     // KSP's SAS and RCS keys; vessel 0 is the active one.
     SetSas set_sas = 27;
     SetRcs set_rcs = 28;
+    // A click on KSP's speed display; vessel 0 is the active one.
+    SetReferenceFrame set_reference_frame = 29;
+    // KSP's gear key: all of a vessel's landing legs (LEG-1).
+    SetLegs set_legs = 32;
     // Definitions (see "What a part is")
     ReportInstall report_install = 30;
     ReportPartGeometry report_part_geometry = 31;
@@ -581,6 +597,7 @@ message Command {
     TerrainQuads terrain_quads = 60;
     Scenery scenery = 61;
     BelowTerrain below_terrain = 62;
+    OfferScenery offer_scenery = 63;
     // Crew, for shape only.
     CrewEva crew_eva = 70;
     CrewBoard crew_board = 71;
@@ -621,6 +638,20 @@ message SetSas {
 message SetRcs {
   uint32 vessel = 1;
   bool on = 2;
+}
+// Extend or retract every landing leg of a vessel (landing-legs.md LEG-1).
+message SetLegs {
+  uint32 vessel = 1;
+  bool extended = 2;
+}
+
+// The player clicked KSP's speed display: the reference frame they want for
+// `vessel` (specs/design/control.md CTL-25), a state for SetSas's reason.
+// UNKNOWN_TARGET if there is no such vessel. The mode shown changes when
+// the server says so (VesselControlState).
+message SetReferenceFrame {
+  uint32 vessel = 1;  // 0: the active vessel
+  ReferenceFrame frame = 2;
 }
 
 message NewGame {
@@ -833,25 +864,47 @@ message TerrainQuad {
   repeated uint32 triangles = 3;
 }
 
+// The client has a launch site's scenery. The server keeps the scenery it was
+// last sent for a site in its data directory (architecture §5.10) and asks
+// for this one (SceneryWanted) only if that is not it: a site's scenery is
+// sent once to a data directory, and again only when it changes. Offered as
+// soon as KSP has the site built, from the space centre on, and again on a
+// new connection. STATUS_INVALID_ARGUMENT for no name or one of more than 64
+// bytes; STATUS_UNKNOWN_TARGET for a site the server does not know.
+message OfferScenery {
+  string site = 1;  // LaunchSite.name
+  bytes name = 2;   // Scenery.name
+}
+
+// The server does not have the scenery it was offered: the client answers
+// with that Scenery.
+message SceneryWanted {
+  string site = 1;
+  bytes name = 2;
+}
+
 // A launch site's static colliders (the pad, the runway, buildings) as one
-// triangle mesh in the site's body's body-fixed axes, metres; sent once per
-// site. It replaces what the server had for the site. Scenery is not the
-// ground: the ground under and around it comes as TerrainQuads. Refused
-// (STATUS_INVALID_ARGUMENT, nothing kept) for a coordinate that is not a
-// number, `triangles` not a multiple of 3 long or indexing past `vertices`,
-// no triangles, or more than 2^20 vertices or 2^21 triangles;
-// STATUS_UNKNOWN_TARGET for a site the server does not know.
+// triangle mesh in the site's body's body-fixed axes, metres. It replaces
+// what the server had for the site. Scenery is not the ground: the ground
+// under and around it comes as TerrainQuads. Refused
+// (STATUS_INVALID_ARGUMENT, nothing kept) for a name OfferScenery could not
+// have, a coordinate that is not a number, `triangles` not a multiple of 3
+// long or indexing past `vertices`, no triangles, or more than 2^20 vertices
+// or 2^21 triangles; STATUS_UNKNOWN_TARGET for a site the server does not
+// know.
 message Scenery {
   string site = 1;  // LaunchSite.name
   repeated Vec3d vertices = 2;
   repeated uint32 triangles = 3;  // three indices into `vertices` each
   // What distinguishes this geometry of the site's buildings: the space
   // centre's facilities' upgrade levels as KSP has them, "<facility
-  // id>=<level>" joined by ";" in the facilities' order of id. The server
-  // keeps the scenery it is sent, with this, in a cache of its data
-  // directory (architecture §5.10), and a Scenery that differs from it in
-  // either replaces it.
+  // id>=<level>" joined by ";" in the facilities' order of id. For a reader:
+  // `name` covers it.
   string facilities = 4;
+  // Names all of this content: the same for the same geometry in every
+  // session of KSP, and another whenever anything of it differs. The server
+  // compares it and reads nothing into it (the client's is a SHA-256).
+  bytes name = 5;
 }
 
 // KSP finds `vessel` substantially below its own ground. The server destroys
@@ -1203,7 +1256,9 @@ message EditorPart {
 // by key (the unit in the key), defaults included.
 message PartShape {
   uint32 part = 1;  // the server's id
-  string kind = 2;  // "payload" or "adapter"
+  // "payload" or "adapter"; or "leg", a landing leg, whose one dimension,
+  // "extended" (1 or 0), is how it is set to launch (EDIT-38).
+  string kind = 2;
   map<string, double> dims = 3;
 }
 
@@ -1373,6 +1428,10 @@ message SimulatedPart {
   ShapeRequest shape = 8;
   // Parachutes: what draws the canopy (unset for any other part).
   ParachuteDrawing parachute = 9;
+  // Landing legs: the animation that brings one out, its strut and foot to
+  // be measured on the model (PartGeometry.leg) and posed by it and by how
+  // far the strut is pressed in (LegMotion).
+  string leg_animation = 11;
 }
 
 // How KSP draws a parachute's canopy, as its definition names it: the
@@ -1485,6 +1544,7 @@ message MeshPlacement {
   int32 layer = 7;             // the object's Unity layer
   bool trigger = 8;            // a collider that is a trigger
   string object = 9;           // the object's name, for messages
+  bool strut = 10;             // it slides with a landing leg's strut
 }
 
 message MeshTriangles {
@@ -1527,6 +1587,27 @@ message PartGeometry {
   Quatd control_rotation = 9;
   bool has_gimbal = 10;
   bool has_control = 11;
+  // A landing leg's strut (landing-legs.md): unset if the model has none
+  // KSP can find.
+  LegGeometry leg = 12;
+}
+
+// Where a landing leg's strut is on its part, measured with its deploy
+// animation at even shares of its time (KSP's own part axes, as attach nodes'
+// are given).
+message LegGeometry {
+  // What the foot turns about, the leg fully out; for a foot that does not
+  // turn, the middle of its sole.
+  Vec3d foot = 1;
+  // The way the ground pushes the strut in, unit.
+  Vec3d axis = 2;
+  // At each share, from 0 (folded) to 1 (out) in even steps: how far up the
+  // axis the foot is from where it is fully out, m; negative where it is
+  // not on the axis (it is still swinging out).
+  repeated double drawn = 3;
+  // How far the sole is below `foot`, the foot level, m; 0 for one that
+  // does not turn.
+  double sole = 4;
 }
 
 // A nozzle: where it is and the way the exhaust leaves (thrust is opposite),

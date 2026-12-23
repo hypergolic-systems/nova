@@ -9,7 +9,7 @@ use common::made::{data_dir, height, level, set_beside, Rig, LEVEL};
 use nova_physics::{Q, V3};
 use nova_proto::control as cp;
 use nova_server::made_ground::{meets_ground, surface_height};
-use nova_server::world::{Kinematics, Situation};
+use nova_server::world::Situation;
 use nova_terrain::{Planet, Surface, Terrain};
 
 /// Architecture §5.10 on Nova's own planets: a vessel let down a few metres
@@ -444,7 +444,7 @@ fn a_craft_on_ksps_scenery_stays() {
         }
         let quads: [[u32; 4]; 6] = [[4, 6, 7, 5], [0, 1, 3, 2], [2, 3, 7, 6], [0, 4, 5, 1], [1, 5, 7, 3], [0, 2, 6, 4]];
         let triangles: Vec<u32> = quads.iter().flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d]).collect();
-        rig.command(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new() }));
+        rig.command(cp::command::Op::Scenery(cp::Scenery { site: site.name.clone(), vertices, triangles, facilities: String::new(), name: vec![1] }));
         for _ in 0..1000 {
             rig.tick();
         }

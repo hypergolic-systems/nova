@@ -58,9 +58,9 @@ The four *analysis only* rows are about **stock's behaviour, not about Nova part
 | …… not offered (`HighGainAntenna5`, `Size2LFB`) | 2 |
 | … ReStock Plus parts (`data/Parts/Restock`) | 77 |
 | … Nova's own parts (`data/Parts/Nova`) | 3 |
-| Of the 144 player stock parts with a design: everything in the definition is simulated today | 65 |
+| Of the 144 player stock parts with a design: everything in the definition is simulated today | 68 |
 | … every component is simulated; some attributes are declared and unused | 67 |
-| … at least one component is declared and inert | 12 |
+| … at least one component is declared and inert | 9 |
 | Player stock parts the old design removed from the game (`!PART`) | 16 |
 | Player stock parts with no design: not Nova parts (the backlog) | 301 |
 <!-- /census:designed -->
@@ -80,7 +80,7 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 | Electrical | 19 | 16 | 16 | 0 | 0 | 0 | 3 |
 | Engine | 42 | 27 | 0 | 25 | 2 | 6 | 9 |
 | FuelTank | 55 | 29 | 0 | 29 | 0 | 3 | 23 |
-| Ground | 14 | 3 | 0 | 0 | 3 | 0 | 11 |
+| Ground | 14 | 3 | 3 | 0 | 0 | 0 | 11 |
 | Payload | 16 | 0 | 0 | 0 | 0 | 0 | 16 |
 | Pods | 28 | 22 | 20 | 2 | 0 | 0 | 6 |
 | Propulsion | 16 | 8 | 0 | 8 | 0 | 3 | 5 |
@@ -89,7 +89,7 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 | Structural | 51 | 0 | 0 | 0 | 0 | 0 | 51 |
 | Thermal | 12 | 6 | 6 | 0 | 0 | 0 | 6 |
 | Utility | 32 | 1 | 1 | 0 | 0 | 0 | 31 |
-| **All** | **461** | **144** | **65** | **67** | **12** | **16** | **301** |
+| **All** | **461** | **144** | **68** | **67** | **9** | **16** | **301** |
 <!-- /census:designed-categories -->
 
 No part of the airframe has a design: no wing, fin, nose cone, adapter without propellant, strut, truss, fairing, bay or wheel. The old design covered what its simulation covered (propulsion, power, command, comms, a little science and thermal) and left structure to stock.
@@ -104,7 +104,6 @@ The definition format (`server/nova-server/src/defs.rs`) states everything that 
 | **inert** `[ion_engine]` | 1 | 0 | `ionEngine` |
 | **inert** `[docking_port]` | 6 | 2 | `dockingPort1`, `dockingPort2`, `dockingPort3`, `dockingPortLarge`, `dockingPortLateral`, `mk2DockingPort` |
 | **inert** `[mystery_goo]` | 1 | 0 | `GooExperiment` |
-| **inert** `[landing_leg]` | 3 | 0 | `landingLeg1-2`, `landingLeg1`, `miniLandingLeg` |
 | **inert** `[effects]` | 2 | 0 | `engineLargeSkipper.v2`, `ionEngine` |
 | unused `tank_volume` | 50 | 35 | `Clydesdale`, `MassiveBooster`, `Mite`, `RCSFuelTank`, `RCSTank1-2`, `Rockomax16.BW`, `Rockomax32.BW`, `Rockomax64.BW`, `Rockomax8BW`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3LargeTank`, `Size3MediumTank`, `Size3SmallTank`, `Thoroughbred`, `adapterMk3-Mk2`, `adapterMk3-Size2`, `adapterMk3-Size2Slant`, `adapterSize2-Mk2`, `adapterSize2-Size1`, `adapterSize2-Size1Slant`, `adapterSize3-Mk3`, `externalTankCapsule`, `externalTankRound`, `externalTankToroid`, `fuelTank.long`, `fuelTank`, `fuelTankSmall`, `fuelTankSmallFlat`, `miniFuelTank`, `mk1-3pod`, `mk1pod.v2`, `mk2FuselageLongLFO`, `mk2FuselageShortLFO`, `mk2FuselageShortMono`, `mk3FuselageLFO.100`, `mk3FuselageLFO.25`, `mk3FuselageLFO.50`, `mk3FuselageMONO`, `radialRCSTank`, `rcsTankMini`, `rcsTankRadialLong`, `sepMotor1`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `xenonTank`, `xenonTankLarge`, `xenonTankRadial` |
 | unused `engine.class` | 27 | 15 | `Clydesdale`, `MassiveBooster`, `Mite`, `SSME`, `Shrimp`, `Size2LFB`, `Size2LFB.v2`, `Size3AdvancedEngine`, `Size3EngineCluster`, `Thoroughbred`, `engineLargeSkipper.v2`, `liquidEngine.v2`, `liquidEngine2-2.v2`, `liquidEngine2.v2`, `liquidEngine3.v2`, `liquidEngineMainsail.v2`, `liquidEngineMini.v2`, `microEngine.v2`, `omsEngine`, `radialEngineMini.v2`, `radialLiquidEngine1-2`, `sepMotor1`, `smallRadialEngine.v2`, `solidBooster.sm.v2`, `solidBooster.v2`, `solidBooster1-1`, `toroidalAerospike` |
@@ -954,7 +953,7 @@ Not in the old data at all, and so not in any definition: atmospheric performanc
 
 - **What a part looks like with `ModulePartVariants` stripped.** 51 player parts switch model objects by variant (the Swivel's shroud, truss mount and bare variants among them). If the prefab is left with every object active, taken-over parts show all variants at once. The agent running KSP can check on the Swivel, which is in the slice.
 - **Whether stock moves a physicsless part's Nova-stated mass to its parent.** 45 player parts.
-- **The other designed parts in flight.** Run in the game on 2026-12-10: the slice craft with the ported numbers (`just harness-nova`, `harness-nova-fleet`, `harness-nova-failures`: every recomputed expectation held, the 29.885 s burn and the boil-off in levels and rates included), and a full stock install with all of `data/` (`just harness-nova-full`): all 146 defined stock parts are taken over, their prefabs left with the Nova module alone, no error in KSP's log or the server's, 77 warnings for ReStock Plus's definitions, and every scene including the editor opens. What has still not been done is to put any of the other 139 designed stock parts into a vessel: the server launches only its fixture crafts, and `slice` is the one craft on stock parts. Nothing has instantiated a pod, a leg, a panel, a docking port or a physicsless part with every stock module stripped.
+- **The other designed parts in flight.** Run in the game on 2026-12-10: the slice craft with the ported numbers (the harness's `flight`, `fleet` and `failures` scenarios: every recomputed expectation held, the 29.885 s burn and the boil-off in levels and rates included), and a full stock install with all of `data/` (`just scenario full`): all 146 defined stock parts are taken over, their prefabs left with the Nova module alone, no error in KSP's log or the server's, 77 warnings for ReStock Plus's definitions, and every scene including the editor opens. What has still not been done is to put any of the other 139 designed stock parts into a vessel: the server launches only its fixture crafts, and `slice` is the one craft on stock parts. Nothing has instantiated a pod, a leg, a panel, a docking port or a physicsless part with every stock module stripped.
 - **ReStock in the game.** Its 77 definitions are ported from the files of a real install (§13), but that install has never been started: what ModuleManager makes of the configs in memory, the ConfigCache it writes, and every point of §13.4 are read from files and source, not observed.
 - **Whether a kept stock module survives the Nova takeover in practice** (`OnStart` order, `GameEvents` subscriptions, a quickload with tree reuse). Reasoned from source in the spec's §8.3, not run.
 - **Whether module-index rewriting or placeholders is the less fragile way** to keep `ModuleCargoBay`, `ModuleSurfaceFX` and the wheel submodules pointing at the right module.

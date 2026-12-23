@@ -147,7 +147,7 @@ mod tests {
                 feeds: vec![],
                 placement: Placement { org_pos: Some(pb::Vec3 { x: p[0], y: p[1], z: p[2] }), ..Default::default() },
                 tanks: None,
-                antenna_relay: false,
+                antenna_relay: false, legs_extended: false,
                 shape: Default::default(),
                 seat_titles: Vec::new(),
                 source: (0, 0),

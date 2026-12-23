@@ -8,8 +8,10 @@ use crate::world::{Kerbal, PartId, Vessel};
 
 pub mod actuators;
 pub mod allocate;
+pub mod frame;
 pub mod lp;
 pub mod mass;
+pub mod rest;
 pub mod sas;
 
 /// A part's pose relative to the vessel's root, in the root's axes.
@@ -163,6 +165,8 @@ fn share(fraction: f64, pos: f64, neg: f64) -> f64 {
 /// other), `[pitch, yaw, roll, x, y, z]` (translation along +x right, +y
 /// ventral, +z forward) each -1..1 as a fraction of the vessel's authority
 /// that way (already zero where CMD-5 drops it). `dt` is the step.
+/// `frame`: the axes the vessel's hold is fixed in, at `ut`
+/// ([`frame::axes`], CTL-25).
 /// `external`: every other torque the server computes on the vessel, root
 /// axes, as a function of its state and centre of mass (the aerodynamic
 /// moment, [`crate::aero::prediction_torque`]; `&|_, _| [0.0; 3]` for
@@ -187,9 +191,10 @@ pub fn control_vessel(
     input: Option<&[f64; 6]>,
     ut: f64,
     dt: f64,
+    frame: &frame::Axes,
     external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
 ) -> Option<Allocation> {
-    control_vessel_with(vessel, roster, kerbal_kg, input, ut, dt, external, None)
+    control_vessel_with(vessel, roster, kerbal_kg, input, ut, dt, frame, external, None)
 }
 
 /// As [`control_vessel`], with the vessel's mass properties (root axes)
@@ -205,10 +210,11 @@ pub fn control_vessel_with(
     input: Option<&[f64; 6]>,
     ut: f64,
     dt: f64,
+    frame: &frame::Axes,
     external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
     mass: Option<mass::MassProps>,
 ) -> Option<Allocation> {
-    control_vessel_explained(vessel, roster, kerbal_kg, input, ut, dt, external, mass, None)
+    control_vessel_explained(vessel, roster, kerbal_kg, input, ut, dt, frame, external, mass, None)
 }
 
 /// What SAS did in a step (the replay's trace).
@@ -217,7 +223,10 @@ pub struct SasExplained {
     /// `hold` (every rotation axis let go: the target held) or `steady`
     /// (the player turning: the axes without input stopped).
     pub mode: &'static str,
-    /// The attitude held, root's rotation.
+    /// Whether it holds the vessel, is letting it go to see whether it
+    /// stands by itself, or has it at rest on the ground ([`rest`]).
+    pub rest: &'static str,
+    /// The attitude held, root's rotation, inertial.
     pub target: Option<[f64; 4]>,
     /// The turn from the vessel's attitude to `target`, a rotation vector
     /// in root axes, rad.
@@ -250,6 +259,7 @@ pub fn control_vessel_explained(
     input: Option<&[f64; 6]>,
     ut: f64,
     dt: f64,
+    frame: &frame::Axes,
     external: &dyn Fn(&sas::State, [f64; 3]) -> [f64; 3],
     mass: Option<mass::MassProps>,
     explain: Option<&mut Option<Explained>>,
@@ -289,12 +299,20 @@ pub fn control_vessel_explained(
     let mut sas_seen = None;
     let mut torque = if vessel.attitude.sas {
         let foreseen = external(&now, mass.com);
+        let stands = vessel.landed() && sas::released(&input) && !vessel.parts.iter().any(|p| p.thrust_fraction > 0.0);
         let a = &mut vessel.attitude;
-        let torque = sas::sas_torque(&mut a.hold, &mut a.integral, &now, &input, &mass, &authority, &axes, dt, foreseen);
+        let strength = sas::strength(a.sas_torque, &mass, &authority, &axes, dt);
+        a.rest.step(stands, &strength, frame.within(now.rotation), &mut a.hold, &mut a.integral, dt);
+        let mut kept = a.integral;
+        let integral = if a.rest.gathers() { &mut a.integral } else { &mut kept };
+        let share = a.rest.share();
+        let torque = sas::sas_torque(&mut a.hold, integral, frame, &now, &input, &mass, &authority, &axes, dt, foreseen);
+        a.sas_torque = torque;
+        let torque = torque.map(|t| t * share);
         if explain.is_some() {
             let mode = if sas::released(&input) { "hold" } else { "steady" };
-            let target = a.hold;
-            sas_seen = Some(SasExplained { mode, target, error: target.map(|t| sas::error(&now, t)), foreseen });
+            let target = a.hold.map(|q| frame.out(q));
+            sas_seen = Some(SasExplained { mode, rest: a.rest.name(), target, error: target.map(|t| sas::error(&now, t)), foreseen });
         }
         torque
     } else {

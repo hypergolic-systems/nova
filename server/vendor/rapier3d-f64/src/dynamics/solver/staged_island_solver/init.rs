@@ -52,6 +52,8 @@ impl StagedIslandSolver {
         // The narrow-phase's per-body masks of persistent contact solver colors,
         // used to color the joints in the same color space as the contacts.
         contact_color_masks: &[u128],
+        // Constraints the host solves itself, in every pass (`PhysicsHooks::solve_body`).
+        hooks: &dyn crate::pipeline::PhysicsHooks,
     ) {
         counters.solver.velocity_assembly_time.resume();
         // Substep solve-groups: each group (contiguous constraint-closed awake-body range, keyed
@@ -645,6 +647,7 @@ impl StagedIslandSolver {
             #[cfg(feature = "dim3")]
             twist_constraints: set.simd_velocity_twist_constraints.as_mut_ptr(),
             use_twist,
+            hooks,
             bodies: bodies as *mut _,
             multibodies: multibodies as *mut _,
             #[cfg(feature = "dim3")]

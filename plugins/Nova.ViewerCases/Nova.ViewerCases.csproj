@@ -28,6 +28,7 @@
   <ItemGroup>
     <Compile Include="../Nova.Client/Viewer/Math.cs" Link="Client/Math.cs" />
     <Compile Include="../Nova.Client/Viewer/Playout.cs" Link="Client/Playout.cs" />
+    <Compile Include="../Nova.Client/Viewer/StageHold.cs" Link="Client/StageHold.cs" />
     <Compile Include="../Nova.Client/Viewer/Realtime.cs" Link="Client/Realtime.cs" />
     <Compile Include="../Nova.Client/Viewer/Prediction.cs" Link="Client/Prediction.cs" />
     <Compile Include="../Nova.Client/Viewer/Warp.cs" Link="Client/Warp.cs" />

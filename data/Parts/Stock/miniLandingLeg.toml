@@ -1,18 +1,8 @@
 # LT-05 Micro Landing Strut (stock `miniLandingLeg`).
-# Nova's design for it, ported from
-# legacy/configs/overrides/structural/LandingLegs.cfg by `stock-census port`.
-# The format: server/nova-server/src/defs.rs.
-#
-# Stock landing-leg override. Strips ONLY ModuleWheelDeployment —
-# the rest of the wheel stack (Base / Suspension / Bogey / Damage /
-# Lock) owns the foot collider, suspension physics, and damage
-# model, which Nova does not reimplement. NovaLandingLegModule
-# drives the deploy state, EC consumption, the staging gate, and
-# wheelCollider on/off via wheelBase.InopSystems.
-#
-# It removed the part's ModuleWheelDeployment. It left the part's
-# ModuleCargoPart, ModuleWheelBase, ModuleWheelDamage, ModuleWheelLock,
-# ModuleWheelSuspension in place.
+# Nova's design for it. The format: server/nova-server/src/defs.rs; what the
+# figures mean: specs/design/landing-legs.md. The travel and the rated load are
+# stock's (0.8 m of travel and 3 kN of load, two thirds of the preload here); the rest is
+# Nova's. Where the axis and the foot are is the model's, which KSP reports.
 part = "miniLandingLeg"
 group = "structural.landing"
 dry_mass_kg = 15           # stock's mass: the patch leaves it alone
@@ -21,9 +11,14 @@ dry_mass_kg = 15           # stock's mass: the patch leaves it alone
 deploy_animation = "probeleg"
 motor_power_w = 200
 deploy_s = 4
-deploy_threshold = 1.0     # fraction deployed at which the foot takes load
-requires_staging = true
-starts_deployed = false
+lift_n = 6000             # the load along the leg its motor stalls at (LEG-4)
+travel_m = 0.8
+preload_n = 4500
+spring_n_per_m = 9000
+damping_in_n_s_per_m = 800
+damping_out_n_s_per_m = 13000
+strength_n = 18000        # the most it bears along its axis (LEG-14)
+stop_m = 0.05             # how far its stop gives at that before it breaks
 
 # The strength KSP gives the part, transcribed once from its PART config,
 # Squad/Parts/Utility/landingLegLT-5/landingLegLT-5.cfg (specs/architecture.md D34).
