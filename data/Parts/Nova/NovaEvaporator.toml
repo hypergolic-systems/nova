@@ -2,9 +2,8 @@
 # (specs/design/thermal.md THERM-8). Nova's own part. The format:
 # server/nova-server/src/defs.rs.
 #
-# 25 kW is more than any radiator rejects, for as long as there is ammonia:
-# at its rating it spends 0.035 L/s, 125 L (75 kg) an hour. It draws no
-# power.
+# It cools at its rating anywhere, in sunlight or air, for as long as there
+# is ammonia: 0.035 L/s, 125 L (75 kg) an hour. It draws no power.
 part = "NovaEvaporator"
 group = "power.heat"
 dry_mass_kg = 25
