@@ -2,7 +2,7 @@
 //! is drawn of it.
 
 use nova_terrain::lava::{Age, Node, Stream};
-use nova_terrain::math::{dot, length, noise, Detail, V};
+use nova_terrain::math::{cross, dot, length, lerp, noise, smoothstep, Detail, V};
 use nova_terrain::{recipe, Edit, EditShape, Lava, Planet, PatchKey, PatchMesh, Side, Terrain, CELLS};
 
 const N: usize = CELLS + 1;
@@ -451,6 +451,39 @@ fn lava_is_drawn_at_every_level() {
 }
 /// No live stream is wider than the lake.
 const LAKE_LIKE_M: f64 = 400.0;
+
+/// Coarse ground does not stand across the lava, whose light from afar is
+/// then drawn along its middle: not by more than that is drawn nearer the eye
+/// for (LavaFar.cginc), from as near as such ground is seen.
+#[test]
+fn coarse_ground_leaves_the_lava_its_way() {
+    let t = kerbin();
+    let l = t.lava().unwrap();
+    let r = t.planet().radius_m;
+    for level in 7..=t.planet().max_level {
+        let side = PatchKey::side(level) * r;
+        let mut made = std::collections::BTreeMap::new();
+        for n in live(l).flat_map(|s| &s.nodes) {
+            let dir = l.direction(n.at);
+            let k = PatchKey::containing(dir, level);
+            let m = made.entry(k).or_insert_with(|| t.patch(k));
+            // Where the way up through the node meets the mesh.
+            let up = m.triangles.iter().find_map(|v| {
+                let [a, b, c] = v.map(|i| world(m, i as usize));
+                let shares = [dot(dir, cross(b, c)), dot(dir, cross(c, a)), dot(dir, cross(a, b))];
+                let sum: f64 = shares.iter().sum();
+                (sum != 0.0 && shares.iter().all(|s| s / sum >= -1e-9)).then(|| dot(a, cross(b, c)) / sum)
+            });
+            // PatchTree.ReachOf: rough ground gives way to finer farther off,
+            // to 0.6 of its parent's reach, which is 1.7 sides or more. Nearer
+            // than 1200 m (LavaLook.cginc) the lava is drawn on the ground.
+            let seen_from = (m.error_m as f64 / 0.012).clamp(1.7 * side, 0.6 * 1.7 * 2.0 * side).max(1_200.0);
+            let nearer = seen_from * lerp(0.006, 0.015, smoothstep(2_500.0, 6_000.0, seen_from));
+            let over = up.unwrap_or_else(|| panic!("no ground at {:?} on {k:?}", n.at)) - r - n.level_m;
+            assert!(over < nearer, "level {level}: the ground is {over:.0} m over the lava {:.0} m down its stream, which is seen through {nearer:.0} m", n.along_m);
+        }
+    }
+}
 
 /// Every triangle with lava on it has what flows there at all its corners.
 #[test]
