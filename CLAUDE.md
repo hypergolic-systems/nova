@@ -320,9 +320,9 @@ plugins/                # KSP mods (C#, .NET Framework 4.8)
   Nova.Client.Waterfall/  # Waterfall's engine, RCS, gimbal and air controllers fed from the server (Bridge.cs, Controllers.cs);
                         #   separate so Nova.Client loads, and refuses, without Waterfall
   Nova.ViewerCases/     # net8.0 console: Viewer/ (Realtime.cs: the UDP channel, its receive thread and tagged input;
-                        #   Playout.cs: the playout clock, Hermite poses, cuts, corrections, pauses, the instant each thing is drawn at; StageHold.cs: the picture held from a stage until it has arrived; Prediction.cs: the
+                        #   Playout.cs: the playout clock, Hermite poses, cuts, corrections, pauses, the instant each thing is drawn at; StageHold.cs: the picture held from a stage until it has arrived; GroundLook.cs: where the flight camera looks while the craft is drawn in the ground; Prediction.cs: the
                         #   response model stepped as Rapier steps a body, and where it gives way; Math.cs; QuadLattice.cs
-                        #   on made-up faces and surfaces; ClockCases.cs: a made-up server, wire and client, for pauses and staging) against stream.bin,
+                        #   on made-up faces and surfaces; ClockCases.cs: a made-up server, wire and client, for pauses and staging; LookCases.cs: the camera and a craft drawn in the ground) against stream.bin,
                         #   recorded by tools/scripted-client/tests/prediction.rs (`just viewer-cases`, `just viewer-stream`)
   Nova.Client.Dragonglass/  # the mod's side of Dragonglass, installed only beside it: the NovaVesselPointer, NovaEditorState, NovaSpaceCentre,
                         #   NovaServer, NovaPartIcons (still pictures of parts, PartIconCapture.cs) and NovaPartPreview
