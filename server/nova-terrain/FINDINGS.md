@@ -132,6 +132,20 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
 - Colour that is finer than the corners' shares must bring its shares with it (`relief_pair`), or
   what works from both counts the difference twice.
 
+**Ground from afar**
+
+- Tiles grow with distance, so a picture of blades is drawn hundreds of metres wide. Blurring it and
+  fading its colour hid that, and left smooth gradients from 100 m on. What grows has other pictures
+  for wide tiles instead (clumps, crowns, bushes), and nothing fades before the globe takes over.
+- What is drawn by a tile of 500 m is drawn 500 times too large for a tile of 1 m: a bush of a
+  hundredth of the tile is a dark disc 10 m wide. Keep the largest thing in such a picture small.
+- Where one of two grounds shows, take no more of the other's colour out of the tint than is in it.
+  A little more is no small fault: a vivid green by the beaches, purple among the rocks.
+- Judge a mix of grounds in linear light, and in a picture as fine as a screen.
+- KSP's setting for terrain shaders is 0 on every install where nobody has touched it. It does not
+  mean that the player wants the plain ground.
+- KSP's texture quality (`masterTextureLimit`) does not reach texture arrays.
+
 **Drawing in KSP**
 
 - Off Direct3D 11, KSP draws with two cameras that join at about 400 m. What is transparent is drawn
