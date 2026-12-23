@@ -184,6 +184,24 @@ mod tests {
             }
         }
     }
+
+    /// No ground is of a hue the colour texture has no value for.
+    #[test]
+    fn every_ground_has_a_hue_the_texture_can_hold() {
+        for p in nova_terrain::recipe::all() {
+            for k in 0..p.palette.len() {
+                let mut m = [0.0; nova_terrain::MATERIALS];
+                m[k] = 1.0;
+                for upright in [1.0, 0.0] {
+                    let c = p.colour(&m, upright);
+                    let sum: f32 = c.iter().sum();
+                    for v in [c[0], c[1]] {
+                        assert!(sum == 0.0 || (SHARES[0]..=SHARES[0] + SHARES[1]).contains(&(v / sum)), "{}'s material {k} is {c:?}", p.name);
+                    }
+                }
+            }
+        }
+    }
     fn libm(x: f32) -> f32 {
         x.sin()
     }
