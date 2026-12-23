@@ -95,10 +95,12 @@ namespace Nova.Client.Planet {
 
     // The plain ground is for a weak graphics card whose player has not asked
     // for more. KSP's setting "Terrain shaders" does not say it alone: 0 is
-    // what every install has until somebody moves it.
+    // what every install has until somebody moves it. An Apple chip shares the
+    // computer's memory, and what it says of its own is no measure of it.
     const int WeakMemoryMb = 2000;
     public static void SetQuality(Material m, int quality) {
-      if (quality < 2 && SystemInfo.graphicsMemorySize < WeakMemoryMb) m.EnableKeyword("NOVA_PLAIN"); else m.DisableKeyword("NOVA_PLAIN");
+      bool weak = SystemInfo.graphicsMemorySize < WeakMemoryMb && !SystemInfo.graphicsDeviceName.StartsWith("Apple");
+      if (quality < 2 && weak) m.EnableKeyword("NOVA_PLAIN"); else m.DisableKeyword("NOVA_PLAIN");
     }
 
     public static void SetOpacity(Material m, float opacity) => m.SetFloat(OpacityId, opacity);
