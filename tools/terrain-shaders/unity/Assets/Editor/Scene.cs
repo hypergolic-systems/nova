@@ -22,6 +22,7 @@ public class Scene : IDisposable {
     depth = new Material(bundle.LoadAsset<Shader>("TerrainDepth"));
     ground.SetTexture("_Albedo", bundle.LoadAsset<Texture2DArray>("Albedo"));
     ground.SetTexture("_Normal", bundle.LoadAsset<Texture2DArray>("Normal"));
+    ground.SetTexture("_Noise", bundle.LoadAsset<Texture3D>("Noise"));
     ground.SetFloatArray("_LayerOf", layers);
     ground.SetVectorArray("_Palette", palette);
     camera = Child("camera").AddComponent<Camera>();
@@ -111,6 +112,36 @@ public class Scene : IDisposable {
     camera.targetTexture = null;
     UnityEngine.Object.DestroyImmediate(rt);
     return t;
+  }
+
+  // As KSP's two cameras draw one picture: what is beyond 397 m, what is
+  // nearer than 400 m over it; and the nearer alone.
+  public void KspShoot(int w, int h, out Texture2D far, out Texture2D whole, out Texture2D near) {
+    float n = camera.nearClipPlane, f = camera.farClipPlane;
+    var rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+    camera.targetTexture = rt;
+    System.Func<Texture2D> read = () => {
+      RenderTexture.active = rt;
+      var t = new Texture2D(w, h, TextureFormat.RGB24, false);
+      t.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+      t.Apply();
+      RenderTexture.active = null;
+      return t;
+    };
+    camera.nearClipPlane = 397;
+    camera.Render();
+    far = read();
+    camera.nearClipPlane = n;
+    camera.farClipPlane = 400;
+    camera.clearFlags = CameraClearFlags.Depth;
+    camera.Render();
+    whole = read();
+    camera.clearFlags = CameraClearFlags.SolidColor;
+    camera.Render();
+    near = read();
+    camera.farClipPlane = f;
+    camera.targetTexture = null;
+    UnityEngine.Object.DestroyImmediate(rt);
   }
 
   public void Dispose() {

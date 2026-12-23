@@ -95,7 +95,7 @@ namespace Nova.Client.Planet {
         CelestialBody body = at.Body;
         if (!body.ocean) return 0;
         PQS sea = Array.Find(body.pqsController.ChildSpheres, s => s.name == body.name + "Ocean");
-        if (Planet.Sea.Replaces(body)) return Planet.Sea.Lost(at, v.globe.Tree);
+        if (Planet.Sea.Replaces(body)) return Planet.Sea.Lost(at, v.globe.Tree, v.hidden);
         if (sea == null || !sea.isActive || !sea.gameObject.activeInHierarchy || sea.quads == null) return -1;
         int lost = 0, within = 0;
         void Walk(PQ q) {

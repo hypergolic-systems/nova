@@ -34,6 +34,7 @@
     <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(KspStubs)/Assembly-CSharp-firstpass.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(KspStubs)/UnityEngine.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(KspStubs)/UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(KspStubs)/UnityEngine.ImageConversionModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(KspStubs)/UnityEngine.PhysicsModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.UI"><HintPath>$(KspStubs)/UnityEngine.UI.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(KspStubs)/UnityEngine.UIModule.dll</HintPath><Private>False</Private></Reference>

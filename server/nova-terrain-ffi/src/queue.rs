@@ -134,6 +134,7 @@ impl Queue {
             centre: b.centre,
             vertices: b.vertices.as_ptr(),
             indices: b.indices.as_ptr(),
+            outline: &*b.outline,
             vertex_count: b.vertices.len() as u32,
             index_count: b.indices.len() as u32,
             index_bytes: b.indices.bytes() as u32,
@@ -142,7 +143,7 @@ impl Queue {
             error_m: b.error_m,
             build_ms: b.build_ms,
         };
-        // Moving the vectors into the map leaves their buffers in place.
+        // Moving the vectors and the box into the map leaves their buffers in place.
         s.held.insert(view.mesh_id, b);
         Some(view)
     }

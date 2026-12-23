@@ -9,7 +9,7 @@ using UnityEngine.Rendering;
 // What build.sh runs in the editor. A failure of any kind ends it with 1.
 public static class Build {
   public const string ShaderPath = "Assets/Nova/Terrain.shader", DepthPath = "Assets/Nova/TerrainDepth.shader";
-  const string AlbedoPath = "Assets/Nova/Albedo.asset", NormalPath = "Assets/Nova/Normal.asset";
+  const string AlbedoPath = "Assets/Nova/Albedo.asset", NormalPath = "Assets/Nova/Normal.asset", NoisePath = "Assets/Nova/Noise.asset";
   const string BundleName = "nova-terrain";
 
   public static void Bundles() { Run(() => {
@@ -44,6 +44,22 @@ public static class Build {
     var dir = Environment.GetEnvironmentVariable("NOVA_TEXTURES");
     Pack(Directory.GetFiles(dir, "*-albedo.png").OrderBy(f => f, StringComparer.Ordinal).ToArray(), TextureFormat.DXT5, false, AlbedoPath);
     Pack(Directory.GetFiles(dir, "*-normal.png").OrderBy(f => f, StringComparer.Ordinal).ToArray(), TextureFormat.BC5, true, NormalPath);
+    Noise();
+  }
+
+  // The random numbers the shader's field is made of (NovaTerrain.cginc,
+  // NOISE), the same in every build.
+  static void Noise() {
+    const int n = 50;
+    var random = new System.Random(1);
+    var values = new Color32[n * n * n];
+    for (int i = 0; i < values.Length; i++) values[i].r = (byte)random.Next(256);
+    var t = new Texture3D(n, n, n, TextureFormat.R8, false) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear, anisoLevel = 0 };
+    t.SetPixels32(values);
+    t.Apply(false);
+    AssetDatabase.DeleteAsset(NoisePath);
+    AssetDatabase.CreateAsset(t, NoisePath);
+    AssetDatabase.SaveAssets();
   }
 
   static void Pack(string[] files, TextureFormat format, bool linear, string path) {
@@ -84,8 +100,8 @@ public static class Build {
     Directory.CreateDirectory(output);
     var one = new AssetBundleBuild {
       assetBundleName = BundleName,
-      assetNames = new[] { ShaderPath, DepthPath, AlbedoPath, NormalPath },
-      addressableNames = new[] { "Terrain", "TerrainDepth", "Albedo", "Normal" }
+      assetNames = new[] { ShaderPath, DepthPath, AlbedoPath, NormalPath, NoisePath },
+      addressableNames = new[] { "Terrain", "TerrainDepth", "Albedo", "Normal", "Noise" }
     };
     var done = BuildPipeline.BuildAssetBundles(output, new[] { one },
       BuildAssetBundleOptions.ForceRebuildAssetBundle | BuildAssetBundleOptions.StrictMode | BuildAssetBundleOptions.ChunkBasedCompression, target);

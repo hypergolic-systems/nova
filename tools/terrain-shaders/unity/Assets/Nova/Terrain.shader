@@ -33,6 +33,7 @@
 //
 // PER PLANET (Material)
 //   _Albedo, _Normal   Texture2DArray, from the bundle: "Albedo", "Normal".
+//   _Noise      Texture3D, from the bundle: "Noise".
 //   _Palette    vector[8] (SetVectorArray)  recipe.rs `palette`, as it is
 //               there (linear). It is the mean colour of the ground.
 //   _LayerOf    float[8] (SetFloatArray)  the texture layer of each material:
@@ -53,9 +54,10 @@
 //   _Opacity    float  1: ground; 0: only the globe behind it shows. The
 //               client works it out from the camera's altitude. The globe
 //               must be drawn before the ground. At 0 a patch still writes
-//               depth and casts shadows: switch its renderer off. Between
-//               the two give each renderer a second material, of
-//               Nova/TerrainDepth, or ground shows through ground.
+//               depth and casts shadows: switch its renderer off.
+//   Give each renderer a second material, of Nova/TerrainDepth: without it
+//   ground shows through ground between the two, and hidden ground costs as
+//   much as what is seen.
 //   _RockShade  vector xyz: nova_terrain::bake::ROCK_SHADE, how rock darkens
 //               with its slope.
 //   _Beds       float, 0 to 1: beds of lighter and darker rock in faces.
@@ -63,12 +65,17 @@
 //   _HazeScaleHeight  float, metres.
 //   _HazeColour       colour as seen (gamma), lit by the Sun.
 //
-// Texture samples a pixel: at most 24 in the base pass and 12 for each
-// further light; 2 where one material, one direction and one tile count.
+//   NOVA_PLAIN  keyword: for weak graphics cards. Textures have no relief and
+//               do not blend from one material to the next; colours do.
+//
+// Texture samples a pixel, besides at most three of _Noise: at most 24 in the
+// base pass (6 with NOVA_PLAIN and one tile) and 12 for each further light;
+// 2 where one material, one direction and one tile count.
 Shader "Nova/Terrain" {
   Properties {
     _Albedo ("Albedo, height in alpha", 2DArray) = "" {}
     _Normal ("Normals", 2DArray) = "" {}
+    _Noise ("Random numbers", 3D) = "" {}
     _Morph ("Morph to parent", Range(0,1)) = 0
     _TexOffset ("Centre from the planet's, wrapped", Vector) = (0,0,0,0)
     _Up ("Up; distance from the planet's centre", Vector) = (0,1,0,600000)
@@ -96,6 +103,7 @@ Shader "Nova/Terrain" {
       #pragma vertex vert
       #pragma fragment base
       #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap
+      #pragma multi_compile_local __ NOVA_PLAIN
       #include "NovaTerrain.cginc"
       ENDCG
     }

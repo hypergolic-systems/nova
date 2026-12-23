@@ -237,13 +237,14 @@ namespace Nova.Client.Planet {
 
     // TEST HOOKS ONLY (op=planet_watch): how many of the patches drawn have
     // ground under the level and not their sea over it; -1 if there is no
-    // sea at all.
-    internal static int Lost(NovaTerrain.Ground ground, PatchTree tree) {
+    // sea at all. `hidden`: those not drawn, being behind nearer ground.
+    internal static int Lost(NovaTerrain.Ground ground, PatchTree tree, byte[] hidden) {
       Body b = bodies.Find(o => o.Ground == ground);
       if (b == null || b.Ocean == null || tiles == null || !Array.TrueForAll(tiles, t => t.IsCreated())) return -1;
       int lost = 0, wet = 0;
-      foreach (PatchNode n in tree.Drawn) {
-        Patch p = ((PlanetView.Node)n).Patch;
+      for (int i = 0; i < tree.Drawn.Count; i++) {
+        if (hidden[i] != 0) continue;
+        Patch p = ((PlanetView.Node)tree.Drawn[i]).Patch;
         if (p.Mesh == null) continue;
         Water w = p.Water;
         // By its middle vertex, which its centre is, not by what Fill found.
@@ -319,7 +320,8 @@ namespace Nova.Client.Planet {
     // A patch's own vertices are so many each way; its skirts follow.
     const int Side = 33;
     // Higher than any wave, m.
-    static readonly Vector3 Tall = new Vector3(2f, 2f, 2f);
+    internal const float TopM = 2f;
+    static readonly Vector3 Tall = new Vector3(TopM, TopM, TopM);
 
     static Water New() {
       var w = new Water { Object = new GameObject("Nova sea") };

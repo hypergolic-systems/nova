@@ -97,10 +97,7 @@ namespace Nova.Client.Planet {
       if (n.Patch != null) PatchPool.Free(n.Patch);
       n.Patch = n.Next;
       n.Next = null;
-      n.Middle = V(n.Patch.Centre);
-      n.ErrorM = n.NextErrorM;
-      n.Deep = Sea.IsDeep(n.Patch);
-      n.Built = true;
+      n.Take(V(n.Patch.Centre), n.NextErrorM, Sea.IsDeep(n.Patch));
       if (n != g.Tree.Cave) return;
       g.Openings = g.NextOpenings;
       g.NextOpenings = null;

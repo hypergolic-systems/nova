@@ -1,0 +1,10 @@
+# name body latitude longitude heading pitch heights,m (orbit:<altitude> for a view from orbit)
+# Stock's ground: the places Nova's shader was judged against (task 7b).
+ksc     Kerbin  -0.0972  -74.52    270   0   2,300,3000,20000
+kmtn    Kerbin  -30.670  -12.757   300   8   2,300,3000,20000
+kcoast  Kerbin  -1.413   -0.489    270   0   2,300,3000,20000
+mmtn    Mun     -9.390   24.490    270   8   2,300,3000,20000
+dmtn    Duna    7.007    -64.543   240   10  2,300,3000,20000
+korbit  Kerbin  0        -100      270   -25 orbit:100000
+morbit  Mun     0        20        270   -25 orbit:50000
+dorbit  Duna    0        -60       270   -25 orbit:70000

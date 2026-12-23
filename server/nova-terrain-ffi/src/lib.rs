@@ -16,27 +16,31 @@
 //! after it is closed.
 
 mod globe;
+mod hidden;
 mod lava;
 mod mesh;
 mod queue;
 
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
 
 use nova_terrain::bake::{ROCK_SHADE, ROCK_SLOPE};
 use nova_terrain::{recipe, Edit, PatchKey, Terrain, MATERIALS};
 
 pub use globe::*;
+pub use hidden::{Block, Outline, BLOCKS};
 pub use lava::{nt_lava_lake, nt_lava_nodes, nt_mesh_lava, LavaView, NtLavaNode, NtLavaVertex, IS_GONE, IS_LAKE};
 pub use mesh::{Vertex, LEAN, WHOLE};
 use mesh::Job;
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 pub struct Handle {
     queue: Queue,
+    grid: Mutex<hidden::Grid>,
 }
 
 /// The face that says a key is of a volume: `x` is its number, the rest 0.
@@ -92,6 +96,8 @@ pub struct MeshView {
     pub vertices: *const Vertex,
     /// Of `index_bytes` each: 2, or 4 where there are too many vertices.
     pub indices: *const c_void,
+    /// What [`nt_hidden`] takes; gone with the mesh.
+    pub outline: *const Outline,
     pub vertex_count: u32,
     pub index_count: u32,
     pub index_bytes: u32,
@@ -178,7 +184,7 @@ pub unsafe extern "C" fn nt_open(planet: *const c_char, threads: u32) -> *mut Ha
             0 => std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 8),
             n => n.min(64) as usize,
         };
-        Queue::new(Terrain::new(planet, Vec::new()), threads).map_or(std::ptr::null_mut(), |queue| Box::into_raw(Box::new(Handle { queue })))
+        Queue::new(Terrain::new(planet, Vec::new()), threads).map_or(std::ptr::null_mut(), |queue| Box::into_raw(Box::new(Handle { queue, grid: Default::default() })))
     })
 }
 
@@ -255,6 +261,40 @@ pub unsafe extern "C" fn nt_height(h: *const Handle, dir: *const f64) -> f64 {
         let d = *dir.cast::<[f64; 3]>().as_ref()?;
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         (l.is_finite() && l > 0.0).then(|| h.queue.terrain().height(d.map(|c| c / l)))
+    })
+}
+
+/// Which of the patches drawn are hidden behind the others: 1 in `hidden`
+/// for those, 0 for the rest, and how many they are. `eye` is from the
+/// planet's centre, body-fixed, m, and above the ground under it; the
+/// answer holds for any eye within `about` m of it. All the ground nearer
+/// than `known`, radians at the planet's centre from under the eye, must be
+/// among them. `top`: how high above the radius what is drawn
+/// with a patch reaches, m (the sea's surface: 0), or -infinity.
+///
+/// # Safety
+/// `h` as from `nt_open`; `eye` null or three numbers; `outlines` null or
+/// `count` outlines; `hidden` null or room for `count`.
+#[no_mangle]
+pub unsafe extern "C" fn nt_hidden(h: *const Handle, eye: *const f64, about: f64, known: f64, top: f32, outlines: *const *const Outline, count: u32, hidden: *mut u8) -> u32 {
+    with(h, 0, |h| {
+        let eye = *eye.cast::<[f64; 3]>().as_ref()?;
+        if outlines.is_null() || hidden.is_null() || count == 0 {
+            return None;
+        }
+        let outlines = std::slice::from_raw_parts(outlines, count as usize);
+        let out = std::slice::from_raw_parts_mut(hidden, count as usize);
+        out.fill(0);
+        if !eye.iter().all(|c| c.is_finite()) || !known.is_finite() || !(about >= 0.0 && about < 1e4) || outlines.iter().any(|o| o.is_null()) {
+            return None;
+        }
+        let mut grid = h.grid.lock().unwrap_or_else(|e| e.into_inner());
+        let mut found = 0;
+        hidden::hidden(&mut grid, h.queue.terrain().planet().radius_m, eye, about, known, top, outlines.iter().map(|&o| &*o), |i, is| {
+            out[i] = is as u8;
+            found += is as u32;
+        });
+        Some(found)
     })
 }
 

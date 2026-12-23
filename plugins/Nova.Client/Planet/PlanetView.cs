@@ -50,9 +50,9 @@ namespace Nova.Client.Planet {
       // changed ground whose cave is made already.
       public PatchKey[] Openings, NextOpenings;
       public Material Material;
-      // A patch's materials: near the ground, while it fades, and once it
-      // has gone but still hides the sea beneath it.
-      public Material[] Whole, Fading, Hiding;
+      // A patch's materials: the ground and its depth, and its depth alone
+      // once it has faded but still hides the sea beneath it.
+      public Material[] Drawing, Hiding;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
       // The cave's mesh, on its way into Unity.
       public PatchPool.Coming Coming;
@@ -80,6 +80,8 @@ namespace Nova.Client.Planet {
     List<Patch> shown = new List<Patch>(), before = new List<Patch>();
     bool covered;
     float opacity;
+    // KSP's settings, as they were last followed.
+    int detail = -1, shaders = -1;
 
     Vector3d eye;
     float now;
@@ -88,6 +90,8 @@ namespace Nova.Client.Planet {
     // For the test hooks.
     internal sealed class Figures {
       public int Frames, Uploads, Built, Released, Failed;
+      public int Judged;
+      public double HideMs, WorstHideMs;
       public double Ms, WorstMs, UploadMs, WorstUploadMs, SelectMs, BuildMs, WorstBuildMs;
       public long Garbage;
       // What each piece of the cave's mesh took, ms.
@@ -100,6 +104,18 @@ namespace Nova.Client.Planet {
     }
     internal Figures figures = new Figures();
     readonly Stopwatch clock = new Stopwatch();
+
+    // Of tree.Drawn, in its order: which are behind nearer ground, as long as
+    // the judgement holds.
+    readonly Judgement judgement = new Judgement();
+    IntPtr[] outlines = new IntPtr[0];
+    byte[] hidden = new byte[0];
+    int hiddenCount;
+    // For the test hooks.
+    internal static bool DrawHidden;
+    // The camera of a craft that stands trembles by millimetres: a judgement
+    // holds for as long as the eye is within this of where it was made, m.
+    internal static double AboutM = 0.1;
 
     public static void Install(GameObject on) {
       if (NovaTerrain.On && instance == null) instance = on.AddComponent<PlanetView>();
@@ -160,6 +176,7 @@ namespace Nova.Client.Planet {
       now = Time.realtimeSinceStartup;
       frame++;
       GroundMaterial.SetOpacity(globe.Material, opacity);
+      Follow();
       Place();
       Collect(globe);
       Swap(globe);
@@ -177,6 +194,18 @@ namespace Nova.Client.Planet {
       figures.WorstMs = Math.Max(figures.WorstMs, ms);
       long more = GC.GetTotalMemory(false) - memory;
       if (more > 0) figures.Garbage += more;
+    }
+
+    // The player's settings, which may change in flight.
+    void Follow() {
+      int wanted = PQSCache.PresetList != null ? PQSCache.PresetList.presetIndex : int.MaxValue;
+      if (wanted == detail && GameSettings.TERRAIN_SHADER_QUALITY == shaders) return;
+      detail = wanted;
+      shaders = GameSettings.TERRAIN_SHADER_QUALITY;
+      foreach (Globe g in globes) {
+        g.Tree.Finest = PatchTree.RoughOf(detail);
+        GroundMaterial.SetQuality(g.Material, shaders);
+      }
     }
 
     void OnApplicationQuit() {
@@ -204,9 +233,8 @@ namespace Nova.Client.Planet {
           Ground = g, Material = GroundMaterial.Make(g),
           Tree = new PatchTree(g.Info.Radius, g.Info.MaxRelief, g.Info.MaxLevel, () => new Node()),
         };
-        made.Whole = new[] { made.Material };
-        made.Fading = GroundMaterial.Fading(made.Material);
-        made.Hiding = made.Fading.Length > 1 ? new[] { made.Fading[1] } : made.Fading;
+        made.Drawing = GroundMaterial.Drawing(made.Material);
+        made.Hiding = made.Drawing.Length > 1 ? new[] { made.Drawing[1] } : made.Drawing;
         Sea.Add(g, made.Material);
         Lava.Add(g, made.Material);
         Fades(made);
@@ -388,19 +416,23 @@ namespace Nova.Client.Planet {
       shown.Clear();
       PatchTree tree = globe.Tree;
       tree.Select(V(eye), V((Vector3d)(Quaternion.Inverse(ground.Body.bodyTransform.rotation) * camera.transform.forward)), now);
-      Material[] drawn = opacity >= 1f ? globe.Whole : opacity > 0f ? globe.Fading : globe.Hiding;
+      Judge(tree);
+      Material[] drawn = opacity > 0f ? globe.Drawing : globe.Hiding;
       // Shown before the old are hidden: a frame never has neither.
-      foreach (PatchNode n in tree.Drawn) {
+      for (int i = 0; i < tree.Drawn.Count; i++) {
+        PatchNode n = tree.Drawn[i];
+        if (hidden[i] != 0) continue;
         Patch p = ((Node)n).Patch;
         PatchPool.SetMorph(p, n.Morph);
-        PatchPool.Fade(p, drawn);
+        PatchPool.Draw(p, drawn);
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);
       }
+      // Never judged: what is seen of it is under the ground.
       if (tree.Opened) {
         Patch p = ((Node)tree.Cave).Patch;
-        PatchPool.Fade(p, drawn);
+        PatchPool.Draw(p, drawn);
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);
@@ -417,6 +449,30 @@ namespace Nova.Client.Planet {
         if (kv.Key.Level > 0 && !tree.IsWanted(kv.Value) && !Changing(globe, kv.Value) && Native.nt_cancel(ground.Handle, kv.Key)) stale.Add(kv.Key);
       foreach (PatchKey k in stale) { globe.Asked[k].Asked = false; globe.Asked.Remove(k); }
       if (frame % 30 == 0) foreach (PatchNode n in roots) Sweep(n);
+    }
+
+    // Behind hills there is as much ground as before them, and the GPU would
+    // work through its triangles all the same. The library tells only of
+    // patches no line of sight reaches, in whatever shape they are.
+    void Judge(PatchTree tree) {
+      int count = tree.Drawn.Count;
+      if (judgement.Holds(V(eye), AboutM, tree.Drawn)) return;
+      double start = clock.Elapsed.TotalMilliseconds;
+      if (outlines.Length < count) { outlines = new IntPtr[count * 3 / 2]; hidden = new byte[count * 3 / 2]; }
+      Array.Clear(hidden, 0, count);
+      hiddenCount = 0;
+      judgement.Make(V(eye), tree.Drawn);
+      // From under the ground, in a cave, all of it would be behind ground.
+      if (DrawHidden || !tree.Whole || eye.magnitude < ground.Radius(eye.normalized) + 0.5) return;
+      for (int i = 0; i < count; i++) outlines[i] = ((Node)tree.Drawn[i]).Patch.Outline;
+      // The sea stands on the patches beneath it: Nova's with its waves.
+      float top = Sea.Replaces(ground.Body) ? Sea.TopM : ground.Body.ocean ? 0f : float.NegativeInfinity;
+      // The library's axes.
+      hiddenCount = Native.Hidden(ground.Handle, eye.x, eye.z, eye.y, AboutM, tree.Known, top, outlines, count, hidden);
+      double took = clock.Elapsed.TotalMilliseconds - start;
+      figures.HideMs += took;
+      figures.WorstHideMs = Math.Max(figures.WorstHideMs, took);
+      figures.Judged++;
     }
 
     static void Request(Globe g, Node n, float priority) {
@@ -524,6 +580,8 @@ namespace Nova.Client.Planet {
       };
     }
 
+    internal static void JudgeAgain() { if (instance != null) instance.judgement.Forget(); }
+
     static double Share(Figures f, double share) {
       int n = Math.Min(f.Frames, f.Samples.Length);
       if (n == 0) return 0.0;
@@ -559,7 +617,7 @@ namespace Nova.Client.Planet {
       var answer = new Dictionary<string, object> {
         ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["waiting_for"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
-        ["drawn"] = v.shown.Count, ["held"] = held - kept, ["empty"] = empty, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
+        ["drawn"] = v.shown.Count, ["hidden"] = v.hiddenCount, ["judged"] = f.Judged, ["hide_ms"] = f.HideMs / Math.Max(1, f.Judged), ["hide_ms_a_frame"] = f.HideMs / Math.Max(1, f.Frames), ["worst_hide_ms"] = f.WorstHideMs, ["held"] = held - kept, ["empty"] = empty, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
         ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,
         ["levels"] = string.Join(" ", Array.ConvertAll(levels, l => l.ToString())),
         ["seconds"] = seconds, ["frames"] = f.Frames, ["ms_a_frame"] = f.Ms / frames, ["worst_ms"] = f.WorstMs,

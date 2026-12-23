@@ -1,0 +1,4 @@
+# A first look at Nova's ground, not a comparison.
+ksc     Kerbin  -0.0972  -74.52    270   0   2,3000
+kmtn    Kerbin  -1.651   -130.329  300   8   2,3000
+mmtn    Mun     28.602   142.412   240   8   2,3000

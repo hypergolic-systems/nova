@@ -1,7 +1,8 @@
-// The depth of Nova's ground, before the ground itself is drawn. While it
-// fades (_Opacity below 1) each patch is drawn with this as a second
-// material, so that the nearest ground is blended over the globe once, and
-// what lies behind it (the far side of a hill, a skirt) not at all.
+// The depth of Nova's ground, before the ground itself is drawn. Each patch
+// has this as a second material: no pixel of ground is worked out only to be
+// covered by nearer ground, and while the ground fades (_Opacity below 1) the
+// nearest is blended over the globe once, and what lies behind it (the far
+// side of a hill, a skirt) not at all.
 Shader "Nova/TerrainDepth" {
   Properties { _Morph ("Morph to parent", Range(0,1)) = 0 }
   SubShader {
@@ -20,7 +21,22 @@ Shader "Nova/TerrainDepth" {
       struct appdata { float4 vertex : POSITION; float3 morph : TEXCOORD2; };
       float4 vert (appdata v) : SV_POSITION {
         v.vertex.xyz += v.morph * _Morph;
-        return UnityObjectToClipPos(v.vertex);
+        float4 pos = UnityObjectToClipPos(v.vertex);
+        // KSP draws what is beyond 400 m first, with a camera of its own, and
+        // then what is nearer over it. Ground too near for the far camera
+        // lies on its near plane here instead of being cut away: what it will
+        // be drawn over is not drawn at all. A corner is only ever moved
+        // away, so a triangle that crosses the plane hides no more than it
+        // covers. Not so for the near camera, which draws last.
+        if (_ProjectionParams.y > 1) {
+          float nearest = UNITY_NEAR_CLIP_VALUE * 0.99999 * pos.w;
+#if defined(UNITY_REVERSED_Z)
+          pos.z = min(pos.z, nearest);
+#else
+          pos.z = max(pos.z, nearest);
+#endif
+        }
+        return pos;
       }
       float4 frag () : SV_Target { return 0; }
       ENDCG

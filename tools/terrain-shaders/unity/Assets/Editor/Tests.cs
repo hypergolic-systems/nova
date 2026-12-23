@@ -112,6 +112,8 @@ public static class Tests {
     A_faded_patch_shows_what_is_behind();
     Faded_ground_hides_the_ground_behind_it();
     Ground_that_has_gone_still_hides_the_sea();
+    Near_ground_hides_far_ground_from_the_far_camera();
+    Plain_ground_has_the_same_colour();
     Ground_casts_and_receives_shadow();
     Lamps_light_the_ground();
     Ground_is_dark_when_the_sun_is_down();
@@ -384,6 +386,48 @@ public static class Tests {
       s.Hiding(s.Patch(Ground(0, 0, 90, (x, z) => 0, (x, z) => 3), Vector3.zero, Offset(0, 0), Up, 0));
       float left = Apart(globe, s.Shoot(W, W))[1];
       Check("ground that has gone still hides the sea", left <= 1 && Apart(globe, sea)[0] > 10, "worst " + left + " of 255 from the globe behind");
+    }
+  }
+
+  // As KSP draws: what is beyond 400 m, then what is nearer over it. The
+  // depth leaves out of the first picture only what the second covers.
+  static void Near_ground_hides_far_ground_from_the_far_camera() {
+    using (var s = Lit()) {
+      s.sun.shadows = LightShadows.None;
+      Func<double, double, double> hills = (x, z) => 60 * Math.Sin(x / 90) * Math.Cos(z / 110) + (z > 300 ? (z - 300) * 0.4 : 0);
+      var near = new List<Renderer>();
+      for (int x = -1; x <= 1; x++) for (int z = 0; z <= 2; z++) near.Add(s.Patch(Ground(x * 600, z * 600, 300, hills, Mixed), new Vector3(x * 600, 0, z * 600), Offset(x * 600, z * 600), Up, 0));
+      Look(s, new Vector3(20, 75, -200), new Vector3(0, 60, 400));
+      s.camera.backgroundColor = Color.blue;
+      Texture2D far, whole, nearOnly;
+      s.KspShoot(W, W, out far, out whole, out nearOnly);
+      foreach (var r in near) s.Fading(r);
+      Texture2D far2, whole2, nearOnly2;
+      s.KspShoot(W, W, out far2, out whole2, out nearOnly2);
+      Color32[] f = far.GetPixels32(), f2 = far2.GetPixels32(), n = nearOnly.GetPixels32();
+      Func<Color32, bool> none = c => c.b > 250 && c.r < 5;
+      int covered = 0, spared = 0;
+      for (int i = 0; i < f.Length; i++) if (!none(f[i]) && !none(n[i])) { covered++; if (none(f2[i])) spared++; }
+      var d = Apart(whole, whole2);
+      Check("near ground hides far ground from the far camera", d[1] <= 1 && covered > 1000 && spared > 0.95 * covered,
+        "worst " + d[1] + " of 255 from the picture without; of " + covered + " pixels drawn twice " + spared + " are spared");
+    }
+  }
+
+  static void Plain_ground_has_the_same_colour() {
+    using (var s = Lit()) {
+      s.sun.shadows = LightShadows.None;
+      // Straight down on ground half one, half the other: the blend, too.
+      foreach (float high in new[] { 60f, 2000f }) {
+        var mesh = Ground(0, 0, high * 2, (x, z) => 0, (x, z) => x < 0 ? 0 : 3);
+        Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
+        Color fine = OverPlaces(s, mesh, Vector3.up);
+        s.ground.EnableKeyword("NOVA_PLAIN");
+        Color plain = OverPlaces(s, mesh, Vector3.up);
+        s.ground.DisableKeyword("NOVA_PLAIN");
+        float off = Mathf.Max(Mathf.Abs(fine.r - plain.r), Mathf.Abs(fine.g - plain.g), Mathf.Abs(fine.b - plain.b));
+        Check("plain ground has the same colour from " + high + " m", off < 0.02f, "off by " + off);
+      }
     }
   }
 

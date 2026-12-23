@@ -90,6 +90,16 @@ namespace Nova.Client.Planet {
     // That is said to be nothing, as deep water hides it all.
     public bool Deep;
     public bool Built, Failed, Asked;
+    // How many meshes it has had: with another it is other ground.
+    public int Meshes { get; private set; }
+    // It has a mesh, its first or another. The one way it gets one.
+    public void Take(Vec3 middle, double errorM, bool deep) {
+      Middle = middle;
+      ErrorM = errorM;
+      Deep = deep;
+      Built = true;
+      Meshes++;
+    }
     // The change to the ground it waits for, or null, and whether its mesh of
     // the changed ground is there (GroundChanges). Until then it is drawn as
     // it was, or, if it had no mesh before, not.
@@ -126,6 +136,10 @@ namespace Nova.Client.Planet {
     // share of the distance (at 60 degrees over 1080 lines about 11 pixels:
     // it is a bound, and the ground seldom near it).
     public const double RoughAt = 3.0, Rough = 0.012;
+    // RoughAt for each of KSP's terrain details, low to high: the ground's
+    // shape is lost with it, first far off.
+    static readonly double[] RoughFor = { SplitAt, 2.3, RoughAt };
+    public static double RoughOf(int detail) => RoughFor[Math.Max(0, Math.Min(RoughFor.Length - 1, detail))];
     // The first levels have sides that are not small beside the planet: their
     // middles are farther than their nearest ground.
     const uint Curved = 7;
@@ -213,6 +227,9 @@ namespace Nova.Client.Planet {
     // Nothing that can be seen is missing; nothing is coarser than it should
     // be.
     public bool Whole, Settled;
+    // All the ground nearer than this to the point under the eye, radians at
+    // the planet's centre, is in Drawn: what is beyond the horizon is not.
+    public double Known;
 
     List<PatchNode> level = new List<PatchNode>(), next = new List<PatchNode>();
     Vec3 eye, forward;
@@ -251,13 +268,14 @@ namespace Nova.Client.Planet {
       Drawn.Clear();
       Wanted.Clear();
       Whole = Settled = true;
+      Known = Math.PI;
       double d = eye.Length, lowest = Radius - MaxRelief, highest = Radius + MaxRelief;
       horizon = Math.Sqrt(Math.Max(0.0, d * d - lowest * lowest)) + Math.Sqrt(highest * highest - lowest * lowest);
       next.Clear();
       foreach (PatchNode n in Roots) {
         n.WantedAt = now;
         n.ReachedIn = frame;
-        if (Hidden(n)) n.HiddenIn = frame;
+        if (Hidden(n)) Leave(n);
         else if (n.Built) { n.Morph = 0f; next.Add(n); }
         else { Whole = Settled = false; if (!n.Failed && !n.Fresh) Want(n, 1e9f); }
       }
@@ -312,6 +330,12 @@ namespace Nova.Client.Planet {
       return (eye - n.Middle).Length - reach > horizon;
     }
 
+    void Leave(PatchNode n) {
+      n.HiddenIn = frame;
+      double cosine = eye.Dot(n.Middle) / (eye.Length * n.Middle.Length);
+      Known = Math.Min(Known, Math.Acos(Math.Max(-1.0, Math.Min(1.0, cosine))) - n.Side * 0.75 / Radius);
+    }
+
     void Want(PatchNode n, float urgency) {
       n.AskedIn = frame;
       Wanted.Add(new KeyValuePair<PatchNode, float>(n, urgency));
@@ -337,7 +361,7 @@ namespace Nova.Client.Planet {
       float morph = n.Key.Level < Curved ? MorphOf(d / n.Side - 0.5, SplitAt) : MorphOf(d, n.Reach);
       foreach (PatchNode c in n.Children) {
         c.ReachedIn = frame;
-        if (c.HiddenIn == frame) continue;
+        if (c.HiddenIn == frame) { Leave(c); continue; }
         c.Morph = morph;
         next.Add(c);
       }

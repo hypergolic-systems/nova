@@ -51,6 +51,7 @@ namespace Nova.Client {
         // while the server's physics holds it).
         case "snapshot": return HookSnapshot();
         // What drawing Nova's planets costs, since the last reset.
+        case "planet_hidden": Planet.PlanetView.DrawHidden = Text(args, "drawn", "false") == "true"; Planet.PlanetView.AboutM = Number(args, "about", Planet.PlanetView.AboutM); Planet.PlanetView.JudgeAgain(); return true;
         case "planet": return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true", Number(args, "rough", 0));
         // Nova's globes in scaled space (on=true) or stock's (on=false), and
         // how each was made.

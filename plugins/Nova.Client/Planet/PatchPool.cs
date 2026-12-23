@@ -29,6 +29,8 @@ namespace Nova.Client.Planet {
     public Water Water;
     public Molten Molten;
     public Material[] Drawn;
+    // What the library tells hidden patches by (Native.Hidden), its own memory.
+    public System.IntPtr Outline;
   }
 
   // Makes patches from the library's meshes and keeps their objects for the
@@ -113,6 +115,7 @@ namespace Nova.Client.Planet {
         mesh.UploadMeshData(!Readable);
       }
       p.Mesh = mesh;
+      System.Buffer.MemoryCopy(view.Outline, (void*)p.Outline, Native.OutlineBytes, Native.OutlineBytes);
       p.Filter.sharedMesh = mesh;
       p.Centre = new Vector3d(view.CentreX, view.CentreZ, view.CentreY);
       p.Triangles = indices / 3;
@@ -138,7 +141,7 @@ namespace Nova.Client.Planet {
     public static void Abandon(Coming c) { if (c.Mesh != null) Object.Destroy(c.Mesh); }
 
     static Patch New() {
-      var p = new Patch { Object = new GameObject("Nova patch") { layer = Layer } };
+      var p = new Patch { Object = new GameObject("Nova patch") { layer = Layer }, Outline = System.Runtime.InteropServices.Marshal.AllocHGlobal(Native.OutlineBytes) };
       p.Transform = p.Object.transform;
       p.Filter = p.Object.AddComponent<MeshFilter>();
       p.Renderer = p.Object.AddComponent<MeshRenderer>();
@@ -163,7 +166,7 @@ namespace Nova.Client.Planet {
       Lava.SetMorph(p, morph);
     }
 
-    public static void Fade(Patch p, Material[] materials) {
+    public static void Draw(Patch p, Material[] materials) {
       if (p.Drawn == materials) return;
       p.Drawn = materials;
       p.Renderer.sharedMaterials = materials;

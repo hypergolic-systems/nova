@@ -7,6 +7,7 @@ use std::ffi::c_void;
 
 use nova_terrain::{PatchKey, PatchMesh, Terrain, CELLS, MATERIALS};
 
+use crate::hidden::{self, Outline, BLOCKS};
 use crate::lava::{flow, Flow};
 
 /// A material weight of one.
@@ -80,13 +81,14 @@ pub struct Built {
     /// What flows over it, if anything does.
     pub lava: Option<Flow>,
     pub bounds: [[f32; 3]; 2],
+    pub outline: Box<Outline>,
     pub error_m: f32,
     pub build_ms: f32,
 }
 
 impl Built {
     pub fn failed(job: Job) -> Built {
-        Built { job, centre: [0.0; 3], vertices: Vec::new(), indices: Indices::Short(Vec::new()), lava: None, bounds: [[0.0; 3]; 2], error_m: 0.0, build_ms: 0.0 }
+        Built { job, centre: [0.0; 3], vertices: Vec::new(), indices: Indices::Short(Vec::new()), lava: None, bounds: [[0.0; 3]; 2], outline: Box::new([Default::default(); BLOCKS * BLOCKS]), error_m: 0.0, build_ms: 0.0 }
     }
     pub fn bytes(&self) -> u64 {
         let lava = self.lava.as_ref().map_or(0, |l| std::mem::size_of_val(&l.vertices[..]) + std::mem::size_of_val(&l.indices[..]));
@@ -137,7 +139,17 @@ pub fn build(terrain: &Terrain, job: Job) -> Built {
         (Job::Patch(key), Indices::Short(triangles)) => flow(terrain, key, triangles),
         _ => None,
     };
-    Built { job, centre: mesh.centre, vertices, indices, lava, bounds, error_m: mesh.error_m, build_ms: 0.0 }
+    let from_centre = |v: [f32; 3]| std::array::from_fn(|c| mesh.centre[c] + v[c] as f64);
+    let radius_m = terrain.planet().radius_m;
+    // A patch with a hole has every vertex too, and fewer triangles: what is
+    // seen through it is not hidden. Nor does a cave hide anything.
+    let whole = matches!(job, Job::Patch(_)) && mesh.triangles.len() == CELLS * CELLS * 2;
+    let outline = Box::new(if whole {
+        hidden::outline(radius_m, [&|i| from_centre(mesh.positions[i]), &|i| from_centre(mesh.morph[i])])
+    } else {
+        hidden::open(radius_m, mesh.positions.iter().chain(&mesh.morph).map(|&v| from_centre(v)))
+    });
+    Built { job, centre: mesh.centre, vertices, indices, lava, bounds, outline, error_m: mesh.error_m, build_ms: 0.0 }
 }
 
 /// The vertices along each side, in the order that has the patch on its left,
