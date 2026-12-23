@@ -18,9 +18,9 @@
 //!
 //! `probe`: a probe core alone, running its battery down.
 //!
-//! `power-sat`: a probe core with a solar panel, a fuel cell and a
-//! cryogenic tank for it: the battery cycles with day and night, and the
-//! fuel cell carries it through the night.
+//! `power-sat`: a probe core with a solar panel, a fuel cell, a cryogenic
+//! tank for it and a radiator for its heat: the battery cycles with day and
+//! night, and the fuel cell carries it through the night.
 //!
 //! `hot-sat`: a probe core with two RTGs hotter than they can shed by
 //! themselves, no radiator, a tank of ammonia and an evaporator for their

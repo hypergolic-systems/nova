@@ -5330,6 +5330,24 @@ mod tests {
     }
 
     #[test]
+    fn pow_14_pow_24_a_cell_also_powers_the_pump_of_the_radiator_that_cools_it() {
+        // With no battery to start either: the load is served whole, and the
+        // cell gives it and the pump's draw for the cell's own heat.
+        let cell = cell_def();
+        for pump in [0.01, 0.1] {
+            for load in [5.0, 20.0, 40.0] {
+                let (mut w, mut sims, v) = on_a_cell(load, false, 500.0, 0.0);
+                redefine(&mut w, v, "radiator", |d| d.radiator.as_mut().unwrap().pump_w_per_w = pump);
+                sims.sync(&mut w, &bodies());
+                assert_eq!(part(&w, v, "probeCore").devices.load, 1.0, "{load} W, pump {pump}");
+                let (given, rejected) = (cell.watts * cell_share(&w, v), 500.0 * part(&w, v, "radiator").devices.radiator);
+                assert!((rejected - cell.waste_heat_w * cell_share(&w, v)).abs() < 1e-9, "{load} W, pump {pump}: {rejected} W rejected");
+                assert!((given - (load + pump * rejected)).abs() < 1e-9, "{load} W, pump {pump}: the cell gives {given} W");
+            }
+        }
+    }
+
+    #[test]
     fn a_cell_whose_heat_has_nowhere_to_go_is_turned_down() {
         // POW-14: to nothing with no cooling at all, and it burns nothing;
         // otherwise to the output whose heat the radiators take.

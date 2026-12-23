@@ -50,7 +50,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "editor/power",
-        about: "electrical power in the game (specs/design/power.md): a craft with two retractable panels, one that does not retract, a fuel cell with hydrogen and oxygen, a Z-100 and an OKTO is built and launched; the panels start folded, are extended and retracted from the UI's channel while KSP poses their animation from the server's ramp and they make power only once out; the OKTO's test load then drains the batteries under warp until the fuel cell starts at a fifth of their total and stops at four fifths",
+        about: "electrical power in the game (specs/design/power.md): a craft with two retractable panels, one that does not retract, a fuel cell with hydrogen and oxygen and two radiators for its heat, a Z-100 and an OKTO is built and launched; the panels start folded, are extended and retracted from the UI's channel while KSP poses their animation from the server's ramp and they make power only once out; the OKTO's test load then drains the batteries under warp until the fuel cell starts at a fifth of their total and stops at four fifths",
         ..Scenario::ksp(Needs::EDITOR, power)
     },
     Scenario {
@@ -1642,7 +1642,7 @@ fn power(ctx: &mut Ctx) -> Result<()> {
         format!("KSP measured every deployable part's model, the eight panels among them, for the server ({described:?})"),
     )?;
 
-    ctx.step("build: an OKTO, a tank, a Z-100, a fuel cell, two SP-W 3x2 and an OX-4L");
+    ctx.step("build: an OKTO, a tank, a Z-100, a fuel cell and two radiators, two SP-W 3x2 and an OX-4L");
     enter_editor(ctx)?;
     let core = pick(ctx, "probeCoreOcto.v2")?;
     let tank = add(ctx, "fuelTankSmall", core, stack("bottom"))?[0];
@@ -1650,6 +1650,10 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     let cell = add(ctx, "FuelCell", tank, surface(90.0, 0.0, 1))?[0];
     let spw = add(ctx, "solarPanels1", tank, surface(180.0, 0.0, 2))?;
     let ox4 = add(ctx, "solarPanels4", tank, surface(45.0, -0.2, 1))?[0];
+    // The cell carries the test load, the avionics and the batteries' charge
+    // rates: 1355 W, and 903 W of heat (POW-14). Two panels take 1.25 kW
+    // with the sun full on both (THERM-2).
+    add(ctx, "radPanelLg", tank, surface(135.0, 0.0, 2))?;
     let full = |resource: &str, capacity: f64| tp::LoadoutTank { resource: resource.into(), capacity, tier: 0, amount: capacity };
     ui_command(
         ctx,
