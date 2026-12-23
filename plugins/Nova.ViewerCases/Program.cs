@@ -96,6 +96,7 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: at most two levels between neighbours, building or not", PatchCases.Neighbours);
       Run("Nova's ground: all that can be seen is drawn, from built patches", PatchCases.Whole);
       Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);
+      Run("Nova's ground: so on a small moon", PatchCases.Small);
       Run("Nova's ground: a patch and its children have one shape where they are swapped", PatchCases.Unseen);
       Run("Nova's ground: textures meet across patches", PatchCases.Wrap);
       Run("Nova's ground: a relief lies on the ground it was made of", ReliefCases.Lies);

@@ -10,7 +10,9 @@ namespace Nova.ViewerCases {
   // PatchTree.cs), on made-up ground: smooth, with rough country here and
   // there, whose patches take a while to be built.
   static class PatchCases {
-    const double Radius = 600e3;
+    // A planet's, or for `Small` a little moon's.
+    static double Radius = 600e3, Relief = 11e3;
+    static uint Finest = 14;
 
     static void Check(bool holds, string otherwise) {
       if (!holds) throw new Exception(otherwise);
@@ -38,7 +40,7 @@ namespace Nova.ViewerCases {
       int frame;
       public Ground(double rough, int slowest, double cliff = 0, double finest = PatchTree.RoughAt) {
         this.rough = rough; this.cliff = cliff; this.slowest = slowest;
-        Tree = new PatchTree(Radius, 11e3, 14, () => new PatchNode()) { Finest = finest, UnderParent = finest > PatchTree.RoughAt ? 0.9 : PatchTree.UnderParentAt };
+        Tree = new PatchTree(Radius, Relief, Finest, () => new PatchNode()) { Finest = finest, UnderParent = finest > PatchTree.RoughAt ? 0.9 : PatchTree.UnderParentAt };
         foreach (PatchNode n in Tree.Roots) Build(n);
       }
       void Build(PatchNode n) { n.Built = true; n.ErrorM = Error(n.Key, rough, cliff); }
@@ -123,11 +125,23 @@ namespace Nova.ViewerCases {
         }
         foreach (PatchNode n in was) {
           double d = (eye - n.Middle).Length;
-          Check(n.Key.Level == 14 || d >= n.Side * PatchTree.SplitAt, n.Key + " is " + d / n.Side + " sides off and not split");
+          Check(n.Key.Level == Finest || d >= n.Side * PatchTree.SplitAt, n.Key + " is " + d / n.Side + " sides off and not split");
         }
         drawn = Math.Max(drawn, was.Count);
       }
       return Say("at most " + drawn + " patches");
+    }
+
+    // The same of a moon 13 km in radius, as high as half that, with levels to
+    // match.
+    public static string Small() {
+      (double radius, double relief, uint finest) was = (Radius, Relief, Finest);
+      (Radius, Relief, Finest) = (13e3, 6e3, 9);
+      try {
+        Neighbours();
+        Whole();
+        return Settles();
+      } finally { (Radius, Relief, Finest) = was; }
     }
 
     // The rule itself: finer where more is left out, never coarser than the
@@ -136,7 +150,7 @@ namespace Nova.ViewerCases {
       for (uint level = 0; level <= 14; level++) {
         double side = 2.0 / (1u << (int)level) * Radius, last = 0;
         for (double share = 0; share < 1; share += 0.001) {
-          double reach = PatchTree.ReachOf(side, level, share * side, double.MaxValue, PatchTree.RoughAt);
+          double reach = PatchTree.ReachOf(side, level, PatchTree.CurvedOf(14), share * side, double.MaxValue, PatchTree.RoughAt);
           Check(reach >= side * PatchTree.SplitAt, "nearer than the least");
           Check(reach >= last, "rougher ground is split nearer");
           // Past its reach a patch leaves out little of the distance, or is

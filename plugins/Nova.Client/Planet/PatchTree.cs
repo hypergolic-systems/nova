@@ -142,7 +142,10 @@ namespace Nova.Client.Planet {
     public static double RoughOf(int detail) => RoughFor[Math.Max(0, Math.Min(RoughFor.Length - 1, detail))];
     // The first levels have sides that are not small beside the planet: their
     // middles are farther than their nearest ground.
-    const uint Curved = 7;
+    // A small body has fewer levels, and its ground is as rough: its last six
+    // are split for that as a large one's are.
+    public static uint CurvedOf(uint maxLevel) => maxLevel <= 7 ? 1 : Math.Min(7, maxLevel - 6);
+    readonly uint curved;
     // Joined again a little farther off than it was split.
     const double JoinMore = 1.09;
     // From this share of its reach outward a patch's children take its shape.
@@ -156,9 +159,9 @@ namespace Nova.Client.Planet {
     // The textures repeat this often, m (Terrain.shader).
     public const double TexturePeriodM = 12500.0;
 
-    public static double ReachOf(double side, uint level, double errorM, double mostM, double roughAt) {
-      double least = side * (SplitAt + (level < Curved ? 0.5 : 0.0));
-      if (level < Curved) return least;
+    public static double ReachOf(double side, uint level, uint curved, double errorM, double mostM, double roughAt) {
+      double least = side * (SplitAt + (level < curved ? 0.5 : 0.0));
+      if (level < curved) return least;
       return Math.Max(least, Math.Min(Math.Min(side * roughAt, errorM / Rough), mostM));
     }
     public static float MorphOf(double distance, double reach) => (float)Math.Max(0.0, Math.Min(1.0, (distance / reach - MorphFrom) / (1.0 - MorphFrom)));
@@ -239,6 +242,7 @@ namespace Nova.Client.Planet {
 
     public PatchTree(double radius, double maxRelief, uint maxLevel, Func<PatchNode> make) {
       Radius = radius; MaxRelief = maxRelief; MaxLevel = maxLevel;
+      curved = CurvedOf(maxLevel);
       this.make = make;
       for (uint f = 0; f < 6; f++) Roots[f] = Add(null, new PatchKey(f, 0, 0, 0));
     }
@@ -347,7 +351,7 @@ namespace Nova.Client.Planet {
     void Visit(PatchNode n) {
       double d = (eye - n.Middle).Length;
       n.WantedAt = now;
-      n.Reach = ReachOf(n.Side, n.Key.Level, n.ErrorM, n.Parent != null ? n.Parent.Reach * UnderParent : double.MaxValue, Finest);
+      n.Reach = ReachOf(n.Side, n.Key.Level, curved, n.ErrorM, n.Parent != null ? n.Parent.Reach * UnderParent : double.MaxValue, Finest);
       if (n.Key.Level + 1 == MaxLevel && holed.Contains(n.Key)) { mouths.Add(n); return; }
       bool split = n.Key.Level < MaxLevel
         && (n.Key.Level < 2 || (near && way.Contains(n.Key)) || n.ForcedIn >= frame - 1 || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
@@ -358,7 +362,7 @@ namespace Nova.Client.Planet {
     void Split(PatchNode n, double d) {
       n.SplitIn = frame;
       // The first levels' middles are farther than their nearest ground.
-      float morph = n.Key.Level < Curved ? MorphOf(d / n.Side - 0.5, SplitAt) : MorphOf(d, n.Reach);
+      float morph = n.Key.Level < curved ? MorphOf(d / n.Side - 0.5, SplitAt) : MorphOf(d, n.Reach);
       foreach (PatchNode c in n.Children) {
         c.ReachedIn = frame;
         if (c.HiddenIn == frame) { Leave(c); continue; }
