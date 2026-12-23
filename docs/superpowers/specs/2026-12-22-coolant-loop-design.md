@@ -34,11 +34,18 @@ Anti-goals:
 - **Coolant is optional.** Heat sources and radiators come with their lines filled, so a radiator works with no coolant aboard. The loop then holds no heat, as now (THERM-1).
 - **Ammonia aboard gives the loop a heat capacity**: litres held × 113 kJ/L. All the coolant is at one temperature, so the loop has one figure, 0 % (cold) to 100 % (warm), whichever tanks the ammonia is in.
 - Heat beyond what the radiators take warms the coolant at a constant rate. When there is spare radiator capacity the radiators run at full until the coolant is cold again.
-- At 100 % sources are held to what is being rejected, in the order of THERM-5, as they are today when a craft has too little radiator.
+- At 100 % sources are held to what is being rejected. The order: RTGs and ion engines (THERM-5); then fuel cells as far as avionics need their power; then cryocoolers; then fuel cells for everything else. So heat capacity goes first to what keeps the vessel under control. For this, coolers move to the second power class, where POW-18 has them.
 - A craft launches with its coolant cold.
 - When a vessel splits, each piece keeps the same percentage with the ammonia it has. Dropping a tank therefore takes its share of heat and capacity.
 
-**In the simulation** the coolant is one heat store on the heat bus: capacity litres × 113 kJ/L, level the heat held. It is not two resources, cold and warm. The ammonia itself is an ordinary tank resource. The percentage is saved with the vessel.
+**In the simulation** the bus carries *cold*, the room there is for heat, instead of heat:
+- a heat source consumes cold; a radiator or an evaporator produces it;
+- the coolant is one store of cold on the bus, much as batteries are of charge: capacity litres × 113 kJ/L, full when the coolant is cold, empty when it is all warm;
+- producers are curtailed in this order: solar panels and RTGs, fuel cells, radiators, evaporators. A radiator so re-cools the coolant with what it has spare, and an evaporator does only what the radiators leave.
+
+This direction matters. With heat on the bus and radiators as loads, as now, the solver serves loads first and would run a fuel cell, ahead of the sun, only to give the radiators something to reject (against POW-41). As producers ranked after the cells they cannot cause that. The first thing to build is a test of this arrangement on the solver alone, with a panel, a cell, a cooler, a radiator, an evaporator and coolant; if it fails, stop and return to this section.
+
+The coolant is one store, not two resources, cold and warm ammonia. The ammonia itself is an ordinary tank resource. The percentage is saved with the vessel.
 
 Radiators run at their full rating whenever there is heat to take, not in proportion to how warm the coolant is: a load below the rating leaves the whole buffer free, the time to the limit is exact, and there are no extra events.
 
@@ -70,7 +77,7 @@ A small part of Nova's own that boils ammonia overboard.
 
 Dumping warm liquid is useless: it removes heat and capacity in proportion. Evaporating is not, because the heat of evaporation comes from what stays: from fully warm, boiling 13.6 % of the coolant brings the rest to cold (0.864 × 113 = 0.136 × 720, the boiled part carrying its own warmth away).
 
-**In the simulation** it is a load on the heat bus served after the radiators. The loop's capacity is held constant between steps. A step is 1 % of the vessel's ammonia tank capacity evaporated (or the last of it): at a step the spent coolant comes off the capacity, and the heat it held comes off the level, so the percentage does not jump. Tank contents and mass are reported as continuous ramps. The solver's core does not change.
+**In the simulation** it is the last producer of cold (§3). The loop's capacity is held constant between steps. A step is 1 % of the vessel's ammonia tank capacity evaporated (or the last of it): at a step the spent coolant comes off the capacity and the level together, so the percentage does not jump. Tank contents and mass are reported as continuous ramps. The solver's core does not change.
 
 Its part has a stand-in model, a stock model borrowed as the Payload's `PART` config does, until one is made.
 
@@ -83,11 +90,12 @@ POW-11 takes the vessel to be held at the best attitude for its panels. It becom
 > Of the sampled directions of the sun, the one with the greatest product of *(what the panels give ÷ their ratings)* × *(what the radiators reject ÷ their ratings)*.
 
 - Only panels making power and radiators that are out count. With no such panels, or no such radiators, that factor is 1.
-- A **fixed radiator** rejects from one face. Sunlight on that face costs it `0.377 × S × cos θ` of its vacuum rating, never below nothing, where S is the sunlight against Kerbin's and θ the sun's angle to its face. (0.377 = 0.10 absorbed of 1361 W/m², over 361 W/m² radiated at 290 K with emissivity 0.9.)
+- A **flat fixed radiator** (`radPanelSm`, `radPanelLg`) rejects from its outward face. Sunlight on that face costs it `0.377 × S × cos θ` of its vacuum rating, never below nothing, where S is the sunlight against Kerbin's and θ the sun's angle to its face. (0.377 = 0.10 absorbed of 1361 W/m², over 361 W/m² radiated at 290 K with emissivity 0.9.)
+- The **edge panel** (`radPanelEdge`) is a fin with two broad faces, one of which the sun can reach: sunlight costs it `0.19 × S × |cos θ|`.
 - A **folding radiator** turns edge-on to the sun, so sunlight costs it nothing at any attitude. This mirrors fixed and tracking solar panels.
 - In shadow sunlight costs nothing.
-- S is handed over in POW-10's steps, and the attitude is chosen again when it changes.
-- Until KSP has said which way a radiator faces, sunlight costs it nothing (as POW-40).
+- S is POW-10's inverse-square sunlight, which today's server does not apply to panels either (#116). Building it for both is part of this work and its first step: panels will give more than their rating inside Kerbin's orbit and less outside it. Handed over in steps of 1 %, and the attitude is chosen again at each.
+- A fixed radiator's facing is the thinnest axis of the bounding box KSP reports for it, for a flat panel pointing away from where it attaches; its definition says whether it has one face or two. Until KSP has reported it, sunlight costs it nothing (as POW-40).
 
 A craft with no fixed radiators gets exactly the panel output it gets today. With fixed panels and fixed radiators all on one face, the worst layout:
 
@@ -98,11 +106,9 @@ A craft with no fixed radiators gets exactly the panel output it gets today. Wit
 
 Mounted at right angles, both give their full share.
 
-KSP measures the face of a fixed radiator as it does a fixed panel's (`ReportPartGeometry`).
-
 ### 6.2 Air
 
-The rating lies between its vacuum figure, after sunlight, and its one-atmosphere figure by ambient pressure (THERM-2; closes #156 for radiators). Pressure is handed over in steps.
+The rating lies between its vacuum figure, after sunlight, and its one-atmosphere figure by ambient pressure (THERM-2). An RTG's own shedding follows pressure in the same way (THERM-4), so an RTG in Kerbin's air stays below its limit. Closes #156. Pressure is handed over in steps.
 
 ### 6.3 Figures
 
@@ -131,7 +137,7 @@ A definition declares a part's waste heat; nothing else puts heat on the loop.
 - **Fuel cells**, new: 40 % of the energy of the hydrogen burnt, which is what their definitions' rates already imply (4.17 kW of hydrogen for 2.5 kW). 1.67 kW at full output for `FuelCell`, 8 kW for `FuelCellArray`, in proportion to output. A cell whose heat has nowhere to go is turned down.
 - **Not** avionics, wheels, lights, antennas or crew: these shed their own, and never throttle for heat. A small probe or a pod on batteries never needs a radiator.
 
-A craft powered by fuel cells alone does lose power if it overheats, and with it whatever power runs. That follows from the cell being turned down, and is the player's to design around.
+A craft powered by fuel cells alone does lose power if it overheats: first for its lesser loads, and for its avionics only when the loop cannot take even the heat of making their power. That follows from the cell being turned down, and is the player's to design around.
 
 ## 8. Overheating
 
@@ -140,7 +146,7 @@ An overheated ship risks its parts, never the whole ship.
 - Equipment that can be turned down is turned down, and comes to no harm.
 - Equipment that cannot be turned down is damaged by sitting at its temperature limit. The damage is to that part alone; it never destroys the part and never spreads.
 
-In this piece only the RTG cannot be turned down. **Proposed:** while at its limit it permanently loses electrical output, one extra step of 0.1 % for each day (86 400 s) spent there, about 30 % in an Earth year. This answers THERM-4's open question. A lone new RTG with no radiator makes 75 W more than it sheds, so it would wear; a small radiator prevents it.
+In this piece only the RTG cannot be turned down. **Proposed, to be confirmed:** while at its limit it permanently loses electrical output, 0.1 % of what is left for each day (86 400 s) spent there, about 30 % in an Earth year. Its decay heat is unchanged, so what it no longer turns into electricity is more waste heat. This answers THERM-4's open question. A lone new RTG with no radiator makes 75 W more than it sheds, so it would wear; a small radiator prevents it.
 
 Reactors, whose decay heat goes on after shutdown, are where the rule will bite.
 
@@ -177,6 +183,9 @@ Tests state these as invariants:
 - A craft with no fixed radiators has the panel output POW-11 gave it.
 - Results are the same on any number of workers, across a save and load, and in replay.
 - An idle or steady vessel has no events from its coolant.
+
+- A fuel cell never runs for the sake of a radiator, an evaporator or the coolant: with the sun covering the loads and the batteries full, a switched-on cell gives nothing.
+- With heat capacity short, avionics on a fuel cell keep their power before a cooler keeps its cold.
 
 ## 13. Left to the builder
 
