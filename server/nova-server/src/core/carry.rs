@@ -38,7 +38,9 @@
 //! Not carried:
 //! - `cfg`: the header's `config`; `catalog`: its `catalog`; `bodies`: from
 //!   the install report the catalogue took (`Core::restore`).
-//! - `world` but its terrain: replaced by the load.
+//! - `world` but its terrain: replaced by the load. What a vessel holds and
+//!   a save does not (`sunlit`, `sunlight`, `ambient_atm`) is worked out
+//!   from where it is before its first solve (`Core::sims_sync`).
 //! - Reset by the load (`replace_world`): `sims` (its worker count may be
 //!   any: the results do not depend on it), `comms` (built again from the
 //!   catalogue and the bodies), `command_broadcast`, `command_jobs`,

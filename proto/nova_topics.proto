@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 35;
+  PROTOCOL_VERSION_CURRENT = 38;
 }
 
 // ---------------------------------------------------------------------------
@@ -586,12 +586,12 @@ enum PowerDeviceKind {
   // An RTG: a generator whose output decays (`rtg`). Its rated power is
   // what it can give now.
   POWER_DEVICE_KIND_RTG = 8;
-  // Rated figures the editor's budget counts though the server does not
-  // simulate the device yet (specs/design/power.md POW-22, POW-24, ENG-18).
+  // In rated figures only, for the editor's budget (specs/design/power.md
+  // POW-22, POW-28, ENG-18).
   POWER_DEVICE_KIND_REACTION_WHEEL = 9;
   POWER_DEVICE_KIND_ION_ENGINE = 10;
-  POWER_DEVICE_KIND_RADIATOR_PUMP = 11;
-  POWER_DEVICE_KIND_LANDING_LEG = 12;
+  POWER_DEVICE_KIND_RADIATOR_PUMP = 11;  // draws for the heat rejected (POW-24)
+  POWER_DEVICE_KIND_LANDING_LEG = 12;    // draws while it moves
   // An antenna drawing transmit power in relay mode or while originating
   // (COMM-5, COMM-6).
   POWER_DEVICE_KIND_ANTENNA = 13;
@@ -649,21 +649,23 @@ message PowerDevice {
   // Wanted to run: a load or generator that is on, a solar panel in
   // sunlight, a fuel cell its controller has switched on. A device that is
   // wanted may still deliver less than its rating (no reactants, or nowhere
-  // for the power to go).
+  // for the power, or for a fuel cell's heat, to go).
   bool on = 4;
   // Fuel cells: the controller switches the cell on when the vessel's
   // batteries together fall to `start_below` of their capacity and off
   // when they rise to `stop_above`. With no battery it is always on.
   double start_below = 5;
   double stop_above = 6;
-  // Watts it could give now, at most `rated_power`: a solar panel's
-  // rating times the share its vessel's layout gives (specs/design/power.md
-  // POW-11), zero in shadow or while it is not making power. For every
-  // other kind, `rated_power`.
+  // Watts it could give now: a solar panel's rating times the share its
+  // vessel's layout gives (specs/design/power.md POW-11) and the strength of
+  // sunlight there (POW-10; so above `rated_power` nearer the Sun than
+  // Kerbin), zero in shadow or while it is not making power. For every other
+  // kind, `rated_power`.
   double available_power = 7;
   Deploy deploy = 8;           // solar panels
   RtgDecay rtg = 9;            // RTGs
   Manifold manifold = 10;      // fuel cells with one
+  bool held_back = 11;         // fuel cells: FuelCellHeat.held_back
 }
 
 // VESSEL_COMMS: a vessel's path-to-home summary and per-antenna state
@@ -784,12 +786,32 @@ message EditorCraft {
   // Why the stages have no delta-v (CraftStage.preview is zero): the craft
   // cannot be launched, so it cannot be burnt. Empty otherwise.
   string preview_problem = 16;
+  // The craft's thermal budget from rated figures (specs/design/thermal.md
+  // THERM-9).
+  ThermalBudget thermal_budget = 17;
 }
 
 message PowerBudget {
   double generation = 1;   // watts
   double consumption = 2;  // watts, positive
   double storage = 3;      // joules
+}
+
+// What a craft's cooling can do against what its parts put on the heat bus
+// with everything at full (THERM-9), in vacuum, everything that unfolds
+// out. A radiator's figures are at the one attitude its panels and
+// radiators are rated at together (THERM-2, POW-11). The loop is short of
+// cooling where `made` is more than is rejected, and the coolant takes the
+// difference for `coolant_j` over it.
+message ThermalBudget {
+  // Watts put on the bus: each fuel cell's heat at its rating, each
+  // cooler's at its highest stage, each ion engine's at full throttle, and
+  // what each RTG when new has beyond what it sheds by itself.
+  double made = 1;
+  double rejected_vacuum = 2;  // watts, the radiators in shadow
+  double rejected_sunlit = 3;  // watts, the radiators in Kerbin's sunlight
+  double coolant_j = 4;        // joules from cold to warm, of the ammonia it is launched with
+  double evaporators = 5;      // watts, the evaporators at their ratings
 }
 
 // What a stage gives when the craft is burnt stage by stage on the
@@ -1392,6 +1414,7 @@ message Command {
     SetLegs set_legs = 21;
     // The editor's open craft document (EDIT-38).
     SetLegsAtLaunch set_legs_at_launch = 22;
+    SetEvaporator set_evaporator = 23;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1821,6 +1844,14 @@ message SetRadiatorDeployed {
   bool extended = 2;
 }
 
+// Switch evaporators on or off (specs/design/thermal.md THERM-8), on vessels
+// in flight. Each named part must be an evaporator (UNKNOWN_TARGET), or
+// nothing changes. One already as asked is left as it is.
+message SetEvaporator {
+  repeated uint32 parts = 1;
+  bool on = 2;
+}
+
 // Shut an ignited engine down, or start it again (specs/design/engines.md
 // ENG-11), on a vessel in flight; nothing is consumed and there is no limit.
 // The part must be an engine (UNKNOWN_TARGET). REFUSED: a solid motor
@@ -1933,16 +1964,59 @@ message EngineStatus {
 }
 
 // VESSEL_THERMAL: a vessel's heat (specs/design/thermal.md): what its parts
-// make, what its radiators reject, and how hot its RTGs are. Never a delta:
-// resent whole when any of it changes. Watts and joules; vacuum figures.
+// make, where it goes, how warm its coolant is and how hot its RTGs are.
+// Never a delta: resent whole when any of it changes. Watts and joules.
+//
+// The totals are of the heat bus and balance: `made` is `rejecting`, plus
+// the evaporators' `cooling`, plus what the coolant takes in (the rate at
+// which its `cold` falls; less than nothing while it is cooled).
 message VesselThermal {
   uint32 vessel = 1;
   repeated RtgThermal rtgs = 2;
   repeated RadiatorStatus radiators = 3;
   repeated CoolerHeat coolers = 4;
-  double made = 5;       // heat made now: RTGs' waste heat and coolers' heat
-  double rejecting = 6;  // what the radiators reject now
+  // Heat put on the bus now: fuel cells' and coolers' heat, and what the
+  // RTGs pass on (RtgThermal.outlet; what an RTG sheds by itself, warms
+  // itself with or loses at its limit never reaches the bus). Heat the
+  // coolant gives back is not made.
+  double made = 5;
+  // What the radiators reject now. Neither what the evaporators take nor
+  // what the coolant takes in is rejected.
+  double rejecting = 6;
   double capacity = 7;   // what the radiators that are out could reject
+  CoolantStatus coolant = 8;  // absent with no ammonia aboard
+  repeated EvaporatorStatus evaporators = 9;
+  repeated FuelCellHeat fuel_cells = 10;
+}
+
+// A vessel's coolant, all its tanks of ammonia together, at one
+// temperature (THERM-7).
+message CoolantStatus {
+  // Litres, as the capacity was last worked out: while an evaporator runs
+  // up to 1 % of the tanks' size more than they hold (THERM-8).
+  double litres = 1;
+  double capacity = 2;  // joules from cold to warm
+  // The cold left, joules: the room it has for heat. `capacity` when it is
+  // cold, nothing when it is all warm.
+  Ramp cold = 3;
+}
+
+message EvaporatorStatus {
+  uint32 part = 1;
+  bool on = 2;
+  double cooling = 3;       // heat it takes off the bus now
+  double rated = 4;         // the most it can take
+  double litres_per_s = 5;  // ammonia it spends now
+}
+
+message FuelCellHeat {
+  uint32 part = 1;
+  double heat = 2;       // heat it puts on the bus now
+  // It is on, has reactants and is asked for more than it gives, and gives
+  // no more because the bus has no room for its heat
+  // (specs/design/power.md POW-14). Not set for a cell turned down because
+  // its power is not wanted.
+  bool held_back = 3;
 }
 
 message RtgThermal {
@@ -1955,17 +2029,18 @@ message RtgThermal {
   Ramp held = 5;
   double thermal_mass = 6;
   double max_temp_c = 7;
-  double max_passive = 8;
+  double max_passive = 8;  // in the air about the vessel
   double max_outlet = 9;
 }
 
 message RadiatorStatus {
   uint32 part = 1;
   double rejecting = 2;  // heat rejected now
-  double capacity = 3;   // its rating
+  double capacity = 3;   // its rating where the vessel is: in sunlight or shadow, in the air about it
   double pump = 4;       // what its pump draws now, watts of electricity
   bool out = 5;          // it can reject: fixed, or unfolded
   Deploy deploy = 6;     // a folding one's state; absent for a fixed panel
+  double rated = 7;      // its best: the greater of its vacuum and one-atmosphere figures
 }
 
 message CoolerHeat {

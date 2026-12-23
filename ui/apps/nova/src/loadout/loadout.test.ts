@@ -78,7 +78,7 @@ describe('the arithmetic of a loadout', () => {
 
   it('offers only what the tank may hold, can be stored by the litre, and is not there already', () => {
     const cryo = named('CT-2');
-    expect(addable(cryo, cryo.tanks, catalog).map((r) => r.name)).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon']);
+    expect(addable(cryo, cryo.tanks, catalog).map((r) => r.name)).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon', 'Ammonia']);
     // A tank whose contents its definition fixes is offered nothing else.
     expect(addable(named('PB-X150'), [], catalog)).toEqual([]);
     expect(addable({ ...cryo, holds: ['Xenon', 'Methane'] }, cryo.tanks, catalog).map((r) => r.name)).toEqual(['Methane', 'Xenon']);

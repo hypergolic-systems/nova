@@ -405,11 +405,16 @@ namespace Nova.Client {
         P.PartGeometry geometry = null;
         if (simulated.Solar != null) {
           geometry = Solar(prefab, simulated.Name, simulated.Solar, out clip);
-        } else if (!string.IsNullOrEmpty(simulated.AntennaDeployAnimation)) {
-          double seconds = ResolveDeployClip(prefab, simulated.AntennaDeployAnimation, out clip);
-          geometry = new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d(), DeploySeconds = seconds };
         }
         bool leg = !string.IsNullOrEmpty(simulated.LegAnimation);
+        // An antenna that unfolds; or a radiator, which does so by the
+        // animation its shape is asked for at both ends of.
+        string unfolds = simulated.AntennaDeployAnimation;
+        if (string.IsNullOrEmpty(unfolds) && !leg && simulated.Shape != null) unfolds = simulated.Shape.DeployAnimation;
+        if (geometry == null && !string.IsNullOrEmpty(unfolds)) {
+          double seconds = ResolveDeployClip(prefab, unfolds, out clip);
+          geometry = new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d(), DeploySeconds = seconds };
+        }
         Legs.Rig rig = null;
         if (leg) {
           geometry = new P.PartGeometry { Name = simulated.Name, SunAxis = new P.Vec3d() };

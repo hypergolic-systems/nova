@@ -9,6 +9,7 @@ dry_mass_kg = 20
 # stop_above.
 [fuel_cell]
 power_w = 50
+waste_heat_w = 55          # at full output: what is left of the hydrogen's 120 MJ/kg
 start_below = 0.20
 stop_above = 0.80
 

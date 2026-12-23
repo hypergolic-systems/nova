@@ -50,7 +50,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "editor/power",
-        about: "electrical power in the game (specs/design/power.md): a craft with two retractable panels, one that does not retract, a fuel cell with hydrogen and oxygen, a Z-100 and an OKTO is built and launched; the panels start folded, are extended and retracted from the UI's channel while KSP poses their animation from the server's ramp and they make power only once out; the OKTO's test load then drains the batteries under warp until the fuel cell starts at a fifth of their total and stops at four fifths",
+        about: "electrical power in the game (specs/design/power.md): a craft with two retractable panels, one that does not retract, a fuel cell with hydrogen and oxygen and two radiators for its heat, a Z-100 and an OKTO is built and launched; the panels start folded, are extended and retracted from the UI's channel while KSP poses their animation from the server's ramp and they make power only once out; the OKTO's test load then drains the batteries under warp until the fuel cell starts at a fifth of their total and stops at four fifths",
         ..Scenario::ksp(Needs::EDITOR, power)
     },
     Scenario {
@@ -116,13 +116,13 @@ fn editor_parts(e: &Value) -> Vec<Value> {
     e["parts"].as_array().cloned().unwrap_or_default()
 }
 
-fn id_of(p: &Value) -> u32 {
+pub(crate) fn id_of(p: &Value) -> u32 {
     f(&p["id"]) as u32
 }
 
 /// The space centre, then stock's way into the editor; an empty editor and
 /// an empty document.
-fn enter_editor(ctx: &mut Ctx) -> Result<()> {
+pub(crate) fn enter_editor(ctx: &mut Ctx) -> Result<()> {
     ctx.call("scene", json!({"name": "SPACECENTER"}))?;
     ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
     wait_status(ctx, "the space centre's desired world", 30, |s| s["desired_applied"] == true && s["server_scene"] == "SceneSpaceCenter")?;
@@ -142,7 +142,7 @@ fn enter_editor(ctx: &mut Ctx) -> Result<()> {
 
 /// Take a part from the parts list. Returns its server id: the root's, or
 /// the held part's.
-fn pick(ctx: &mut Ctx, part: &str) -> Result<u32> {
+pub(crate) fn pick(ctx: &mut Ctx, part: &str) -> Result<u32> {
     nova(ctx, "editor_pick", json!({"part": part}))?;
     let e = synced(ctx)?;
     let held = f(&e["held"]) as u32;
@@ -155,7 +155,7 @@ fn pick(ctx: &mut Ctx, part: &str) -> Result<u32> {
 
 /// Take a part and click it onto `parent`. Returns the server ids of the
 /// part and of the symmetry counterparts stock made with it.
-fn add(ctx: &mut Ctx, part: &str, parent: u32, how: Value) -> Result<Vec<u32>> {
+pub(crate) fn add(ctx: &mut Ctx, part: &str, parent: u32, how: Value) -> Result<Vec<u32>> {
     let id = pick(ctx, part)?;
     let mut args = how;
     args["parent"] = json!(parent);
@@ -178,7 +178,7 @@ fn stack(node: &str) -> Value {
     json!({"node": node, "child_node": "top"})
 }
 
-fn surface(angle: f64, height: f64, symmetry: u32) -> Value {
+pub(crate) fn surface(angle: f64, height: f64, symmetry: u32) -> Value {
     json!({"surface": true, "angle": angle, "height": height, "symmetry": symmetry})
 }
 
@@ -222,7 +222,7 @@ fn sorted(mut v: Vec<u32>) -> Vec<u32> {
 
 /// Stock's launch button, and the flight scene with the craft under
 /// physics. Returns the vessel's id.
-fn launch(ctx: &mut Ctx) -> Result<u32> {
+pub(crate) fn launch(ctx: &mut Ctx) -> Result<u32> {
     launch_from(ctx, false)
 }
 
@@ -1075,7 +1075,7 @@ fn toolbar_tools(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-fn ui_command(ctx: &mut Ctx, op: tp::command::Op, what: &str) -> Result<tp::EditorCraft> {
+pub(crate) fn ui_command(ctx: &mut Ctx, op: tp::command::Op, what: &str) -> Result<tp::EditorCraft> {
     let mut probe = ui(ctx)?;
     let (result, _) = probe.command(op)?;
     ctx.check(result.status == tp::CommandStatus::Ok as i32, format!("{what} ({})", result.message))?;
@@ -1609,7 +1609,7 @@ fn panel(ui: &TopicProbe, vessel: u32, part: u32) -> Option<tp::PowerDevice> {
 }
 
 /// How far KSP has posed each part's deploy animation (-1: it has none).
-fn posed(ctx: &mut Ctx, vessel_id: u32) -> Result<BTreeMap<u32, f64>> {
+pub(crate) fn posed(ctx: &mut Ctx, vessel_id: u32) -> Result<BTreeMap<u32, f64>> {
     let all = nova(ctx, "vessels", json!({}))?;
     let v = vessel(&all, vessel_id)?.clone();
     Ok(v["parts"].as_array().into_iter().flatten().map(|p| (id_of(p), f(&p["deploy"]))).collect())
@@ -1642,7 +1642,7 @@ fn power(ctx: &mut Ctx) -> Result<()> {
         format!("KSP measured every deployable part's model, the eight panels among them, for the server ({described:?})"),
     )?;
 
-    ctx.step("build: an OKTO, a tank, a Z-100, a fuel cell, two SP-W 3x2 and an OX-4L");
+    ctx.step("build: an OKTO, a tank, a Z-100, a fuel cell and two radiators, two SP-W 3x2 and an OX-4L");
     enter_editor(ctx)?;
     let core = pick(ctx, "probeCoreOcto.v2")?;
     let tank = add(ctx, "fuelTankSmall", core, stack("bottom"))?[0];
@@ -1650,6 +1650,10 @@ fn power(ctx: &mut Ctx) -> Result<()> {
     let cell = add(ctx, "FuelCell", tank, surface(90.0, 0.0, 1))?[0];
     let spw = add(ctx, "solarPanels1", tank, surface(180.0, 0.0, 2))?;
     let ox4 = add(ctx, "solarPanels4", tank, surface(45.0, -0.2, 1))?[0];
+    // The cell carries the test load, the avionics and the batteries' charge
+    // rates: 1355 W, and 903 W of heat (POW-14). Two panels take 1.25 kW
+    // with the sun full on both (THERM-2).
+    add(ctx, "radPanelLg", tank, surface(135.0, 0.0, 2))?;
     let full = |resource: &str, capacity: f64| tp::LoadoutTank { resource: resource.into(), capacity, tier: 0, amount: capacity };
     ui_command(
         ctx,

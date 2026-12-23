@@ -54,6 +54,7 @@
 //!
 //! [fuel_cell]                # starts when a battery falls to start_below
 //! power_w = 50               # of its capacity, stops at stop_above
+//! waste_heat_w = 55          # at full output, for the vessel's cooling
 //! start_below = 0.2
 //! stop_above = 0.8
 //!
@@ -247,10 +248,15 @@
 //! atm_rejection_w = 2200
 //!
 //! [radiator]                 # takes heat off the vessel's heat bus (thermal.md)
-//! vacuum_cooling_w = 5000
-//! atm_cooling_w = 7000
-//! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
-//! deploy_animation = "Deploy"    # optional: it unfolds
+//! vacuum_cooling_w = 1500
+//! atm_cooling_w = 2100
+//! power_per_cooling_w = 0.01     # watts of electricity per watt rejected
+//! deploy_animation = "Deploy"    # it unfolds; or, for a fixed one,
+//! # faces = 1                    # 1: a flat panel, rejecting from its outward
+//!                                # face; 2: a fin with two broad faces
+//!
+//! [evaporator]               # boils coolant overboard to cool the loop
+//! cooling_w = 25000          # (thermal.md THERM-8); no power
 //!
 //! [probe]                    # a store of commands (command.md); sas_level unused;
 //!                            # only on a probe core: `command = true`, no seats (CMD-1)
@@ -345,6 +351,10 @@
 //!                            # loaded with it. Default: true for whatever
 //!                            # has density. False for a solid propellant,
 //!                            # which only a tank built for it (`holds`) holds.
+//! # Optional, for one resource of all the files: it is the coolant, and
+//! # what is aboard a vessel is its heat bus's store (thermal.md THERM-7).
+//! # No engine, RCS or fuel cell can burn it.
+//! coolant = { specific_heat_j_per_kg_k = 4700, swing_k = 40, evaporation_j_per_kg = 1200000 }
 //! ```
 //!
 //! # A kerbal: `[kerbal]`
@@ -464,10 +474,11 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, Console, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, StructureDef, TankDef, TankVolumeDef,
+    AttachNode, Console, CoolantDef, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, StructureDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 use crate::shape::ShapeDef;
+use crate::thermal::Faces;
 
 /// Components a definition can declare that the server does not simulate
 /// yet. A part carrying one loads with it inert ([`PartDef::inert`]).
@@ -599,6 +610,7 @@ struct PartDoc {
     mystery_goo: Option<Spanned<MysteryGooDoc>>,
     landing_leg: Option<Spanned<LandingLegDoc>>,
     radiator: Option<Spanned<RadiatorDoc>>,
+    evaporator: Option<Spanned<EvaporatorDoc>>,
     effects: Option<Spanned<EffectsDoc>>,
     shape: Option<Spanned<ShapeDoc>>,
     wing: Option<WingDoc>,
@@ -800,6 +812,7 @@ struct PropellantDoc {
 #[serde(deny_unknown_fields)]
 struct FuelCellDoc {
     power_w: Spanned<f64>,
+    waste_heat_w: Spanned<f64>,
     start_below: Spanned<f64>,
     stop_above: Spanned<f64>,
     manifold_l: Option<Spanned<f64>>,
@@ -1010,6 +1023,14 @@ struct RadiatorDoc {
     /// Watts of electricity per watt rejected.
     power_per_cooling_w: f64,
     deploy_animation: Option<String>,
+    /// How many of a fixed radiator's sides reject heat.
+    faces: Option<Spanned<i64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvaporatorDoc {
+    cooling_w: Spanned<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1129,6 +1150,16 @@ struct ResourceDoc {
     boiling_point_k: Option<Spanned<f64>>,
     latent_heat_j_per_kg: Option<Spanned<f64>>,
     fluid: Option<Spanned<bool>>,
+    coolant: Option<Spanned<CoolantDoc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoolantDoc {
+    specific_heat_j_per_kg_k: Spanned<f64>,
+    /// Kelvin between cold and warm.
+    swing_k: Spanned<f64>,
+    evaporation_j_per_kg: Spanned<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1283,6 +1314,20 @@ fn at_path<'a>(raw: &'a toml::Table, path: &str) -> Option<&'a toml::Value> {
     Some(value)
 }
 
+/// What a litre of a coolant of `density` kg/L does with heat.
+fn coolant(place: &Place, doc: &Spanned<CoolantDoc>, density: f64) -> Result<CoolantDef, String> {
+    let c = doc.get_ref();
+    let specific_heat = place.positive(&c.specific_heat_j_per_kg_k, "specific_heat_j_per_kg_k")?;
+    let swing = place.positive(&c.swing_k, "swing_k")?;
+    let evaporation = place.positive(&c.evaporation_j_per_kg, "evaporation_j_per_kg")?;
+    let def = CoolantDef { held_j_per_l: density * specific_heat * swing, evaporation_j_per_l: density * evaporation };
+    // No density, or figures whose product is no number.
+    if [def.held_j_per_l, def.evaporation_j_per_l].iter().any(|j| !(j.is_finite() && *j > 0.0)) {
+        return Err(place.problem(doc.span(), "a litre of the coolant has to hold some heat: its density and its figures give none, or no number"));
+    }
+    Ok(def)
+}
+
 /// A part file, checked. `resources` are the ones defined; `raw` is the
 /// file as a table, for what is kept as written.
 fn part(
@@ -1395,10 +1440,19 @@ fn part(
             axis: None,
         });
     }
+    // The coolant is the heat bus's (thermal.md THERM-7): its tanks feed
+    // nothing by stage, so what burnt it would get none.
+    let burnt = |name: &Spanned<String>| -> Result<&ResourceDef, String> {
+        let resource = known(name)?;
+        if resource.coolant.is_some() {
+            return Err(place.problem(name.span(), format!("{:?} is the coolant: nothing can burn it", resource.name)));
+        }
+        Ok(resource)
+    };
     let propellants = |list: &[PropellantDoc], span: Range<usize>, what: &str| -> Result<Vec<Propellant>, String> {
         let mut propellants = Vec::new();
         for p in list {
-            let resource = known(&p.resource)?;
+            let resource = burnt(&p.resource)?;
             propellants.push(Propellant {
                 resource: resource.name.clone(),
                 ratio: place.positive(&p.ratio, "ratio")?,
@@ -1439,7 +1493,7 @@ fn part(
         let cell = cell.get_ref();
         let mut reactants = Vec::new();
         for r in &cell.reactant {
-            reactants.push((known(&r.resource)?.name.clone(), place.positive(&r.rate_l_per_s, "rate_l_per_s")?));
+            reactants.push((burnt(&r.resource)?.name.clone(), place.positive(&r.rate_l_per_s, "rate_l_per_s")?));
         }
         let start_below = place.finite_at_least(&cell.start_below, 0.0, "start_below")?;
         let stop_above = place.finite_at_least(&cell.stop_above, 0.0, "stop_above")?;
@@ -1456,6 +1510,7 @@ fn part(
         };
         def.fuel_cell = Some(FuelCellDef {
             watts: place.positive(&cell.power_w, "power_w")?,
+            waste_heat_w: place.finite_at_least(&cell.waste_heat_w, 0.0, "waste_heat_w")?,
             reactants,
             start_below,
             stop_above,
@@ -1562,6 +1617,18 @@ fn part(
     if let Some(radiator) = &doc.radiator {
         let _ = declared("radiator", radiator.span())?;
         let r = radiator.get_ref();
+        let faces = match (&r.faces, &r.deploy_animation) {
+            (None, Some(_)) => Faces::EdgeOn,
+            (Some(faces), Some(_)) => {
+                return Err(place.problem(faces.span(), "`radiator.faces` is for a fixed radiator: one with a `deploy_animation` turns edge-on to the sun"));
+            }
+            (None, None) => return Err(place.problem(radiator.span(), "a fixed [radiator] says how many `faces` it has: 1 or 2")),
+            (Some(faces), None) => match faces.get_ref() {
+                1 => Faces::One,
+                2 => Faces::Two,
+                _ => return Err(place.problem(faces.span(), "`radiator.faces` is 1 or 2")),
+            },
+        };
         def.radiator = Some(crate::catalog::RadiatorDef {
             vacuum_w: r.vacuum_cooling_w,
             atm_w: r.atm_cooling_w,
@@ -1572,7 +1639,13 @@ fn part(
                 retractable: true,
                 seconds: None,
             }),
+            faces,
+            normal: None,
         });
+    }
+    if let Some(evaporator) = &doc.evaporator {
+        let _ = declared("evaporator", evaporator.span())?;
+        def.evaporator = Some(crate::catalog::EvaporatorDef { cooling_w: place.positive(&evaporator.get_ref().cooling_w, "cooling_w")? });
     }
     if let Some(rcs) = &doc.rcs {
         let _ = declared("rcs", rcs.span())?;
@@ -2021,6 +2094,8 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     let mut out = Definitions::default();
     let mut resources: BTreeMap<String, ResourceDef> = BTreeMap::new();
     let mut resource_files: BTreeMap<String, String> = BTreeMap::new();
+    // The resource that is coolant, and the file that says so.
+    let mut coolant_of: Option<(String, String)> = None;
     let mut node_files: BTreeMap<String, String> = BTreeMap::new();
     let mut part_files: Vec<&SourceFile> = Vec::new();
     // The declared tree's paths; None until a file of groups is read
@@ -2149,12 +2224,23 @@ pub fn read(files: &[SourceFile]) -> Definitions {
                         Some(fluid) => *fluid.get_ref(),
                         None => *r.density_kg_per_l.get_ref() > 0.0,
                     },
+                    coolant: match &r.coolant {
+                        Some(c) => Some(coolant(&place, c, *r.density_kg_per_l.get_ref())?),
+                        None => None,
+                    },
                 })
             };
             match read() {
                 Ok(def) => match resource_files.get(&def.name) {
                     Some(first) => out.problems.push(place.problem(r.name.span(), format!("resource {:?} is already defined in {first}", def.name))),
                     None => {
+                        if let Some(c) = &r.coolant {
+                            if let Some((name, first)) = &coolant_of {
+                                out.problems.push(place.problem(c.span(), format!("the coolant is already {name:?}, in {first}: only one resource can be")));
+                                continue;
+                            }
+                            coolant_of = Some((def.name.clone(), file.path.clone()));
+                        }
                         resource_files.insert(def.name.clone(), file.path.clone());
                         resources.insert(def.name.clone(), def);
                     }
@@ -2359,7 +2445,8 @@ mod tests {
             ("a truth that is neither", "command = \"maybe\"", "Parts/p.toml:4:11", "invalid type: string \"maybe\", expected a boolean"),
             ("an empty battery", "[battery]\ncapacity_j = 0", "Parts/p.toml:5:14", "`capacity_j = 0` is not a number above zero"),
             ("a NaN load", "[load]\npower_w = nan", "Parts/p.toml:5:11", "`power_w = NaN` is not a number of at least 0"),
-            ("a fuel cell that stops below where it starts", "[fuel_cell]\npower_w = 1\nstart_below = 0.8\nstop_above = 0.2", "Parts/p.toml:4:1", "must start below where it stops"),
+            ("a fuel cell that stops below where it starts", "[fuel_cell]\npower_w = 1\nwaste_heat_w = 1\nstart_below = 0.8\nstop_above = 0.2", "Parts/p.toml:4:1", "must start below where it stops"),
+            ("a fuel cell that does not say what heat it gives off", "[fuel_cell]\npower_w = 1\nstart_below = 0.2\nstop_above = 0.8", "Parts/p.toml:4:1", "missing field `waste_heat_w`"),
             ("an unknown key in a component", "[load]\npower_w = 1\nvolts = 2", "Parts/p.toml:6:1", "unknown field `volts`"),
             ("a negative impulse", "[decoupler]\nejection_impulse_ns = -1", "Parts/p.toml:5:23", "`ejection_impulse_ns = -1`"),
             ("text that is not TOML", "this is not toml", "Parts/p.toml:4:6", "expected"),
@@ -2451,6 +2538,7 @@ resource = "Fuel"
 direction = "up"
 [fuel_cell]
 power_w = 50
+waste_heat_w = 55
 start_below = 0.2
 stop_above = 0.8
 manifold_l = 1.5
@@ -2536,6 +2624,8 @@ vacuum_cooling_w = 5000
 atm_cooling_w = 7000
 power_per_cooling_w = 2.5e-6
 deploy_animation = "Deploy"
+[evaporator]
+cooling_w = 25000
 [effects]
 waterfall_template = "waterfall-kerolox-sustainer-1"
 waterfall_module_id = "novaSkipperFX"
@@ -2602,6 +2692,16 @@ max_force_n = 200000"#;
         // A radiator and an RTG's heat are simulated (thermal.md).
         let r = p.radiator.as_ref().expect("a radiator");
         assert_eq!((r.vacuum_w, r.atm_w, r.pump_w_per_w, r.deploy.as_ref().map(|d| d.animation.as_str())), (5000.0, 7000.0, 2.5e-6, Some("Deploy")));
+        assert_eq!(r.faces, Faces::EdgeOn, "a folding one turns edge-on to the sun (THERM-2)");
+        for (faces, read) in [(1, Faces::One), (2, Faces::Two)] {
+            let d = part_with(&format!("[radiator]\nvacuum_cooling_w = 1\natm_cooling_w = 1\npower_per_cooling_w = 0\nfaces = {faces}"));
+            assert_eq!(d.parts[0].radiator.as_ref().map(|r| r.faces), Some(read), "{:?}", d.problems);
+        }
+        assert_eq!(p.evaporator, Some(crate::catalog::EvaporatorDef { cooling_w: 25_000.0 }));
+        for bad in ["0", "-1", "inf", "nan"] {
+            let d = part_with(&format!("[evaporator]\ncooling_w = {bad}"));
+            assert!(d.problems.len() == 1 && d.problems[0].contains("cooling_w"), "{bad}: {:?}", d.problems);
+        }
         assert_eq!(p.inert["mystery_goo"]["initial_samples"].as_array().map(Vec::len), Some(3));
         // Every attribute the format lists as unused is here too.
         let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| a != "tank_volume").collect();
@@ -2617,7 +2717,7 @@ max_force_n = 200000"#;
         assert_eq!((solar.watts, solar.tracking, solar.deploy.as_ref().map(|d| (d.animation.as_str(), d.retractable))), (60.0, true, Some(("solarpanels", false))));
         assert_eq!(p.engine.as_ref().map(|e| (e.max_thrust, e.isp)), Some((1000.0, 300.0)));
         assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 10.0, explosive_node: crate::catalog::ExplosiveNode::Surface }));
-        assert_eq!(p.fuel_cell.as_ref().map(|c| (c.watts, c.manifold.map(|m| (m.capacity, m.refill_rate)))), Some((50.0, Some((1.5, 0.1)))));
+        assert_eq!(p.fuel_cell.as_ref().map(|c| (c.watts, c.waste_heat_w, c.manifold.map(|m| (m.capacity, m.refill_rate)))), Some((50.0, 55.0, Some((1.5, 0.1)))));
         // A fixed panel is simulated with its attributes.
         let d = part_with("[solar]\npower_w = 60\ntracking = false\nsun_transform = \"suncatcher\"");
         let p = &d.parts[0];
@@ -2696,6 +2796,9 @@ max_force_n = 200000"#;
             ("an unknown console", "console = \"flight\"", "console = \"helm\"", "`console = \"helm\"` is not flight, engineering or remote"),
             ("an unknown key in a seat", "console = \"flight\"", "console = \"flight\"\ncolour = 2", "unknown field `colour`"),
             ("a fixed panel that retracts", "deploy_animation = \"solarpanels\"\nretractable = false", "retractable = false", "`retractable` is for a panel with a `deploy_animation`"),
+            ("faces on a folding radiator", "power_per_cooling_w = 2.5e-6", "power_per_cooling_w = 2.5e-6\nfaces = 1", "`radiator.faces` is for a fixed radiator"),
+            ("a fixed radiator that does not say its faces", "power_per_cooling_w = 2.5e-6\ndeploy_animation = \"Deploy\"", "power_per_cooling_w = 2.5e-6", "a fixed [radiator] says how many `faces` it has"),
+            ("a radiator with three faces", "power_per_cooling_w = 2.5e-6\ndeploy_animation = \"Deploy\"", "power_per_cooling_w = 2.5e-6\nfaces = 3", "`radiator.faces` is 1 or 2"),
             ("a generator beside an RTG", "[reaction_wheel]", "[generator]\npower_w = 1\n[reaction_wheel]", "a part has a [generator] or an [rtg], not both"),
             ("a store on a crewed part", "[reaction_wheel]", "[probe]\nsas_level = 2\ncommand_capacity_bytes = 2000\ncommand_decay_bytes_per_s = 0\ncommand_receive_bytes_per_s = 100\ninput_cost_bytes_per_s = 50\n[reaction_wheel]", "a [probe] store is for a probe core"),
             ("an RTG with a negative half-life", "half_life_days = 32032", "half_life_days = -1", "`rtg.half_life_days = -1`"),
@@ -2787,7 +2890,7 @@ max_force_n = 200000"#;
         let text = "[[resource]]\nname = \"H\"\nabbreviation = \"LH2\"\ndensity_kg_per_l = 0.07\nboiloff_per_day = 0.0864\nboiling_point_k = 20.3\nlatent_heat_j_per_kg = 446000\n[[resource]]\nname = \"S\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\n";
         let d = read(&files(&[("r.toml", text)]));
         assert_eq!(d.problems, Vec::<String>::new());
-        assert_eq!(d.resources[0], ResourceDef { name: "H".into(), abbreviation: "LH2".into(), density: 0.07, boiloff_per_second: 0.0864 / 86_400.0, boiling_point_k: 20.3, latent_heat_j_per_kg: 446_000.0, fluid: true });
+        assert_eq!(d.resources[0], ResourceDef { name: "H".into(), abbreviation: "LH2".into(), density: 0.07, boiloff_per_second: 0.0864 / 86_400.0, boiling_point_k: 20.3, latent_heat_j_per_kg: 446_000.0, fluid: true, coolant: None });
         assert_eq!(d.resources[1].boiloff_per_second, 1e-6);
         let d = read(&files(&[("r.toml", "[[resource]]\nname = \"A\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\nboiloff_per_day = 0.1\n")]));
         assert_eq!(d.problems, vec!["r.toml:5:19: a resource has `boiloff_per_s` or `boiloff_per_day`, not both".to_string()]);
@@ -2798,6 +2901,41 @@ max_force_n = 200000"#;
         assert!(d.resources.is_empty());
         let d = read(&files(&[("r.toml", "[[resource]]\ndensity_kg_per_l = 1\n")]));
         assert!(d.problems[0].contains("missing field `name`"), "{}", d.problems[0]);
+    }
+
+    #[test]
+    fn therm_7_the_coolants_figures_are_read_strictly_and_only_one_resource_has_them() {
+        let resource = |name: &str, coolant: &str| format!("[[resource]]\nname = \"{name}\"\ndensity_kg_per_l = 0.5\n{coolant}\n");
+        let of = |heat: &str, swing: &str, boil: &str| format!("coolant = {{ specific_heat_j_per_kg_k = {heat}, swing_k = {swing}, evaporation_j_per_kg = {boil} }}");
+        let good = resource("A", &of("1000", "20", "300000"));
+        let d = read(&files(&[("r.toml", &good)]));
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.resources[0].coolant, Some(CoolantDef { held_j_per_l: 10_000.0, evaporation_j_per_l: 150_000.0 }));
+
+        for bad in ["0", "-1", "nan", "inf"] {
+            for (text, key) in [
+                (of(bad, "20", "300000"), "specific_heat_j_per_kg_k"),
+                (of("1000", bad, "300000"), "swing_k"),
+                (of("1000", "20", bad), "evaporation_j_per_kg"),
+            ] {
+                let column = text.find(&format!("{key} = ")).unwrap() + key.len() + 4;
+                let d = read(&files(&[("r.toml", &resource("A", &text))]));
+                assert_eq!(d.problems.len(), 1, "{text}: {:?}", d.problems);
+                assert!(d.problems[0].starts_with(&format!("r.toml:4:{column}: `{key} = ")), "{}", d.problems[0]);
+                assert!(d.resources.is_empty());
+            }
+        }
+        // Figures whose product is no number, and a resource with no mass.
+        let d = read(&files(&[("r.toml", &resource("A", &of("1e300", "1e300", "1")))]));
+        assert!(d.problems[0].starts_with("r.toml:4:11: "), "{:?}", d.problems);
+        let d = read(&files(&[("r.toml", &good.replace("0.5", "0"))]));
+        assert!(d.problems[0].starts_with("r.toml:4:11: "), "{:?}", d.problems);
+        // A second, in the same file or another.
+        let second = resource("B", &of("1000", "20", "300000"));
+        let d = read(&files(&[("r.toml", &format!("{good}{second}"))]));
+        assert_eq!(d.problems, vec!["r.toml:8:11: the coolant is already \"A\", in r.toml: only one resource can be".to_string()]);
+        let d = read(&files(&[("a.toml", &good), ("b.toml", &second)]));
+        assert_eq!(d.problems, vec!["b.toml:4:11: the coolant is already \"A\", in a.toml: only one resource can be".to_string()]);
     }
 
     #[test]

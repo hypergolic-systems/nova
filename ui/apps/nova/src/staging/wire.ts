@@ -74,6 +74,15 @@ export function craftFromWire(w: EditorCraft): CraftDoc {
     powerBudget: w.powerBudget
       ? { generation: w.powerBudget.generation, consumption: w.powerBudget.consumption, storage: w.powerBudget.storage }
       : undefined,
+    thermalBudget: w.thermalBudget
+      ? {
+          made: w.thermalBudget.made,
+          rejectedVacuum: w.thermalBudget.rejectedVacuum,
+          rejectedSunlit: w.thermalBudget.rejectedSunlit,
+          coolantJ: w.thermalBudget.coolantJ,
+          evaporators: w.thermalBudget.evaporators,
+        }
+      : undefined,
     previewProblem: w.previewProblem,
   };
 }

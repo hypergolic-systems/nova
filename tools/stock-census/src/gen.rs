@@ -313,7 +313,7 @@ pub fn toml(part: &Part, d: &Draft, needs: &[Need], level: Level) -> String {
     if let Some(c) = &d.fuel_cell {
         let _ = writeln!(
             s,
-            "\n[fuel_cell]\npower_w = {}\nstart_below = {}    # not stock's: stock runs a converter whenever it is switched on\nstop_above = {}",
+            "\n[fuel_cell]\npower_w = {}\nwaste_heat_w = 0    # stock's converter gives off no heat\nstart_below = {}    # not stock's: stock runs a converter whenever it is switched on\nstop_above = {}",
             num(c.power_w),
             num(FUEL_CELL_START),
             num(FUEL_CELL_STOP)

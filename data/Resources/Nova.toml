@@ -1,6 +1,6 @@
 # Nova's resources: the old design's registry
-# (legacy/Nova.Core/Resources/Resource.cs), carried over as it stood. The
-# format: server/nova-server/src/defs.rs.
+# (legacy/Nova.Core/Resources/Resource.cs), carried over as it stood, and
+# the coolant. The format: server/nova-server/src/defs.rs.
 #
 # Fluids are litres and kg/L; electric charge and heat are joules, their
 # rates watts, and neither has mass. These are gameplay densities, round
@@ -87,3 +87,13 @@ name = "Solid Propellant"
 abbreviation = "APCP"
 density_kg_per_l = 1.8
 fluid = false              # cast into the motor that burns it: only a tank built for it holds it
+
+# The coolant (specs/design/thermal.md THERM-7). A storable: it neither
+# boils off nor takes insulation. Its specific heat and heat of
+# vaporisation are ammonia's; the swing is from cold to as warm as the
+# radiators can work with.
+[[resource]]
+name = "Ammonia"
+abbreviation = "NH3"
+density_kg_per_l = 0.6
+coolant = { specific_heat_j_per_kg_k = 4700, swing_k = 40, evaporation_j_per_kg = 1200000 }

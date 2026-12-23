@@ -52,7 +52,7 @@ export interface FlightSession {
   client: TopicClient;
   vesselId: number;
   /** The vessel's part ids by part name (probeCoreOcto.v2, solarPanels1,
-   *  solarPanels4, solarPanels5, batteryPack, FuelCell, rtg). */
+   *  solarPanels4, solarPanels5, batteryPack, FuelCell, rtg, radPanelLg). */
   parts: Record<string, number>;
   /** Advance UT by `seconds`. Resolves with the answer line. */
   run(seconds: number): Promise<string>;

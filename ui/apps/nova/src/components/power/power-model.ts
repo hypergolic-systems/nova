@@ -808,10 +808,13 @@ function fuelCellRow(key: string, part: number, title: string, d: PowerDevice, b
     : d.on
       ? `running, stops above ${percent(d.stopAbove)}`
       : `starts below ${percent(d.startBelow)}`;
-  // Short of its rating while running: its store is dry, or what it could
-  // give is not all taken (POW-41: panels and RTGs are used first).
+  // Short of its rating while running: there is no room for its heat, which
+  // the server says (POW-14); its store is dry; or what it could give is not
+  // all taken (POW-41: panels and RTGs are used first).
   const dry = !!level && sampleRamp(level, ut) <= 1e-9;
-  const down = !d.on || magnitude >= d.ratedPower - EPS ? undefined : dry ? 'out of reactants' : 'turned down';
+  const down = !d.on || magnitude >= d.ratedPower - EPS ? undefined
+    : d.heldBack ? 'held back, no room for its heat'
+      : dry ? 'out of reactants' : 'turned down';
   return {
     key, kind: 'fuelCell', title, partIds: [String(part)],
     current: magnitude, max: d.ratedPower,

@@ -1459,7 +1459,19 @@ impl Core {
 
     /// The resource simulations brought in line with the world
     /// ([`Sims::sync`]), traced.
+    ///
+    /// The air about each vessel is looked at first, here and nowhere else:
+    /// a load, a launch and a split are so given the pressure where the
+    /// vessel is before their first solve, by the rule every tick goes by.
     fn sims_sync(&mut self) -> resources::ChangeSet {
+        let ut = self.world.ut;
+        for v in self.world.vessels.values_mut() {
+            let ambient = crate::thermal::ambient_atm(&self.bodies, v, ut);
+            if v.ambient_atm != ambient {
+                v.ambient_atm = ambient;
+                v.dirty = true;
+            }
+        }
         self.sims.set_tracing(self.tracing(Subsystem::Resources, None));
         let changes = self.sims.sync(&mut self.world, &self.bodies);
         self.take_resource_trace();
@@ -4081,9 +4093,9 @@ impl Core {
         self.send_desired_world(false);
     }
 
-    /// The vessels the server's physics holds: whether each is in sunlight, every
-    /// frame; and its osculating orbit, for the topic channel, once a
-    /// second while it changes.
+    /// The vessels the server's physics holds: whether each is in sunlight,
+    /// every frame, and how strong it is, once a second; and its osculating
+    /// orbit, for the topic channel, once a second while it changes.
     fn watch_physics(&mut self) {
         let ut = self.world.ut;
         let look = self.now - self.osculating_checked >= OSCULATING_INTERVAL;
@@ -4096,6 +4108,16 @@ impl Core {
                 continue;
             }
             if v.fault.is_none() && resources::lit_at(&self.bodies, v, ut) != v.sunlit {
+                v.dirty = true;
+            }
+            // Once a second is enough for the strength of sunlight, and it
+            // bounds what a vessel turning about on the edge of a step
+            // costs: a step is a new solve. A planet's own steps come at
+            // their times (`GroupSim::sync_sun`); it is a vessel in orbit of
+            // the Sun, whose distance is the physics', that may so take a
+            // step up to a second later than it would on rails or just
+            // after a load.
+            if look && v.fault.is_none() && resources::sun_strength(&self.bodies, v, ut) != v.sunlight {
                 v.dirty = true;
             }
             // Once a second; and at once for a vessel not looked at yet.
@@ -5457,7 +5479,7 @@ impl Core {
             let mut redefined: BTreeSet<String> = self
                 .catalog
                 .parts()
-                .filter(|d| d.solar.is_some() || d.antenna.as_ref().is_some_and(|a| a.deploy.is_some()))
+                .filter(|d| d.measured_unfolding())
                 .map(|d| d.name.clone())
                 .collect();
             redefined.extend(taken.actuated);
@@ -6542,6 +6564,9 @@ impl Core {
                 let mut text = String::new();
                 for p in self.catalog.parts() {
                     text.push_str(&format!("{} ({:?})\n", p.name, p.title));
+                    if let Some(r) = &p.radiator {
+                        text.push_str(&format!("  radiator: {:?}, facing {:?}\n", r.faces, r.normal));
+                    }
                     if p.shapes.is_empty() {
                         text.push_str("  no shape\n");
                     }
@@ -6716,6 +6741,7 @@ impl Core {
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
             Op::SetEngineRunning(c) => self.op_set_engine_running(&c),
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
+            Op::SetEvaporator(c) => self.op_set_evaporator(&c),
             Op::SetSas(c) => self.op_set_sas(c.vessel, c.on),
             Op::SetRcs(c) => self.op_set_rcs(c.vessel, c.on),
             Op::SetLegs(c) => self.op_set_legs(c.vessel, c.extended, &c.parts),
@@ -7000,6 +7026,32 @@ impl Core {
             self.pending.thermal.insert(vessel);
             self.pending.power_changed(vessel, [part]);
             self.out_parts.entry(vessel).or_default().insert(part);
+        }
+        Outcome::ok()
+    }
+
+    /// Switch evaporators on or off (thermal.md THERM-8).
+    fn op_set_evaporator(&mut self, c: &tp::SetEvaporator) -> Outcome {
+        if c.parts.is_empty() {
+            return Outcome::new(cp::Status::InvalidArgument, "no evaporator named");
+        }
+        // Check everything before changing anything.
+        let mut found: Vec<(VesselId, PartId)> = Vec::new();
+        for &part in &c.parts {
+            let Some((v, p)) = self.world.find_part(part).and_then(|id| self.world.vessels.get(&id)).and_then(|v| Some((v, v.part(part)?))) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            if p.def().is_none_or(|d| d.evaporator.is_none()) {
+                return Outcome::new(cp::Status::UnknownTarget, format!("{} is not an evaporator", p.title()));
+            }
+            found.push((v.id, part));
+        }
+        for (vessel, part) in found {
+            let Some(v) = self.world.vessels.get_mut(&vessel) else { continue };
+            let Some(p) = v.part_mut(part).filter(|p| p.evaporator_on != c.on) else { continue };
+            p.evaporator_on = c.on;
+            v.dirty = true;
+            self.pending.thermal.insert(vessel);
         }
         Outcome::ok()
     }

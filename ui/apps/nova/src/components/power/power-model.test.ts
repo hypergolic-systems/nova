@@ -49,6 +49,7 @@ interface Opts {
   ox4?: DeployState;
   cellOn?: boolean;
   cellPower?: number;
+  cellHeld?: boolean;
   test?: { on: boolean; power: number };
   avionics?: number;
   sun?: boolean;
@@ -94,7 +95,7 @@ function served(o: Opts = {}) {
     create(PartPowerSchema, {
       part: CELL,
       devices: [{
-        kind: PowerDeviceKind.FUEL_CELL, power: o.cellPower ?? 0, ratedPower: 2500, on: o.cellOn ?? false, startBelow: 0.2, stopAbove: 0.8, availablePower: 2500,
+        kind: PowerDeviceKind.FUEL_CELL, power: o.cellPower ?? 0, ratedPower: 2500, on: o.cellOn ?? false, startBelow: 0.2, stopAbove: 0.8, availablePower: 2500, heldBack: o.cellHeld ?? false,
         manifold: { level: ramp(1.2, o.cellOn ? -0.001 : 0, 1.466), capacity: 1.466, refilling: false },
       }],
     }),
@@ -261,8 +262,10 @@ describe('the power section from nova-server (POW-26)', () => {
     expect(running.level!.eta).toBe('empty in 20m 00s');
   });
 
-  it('POW-41: a running cell given less than its rating is turned down, panels first', () => {
+  it('POW-41, POW-26: a running cell giving less than its rating is turned down, panels first, or held back by its heat', () => {
     expect(genRow(model({ cellOn: true, cellPower: 105 }), CELL).detail).toBe('running, stops above 80%; turned down');
+    // Held back by its heat, it says that and not that it is not needed.
+    expect(genRow(model({ cellOn: true, cellPower: 0, cellHeld: true }), CELL).detail).toBe('running, stops above 80%; held back, no room for its heat');
     // Sources in the order they are used: panels, RTGs, cells.
     expect(model().generation!.rows.map((r) => r.title)).toEqual([TITLES[RTG], TITLES[CELL]]);
   });

@@ -7,10 +7,11 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use nova_sim::Ephemeris;
+use nova_sim::{Ephemeris, OrbitalElements};
 
 use crate::catalog::{Catalog, CraftDef, CraftPart, Placement, TankDef, TIER_MLI};
-use crate::resources::Sims;
+use crate::resources::{sun_strength, sun_strength_until, Sims};
+use crate::thermal::layout;
 use crate::world::{Deploy, Gauge, Kinematics, Level, Orbit, PartId, Situation, Vessel, VesselId, World};
 
 const KERBIN: u32 = 1;
@@ -20,7 +21,7 @@ fn bodies() -> Ephemeris {
 }
 
 /// The definitions Nova ships, every part taken on trust (no KSP).
-fn shipped() -> Catalog {
+pub(crate) fn shipped() -> Catalog {
     static SHIPPED: OnceLock<Catalog> = OnceLock::new();
     SHIPPED
         .get_or_init(|| {
@@ -46,7 +47,7 @@ fn held(lit: bool) -> Kinematics {
     }
 }
 
-fn part(name: &str, parent: Option<usize>) -> CraftPart {
+pub(crate) fn part(name: &str, parent: Option<usize>) -> CraftPart {
     CraftPart { part: name.into(), parent, stage: None, feeds: vec![], placement: Placement::default(), tanks: None, antenna_relay: false, legs_extended: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
 }
 
@@ -56,7 +57,20 @@ fn reactant_tank(parent: usize, fill: f64) -> CraftPart {
     CraftPart { tanks: Some(vec![tank("Liquid Hydrogen", 400.0), tank("Liquid Oxygen", 200.0)]), ..part("fuelTank", Some(parent)) }
 }
 
-fn launch(catalog: &Catalog, parts: Vec<CraftPart>, lit: bool) -> (World, VesselId) {
+/// A radiator that can take the heat of any fuel cell here (POW-14): 1 kW,
+/// with no pump.
+fn cell_radiator(parent: usize) -> CraftPart {
+    part("radPanelLg", Some(parent))
+}
+
+/// A tank volume with one tank of ammonia in it, `amount` litres of
+/// `capacity`.
+pub(crate) fn coolant_tank(parent: usize, capacity: f64, amount: f64) -> CraftPart {
+    let tank = TankDef { amount, ..TankDef::full("Ammonia".to_string(), capacity, TIER_MLI) };
+    CraftPart { tanks: Some(vec![tank]), ..part("serviceTank", Some(parent)) }
+}
+
+pub(crate) fn launch(catalog: &Catalog, parts: Vec<CraftPart>, lit: bool) -> (World, VesselId) {
     let mut w = World::new("power");
     let craft = CraftDef { name: "t".into(), title: "t".into(), parts, root_height: 0.0 };
     let v = w.launch_craft(catalog, &craft, held(lit)).unwrap();
@@ -81,7 +95,7 @@ fn id(w: &World, v: VesselId, name: &str) -> PartId {
     one(w, v, name).id
 }
 
-fn edit(w: &mut World, v: VesselId, f: impl FnOnce(&mut Vessel)) {
+pub(crate) fn edit(w: &mut World, v: VesselId, f: impl FnOnce(&mut Vessel)) {
     let vessel = w.vessels.get_mut(&v).unwrap();
     f(vessel);
     vessel.dirty = true;
@@ -341,6 +355,7 @@ fn pow15_a_fuel_cell_starts_below_a_fifth_of_the_total_charge_and_stops_above_fo
         decoupler,
         part("batteryPack", Some(4)),
         part("spotLight1.v2", Some(0)),
+        cell_radiator(0),
     ];
     let (mut w, v) = launch(&c, craft, false);
     let mut sims = sim(&mut w);
@@ -356,7 +371,7 @@ fn pow15_a_fuel_cell_starts_below_a_fifth_of_the_total_charge_and_stops_above_fo
     assert_bus_conserves(&w, v);
 
     // With no battery it runs all the time, turned down to what is used.
-    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0))];
+    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0)), cell_radiator(0)];
     let (mut w, v) = launch(&c, craft, false);
     sim(&mut w);
     let cell = one(&w, v, "FuelCell");
@@ -372,7 +387,7 @@ fn pow16_a_fuel_cell_runs_on_its_manifold_after_its_tanks_are_dry_and_refills_fr
     // its manifold, 1.466 L at 0.000727 L/s at full output (33.6 minutes;
     // here at 50 W of its 2500).
     let burn: f64 = 0.000496 + 0.000231;
-    let craft = vec![part("FuelCell", None), reactant_tank(0, 0.0), part("spotLight1.v2", Some(0))];
+    let craft = vec![part("FuelCell", None), reactant_tank(0, 0.0), part("spotLight1.v2", Some(0)), cell_radiator(0)];
     let (mut w, v) = launch(&c, craft.clone(), false);
     let mut sims = sim(&mut w);
     let cell = one(&w, v, "FuelCell");
@@ -395,7 +410,7 @@ fn pow16_a_fuel_cell_runs_on_its_manifold_after_its_tanks_are_dry_and_refills_fr
 
     // With full tanks: from a tenth to full at 0.1466 L/s less what burns,
     // the reactants taken from the tanks in the cell's proportions.
-    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0))];
+    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0)), cell_radiator(0)];
     let (mut w, v) = launch(&c, craft, false);
     let mut sims = sim(&mut w);
     let activity = one(&w, v, "FuelCell").devices.fuel_cell;
@@ -434,6 +449,7 @@ fn pow41_a_running_fuel_cell_is_turned_down_before_solar_and_no_battery_is_drawn
         part("FuelCell", Some(0)),
         reactant_tank(0, 1.0),
         part("solarPanels5", Some(0)),
+        cell_radiator(0),
     ];
     for (lit, solar) in [(false, 0.0), (true, 90.0)] {
         let (mut w, v) = launch(&c, craft.clone(), lit);
@@ -456,8 +472,22 @@ fn pow41_a_running_fuel_cell_is_turned_down_before_solar_and_no_battery_is_drawn
     }
 }
 
+#[test]
+fn pow_28_a_radiators_pump_is_in_the_budget() {
+    let c = shipped();
+    let rated = |name: &str| {
+        let def = c.part(name).unwrap();
+        crate::preview::rated_def(def, &def.tanks, &c).map_or(vec![], |p| p.devices)
+    };
+    // At the most it rejects, 2100 W in air, at 0.01 W a watt.
+    let pump = rated("foldingRadSmall");
+    assert_eq!(pump.len(), 1);
+    assert!(pump[0].0 == crate::preview::RatedKind::RadiatorPump && (pump[0].1 + 21.0).abs() < 1e-9, "{pump:?}");
+    assert!(rated("radPanelLg").is_empty(), "a fixed panel has no pump");
+}
+
 /// A part's rest rotation `degrees` about the stack (+Y).
-fn about_y(degrees: f64) -> Placement {
+pub(crate) fn about_y(degrees: f64) -> Placement {
     let h = (degrees.to_radians() / 2.0) as f32;
     Placement { org_rot: Some(nova_proto::save::Quat { x: 0.0, y: h.sin(), z: 0.0, w: h.cos() }), ..Placement::default() }
 }
@@ -472,10 +502,10 @@ fn pow11_a_layout_gives_what_the_best_attitude_for_it_gives_and_one_panel_its_ra
     let (w, v) = launch(&c, craft.clone(), true);
     // One panel alone: its rating, to the spacing of the 200 directions
     // sampled (the old optimiser's own resolution).
-    assert!(crate::world::solar_fraction(&w.vessels[&v]) > 0.99, "one panel alone: its rating");
+    assert!(layout(&w.vessels[&v], 1.0).solar > 0.99, "one panel alone: its rating");
     craft.extend([panel(90.0), panel(180.0), panel(270.0)]);
     let (mut w, v) = launch(&c, craft, true);
-    let f = crate::world::solar_fraction(&w.vessels[&v]);
+    let f = layout(&w.vessels[&v], 1.0).solar;
     // Four round a stack: two at 45° at best, 2 cos 45° of 4 panels.
     let best = 2.0 * std::f64::consts::FRAC_1_SQRT_2 / 4.0;
     assert!(f <= best + 1e-12 && f > best - 0.01, "{f} against {best}");
@@ -489,10 +519,228 @@ fn pow11_a_layout_gives_what_the_best_attitude_for_it_gives_and_one_panel_its_ra
     let (w, v) = launch(&c, vec![part("probeCoreOcto.v2", None), part("solarPanels1", Some(0))], true);
     let mut vessel = w.vessels[&v].clone();
     vessel.parts[1].deploy = Some(Deploy::extended(0.0));
-    assert!(crate::world::solar_fraction(&vessel) > 0.9999);
+    assert!(layout(&vessel, 1.0).solar > 0.9999);
     // POW-40: until KSP has said where the panels face, each its rating.
     let (w, v) = launch(&shipped(), vec![part("probeCoreOcto.v2", None), part("solarPanels5", Some(0)), part("solarPanels5", Some(0))], true);
-    assert_eq!(crate::world::solar_fraction(&w.vessels[&v]), 1.0);
+    assert_eq!(layout(&w.vessels[&v], 1.0).solar, 1.0);
+}
+
+const SUN: u32 = 0;
+/// The fixture Kerbin's distance from the Sun: POW-10's reference.
+const KERBIN_SMA: f64 = 13_599_840_256.0;
+
+/// An OKTO, a battery pack and an OX-STAT (90 W) on rails round the Sun.
+fn round_the_sun(elements: OrbitalElements) -> (World, VesselId) {
+    let craft = vec![part("probeCoreOcto.v2", None), part("batteryPack", Some(0)), part("solarPanels5", Some(0))];
+    let (mut w, v) = launch(&shipped(), craft, true);
+    edit(&mut w, v, |v| v.orbit = Some(Orbit { body: SUN, elements }));
+    (w, v)
+}
+
+/// Batteries no orbit fills or empties, at their own charge rates (350 W
+/// together), so that what is in them adds up what the panel gave.
+fn bottomless(w: &mut World, v: VesselId) {
+    edit(w, v, |v| {
+        for b in v.parts.iter_mut().filter_map(|p| p.battery.as_mut()) {
+            b.capacity = 1.0e10;
+            b.level = Level::constant(0.0, 5.0e9);
+        }
+    });
+}
+
+/// An orbit round the Sun with Kerbin's period, between 0.6 and 1.4 of
+/// its distance.
+fn eccentric() -> OrbitalElements {
+    OrbitalElements { eccentricity: 0.4, mean_anomaly_at_epoch: 1.0, ..OrbitalElements::circular(KERBIN_SMA) }
+}
+
+fn sun_period() -> f64 {
+    crate::orbit::period(bodies().bodies()[0].mu, &eccentric())
+}
+
+/// The inverse square itself, from the geometry.
+fn inverse_square(elements: &OrbitalElements, ut: f64) -> f64 {
+    let (p, _) = crate::orbit::state_at(bodies().bodies()[0].mu, elements, ut).unwrap();
+    KERBIN_SMA * KERBIN_SMA / (p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
+}
+
+/// The panel as the UI is told of it.
+fn served_panel(w: &World, v: VesselId) -> nova_proto::topics::PowerDevice {
+    let panel = crate::topics::part_power(&w.vessels[&v], one(w, v, "solarPanels5"), w.ut, crate::topics::panel_share(&w.vessels[&v]));
+    panel.devices.into_iter().find(|d| d.kind == nova_proto::topics::PowerDeviceKind::SolarPanel as i32).unwrap()
+}
+
+#[test]
+fn pow_10_a_panel_gives_the_inverse_square_of_its_distance() {
+    let at = |distance: f64, busy: bool| {
+        let (mut w, v) = round_the_sun(OrbitalElements::circular(distance * KERBIN_SMA));
+        if busy {
+            // The OKTO's 1000 W load takes all the panel can give.
+            edit(&mut w, v, |v| v.parts[0].test_load = true);
+        }
+        sim(&mut w);
+        assert!(w.vessels[&v].sunlit && w.vessels[&v].fault.is_none());
+        assert_bus_conserves(&w, v);
+        (90.0 * one(&w, v, "solarPanels5").devices.solar, served_panel(&w, v))
+    };
+    assert_eq!(at(1.0, true).0, 90.0, "its rating at Kerbin's distance, exactly");
+    for distance in [2.0, 0.5, 8.0] {
+        let expected = 90.0 / (distance * distance);
+        let (given, served) = at(distance, true);
+        assert!((given / expected - 1.0).abs() < 1e-2, "{given} W at {distance} times the distance, not {expected}");
+        // What the UI is told, in watts: the same, of the same rating.
+        assert_eq!(served.rated_power, 90.0);
+        assert!((served.power - given).abs() < 1e-9 && (served.available_power - given).abs() < 1e-6, "{served:?}");
+        // Turned down to the avionics' 5 W, it could still give the rest.
+        let (given, served) = at(distance, false);
+        assert!(given <= 5.0 + 1e-6 && (served.available_power / expected - 1.0).abs() < 1e-2, "{given} W, {served:?}");
+    }
+}
+
+#[test]
+fn pow_10_sunlight_is_handed_over_in_steps() {
+    let b = bodies();
+    let (mut w, v) = round_the_sun(eccentric());
+    let mut sims = sim(&mut w);
+    let period = sun_period();
+    for k in 1..=1000 {
+        let ut = period * k as f64 / 1000.0;
+        sims.advance(&mut w, &b, ut);
+        let (held, truth) = (w.vessels[&v].sunlight, inverse_square(&eccentric(), ut));
+        assert!((held - truth).abs() <= 0.0101 * truth, "{held} held against {truth} at UT {ut}");
+        assert_eq!(held, sun_strength(&b, &w.vessels[&v], ut), "a function of the time alone");
+    }
+}
+
+#[test]
+fn pow_10_the_next_step_is_the_first_time_the_strength_differs() {
+    let b = bodies();
+    let (w, v) = round_the_sun(eccentric());
+    let vessel = &w.vessels[&v];
+    let mut ut = 0.0;
+    let mut steps = 0;
+    while ut < sun_period() {
+        let next = sun_strength_until(&b, vessel, ut);
+        assert!(next > ut);
+        let (before, after) = (sun_strength(&b, vessel, ut), sun_strength(&b, vessel, next));
+        let ratio = after / before;
+        assert!((ratio - 1.01).abs() < 1e-9 || (ratio - 1.0 / 1.01).abs() < 1e-9, "one step at a time: {ratio}");
+        for k in 0..20 {
+            let t = ut + (next - 1.0 - ut) * k as f64 / 19.0;
+            assert!(t < ut || sun_strength(&b, vessel, t) == before, "unchanged until then");
+            // Whenever it is asked, the answer is the same.
+            assert!(t < ut || sun_strength_until(&b, vessel, t) == next);
+        }
+        ut = next;
+        steps += 1;
+    }
+    // From 0.6 to 1.4 of the distance and back.
+    let span = 2.0 * 2.0 * (1.4f64 / 0.6).ln() / 1.01f64.ln();
+    assert!((steps as f64 - span).abs() <= 3.0, "{steps} steps for {span}");
+}
+
+#[test]
+fn pow_10_a_long_span_equals_short_ones() {
+    let run = |advances: usize| {
+        let (mut w, v) = round_the_sun(eccentric());
+        bottomless(&mut w, v);
+        let start = total_charge(&w, v);
+        let mut sims = sim(&mut w);
+        for k in 1..=advances {
+            sims.advance(&mut w, &bodies(), sun_period() * k as f64 / advances as f64);
+        }
+        (total_charge(&w, v) - start, batteries(&w, v), sims.stats().0)
+    };
+    let (long, levels, events) = run(1);
+    let (short, others, more) = run(500);
+    assert!(events < 1000 && more < 1000, "{events} and {more} events");
+    for (a, b) in levels.iter().zip(&others) {
+        assert!((a.0 / b.0 - 1.0).abs() < 1e-6 && a.1 == b.1, "{a:?} against {b:?}");
+    }
+    assert!((long / short - 1.0).abs() < 1e-6, "{long} against {short}");
+    // And it is what the inverse square gives over the orbit, whose mean is
+    // 1 / sqrt(1 - e²) at Kerbin's semi-major axis, less the avionics' 5 W.
+    let expected = (90.0 / (1.0f64 - 0.4 * 0.4).sqrt() - 5.0) * sun_period();
+    assert!((long / expected - 1.0).abs() < 5e-3, "{long} J against {expected}");
+}
+
+#[test]
+fn pow_10_a_vessel_in_a_planets_system_has_the_planets_sunlight() {
+    let b = bodies();
+    let (mut w, v) = launch(&shipped(), vec![part("probeCoreOcto.v2", None), part("solarPanels5", Some(0))], true);
+    let at = |v: &mut Vessel, body: u32, rails: bool| {
+        v.kinematics.body = body;
+        v.orbit = rails.then(|| Orbit { body, elements: OrbitalElements::circular(400_000.0) });
+        (sun_strength(&b, v, 12_345.6), sun_strength_until(&b, v, 12_345.6))
+    };
+    let vessel = w.vessels.get_mut(&v).unwrap();
+    let duna = b.bodies().iter().find(|x| x.name == "Duna").unwrap();
+    for rails in [true, false] {
+        // Kerbin's orbit is a circle; the Mun is at Kerbin's distance.
+        assert_eq!(at(vessel, KERBIN, rails), (1.0, f64::INFINITY));
+        assert_eq!(at(vessel, 2, rails), (1.0, f64::INFINITY));
+        let (s, until) = at(vessel, duna.id.0, rails);
+        let truth = inverse_square(duna.orbit.as_ref().unwrap(), 12_345.6);
+        assert!((s / truth - 1.0).abs() < 5.1e-3 && until.is_finite(), "{s} at Duna, not {truth}");
+    }
+    // Held by physics round the Sun: its own distance.
+    vessel.kinematics.body = SUN;
+    vessel.kinematics.position = [0.0, 2.0 * KERBIN_SMA, 0.0];
+    assert!((sun_strength(&b, vessel, 0.0) - 0.25).abs() < 0.0025);
+    assert_eq!(sun_strength_until(&b, vessel, 0.0), f64::INFINITY);
+}
+
+#[test]
+fn pow_10_sunlight_is_finite_wherever_a_vessel_is() {
+    let b = bodies();
+    let (mut w, v) = round_the_sun(eccentric());
+    let vessel = w.vessels.get_mut(&v).unwrap();
+    let orbits = [
+        (0.0, 1.0),
+        (1.0, 0.999_999_999),
+        (1.0e300, 0.5),
+        (1.0e30, 0.0),
+        (f64::NAN, 0.2),
+        (KERBIN_SMA, f64::NAN),
+        (KERBIN_SMA, 1.0),
+        (-1.0e6, 1.000_001),
+        (-1.0e12, 1.5),
+        (1.0e9, 0.999_999),
+    ];
+    for (semi_major_axis, eccentricity) in orbits {
+        vessel.orbit = Some(Orbit { body: SUN, elements: OrbitalElements { semi_major_axis, eccentricity, ..eccentric() } });
+        for from in [0.0, 1.0e6, crate::core::MAX_UT, f64::INFINITY] {
+            let (s, until) = (sun_strength(&b, vessel, from), sun_strength_until(&b, vessel, from));
+            assert!(s.is_finite() && s > 0.0, "{s} on a = {semi_major_axis}, e = {eccentricity}");
+            assert!(until > from || from == f64::INFINITY, "{until}");
+        }
+    }
+    vessel.orbit = None;
+    vessel.kinematics.body = SUN;
+    for r in [0.0, 1.0e-300, 1.0e8, 1.0e200, f64::NAN] {
+        vessel.kinematics.position = [r, 0.0, 0.0];
+        let s = sun_strength(&b, vessel, 0.0);
+        assert!(s.is_finite() && s > 0.0, "{s} at {r} m");
+    }
+}
+
+#[test]
+fn pow_10_a_loaded_world_has_the_sunlight_of_the_one_that_ran_on() {
+    let b = bodies();
+    let (mut ran, v) = round_the_sun(eccentric());
+    bottomless(&mut ran, v);
+    let mut sims = sim(&mut ran);
+    let half = 0.37 * sun_period();
+    sims.advance(&mut ran, &b, half);
+    // What a load keeps: the world, with sunlight not yet worked out.
+    let mut loaded = ran.clone();
+    edit(&mut loaded, v, |v| v.sunlight = 1.0);
+    let mut again = sim(&mut loaded);
+    assert_eq!(loaded.vessels[&v].sunlight, ran.vessels[&v].sunlight);
+    for (w, s) in [(&mut ran, &mut sims), (&mut loaded, &mut again)] {
+        s.advance(w, &b, sun_period());
+    }
+    assert_eq!(batteries(&loaded, v), batteries(&ran, v), "to the bit");
 }
 
 #[test]
@@ -538,6 +786,7 @@ fn pow15_a_battery_that_lasts_the_night_never_starts_the_cell_and_one_that_does_
         part("FuelCell", Some(0)),
         reactant_tank(0, 1.0),
         part("solarPanels5", Some(0)),
+        cell_radiator(0),
     ];
     let orbits = |w: &mut World, v: VesselId, sims: &mut Sims, n: f64| -> Vec<(f64, bool, f64)> {
         let period = crate::orbit::period(3.5316e12, &low_orbit().elements);
@@ -587,5 +836,101 @@ fn pow15_a_battery_that_lasts_the_night_never_starts_the_cell_and_one_that_does_
     for (_, on, total) in &switches {
         let at = if *on { 0.2 } else { 0.8 } * capacity;
         assert!((total - at).abs() < 1e-3, "{switches:?}");
+    }
+}
+
+/// A vessel on rails with everything that acts on its heat bus at once: a
+/// fuel cell cycling on its batteries, a folding radiator unfolding at
+/// `UNFOLDS` whose pump the cell powers, coolant half warm and an evaporator
+/// that is on.
+fn cooled_cell() -> (Catalog, World, VesselId) {
+    let c = shipped();
+    let tank = TankDef { amount: 60.0, ..TankDef::full("Ammonia".to_string(), 100.0, TIER_MLI) };
+    let mut craft = vec![
+        part("probeCoreOcto.v2", None),
+        part("batteryPack", Some(0)),
+        part("FuelCell", Some(0)),
+        reactant_tank(0, 1.0),
+        part("foldingRadSmall", Some(0)),
+        CraftPart { tanks: Some(vec![tank]), ..part("fuelTank", Some(0)) },
+        part("NovaEvaporator", Some(0)),
+    ];
+    // Within the batteries' rate, so that they alone carry it for a while.
+    craft.extend((0..6).map(|_| part("spotLight1.v2", Some(0))));
+    let (mut w, v) = launch(&c, craft, true);
+    edit(&mut w, v, |v| {
+        v.orbit = Some(low_orbit());
+        v.parts[4].deploy.as_mut().unwrap().start(true, 10.0, UNFOLDS - 10.0);
+        v.parts[6].evaporator_on = true;
+        let coolant = v.coolant.as_mut().unwrap();
+        coolant.cold = Level::constant(0.0, 0.5 * coolant.capacity_j);
+    });
+    (c, w, v)
+}
+
+const UNFOLDS: f64 = 10.0;
+const COOLED_FOR: f64 = 20_000.0;
+
+/// What it did by `COOLED_FOR`: the cell went on and off, the radiator
+/// rejected and drew for it, and ammonia was boiled in steps.
+#[track_caller]
+fn assert_cooled(w: &World, v: VesselId, switches: usize) {
+    assert!(switches >= 4, "the cell cycles: {switches} switches");
+    assert!(one(w, v, "foldingRadSmall").radiator_out());
+    let coolant = w.vessels[&v].coolant.unwrap();
+    assert!(coolant.litres < 57.0, "steps were taken: {coolant:?}");
+    assert_eq!(w.vessels[&v].fault, None);
+}
+
+#[test]
+fn therm_8_pow_14_a_cell_a_pumped_radiator_and_an_evaporator_are_the_same_however_an_advance_is_cut() {
+    let run = |spans: usize| {
+        let (_, mut w, v) = cooled_cell();
+        let mut sims = sim(&mut w);
+        let (mut switches, mut was, mut pumped) = (0, one(&w, v, "FuelCell").fuel_cell_running, false);
+        for k in 1..=spans {
+            sims.advance(&mut w, &bodies(), COOLED_FOR * k as f64 / spans as f64);
+            let on = one(&w, v, "FuelCell").fuel_cell_running;
+            switches += usize::from(on != was);
+            was = on;
+            pumped |= one(&w, v, "foldingRadSmall").devices.radiator > 0.0;
+        }
+        (w, v, switches, pumped)
+    };
+    let (whole, ..) = run(1);
+    for spans in [2, 7, 400] {
+        let (w, v, switches, pumped) = run(spans);
+        if spans == 400 {
+            assert_cooled(&w, v, switches);
+            assert!(pumped);
+        }
+        assert!(w == whole, "{spans} spans");
+    }
+}
+
+#[test]
+fn therm_8_pow_14_a_cell_a_pumped_radiator_and_an_evaporator_go_on_after_a_load_as_if_unsaved() {
+    // Saved while the radiator unfolds, and at times in the cell's cycle
+    // and between steps of the coolant.
+    for saved_at in [UNFOLDS / 2.0, 31.0, 4_321.5] {
+        let (c, mut w, v) = cooled_cell();
+        let mut sims = sim(&mut w);
+        sims.advance(&mut w, &bodies(), saved_at);
+        let mut loaded = crate::save::decode_with(&c, &crate::save::encode(&w)).unwrap();
+        let mut loaded_sims = sim(&mut loaded);
+        let (mut switches, mut was) = (0, one(&w, v, "FuelCell").fuel_cell_running);
+        for k in 0..=200 {
+            let ut = saved_at + (COOLED_FOR - saved_at) * k as f64 / 200.0;
+            if k > 0 {
+                assert_eq!(sims.advance(&mut w, &bodies(), ut), loaded_sims.advance(&mut loaded, &bodies(), ut), "saved at {saved_at}, at {ut}");
+            }
+            let mut expect = w.clone();
+            expect.vessels.get_mut(&v).unwrap().revision = loaded.vessels[&v].revision;
+            assert!(loaded == expect, "saved at {saved_at}, at {ut}");
+            let on = one(&w, v, "FuelCell").fuel_cell_running;
+            switches += usize::from(on != was);
+            was = on;
+        }
+        assert_cooled(&w, v, switches);
     }
 }

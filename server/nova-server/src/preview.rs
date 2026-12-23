@@ -1,8 +1,9 @@
 //! What the editor shows of a craft before it flies, worked out by the
 //! server from the document alone (specs/topic-protocol.md §5.4): its
-//! power budget from rated figures (specs/design/power.md POW-28), and the
-//! delta-v and thrust-to-weight of each stage from a burn of the craft on
-//! the server's own simulation (specs/design/staging.md STAGE-29).
+//! power budget from rated figures (specs/design/power.md POW-28), its
+//! thermal budget (specs/design/thermal.md THERM-9), and the delta-v and
+//! thrust-to-weight of each stage from a burn of the craft on the server's
+//! own simulation (specs/design/staging.md STAGE-29).
 //!
 //! The burn is the flight's: the document is launched into a scratch world
 //! ([`World::launch_craft`]), so reach, feed marks and drain order are the
@@ -47,6 +48,7 @@ use nova_aero::stability::StageMasses;
 use crate::catalog::{Catalog, CraftDef, PartDef};
 use crate::craft::{CraftDoc, DocPart, StageId};
 use crate::resources::Sims;
+use crate::thermal::{radiator_ratings, Mounting};
 use crate::world::{Fate, Kerbal, Kinematics, PartId, Situation, Trait, VesselId, World};
 
 /// Standard gravity, m/s²: what the editor's thrust-to-weight ratio is
@@ -113,6 +115,22 @@ pub enum RatedKind {
     LandingLeg,
 }
 
+/// A craft's rated heat against what can take it, watts, and its coolant,
+/// joules (THERM-9).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ThermalBudget {
+    /// Put on the heat bus with everything at full ([`rated_heat`]).
+    pub made: f64,
+    /// What the radiators reject in vacuum: in shadow, and in sunlight as
+    /// strong as Kerbin's.
+    pub rejected_vacuum: f64,
+    pub rejected_sunlit: f64,
+    /// What takes the ammonia it is launched with from cold to warm.
+    pub coolant_j: f64,
+    /// The evaporators' ratings.
+    pub evaporators: f64,
+}
+
 /// The editor's previews of one revision of the document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Preview {
@@ -124,6 +142,7 @@ pub struct Preview {
     pub generation: f64,
     pub consumption: f64,
     pub storage: f64,
+    pub thermal: ThermalBudget,
     /// Why the burn could not be worked out, if it could not (a craft that
     /// cannot be launched).
     pub problem: Option<String>,
@@ -141,6 +160,7 @@ impl Preview {
                 p.power.insert(part.id, power);
             }
         }
+        p.thermal = thermal_budget(doc, catalog);
         match burn(doc, catalog) {
             Ok(stages) => p.stages = stages,
             Err(why) => {
@@ -187,35 +207,70 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
     if def.light_watts > 0.0 {
         devices.push((RatedKind::Light, -def.light_watts));
     }
-    let inert = |table: &str, key: &str| def.inert.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)));
     if let Some(w) = def.wheel.as_ref().map(|w| w.power_w).filter(|w| *w > 0.0) {
         devices.push((RatedKind::ReactionWheel, -w));
     }
-    if let Some(w) = inert("ion_engine", "rated_power_w").filter(|w| *w > 0.0) {
+    if let Some(w) = inert(def, "ion_engine", "rated_power_w").filter(|w| *w > 0.0) {
         devices.push((RatedKind::IonEngine, -w));
     }
-    if let Some(per) = inert("radiator", "power_per_cooling_w").filter(|w| *w > 0.0) {
-        // At full: its larger cooling, in an atmosphere (POW-24's table).
-        let cooling = inert("radiator", "vacuum_cooling_w").unwrap_or(0.0).max(inert("radiator", "atm_cooling_w").unwrap_or(0.0));
-        devices.push((RatedKind::RadiatorPump, -per * cooling));
+    if let Some(w) = def.radiator.as_ref().map(|r| r.pump_w()).filter(|w| *w > 0.0) {
+        devices.push((RatedKind::RadiatorPump, -w));
     }
     if let Some(w) = def.leg.as_ref().map(|l| l.motor_power_w).filter(|w| *w > 0.0) {
         devices.push((RatedKind::LandingLeg, -w));
     }
-    // Cryocoolers at the highest stage each tank's tier has.
-    let cooling: f64 = loadout
-        .iter()
-        .map(|t| {
-            let top = crate::catalog::cooling_max_stage(t.tier);
-            let r = catalog.resource(&t.resource);
-            r.map_or(0.0, |r| crate::catalog::cooler_watts_per_litre(r, t.tier, top).0 * t.capacity)
-        })
-        .sum();
+    let cooling = coolers_at_full(loadout, catalog).0;
     if cooling > 0.0 {
         devices.push((RatedKind::Cryocooler, -cooling));
     }
     let battery = def.battery.unwrap_or(0.0);
     (!devices.is_empty() || battery > 0.0).then_some(PartPower { devices, battery })
+}
+
+/// The craft's thermal budget (THERM-9), by the rules a flight's radiators
+/// and coolant go by ([`crate::thermal`]), everything that unfolds out.
+fn thermal_budget(doc: &CraftDoc, catalog: &Catalog) -> ThermalBudget {
+    let parts = || doc.craft_parts().filter_map(|p| Some((p, p.def.as_deref()?)));
+    let shares = Mounting::designed(parts().map(|(p, def)| (p.id, def, &p.placement))).shares(1.0);
+    let mut out = ThermalBudget::default();
+    for (p, def) in parts() {
+        out.made += rated_heat(def, p.loadout(), catalog);
+        if let Some(r) = &def.radiator {
+            let (sunlit, shaded) = radiator_ratings(r, shares.radiator(p.id), 0.0);
+            out.rejected_sunlit += sunlit;
+            out.rejected_vacuum += shaded;
+        }
+        out.coolant_j += p.loadout().iter().filter_map(|t| Some(t.amount * catalog.resource(&t.resource)?.coolant?.held_j_per_l)).sum::<f64>();
+        out.evaporators += def.evaporator.map_or(0.0, |e| e.cooling_w);
+    }
+    out
+}
+
+/// What a part puts on the heat bus with everything at the figures its
+/// rated power is given at ([`rated_def`]), watts: a fuel cell at its
+/// rating, coolers at their highest stage, an ion engine at full throttle,
+/// and an RTG when new, less what it sheds by itself in vacuum, which goes
+/// first (THERM-5).
+fn rated_heat(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &Catalog) -> f64 {
+    let rtg = def.rtg_heat.as_ref().map_or(0.0, |h| (h.waste_w(def.generator_watts) - h.vacuum_rejection_w).clamp(0.0, h.max_heat_out_w.max(0.0)));
+    let cell = def.fuel_cell.as_ref().map_or(0.0, |c| c.waste_heat_w);
+    let ion = (|| Some((inert(def, "ion_engine", "rated_power_w")? * (1.0 - inert(def, "ion_engine", "jet_efficiency")?)).min(inert(def, "ion_engine", "max_heat_rejection_w")?)))();
+    rtg + cell + ion.unwrap_or(0.0) + coolers_at_full(loadout, catalog).1
+}
+
+/// A figure of a component the server does not simulate yet.
+fn inert(def: &PartDef, table: &str, key: &str) -> Option<f64> {
+    def.inert.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)))
+}
+
+/// What the cryocoolers of a loadout draw and give off, watts, at the
+/// highest stage each tank's tier has.
+fn coolers_at_full(loadout: &[crate::catalog::TankDef], catalog: &Catalog) -> (f64, f64) {
+    loadout.iter().fold((0.0, 0.0), |(power, heat), t| {
+        let top = crate::catalog::cooling_max_stage(t.tier);
+        let (p, h) = catalog.resource(&t.resource).map_or((0.0, 0.0), |r| crate::catalog::cooler_watts_per_litre(r, t.tier, top));
+        (power + p * t.capacity, heat + h * t.capacity)
+    })
 }
 
 /// Burn the craft stage by stage (see the module notes).
@@ -414,6 +469,8 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
     v.throttle = 1.0;
     v.dirty = true;
     v.sunlit = true;
+    v.sunlight = 1.0;
+    v.ambient_atm = 0.0;
     v.fault = None;
     v.assume_flown = true;
     let id = v.id;

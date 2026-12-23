@@ -14,8 +14,11 @@
 //   GET /nova-mock/files?set=none      the saved crafts: none, or a shelf of fixtures
 //   GET /nova-mock/power?name=low      launch the flight vessel again as a power
 //                                      fixture (world.ts POWER_FIXTURES: default,
-//                                      low, alert, fuelcell, shortage, night);
+//                                      low, alert, fuelcell, heat, shortage, night);
 //                                      any but `default` holds the flight script
+//   GET /nova-mock/thermal?name=warming  launch it again with a coolant loop
+//                                      (./thermal.ts THERMAL_FIXTURES: warming,
+//                                      cooling, full, dry; `none` without one)
 //
 // The HTTP controls are a dev convenience and are not part of the protocol.
 // Imported by relative path from apps/nova/vite.config.ts so it is compiled
@@ -86,6 +89,8 @@ export function novaMockTopicServer(): Plugin {
           },
           // The flight vessel's electrical state (./world.ts POWER_FIXTURES).
           '/power': (w) => w.setPowerFixture(url.searchParams.get('name') ?? 'default'),
+          // The flight vessel's coolant loop (./thermal.ts THERMAL_FIXTURES).
+          '/thermal': (w) => w.setThermalFixture(url.searchParams.get('name') ?? 'none'),
           '/catalog': (w) => { w.serveCatalog = url.searchParams.get('serve') !== '0'; },
           // Hold every command's answer, to look at a pending control.
           '/delay': (w) => { w.commandDelayMs = Number(url.searchParams.get('ms') ?? '0') || 0; },

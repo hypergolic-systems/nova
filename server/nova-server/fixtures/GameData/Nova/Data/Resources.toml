@@ -34,3 +34,10 @@ density_kg_per_l = 1.0
 name = "Solid Propellant"
 density_kg_per_l = 1.8
 fluid = false              # cast into the motor that burns it: only a tank built for it holds it
+
+# The coolant, as Nova's own (data/Resources/Nova.toml).
+[[resource]]
+name = "Ammonia"
+abbreviation = "NH3"
+density_kg_per_l = 0.6
+coolant = { specific_heat_j_per_kg_k = 4700, swing_k = 40, evaporation_j_per_kg = 1200000 }

@@ -107,6 +107,17 @@ const XENON: ResourceMeta = {
   tint: 'rgba(184, 134, 255, 0.08)',
 };
 
+const AMMONIA: ResourceMeta = {
+  // Ammonia, the coolant — periwinkle, between LH2's ice blue and
+  // xenon's violet.
+  code: 'NH3',
+  unit: 'L',
+  rateUnit: 'L/s',
+  color: '#98a4ff',
+  glow: 'rgba(152, 164, 255, 0.45)',
+  tint: 'rgba(152, 164, 255, 0.08)',
+};
+
 const NEUTRAL: ResourceMeta = {
   // Catch-all for resources without a curated tint (intake air,
   // ablator, ore, modded miscellany). Cool slate so it reads as
@@ -128,6 +139,7 @@ const META: Record<string, ResourceMeta> = {
   'RP-1': { ...FUEL, code: 'RP1' },
   'Hydrazine': HYPERGOL,
   'Xenon': XENON,
+  'Ammonia': AMMONIA,
 
   // Stock KSP names — share hue with their Nova equivalents. Stock
   // resources are quantified as generic units ("U") with no real-

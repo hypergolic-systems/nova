@@ -92,7 +92,9 @@ fn waits_for_a_first_client_then_exits_when_the_control_connection_is_gone_for_g
 
 #[test]
 fn dev_mode_runs_standalone_with_no_token_and_does_not_exit_on_its_own() {
-    let mut server = TestServer::start(&["--dev", "--control-port", "0", "--topics-port", "0", "--linger-secs", "0.1"]);
+    let mut args = common::DEV_ON_FREE_PORTS.to_vec();
+    args.extend(["--linger-secs", "0.1"]);
+    let mut server = TestServer::start(&args);
     assert_eq!(server.process.announcement.token, "", "no token in dev mode");
     server.process.close_stdin();
     // Any token is accepted, on both channels.

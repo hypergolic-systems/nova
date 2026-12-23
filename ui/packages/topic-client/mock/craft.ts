@@ -14,6 +14,8 @@
 // feeding the engine's. One simplification: a decoupler here always cuts
 // the joint to its parent (the server follows its explosive node).
 
+import { HELD_J_PER_L } from './thermal';
+
 export interface MockCraftPart {
   id: number;
   /** 0 for the root. */
@@ -178,6 +180,7 @@ const RESOURCES = [
   { name: 'RP-1', abbreviation: '', density: 0.8, cryogenic: false, boiloffPerSecond: 0, fluid: true },
   { name: 'Hydrazine', abbreviation: 'N2H4', density: 1.0, cryogenic: false, boiloffPerSecond: 0, fluid: true },
   { name: 'Xenon', abbreviation: 'Xe', density: 2.0, cryogenic: false, boiloffPerSecond: 0, fluid: true },
+  { name: 'Ammonia', abbreviation: 'NH3', density: 0.6, cryogenic: false, boiloffPerSecond: 0, fluid: true },
   { name: 'Solid Propellant', abbreviation: 'SP', density: 1.8, cryogenic: false, boiloffPerSecond: 0, fluid: false },
 ];
 
@@ -757,8 +760,24 @@ export class MockCraft {
         consumption: -all.filter((r) => r.watts < 0).reduce((a, r) => a + r.watts, 0),
         storage: craft.reduce((a, p) => a + p.battery, 0),
       },
+      thermalBudget: this.thermalBudget(),
       previewProblem: preview.problem,
     };
+  }
+
+  /** THERM-9: rated heat against what takes it (preview.rs). */
+  private thermalBudget() {
+    const out = { made: 0, rejectedVacuum: 0, rejectedSunlit: 0, coolantJ: 0, evaporators: 0 };
+    for (const p of this.craftParts()) {
+      const h = CATALOGUE[p.name]?.heat;
+      const tanks = p.tanks ?? (p.auto ? [] : p.defaultTanks);
+      out.made += (h?.made ?? 0) + coolersAtFull(tanks).heat;
+      out.rejectedVacuum += h?.vacuum ?? 0;
+      out.rejectedSunlit += h?.sunlit ?? h?.vacuum ?? 0;
+      out.evaporators += h?.evaporates ?? 0;
+      out.coolantJ += tanks.filter((t) => t.resource === 'Ammonia').reduce((a, t) => a + t.amount * HELD_J_PER_L, 0);
+    }
+    return out;
   }
 
   // ---- Payloads (compose.rs) -------------------------------------------------
@@ -1020,15 +1039,23 @@ const density = (resource: string): number => MOCK_CATALOG.resources.find((r) =>
  *  at the highest stage each tank's tier has. */
 export function ratedPower(p: { power: { kind: number; watts: number }[] }, loadout: readonly MockTank[]): { kind: number; watts: number }[] {
   const out = p.power.map((r) => ({ ...r }));
-  let cooling = 0;
+  const cooling = coolersAtFull(loadout).power;
+  if (cooling > 0) out.push({ kind: K.CRYOCOOLER, watts: -cooling });
+  return out;
+}
+
+/** What a loadout's cryocoolers draw and give off at their highest stage. */
+function coolersAtFull(loadout: readonly MockTank[]): { power: number; heat: number } {
+  const sum = { power: 0, heat: 0 };
   for (const t of loadout) {
     const r = MOCK_CATALOG.resources.find((x) => x.name === t.resource);
     const stages = r?.insulation[t.tier]?.stages ?? [];
     const top = Math.min(MOCK_CATALOG.insulation[t.tier]?.coolingMaxStage ?? 0, stages.length - 1);
-    if (top > 0) cooling += stages[top].powerPerLitre * t.capacity;
+    if (top <= 0) continue;
+    sum.power += stages[top].powerPerLitre * t.capacity;
+    sum.heat += stages[top].heatPerLitre * t.capacity;
   }
-  if (cooling > 0) out.push({ kind: K.CRYOCOOLER, watts: -cooling });
-  return out;
+  return sum;
 }
 
 // ---- Fixtures ---------------------------------------------------------------
@@ -1060,6 +1087,9 @@ interface MockDef {
   power?: [number, number][];
   /** Battery, joules. */
   battery?: number;
+  /** Rated heat, watts (THERM-9): put on the loop, rejected in shadow and in
+   *  Kerbin's sunlight, evaporated. */
+  heat?: { made?: number; vacuum?: number; sunlit?: number; evaporates?: number };
   /** A procedural part: the kind of its shape (SHAPES). */
   shape?: ShapeKind;
   /** Its seats' consoles, in seat order ('' a plain seat). */
@@ -1090,13 +1120,17 @@ const CATALOGUE: Record<string, MockDef> = {
   solar: d('power.generation', 'OX-STAT Photovoltaic Panels', 'plain', 5, { power: [[K.SOLAR_PANEL, 90]] }),
   spw: d('power.generation', 'SP-W 3x2 Photovoltaic Panels', 'plain', 25, { power: [[K.SOLAR_PANEL, 150]] }),
   ox4l: d('power.generation', 'OX-4L 1x6 Photovoltaic Panels', 'plain', 17.5, { power: [[K.SOLAR_PANEL, 230]] }),
-  rtg: d('power.generation', 'PB-NUK Radioisotope Thermoelectric Generator', 'plain', 80, { power: [[K.RTG, 125]] }),
+  rtg: d('power.generation', 'PB-NUK Radioisotope Thermoelectric Generator', 'plain', 80, { power: [[K.RTG, 125]], heat: { made: 75 } }),
   battery: d('power.storage', 'Z-100 Rechargeable Battery Pack', 'plain', 5, { battery: 900_000 }),
-  fuelCell: d('power.generation', 'Fuel Cell', 'plain', 50, { power: [[K.FUEL_CELL, 2500]] }),
+  fuelCell: d('power.generation', 'Fuel Cell', 'plain', 50, { power: [[K.FUEL_CELL, 2500]], heat: { made: 1667 } }),
   light: d('structural.lights', 'Illuminator Mk1', 'plain', 15, { power: [[K.LIGHT, -50]] }),
   wheel: d('avionics.attitude', 'Small Inline Reaction Wheel', 'plain', 50, { power: [[K.REACTION_WHEEL, -250]] }),
-  // Its pump at its larger cooling, 35 kW, at 2.5 µW a watt (POW-24).
-  radiator: d('power.heat', 'Thermal Control System (medium)', 'plain', 125, { power: [[K.RADIATOR_PUMP, -0.0875]] }),
+  // Its pump at its larger cooling, 10.5 kW, at 0.01 W a watt (POW-24).
+  radiator: d('power.heat', 'Thermal Control System (medium)', 'plain', 250, { power: [[K.RADIATOR_PUMP, -105]], heat: { vacuum: 7500 } }),
+  // A fixed panel on the side the vessel's panels turn to the sun.
+  panelRadiator: d('power.heat', 'Radiator Panel (large)', 'plain', 50, { heat: { vacuum: 1000, sunlit: 623 } }),
+  evaporator: d('power.heat', 'Coolant Evaporator', 'plain', 25, { heat: { evaporates: 25_000 } }),
+  coolantTank: d('tanks.1-25m', 'FL-T100 Fuel Tank', 'plain', 62.5, { tankVolume: 500, tanks: [t('Ammonia', 100)] }),
   leg: d('structural.landing', 'LT-1 Landing Struts', 'plain', 50, { power: [[K.LANDING_LEG, -30]] }),
   antenna: d('avionics.communication', 'Communotron 16', 'plain', 5),
   terrier: d('propulsion.vacuum.methalox', 'LV-909 "Terrier" Liquid Fuel Engine', 'engine', 500, { burns: METHALOX, kn: 60, isp: 360, class: 'vacuum', gimbal: 4 }),
@@ -1104,7 +1138,7 @@ const CATALOGUE: Record<string, MockDef> = {
   reliant: d('propulsion.booster.kerolox', 'LV-T30 "Reliant" Liquid Fuel Engine', 'engine', 1250, { burns: KEROLOX, kn: 240, isp: 304, class: 'booster' }),
   mainsail: d('propulsion.booster.kerolox', 'RE-M3 "Mainsail" Liquid Fuel Engine', 'engine', 6000, { burns: KEROLOX, kn: 1500, isp: 304, class: 'booster', gimbal: 2 }),
   spark: d('propulsion.vacuum.methalox', '48-7S "Spark" Liquid Fuel Engine', 'engine', 130, { burns: METHALOX, kn: 20, isp: 350, class: 'vacuum', gimbal: 3 }),
-  dawn: d('propulsion.ion', 'IX-6315 "Dawn" Electric Propulsion System', 'engine', 250, { burns: [['Xenon', 1]], kn: 0.09, isp: 3100, class: 'ionic', power: [[K.ION_ENGINE, -2300]] }),
+  dawn: d('propulsion.ion', 'IX-6315 "Dawn" Electric Propulsion System', 'engine', 250, { burns: [['Xenon', 1]], kn: 0.09, isp: 3100, class: 'ionic', power: [[K.ION_ENGINE, -2300]], heat: { made: 782 } }),
   hammer: d('propulsion.solid', 'RT-10 "Hammer" Solid Fuel Booster', 'engine', 750, { solid: true, kn: 227, isp: 235, class: 'booster' }),
   sepratron: d('propulsion.solid', 'Sepratron I', 'engine', 12, { solid: true, kn: 18, isp: 180, class: 'booster' }),
   // A solid motor with its grain as a tank the definition fixes.
@@ -1228,7 +1262,7 @@ class Builder {
 
 export const CRAFT_FIXTURES = [
   'three-stage', 'two-stage', 'empty', 'probe', 'satellite', 'detached', 'undefined-part', 'unstaged', 'large', 'tanks', 'engines', 'no-engine',
-  'boosters', 'fed', 'amounts', 'power', 'launcher', 'lander',
+  'boosters', 'fed', 'amounts', 'power', 'heat', 'cooled', 'launcher', 'lander',
 ] as const;
 export type CraftFixture = (typeof CRAFT_FIXTURES)[number];
 
@@ -1276,6 +1310,23 @@ export function buildCraftFixture(name: string): MockCraft | undefined {
       const xenon = b.add('xenonTank', cryo);
       b.add('dawn', xenon);
       b.craft.stageByDefault();
+      return b.craft;
+    }
+
+    case 'heat':
+    case 'cooled': {
+      // A fuel cell whose heat is more than its one radiator takes, with
+      // ammonia for the rest and an evaporator (THERM-9); or with a
+      // radiator that copes, and neither.
+      const b = new Builder('Kettle');
+      const core = b.add('probe');
+      b.add('fuelCell', core);
+      if (name === 'heat') {
+        b.add('panelRadiator', core);
+        b.add('evaporator', b.add('coolantTank', core));
+      } else {
+        b.add('radiator', core);
+      }
       return b.craft;
     }
 

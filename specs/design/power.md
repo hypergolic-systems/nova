@@ -47,24 +47,25 @@ When more power is available than is wanted, the second group is turned down bef
 
 ### 3.2 Sunlight
 
-**POW-10.** A solar panel's rating is its output in full sun at the reference distance, Kerbin's mean distance from the Sun. Elsewhere sunlight falls off with the inverse square of the vessel's distance from the Sun: at twice the reference distance a panel gives a quarter of its rating, at half the distance four times it. The sunlight a vessel's panels see is handed to the simulation in steps (POW-64), not continuously.
-Open: the size of the step.
+**POW-10.** A solar panel's rating is its output in full sun at the reference distance, Kerbin's mean distance from the Sun. Elsewhere sunlight falls off with the inverse square of the vessel's distance from the Sun: at twice the reference distance a panel gives a quarter of its rating, at half the distance four times it. A vessel in a planet's system has the sunlight of the planet's distance. The sunlight a vessel's panels see is handed to the simulation in steps of 1 % (POW-64): it is the whole power of 1.01 nearest to the inverse square, so exactly full sun at the reference distance and never more than half a step off elsewhere.
 
 **POW-65.** A panel makes power only while its vessel is in sunlight. A vessel is eclipsed while a body stands between it and the Sun, and the bodies that can eclipse it are those of the planetary system it is in: the planet it orbits, or whose moon it orbits, and every moon of that planet, each taken as a sphere. A vessel orbiting the Mun can be eclipsed by Kerbin, the Mun or Minmus; one orbiting Kerbin by the same three; one orbiting the Sun by nothing. No other body eclipses a vessel, wherever it stands.
 
 **POW-66.** A vessel on the ground is also in shadow while the ground stands between it and the Sun: it is night while the Sun is below its horizon, and terrain (a ridge, a crater wall) shades it as a body does. POW-65 applies on the ground too.
 
-**POW-11.** How much a vessel's panels give depends on how they face each other, not on where the vessel is actually pointing. The vessel is taken to be held at the best attitude for its own panel layout:
+**POW-11.** How much a vessel's panels give depends on how they face each other, not on where the vessel is actually pointing. The vessel is taken to be held at the one attitude that is best for its own panels and radiators together:
 - a fixed panel gives its share of the sunlight times the cosine of the sun's angle to its face;
 - a tracking panel turns about its axis and gives its share times the sine of the sun's angle to that axis;
-- the vessel's output is the best total over every direction the sun could be in (200 directions sampled), and each panel is credited a share of it in proportion to its rating;
-- only panels that are making power count (deployed, in sunlight).
+- a radiator loses to sunlight what THERM-2 says ([`thermal.md`](thermal.md));
+- of the directions the sun could be in (200 sampled), the attitude is the one with the greatest product of what the panels give against their ratings and what the radiators reject against theirs. The vessel's output is the panels' total there, and each panel is credited a share of it in proportion to its rating;
+- only panels that are deployed and radiators that are out count. With no such panels, or no such radiators, that factor is 1; so a vessel with no fixed radiator, which alone lose to sunlight, has the best attitude for its panels alone;
+- the attitude is chosen again whenever the strength of sunlight steps (POW-10).
 
-One panel alone gives its full share, to the resolution of the sampled directions (over 99 % for a fixed panel). Four identical fixed panels facing out round a stack at right angles to each other give at most √2 of their four ratings, about 35 % of their total.
+One panel alone gives its full share, to the resolution of the sampled directions (over 99 % for a fixed panel). Four identical fixed panels facing out round a stack at right angles to each other give at most √2 of their four ratings, about 35 % of their total. A panel and a flat radiator on one face at Kerbin give 100 % and 62 %, the sun full on both; at Moho, with 6.7 times the sunlight, the vessel turns to 78° from the sun and they give 20 % and 50 %. Mounted at right angles, both give their full share in either place.
 
 **POW-12.** A panel whose definition says it deploys starts every launch folded and makes power only once fully extended. In flight the player extends it, and retracts it if its definition says it retracts; each takes the length of its animation, and a retracting panel goes on making power until it is folded. A panel that is moving takes no command until the move ends. The player acts on one panel at a time, or on all the vessel's panels at once (POW-27); acting on a panel does not act on its symmetry counterparts. A panel that does not deploy is always making power in sunlight.
 
-**POW-40.** Until KSP has said which way every panel of a vessel faces, the layout is not known and every panel gives its full share of the sunlight.
+**POW-40.** Until KSP has said which way every panel of a vessel faces, the layout is not known and every panel gives its full share of the sunlight; the attitude is then the radiators' own best.
 
 **POW-42.** A panel whose animation KSP has not described unfolds and folds at once.
 
@@ -78,6 +79,10 @@ Open: whether an RTG's electrical output depends on its temperature (a thermoele
 ### 3.4 Fuel cells
 
 **POW-14.** A fuel cell turns reactants into power. Its definition names each reactant and the rate it draws at full output; it draws them in that fixed proportion and in proportion to its output, so a cell turned down to half draws half of each. It takes them from the tanks its stage can draw from (STAGE-17), through its own store (POW-16).
+
+What the reactants give that does not become power is heat, which goes on the vessel's heat bus (THERM-1). The definition gives it at full output, and it is in proportion to the output. A cell runs only as far as its heat has somewhere to go: with no radiator, no evaporator on and no coolant that can still take heat it gives nothing and burns nothing. With coolant that is not yet all warm it runs until the coolant is, and then at the output whose heat the radiators take. So a vessel on fuel cells alone that is short of cooling loses power, for its lesser loads first (POW-18, THERM-5).
+
+A cell of 2.5 kW giving 1.67 kW of heat, on a vessel whose only cooling is 1 kW of radiators, gives 1.5 kW.
 
 **POW-15.** A fuel cell runs by itself. It starts when the vessel's total battery charge falls below one threshold and stops when it rises above another; both are in its definition, the first below the second. On a vessel with no battery it runs all the time. The player has no switch and cannot change the thresholds. The thresholds are gameplay in their own right. Their purpose: a fuel cell is not used through an ordinary night. While the panels give nothing the batteries take up the slack until the sun comes back, and the cell starts only when the load is too great for them to last. (A cell that starts below 20 % and stops above 80 % sits out any night that costs the batteries less than four fifths of their charge.) When the vessel's structure changes or a game is loaded, the cell is set afresh against its thresholds: on below the lower, off above the upper.
 
@@ -129,7 +134,7 @@ When each draws is set by another system: a leg while it moves (the landing legs
 ## 5. What there is to know, and what the player controls, in flight
 
 **POW-26.** In flight these figures exist for the player to read:
-- *Generation*: for each solar panel, what it gives now and what it could give now (zero in shadow or folded), and the panels' total and their rating now; for each RTG, its output, what is left of its output when new, and the loss expected over the next Kerbin year; for each fuel cell, its output against its rating, whether it is running or standing by, and the level of its reactant store and whether it is refilling; for each constant generator, its output.
+- *Generation*: for each solar panel, what it gives now and what it could give now (zero in shadow or folded), and the panels' total and their rating now; for each RTG, its output, what is left of its output when new, and the loss expected over the next Kerbin year; for each fuel cell, its output against its rating, whether it is running or standing by, whether want of anywhere for its heat holds it back (POW-14), and the level of its reactant store and whether it is refilling; for each constant generator, its output.
 - *Consumption*: for every consumer, its draw; for each reaction wheel, its torque and its energy store; for an ion engine, why it tripped; for each cryocooler, its stage, heat and boil-off; for the landing legs, how many are moving.
 - *Storage*: the vessel's total charge, stored against capacity, and its net rate; each battery's charge and rate.
 

@@ -213,6 +213,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
         name: v.name.clone(),
         vessel_type: kind_to_i32(v.kind),
         launch_time: v.launched_ut,
+        coolant: v.coolant.as_ref().map(|c| pb::CoolantState { litres: c.litres, cold_j: c.cold.at(ut, c.capacity_j), segment: segment(&c.cold) }),
         control: Some(pb::VesselControl {
             sas: v.attitude.sas,
             sas_mode: 0,
@@ -279,6 +280,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     is_deployed: d.generating(),
                     position: segment(&d.position),
                 }),
+                evaporator: p.def().is_some_and(|d| d.evaporator.is_some()).then_some(pb::EvaporatorState { on: p.evaporator_on }),
                 antenna: p.has_antenna().then(|| pb::AntennaState {
                     is_deployed: p.antenna_deployed(),
                     position: p.antenna_deploy.as_ref().and_then(|d| segment(&d.position)),
@@ -727,6 +729,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         };
         let has_antenna = def.as_deref().is_some_and(|d| d.antenna.is_some());
         let saved_ant = st.and_then(|s| s.antenna.as_ref());
+        let evaporator_on = def.as_deref().is_some_and(|d| d.evaporator.is_some()) && st.and_then(|s| s.evaporator.as_ref()).is_some_and(|e| e.on);
         parts.push(Part {
             id: ps.id,
             parent,
@@ -760,6 +763,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             antenna_relay: has_antenna && saved_ant.is_some_and(|a| a.relay_mode),
             antenna_tripped: has_antenna && saved_ant.is_some_and(|a| a.tripped),
             antenna_originating: false,
+            evaporator_on,
             // Never saved: off at every load (POW-21).
             test_load: false,
             thrust_fraction: 0.0,
@@ -822,11 +826,26 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         _ => None,
     };
 
+    // The amount its capacity was worked out from, not what the tanks hold
+    // now: the loaded world has the capacity the saved one had.
+    let coolant = match (&state.coolant, crate::thermal::coolant_def(&parts)) {
+        (Some(s), Some(def)) => {
+            let litres = finite(s.litres, "coolant")?;
+            let cold = finite(s.cold_j, "coolant's cold")?;
+            let level = |capacity: f64| level_from(s.segment.as_ref(), cold.clamp(0.0, capacity), capacity, ut);
+            match crate::thermal::Coolant::of(litres, &def, level) {
+                Some(c) => Some(c),
+                None => return invalid(format!("vessel {id}: {litres} litres of coolant")),
+            }
+        }
+        _ => None,
+    };
     let default_control = pb::VesselControl::default();
     let control = state.control.as_ref().unwrap_or(&default_control);
     let mut vessel = Vessel {
         id,
         bus_gauge: Default::default(),
+        coolant,
         name: state.name.clone(),
         revision: 1,
         stages: stages_from_proto(&state.stages, &ids),
@@ -847,6 +866,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         launched_ut: finite(state.launch_time, "launch time")?,
         dirty: true,
         sunlit: true,
+        sunlight: 1.0,
+        ambient_atm: 0.0,
         fault: None,
         assume_flown: false,
         held_for_ground: false,
@@ -1198,7 +1219,7 @@ mod tests {
     }
 
     /// What a save must preserve: everything except what the simulation
-    /// recomputes from it (activities, thrust, sunlight) and the structure
+    /// recomputes from it (activities, thrust, sunlight, ambient pressure) and the structure
     /// revision (per session). Store segments are preserved to the bit.
     fn comparable(mut w: World) -> World {
         for v in w.vessels.values_mut() {
@@ -1208,6 +1229,8 @@ mod tests {
             }
             v.dirty = true;
             v.sunlit = true;
+            v.sunlight = 1.0;
+            v.ambient_atm = 0.0;
             for p in &mut v.parts {
                 p.thrust_fraction = 0.0;
                 p.devices = Devices::default();
@@ -1235,6 +1258,65 @@ mod tests {
         assert_eq!(loaded, comparable(w.clone()));
         // And is stable: saving what was loaded gives the same bytes.
         assert_eq!(encode(&loaded), encode(&w));
+    }
+
+    #[test]
+    fn therm_7_a_loaded_world_with_warm_coolant_continues_exactly_as_the_saved_one() {
+        use crate::power_tests::{coolant_tank, launch, part};
+        let craft = vec![part("probeCore", None), part("hotRtg", Some(0)), coolant_tank(0, 100.0, 70.0), coolant_tank(0, 100.0, 1.0 / 3.0)];
+        let (mut w, v) = launch(Catalog::builtin(), craft, true);
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 1000.0);
+        // A piece's coolant has been worked out again: that is saved too.
+        let last = *w.vessels[&v].part_ids().last().unwrap();
+        w.split(v, &[(vec![last], None)]).unwrap();
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 2000.0);
+        let c = w.vessels[&v].coolant.unwrap();
+        assert!(c.cold.rate < 0.0 && crate::thermal::warm_share(&c, 2000.0) > 0.0, "it is warming: {c:?}");
+
+        let mut loaded = decode(&encode(&w)).unwrap();
+        for (id, vessel) in &w.vessels {
+            assert_eq!(loaded.vessels[id].coolant, vessel.coolant, "to the bit");
+        }
+        let mut loaded_sims = Sims::new();
+        loaded_sims.sync(&mut loaded, &bodies());
+        for ut in [2000.0, 2500.0, 1.0e5, 2.0e5, 1.0e6] {
+            sims.advance(&mut w, &bodies(), ut);
+            loaded_sims.advance(&mut loaded, &bodies(), ut);
+            for (id, vessel) in &w.vessels {
+                assert_eq!(loaded.vessels[id].coolant, vessel.coolant, "at {ut}");
+                assert_eq!(loaded.vessels[id].parts, vessel.parts, "at {ut}");
+            }
+            assert_eq!(encode(&loaded), encode(&w), "at {ut}");
+        }
+        assert_eq!(crate::thermal::warm_share(&w.vessels[&v].coolant.unwrap(), w.ut), 1.0);
+    }
+
+    #[test]
+    fn damaged_coolant_is_an_error_or_none_not_a_panic() {
+        use crate::power_tests::{coolant_tank, launch, part};
+        let (w, _) = launch(Catalog::builtin(), vec![part("probeCore", None), coolant_tank(0, 100.0, 70.0)], true);
+        let good = to_proto(&w);
+        let load = |f: &dyn Fn(&mut pb::CoolantState)| {
+            let mut file = good.clone();
+            f(file.vessels[0].state.as_mut().unwrap().coolant.as_mut().unwrap());
+            from_proto(&file).map(|w| w.vessels.values().next().unwrap().coolant)
+        };
+        assert_eq!(load(&|_| {}).unwrap(), w.vessels.values().next().unwrap().coolant);
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert!(load(&|c| c.litres = bad).is_err());
+            assert!(load(&|c| c.cold_j = bad).is_err());
+        }
+        assert!(load(&|c| c.litres = 1.0e306).is_err(), "a capacity that is no number");
+        assert!(load(&|c| c.litres = -1.0).is_err());
+        let c = load(&|c| c.cold_j = 1.0e300).unwrap().unwrap();
+        assert_eq!(c.cold.at(0.0, f64::INFINITY), c.capacity_j, "no colder than cold");
+        // Coolant with no tank to be in is none.
+        let mut file = good.clone();
+        file.vessels[0].structure.as_mut().unwrap().parts[1].tank_volume = None;
+        assert_eq!(from_proto(&file).unwrap().vessels.values().next().unwrap().coolant, None);
     }
 
     #[test]

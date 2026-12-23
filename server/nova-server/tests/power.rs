@@ -827,3 +827,363 @@ fn ctl_1_a_crewed_pod_needs_a_pilot_at_its_flight_controls_and_a_vessel_with_no_
 fn frame_state_aside(vessels: &std::collections::BTreeMap<u32, nova_server::world::Vessel>) -> std::collections::BTreeMap<u32, nova_server::world::Vessel> {
     vessels.iter().map(|(id, v)| (*id, v.without_frame_state())).collect()
 }
+
+#[test]
+fn pow_10_a_flown_vessels_panel_follows_its_distance_from_the_sun() {
+    // Round the Sun at twice Kerbin's distance, held by the server's
+    // physics: no rails say how the distance changes.
+    let kerbin = 13_599_840_256.0;
+    let mut rig = Rig::new("sun-distance");
+    let orbit = cp::Orbit { body: 0, semi_major_axis: 2.0 * kerbin, ..Default::default() };
+    let place = cp::DevPlace { craft: "power-sat".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true };
+    let v = rig.command(cp::command::Op::DevPlace(place));
+    rig.subscribe(POWER, TopicKind::VesselPower, v);
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    rig.frame(0.1);
+    assert!(!rig.core.world().vessels[&v].on_rails(), "in the server's physics");
+    let available = |rig: &Rig| rig.device(PowerDeviceKind::SolarPanel).available_power;
+    assert!((available(&rig) / 15.0 - 1.0).abs() < 0.01, "a quarter of 60 W: {}", available(&rig));
+
+    let k = rig.core.world().vessels[&v].kinematics;
+    let v3 = |a: [f64; 3], s: f64| Some(cp::Vec3d { x: a[0] * s, y: a[1] * s, z: a[2] * s });
+    rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel: v,
+        position: v3(k.position, 0.5),
+        velocity: v3(k.velocity, 1.0),
+        translation_only: true,
+        ..Default::default()
+    }));
+    // Looked at once a second of the server's clock, which here goes a
+    // millisecond an input.
+    let until = rig.ut + 1_100.0 * 0.02;
+    rig.frame(until);
+    assert_eq!(available(&rig), 60.0, "its rating at Kerbin's distance");
+    assert!(rig.device(PowerDeviceKind::SolarPanel).on);
+    rig.assert_bus_balances();
+}
+
+/// THERM-2, THERM-4: the air about a vessel is known before anything on it
+/// is solved, whatever brought it there, and is a function of where it is
+/// alone: the same after a quickload as in the run that went on.
+#[test]
+fn therm_2_the_air_about_a_vessel_is_known_before_its_first_solve() {
+    let mut rig = Rig::new("ambient");
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "two-stage".into(), ..Default::default() }));
+    let ambient = |rig: &Rig, v: u32| rig.core.world().vessels[&v].ambient_atm;
+    assert_eq!(ambient(&rig, v), 1.0, "on the pad, before a tick has passed");
+
+    // Up in thinner air, and out of it.
+    let k = rig.core.world().vessels[&v].kinematics;
+    let r = k.position.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let v3 = |a: [f64; 3], s: f64| Some(cp::Vec3d { x: a[0] * s, y: a[1] * s, z: a[2] * s });
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    rig.frame(0.1);
+    let lift = |rig: &mut Rig, height: f64| {
+        rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+            vessel: v,
+            position: v3(k.position, (600_000.0 + height) / r),
+            velocity: v3([0.0; 3], 0.0),
+            translation_only: true,
+            ..Default::default()
+        }));
+        rig.frame(rig.ut + 0.1);
+        ambient(rig, v)
+    };
+    let thin = lift(&mut rig, 5_000.0);
+    assert!(thin > 0.3 && thin < 0.6, "{thin} atm at 5 km");
+    assert!((thin * 20.0 - (thin * 20.0).round()).abs() < 1e-9, "in twentieths: {thin}");
+
+    // Saved and loaded there.
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    let devices = |rig: &Rig| rig.core.world().vessels[&v].parts.iter().map(|p| p.devices).collect::<Vec<_>>();
+    let (saved, at_save) = (devices(&rig), ambient(&rig, v));
+    assert_eq!(lift(&mut rig, 80_000.0), 0.0, "above the air");
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert_eq!(ambient(&rig, v), at_save);
+    assert_eq!(devices(&rig), saved);
+}
+
+/// THERM-6: a radiator's rating as it is told is what it could reject where
+/// the vessel is, by day and by night, also while it rejects the same few
+/// watts throughout.
+#[test]
+fn therm_6_a_radiators_rating_is_told_as_the_sun_comes_and_goes() {
+    // KSP's word on the panel and on the cryo tank's radiator: both face +X.
+    let mut c = nova_server::catalog::Catalog::builtin().clone();
+    let v3 = |x: f64, y: f64, z: f64| Some(cp::Vec3d { x, y, z });
+    let loaded: Vec<cp::LoadedPart> = c
+        .parts()
+        .map(|p| cp::LoadedPart {
+            name: p.name.clone(),
+            attach_nodes: p.attach_nodes.iter().map(common::node_to_proto).collect(),
+            surface_node: Some(cp::AttachNode { id: "srfAttach".into(), kind: cp::NodeKind::Surface as i32, position: v3(0.0, 0.0, 0.0), orientation: v3(1.0, 0.0, 0.0), size: 1 }),
+            bounds: (p.name == "cryoTank").then(|| cp::Bounds { min: v3(0.0, -1.0, -1.0), max: v3(0.5, 1.0, 1.0) }),
+            ..Default::default()
+        })
+        .collect();
+    c.accept_report(&loaded, &[], &Default::default()).unwrap();
+    assert!(c.set_solar_geometry("solarPanel", [1.0, 0.0, 0.0], 0.0));
+
+    let mut rig = Rig::with("radiator-rating", Some(c));
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let place = cp::DevPlace { craft: "power-sat".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true };
+    let v = rig.command(cp::command::Op::DevPlace(place));
+    rig.frame(10.0);
+    rig.subscribe(9, TopicKind::VesselThermal, v);
+    let vessel = &rig.core.world().vessels[&v];
+    let cryo = vessel.parts.iter().find(|p| p.name == "cryoTank").unwrap().id;
+    let other = vessel.parts.iter().find(|p| p.name == "radiator").unwrap().id;
+    let share = nova_server::thermal::layout(vessel, 1.0).radiator(cryo);
+    assert!(share < 0.7, "the sun is on it: {share}");
+
+    let mut seen = (false, false);
+    for k in 1..=40 {
+        rig.frame(10.0 + 50.0 * k as f64);
+        let told = rig
+            .messages
+            .iter()
+            .flat_map(|m| &m.events)
+            .filter_map(|e| match &e.kind {
+                Some(Ev::Data(d)) => match &d.payload {
+                    Some(Payload::Thermal(t)) => Some(t.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .next_back()
+            .expect("the thermal topic");
+        let lit = rig.core.world().vessels[&v].sunlit;
+        let rating = if lit { 50.0 * share } else { 50.0 };
+        let of = |part: u32| told.radiators.iter().find(|r| r.part == part).unwrap().capacity;
+        assert!((of(cryo) - rating).abs() < 1e-9, "lit {lit}: {told:?}");
+        // The radiator nobody has said the facing of loses nothing to the
+        // sun, and the vessel's figure is the two together.
+        assert_eq!(of(other), 500.0, "lit {lit}: {told:?}");
+        assert!((told.capacity - (of(cryo) + of(other))).abs() < 1e-9, "lit {lit}: {told:?}");
+        assert!(told.rejecting <= told.capacity);
+        seen = (seen.0 | lit, seen.1 | !lit);
+    }
+    assert_eq!(seen, (true, true));
+}
+
+/// The last VESSEL_THERMAL frame sent.
+fn heat_told(rig: &Rig) -> tp::VesselThermal {
+    rig.messages
+        .iter()
+        .flat_map(|m| &m.events)
+        .filter_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(Payload::Thermal(t)) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .next_back()
+        .expect("the thermal topic")
+}
+
+/// THERM-3: a folding radiator takes the length of its animation, as KSP
+/// measured it, to extend and to retract; it rejects nothing until it is out
+/// and goes on until it has folded, and KSP is told where to pose it.
+#[test]
+fn therm_3_a_folding_radiator_takes_as_long_as_its_animation() {
+    const SECONDS: f64 = 5.0;
+    let mut c = nova_server::catalog::Catalog::builtin().clone();
+    let mut folding = nova_server::catalog::PartDef::clone(c.part("radiator").unwrap());
+    let r = folding.radiator.as_mut().unwrap();
+    r.faces = nova_server::thermal::Faces::EdgeOn;
+    r.deploy = Some(nova_server::catalog::DeployDef { animation: "Deploy".into(), retractable: true, seconds: None });
+    c.insert_part_for_test(std::sync::Arc::new(folding));
+    let mut rig = Rig::with("radiator-unfolds", Some(c));
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "power-sat".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true }));
+    // KSP's word comes while the vessel flies: it is for its parts too.
+    rig.command(cp::command::Op::ReportPartGeometry(cp::ReportPartGeometry {
+        parts: vec![cp::PartGeometry { name: "radiator".into(), deploy_seconds: SECONDS, ..Default::default() }],
+        meshes: vec![],
+    }));
+    rig.frame(10.0);
+    rig.subscribe(9, TopicKind::VesselThermal, v);
+    let part = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "radiator").unwrap().id;
+    let served = |rig: &Rig| *heat_told(rig).radiators.iter().find(|r| r.part == part).unwrap();
+    assert_eq!(served(&rig).deploy.unwrap().state(), tp::DeployState::Folded);
+    // What the vessel could reject beyond its other radiator's.
+    let own = |rig: &Rig| {
+        let told = heat_told(rig);
+        told.capacity - told.radiators.iter().filter(|r| r.part != part).map(|r| r.capacity).sum::<f64>()
+    };
+    assert!(!served(&rig).out && own(&rig).abs() < 1e-9, "folded, it rejects nothing");
+
+    for (extended, moving, done) in [(true, tp::DeployState::Extending, tp::DeployState::Extended), (false, tp::DeployState::Retracting, tp::DeployState::Folded)] {
+        let from = rig.ut;
+        rig.ui_command(tp::command::Op::SetRadiatorDeployed(tp::SetRadiatorDeployed { parts: vec![part], extended }));
+        let r = served(&rig);
+        let deploy = r.deploy.unwrap();
+        let ramp = deploy.position.unwrap();
+        assert_eq!((deploy.state(), ramp.ut), (moving, from));
+        assert!((ramp.rate.abs() * SECONDS - 1.0).abs() < 1e-12, "{ramp:?}");
+        assert_eq!(r.out, !extended, "it rejects until it has folded, and not before it is out");
+        rig.frame(from + 1.0);
+        let posed = rig.last_frame.clone().unwrap().vessels.iter().flat_map(|vo| &vo.parts).find(|p| p.part == part).and_then(|p| p.deploy);
+        assert_eq!(posed.map(|r| (r.ut, r.rate)), Some((from, ramp.rate)), "KSP poses it from the same ramp");
+        rig.frame(from + SECONDS - 0.1);
+        assert_eq!(served(&rig).deploy.unwrap().state(), moving);
+        rig.frame(from + SECONDS + 0.1);
+        let r = served(&rig);
+        assert_eq!((r.deploy.unwrap().state(), r.out), (done, extended));
+        assert!((own(&rig) - if extended { r.capacity } else { 0.0 }).abs() < 1e-9 && r.capacity > 0.0, "{:?}", heat_told(&rig));
+    }
+}
+
+/// THERM-6: the last frame sent is true now, however long ago it was sent.
+/// Its coolant is the server's own at the server's UT, and its totals
+/// balance: heat made is rejected, evaporated or taken in by the coolant.
+#[track_caller]
+fn assert_heat_told(rig: &Rig, v: u32) -> tp::VesselThermal {
+    let told = heat_told(rig);
+    let ut = rig.core.ut();
+    let own = rig.core.world().vessels[&v].coolant;
+    let mut taken_in = 0.0;
+    match (&told.coolant, own) {
+        (Some(c), Some(own)) => {
+            let cold = c.cold.as_ref().unwrap();
+            assert_eq!((c.litres, c.capacity), (own.litres, own.capacity_j), "at {ut}");
+            assert!((sample(cold, ut) - own.cold.at(ut, own.capacity_j)).abs() < 1e-6 * own.capacity_j, "at {ut}: {told:?}, not {own:?}");
+            taken_in = -cold.rate;
+        }
+        (None, None) => {}
+        other => panic!("at {ut}: {other:?}"),
+    }
+    let evaporated: f64 = told.evaporators.iter().map(|e| e.cooling).sum();
+    assert!((told.made - (told.rejecting + evaporated + taken_in)).abs() < 1e-6 * told.made.max(evaporated).max(1.0), "at {ut}: {told:?}");
+    let sources: f64 = told.fuel_cells.iter().map(|c| c.heat).chain(told.rtgs.iter().map(|r| r.outlet)).chain(told.coolers.iter().map(|c| c.heat)).sum();
+    assert!((told.made - sources).abs() < 1e-9, "at {ut}: {told:?}");
+    told
+}
+
+/// `craft` alone in a low orbit, its heat watched.
+fn hot_craft(name: &str, catalog: Option<nova_server::catalog::Catalog>, craft: &str) -> (Rig, u32) {
+    let mut rig = Rig::with(name, catalog);
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let place = cp::DevPlace { craft: craft.into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true };
+    let v = rig.command(cp::command::Op::DevPlace(place));
+    rig.frame(1.0);
+    rig.subscribe(9, TopicKind::VesselThermal, v);
+    (rig, v)
+}
+
+#[test]
+fn therm_6_the_coolant_as_it_was_told_is_the_servers_own_while_it_warms_and_as_ammonia_boils() {
+    let (mut rig, v) = hot_craft("coolant-told", None, "hot-sat");
+    let first = assert_heat_told(&rig, v);
+    let evaporator = first.evaporators[0];
+    assert!(!evaporator.on && evaporator.cooling == 0.0 && evaporator.litres_per_s == 0.0 && evaporator.rated > 0.0, "{evaporator:?}");
+    // The RTGs' heat warms it at one rate: nothing more to tell.
+    let frames = rig.messages.len();
+    for k in 1..=10 {
+        rig.frame(1.0 + 5000.0 * k as f64);
+        assert_heat_told(&rig, v);
+    }
+    assert!(rig.messages.len() - frames <= 2, "a constant rate needs no frames");
+    let warm = |t: &tp::VesselThermal, ut: f64| 1.0 - sample(t.coolant.as_ref().unwrap().cold.as_ref().unwrap(), ut) / t.coolant.as_ref().unwrap().capacity;
+    let hot = warm(&heat_told(&rig), rig.core.ut());
+    assert!(hot > 0.5, "{hot}");
+
+    // Boiling cools it, and each step of the capacity is told with a ramp
+    // of its own, as warm as the last one left it.
+    rig.ui_command(tp::command::Op::SetEvaporator(tp::SetEvaporator { parts: vec![evaporator.part], on: true }));
+    let start = rig.core.ut();
+    let mut last = assert_heat_told(&rig, v);
+    assert!(last.evaporators[0].on && last.evaporators[0].cooling == evaporator.rated);
+    let evaporation = nova_server::catalog::Catalog::builtin().resource("Ammonia").unwrap().coolant.unwrap().evaporation_j_per_l;
+    assert!((last.evaporators[0].litres_per_s * evaporation - evaporator.rated).abs() < 1e-6);
+    let mut steps = 0;
+    for k in 1..=100 {
+        rig.frame(start + 2.0 * k as f64);
+        let told = assert_heat_told(&rig, v);
+        let (a, b) = (last.coolant.as_ref().unwrap(), told.coolant.as_ref().unwrap());
+        if a.capacity != b.capacity {
+            steps += 1;
+            let at = b.cold.as_ref().unwrap().ut;
+            assert!(b.capacity < a.capacity && (warm(&last, at) - warm(&told, at)).abs() < 1e-6, "no jump at a step: {a:?}, {b:?}");
+        }
+        last = told;
+    }
+    assert!(steps >= 3, "{steps} steps");
+    assert!(warm(&last, rig.core.ut()) < hot - 0.2);
+}
+
+/// The relay with no panel and no radiator but its cryogenic tank's, so that
+/// its cell runs and makes more heat than is rejected; `ammonia` litres.
+fn cell_sat(name: &str, ammonia: f64) -> (Rig, u32) {
+    use nova_server::catalog::{Catalog, CraftPart, TankDef, TIER_MLI};
+    let mut c = Catalog::builtin().clone();
+    let mut craft = nova_server::catalog::CraftDef::clone(c.craft("power-sat").unwrap());
+    craft.name = "cell-sat".into();
+    craft.parts.retain(|p| p.part != "solarPanel" && p.part != "radiator");
+    for p in &mut craft.parts {
+        p.parent = match p.part.as_str() {
+            "probeCore" => None,
+            "fuelCell" => Some(1),
+            _ => Some(0),
+        };
+    }
+    if ammonia > 0.0 {
+        craft.parts.push(CraftPart {
+            part: "serviceTank".into(),
+            parent: Some(0),
+            tanks: Some(vec![TankDef::full("Ammonia".to_string(), ammonia, TIER_MLI)]),
+            ..craft.parts[1].clone()
+        });
+    }
+    c.insert_craft_for_test(craft);
+    hot_craft(name, Some(c), "cell-sat")
+}
+
+#[test]
+fn therm_6_heat_made_counts_the_fuel_cells() {
+    let (mut rig, v) = cell_sat("cell-heat", 100.0);
+    assert!(assert_heat_told(&rig, v).fuel_cells[0].heat == 0.0, "it launches with its batteries full");
+    let mut running = 0;
+    for k in 1..=60 {
+        rig.frame(1.0 + 1000.0 * k as f64);
+        let told = assert_heat_told(&rig, v);
+        if told.fuel_cells[0].heat > 0.0 {
+            running += 1;
+            assert!(told.made > told.rejecting && told.coolant.unwrap().cold.unwrap().rate < 0.0, "the rest warms the coolant");
+        }
+    }
+    assert!(running > 0, "the cell never ran");
+}
+
+#[test]
+fn therm_6_a_cell_held_back_by_heat_is_told_so_on_both_topics_and_only_when_it_changes() {
+    let (mut rig, v) = cell_sat("cell-held", 0.0);
+    rig.subscribe(10, TopicKind::VesselPower, v);
+    let held = |rig: &Rig| {
+        let (heat, cell) = (assert_heat_told(rig, v).fuel_cells[0], *rig.device(PowerDeviceKind::FuelCell));
+        assert_eq!(cell.held_back, heat.held_back, "{cell:?}, {heat:?}");
+        assert!(!cell.held_back || (cell.on && cell.power < cell.rated_power), "{cell:?}");
+        (cell.held_back, cell.on)
+    };
+    assert_eq!(held(&rig), (false, false), "it launches with its batteries full");
+    let until = |rig: &mut Rig, state: (bool, bool)| {
+        let from = rig.core.ut();
+        for k in 1..=200 {
+            rig.frame(from + 200.0 * k as f64);
+            if held(rig) == state {
+                return;
+            }
+        }
+        panic!("never {state:?}");
+    };
+    until(&mut rig, (true, true));
+    // Nothing changes, and nothing is told, however many ticks go by.
+    let (frames, from) = (rig.messages.len(), rig.core.ut());
+    for k in 1..=100 {
+        rig.frame(from + 0.02 * k as f64);
+    }
+    assert!(rig.messages.len() - frames <= 2, "{} messages", rig.messages.len() - frames);
+    // With what it can give it fills the batteries in the end, and is off.
+    until(&mut rig, (false, false));
+}

@@ -17,6 +17,7 @@ use crate::catalog::{self, Catalog, CraftDef, ExplosiveNode, LaunchSite, PartDef
 use crate::craft::CraftDoc;
 use crate::rules::Rules;
 pub use crate::staging::{Stage, StageId};
+use crate::thermal::Coolant;
 use crate::trajectory::{self, Trajectory};
 
 pub type VesselId = u32;
@@ -64,6 +65,8 @@ pub struct Tank {
     /// of capacity that boils off per second under plain insulation.
     pub density: f64,
     pub boiloff_per_second: f64,
+    /// Set for a tank of coolant, from the catalogue (thermal.md THERM-7).
+    pub coolant: Option<catalog::CoolantDef>,
     /// The cryocooler, one entry per stage it has: what that stage draws
     /// and gives off as heat at full, watts, on top of the stage below.
     /// Empty where the tank cannot run one ([`catalog::cooler_watts_per_litre`]).
@@ -108,6 +111,7 @@ impl Tank {
             boiloff_rate: 0.0,
             density: r.map_or(0.0, |r| r.density),
             boiloff_per_second: r.map_or(0.0, |r| r.boiloff_per_second),
+            coolant: r.and_then(|r| r.coolant),
             cooler_stages,
         }
     }
@@ -266,13 +270,19 @@ pub struct Devices {
     pub generator: f64,
     pub solar: f64,
     pub fuel_cell: f64,
+    /// A fuel cell gives less than its rating, and less than is wanted of
+    /// it, because the loop has no room for its heat (POW-14).
+    pub fuel_cell_held_back: bool,
     pub test_load: f64,
     pub light: f64,
     pub antenna: f64,
     /// A fuel cell's manifold being refilled, as a fraction of its rate.
     pub refill: f64,
-    /// A radiator: the share of its rating it is rejecting (THERM-2).
+    /// A radiator: what it is rejecting, as a share of its vacuum figure;
+    /// above 1 where air lets it reject more (THERM-2).
     pub radiator: f64,
+    /// An evaporator: the share of its rating it is cooling at (THERM-8).
+    pub evaporator: f64,
     /// An RTG: the share of its passive rejection it is shedding, and of
     /// its outlet it is passing to the radiators (THERM-4).
     pub rtg_passive: f64,
@@ -433,6 +443,8 @@ pub struct Part {
     pub antenna_tripped: bool,
     /// Antenna actively originating outgoing traffic (COMM-6), set by comms.
     pub antenna_originating: bool,
+    /// Evaporators: switched on (thermal.md THERM-8); off at launch.
+    pub evaporator_on: bool,
     /// Command parts: the test load is switched on. Never saved.
     pub test_load: bool,
     /// Engines: fraction of maximum thrust being delivered, from the solver.
@@ -557,6 +569,11 @@ impl Part {
     /// fully extended (THERM-3).
     pub fn radiator_out(&self) -> bool {
         self.def().is_some_and(|d| d.radiator.is_some()) && self.deploy.as_ref().is_none_or(|d| d.generating())
+    }
+
+    /// An evaporator that is switched on (THERM-8).
+    pub fn evaporating(&self) -> bool {
+        self.evaporator_on && self.def().is_some_and(|d| d.evaporator.is_some())
     }
 
     pub fn has_antenna(&self) -> bool {
@@ -822,8 +839,20 @@ pub struct Vessel {
     pub dirty: bool,
     /// Solar arrays are lit. From the simulation.
     pub sunlit: bool,
+    /// The strength of sunlight where it is, against that at Kerbin's mean
+    /// distance from the Sun (power.md POW-10), whether or not it is in
+    /// shadow there. From the simulation; derived, never saved.
+    pub sunlight: f64,
+    /// The pressure of the air about it, atmospheres, in the steps it is
+    /// handed to the simulation in ([`crate::thermal::ambient_atm`],
+    /// thermal.md THERM-2). The core sets it from where the vessel is before
+    /// every solve; derived, never saved.
+    pub ambient_atm: f64,
     /// The gauge of its batteries together (power.md POW-8).
     pub bus_gauge: Gauge,
+    /// The coolant in its tanks as a store of cold, from the simulation
+    /// (thermal.md THERM-7); `None` with none aboard.
+    pub coolant: Option<Coolant>,
     /// Why the resource simulation of this vessel has stopped, if it has
     /// (solver-spec §6.6). Nothing flows on a vessel in this state.
     pub fault: Option<String>,
@@ -1801,6 +1830,7 @@ impl World {
                 antenna_relay: pd.antenna.is_some() && cp.antenna_relay,
                 antenna_tripped: false,
                 antenna_originating: false,
+                evaporator_on: false,
                 test_load: false,
                 thrust_fraction: 0.0,
                 devices: Devices::default(),
@@ -1813,6 +1843,7 @@ impl World {
             }
         }
         let id = self.mint_vessel_id();
+        let coolant = Coolant::launched(&parts, ut);
         self.vessels.insert(
             id,
             Vessel {
@@ -1831,7 +1862,10 @@ impl World {
                 launched_ut: ut,
                 dirty: true,
                 sunlit: true,
+                sunlight: 1.0,
+                ambient_atm: 0.0,
                 bus_gauge: Gauge::Nominal,
+                coolant,
                 fault: None,
                 assume_flown: false,
                 held_for_ground: false,
@@ -1896,6 +1930,11 @@ impl World {
             }
         }
 
+        // Each piece takes its share of the coolant, as warm as it is now
+        // (thermal.md THERM-7).
+        let ut = self.ut;
+        let coolant = v.coolant;
+
         let mut new_ids = Vec::new();
         for (set, kin) in sets {
             let id = self.mint_vessel_id();
@@ -1916,6 +1955,7 @@ impl World {
             let next_stage_id = v.next_stage_id;
             let mut new = Vessel {
                 bus_gauge: Default::default(),
+                coolant: coolant.and_then(|c| c.piece(&gone, ut)),
                 id,
                 name: format!("{} Debris", v.name),
                 revision: 1,
@@ -1933,6 +1973,8 @@ impl World {
                 launched_ut: v.launched_ut,
                 dirty: true,
                 sunlit: v.sunlit,
+                sunlight: v.sunlight,
+                ambient_atm: v.ambient_atm,
                 fault: None,
                 assume_flown: v.assume_flown,
                 held_for_ground: false,
@@ -1956,6 +1998,7 @@ impl World {
             self.vessels.insert(id, new);
         }
         if let Some(v) = self.vessels.get_mut(&vessel) {
+            v.coolant = coolant.and_then(|c| c.piece(&v.parts, ut));
             v.revision += 1;
             v.stood = None;
             v.dirty = true;
@@ -2002,8 +2045,11 @@ impl World {
             .map(|p| (p.id, separated_kinematics(v, p.id)))
             .collect();
         self.crew_lost(&aboard);
+        let ut = self.ut;
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
+        // A destroyed tank's share of the coolant is lost with it (THERM-7).
         v.parts.retain(|p| !gone.contains(&p.id));
+        v.coolant = v.coolant.and_then(|c| c.piece(&v.parts, ut));
         v.stood = None;
         let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = heads.into_iter().map(|(head, k)| (subtree(v, head), k)).collect();
         v.revision += 1;
@@ -2186,64 +2232,6 @@ pub fn orbit_situation(bodies: &nova_sim::Ephemeris, orbit: &Orbit) -> Situation
     } else {
         Situation::Orbiting
     }
-}
-
-/// Samples of the sun's direction over the sphere in [`solar_fraction`]
-/// (the old `SolarOptimizer.SampleCount`).
-const SUN_SAMPLES: usize = 200;
-
-/// What a vessel's panels give together, as a fraction of their ratings,
-/// with the vessel held at the best attitude for its own layout (power.md
-/// POW-11; the old design's `SolarOptimizer.ComputeOptimalRate` and
-/// `VirtualVessel.ComputeSolarRates`). Of the panels that are making
-/// power: a fixed panel gives its rating times the cosine of the sun's
-/// angle to its face, a tracking panel its rating times the sine of the
-/// sun's angle to its axis; the vessel's output is the best total over
-/// 200 directions of the sun spread evenly over the sphere (a Fibonacci
-/// spiral), and every panel is given the same fraction of its rating.
-///
-/// A panel's face or axis is KSP's ([`catalog::SolarDef::axis`]), turned
-/// into the vessel's axes by the part's rest pose. Until KSP has said
-/// where every such panel faces the layout is not known, and every panel
-/// gives its full rating (power.md POW-40, provisional).
-pub fn solar_fraction(v: &Vessel) -> f64 {
-    let mut panels: Vec<([f64; 3], f64, bool)> = Vec::new();
-    let mut rated = 0.0;
-    for p in &v.parts {
-        let Some(solar) = p.def().and_then(|d| d.solar.as_ref()) else { continue };
-        if !p.deploy.as_ref().is_none_or(Deploy::generating) || !(solar.watts > 0.0) {
-            continue;
-        }
-        let Some(axis) = solar.axis else { return 1.0 };
-        let rot = p.placement.org_rot.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
-        panels.push((quat_rotate(quat_unit(rot), axis), solar.watts, solar.tracking));
-        rated += solar.watts;
-    }
-    if !(rated > 0.0) {
-        return 0.0;
-    }
-    let golden = std::f64::consts::PI * (3.0 - 5.0f64.sqrt());
-    let mut best = 0.0f64;
-    for i in 0..SUN_SAMPLES {
-        let y = 1.0 - (2.0 * i as f64 + 1.0) / SUN_SAMPLES as f64;
-        let r = (1.0 - y * y).sqrt();
-        let theta = golden * i as f64;
-        let d = [theta.cos() * r, y, theta.sin() * r];
-        let mut total = 0.0;
-        for (axis, watts, tracking) in &panels {
-            let dot = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
-            if *tracking {
-                let perp = 1.0 - dot * dot;
-                if perp > 0.0 {
-                    total += watts * perp.sqrt();
-                }
-            } else if dot > 0.0 {
-                total += watts * dot;
-            }
-        }
-        best = best.max(total);
-    }
-    (best / rated).clamp(0.0, 1.0)
 }
 
 /// `root` and everything below it.
@@ -2559,6 +2547,84 @@ mod tests {
         // Stages follow their parts.
         assert_eq!(w.vessels[&v].stages.len(), 1);
         assert_eq!(w.vessels[&new[0]].stages.len(), 2);
+    }
+
+    /// Two tanks of ammonia, 100 L and 60 L, on a core, the second with a
+    /// panel on it, launched with half its cold spent.
+    fn half_warm() -> (World, VesselId, [PartId; 3]) {
+        use crate::power_tests::{coolant_tank, part};
+        let craft = vec![part("probeCore", None), coolant_tank(0, 100.0, 100.0), coolant_tank(0, 100.0, 60.0), part("radiator", Some(2))];
+        let (mut w, v) = crate::power_tests::launch(Catalog::builtin(), craft, true);
+        w.ut = 50.0;
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        let c = vessel.coolant.as_mut().unwrap();
+        assert_eq!(c.litres, 160.0);
+        // On its way: half of it is left at the world's time.
+        c.cold = Level { ut: 0.0, value: 0.5 * c.capacity_j + 50.0 * 1000.0, rate: -1000.0 };
+        let ids = vessel.part_ids();
+        (w, v, [ids[1], ids[2], ids[3]])
+    }
+
+    #[test]
+    fn therm_7_split_leaves_both_pieces_at_the_same_warm_share() {
+        let (mut w, v, [_, second, panel]) = half_warm();
+        let whole = w.vessels[&v].coolant.unwrap();
+        assert!((crate::thermal::warm_share(&whole, w.ut) - 0.5).abs() < 1e-12);
+        let new = w.split(v, &[(vec![second, panel], None)]).unwrap()[0];
+        let (a, b) = (w.vessels[&v].coolant.unwrap(), w.vessels[&new].coolant.unwrap());
+        assert!((a.litres - 100.0).abs() < 1e-9 && (b.litres - 60.0).abs() < 1e-9, "each the litres in its tanks: {a:?} {b:?}");
+        for c in [&a, &b] {
+            assert!((crate::thermal::warm_share(c, w.ut) - 0.5).abs() < 1e-12, "{c:?}");
+        }
+        assert!((a.capacity_j + b.capacity_j - whole.capacity_j).abs() < 1e-6);
+        assert!((a.cold.at(w.ut, a.capacity_j) + b.cold.at(w.ut, b.capacity_j) - whole.cold.at(w.ut, whole.capacity_j)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn therm_7_a_piece_with_no_ammonia_has_no_coolant_and_the_rest_keeps_all_of_it() {
+        let (mut w, v, [.., panel]) = half_warm();
+        let whole = w.vessels[&v].coolant;
+        let new = w.split(v, &[(vec![panel], None)]).unwrap()[0];
+        assert_eq!(w.vessels[&new].coolant, None);
+        assert_eq!(w.vessels[&v].coolant, whole, "to the bit, on the segment it was on");
+    }
+
+    #[test]
+    fn therm_7_staging_away_the_only_coolant_leaves_none() {
+        let (mut w, v, [first, second, _]) = half_warm();
+        let mut sims = crate::resources::Sims::strict();
+        let bodies = nova_sim::Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+        sims.sync(&mut w, &bodies);
+        w.separate(v, first).unwrap();
+        w.separate(v, second).unwrap();
+        assert_eq!(w.vessels[&v].coolant, None);
+        sims.sync(&mut w, &bodies);
+        sims.advance(&mut w, &bodies, 1000.0);
+        assert!(w.vessels.values().all(|v| v.fault.is_none()));
+        assert_eq!(w.vessels[&v].coolant, None);
+    }
+
+    #[test]
+    fn therm_7_a_destroyed_tank_takes_its_share_of_the_coolant_with_it() {
+        let (mut w, v, [first, second, _]) = half_warm();
+        // The panel on the destroyed tank comes off with none.
+        let broke = w.destroy_parts(v, &[second]).unwrap();
+        assert_eq!(broke.new.iter().map(|p| w.vessels[p].coolant).collect::<Vec<_>>(), vec![None]);
+        let left = w.vessels[&v].coolant.unwrap();
+        assert!((left.litres - 100.0).abs() < 1e-9);
+        assert!((crate::thermal::warm_share(&left, w.ut) - 0.5).abs() < 1e-12);
+        w.destroy_parts(v, &[first]).unwrap();
+        assert_eq!(w.vessels[&v].coolant, None);
+        // With the root goes the vessel; its tanks are vessels of their
+        // own, each as warm as it was.
+        let (mut w, v, _) = half_warm();
+        let root = w.vessels[&v].root();
+        let broke = w.destroy_parts(v, &[root]).unwrap();
+        let litres: Vec<f64> = broke.new.iter().map(|p| w.vessels[p].coolant.unwrap().litres).collect();
+        assert!((litres[0] - 100.0).abs() < 1e-9 && (litres[1] - 60.0).abs() < 1e-9, "{litres:?}");
+        for p in &broke.new {
+            assert!((crate::thermal::warm_share(&w.vessels[p].coolant.unwrap(), w.ut) - 0.5).abs() < 1e-12);
+        }
     }
 
     #[test]

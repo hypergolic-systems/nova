@@ -1458,7 +1458,8 @@ message SolarModel {
 }
 
 // What KSP's models say about the parts the server named in
-// InstallCheck.parts[] (`solar`, `antenna_deploy_animation`, `shape`),
+// InstallCheck.parts[] (`solar`, `antenna_deploy_animation`, `shape`, whose
+// animation is also what a folding radiator is timed by),
 // sent after InstallCheck. Accepted at any time; it replaces what was said
 // before for the parts it names (`parts`), and for the part and state each
 // PartMeshes names (`meshes`). A report may come in several messages.
@@ -1572,7 +1573,8 @@ message PartGeometry {
   // transform.
   Vec3d sun_axis = 2;
   // How long the deploy animation takes at its own speed, seconds; zero
-  // if the model has no animation (the panel then unfolds at once).
+  // if the model has no animation (the part then unfolds at once). For
+  // solar panels, folding radiators, deployable antennas and landing legs.
   double deploy_seconds = 3;
   // Actuators (part axes, protocol convention).
   repeated Nozzle rcs_nozzles = 4;  // one per RCS thruster transform

@@ -1,0 +1,16 @@
+# Coolant Evaporator (fixture): boils ammonia overboard, as Nova's own
+# (data/Parts/Nova/NovaEvaporator.toml). The format:
+# server/nova-server/src/defs.rs.
+part = "evaporator"
+group = "power.thermal"
+dry_mass_kg = 25
+
+[evaporator]
+cooling_w = 25000
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# NovaFixture/Parts/evaporator.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 22   # KSP's default: the config gives none
+breaking_torque_knm = 22   # KSP's default: the config gives none
+crash_tolerance_m_s = 9   # KSP's default: the config gives none

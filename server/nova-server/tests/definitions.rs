@@ -172,7 +172,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    let simulated = format!("{} parts simulated (0 stand-ins), 6 resources, {} crafts", fixture_part_files(), builtin.crafts().count());
+    let simulated = format!("{} parts simulated (0 stand-ins), {} resources, {} crafts", fixture_part_files(), builtin.resources().count(), builtin.crafts().count());
     assert!(server.process.log_text().contains(&simulated), "{}", server.process.log_text());
     no_warnings(&server);
 }
@@ -204,7 +204,7 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     assert_eq!((booster.max_thrust, booster.isp, part("boosterEngine").dry_mass), (200_000.0, 300.0, 600.0));
 
     let cell = part("fuelCell").fuel_cell.as_ref().unwrap();
-    assert_eq!((cell.watts, cell.start_below, cell.stop_above), (50.0, 0.20, 0.80));
+    assert_eq!((cell.watts, cell.waste_heat_w, cell.start_below, cell.stop_above), (50.0, 55.0, 0.20, 0.80));
     assert_eq!(cell.reactants, vec![("Liquid Hydrogen".to_string(), 1.25e-5), ("Liquid Oxygen".to_string(), 5.8e-6)]);
     assert_eq!(part("decoupler").decoupler, Some(DecouplerDef { ejection_impulse: 500.0, explosive_node: nova_server::catalog::ExplosiveNode::Stack("top") }));
     assert!(part("boosterTank").decoupler.is_none() && !part("boosterTank").command);
@@ -217,7 +217,6 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     let hydrogen = c.resource("Liquid Hydrogen").unwrap();
     assert_eq!((hydrogen.density, hydrogen.boiloff_per_second), (0.07, 5.0e-6));
     assert_eq!(c.resource("Electric Charge").unwrap().density, 0.0);
-    assert_eq!(c.resources().count(), 6);
     assert_eq!(c.resources().filter(|r| !r.fluid).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge", "Solid Propellant"]);
 
     // A solid motor, whose tank holds only its grain; and a tank volume
@@ -260,6 +259,35 @@ fn a_kerbal_weighs_what_novas_data_says() {
 }
 
 #[test]
+fn therm_7_a_part_that_burns_the_coolant_is_refused() {
+    let resources = "[[resource]]\nname = \"Fuel\"\ndensity_kg_per_l = 1\n[[resource]]\nname = \"Coolant\"\ndensity_kg_per_l = 0.5\ncoolant = { specific_heat_j_per_kg_k = 1000, swing_k = 20, evaporation_j_per_kg = 300000 }\n";
+    let groups = std::fs::read_to_string(shipped_definitions().join("Parts/groups.toml")).unwrap();
+    let head = format!("part = \"thing\"\ngroup = \"tanks.xenon\"\ndry_mass_kg = 1\n{STRUCTURE}");
+    let read = |body: &str| {
+        defs::read(&[
+            defs::SourceFile { path: "groups.toml".into(), text: groups.clone() },
+            defs::SourceFile { path: "r.toml".into(), text: resources.into() },
+            defs::SourceFile { path: "thing.toml".into(), text: format!("{head}\n{body}") },
+        ])
+    };
+    for (what, body) in [
+        ("an engine", "[engine]\nthrust_n = 1\nisp_s = 300\n[[engine.propellant]]\nresource = \"Fuel\"\nratio = 1\n[[engine.propellant]]\nresource = \"Coolant\"\nratio = 1\n"),
+        ("RCS", "[rcs]\nthrust_n = 1\nisp_s = 230\n[[rcs.propellant]]\nresource = \"Coolant\"\nratio = 1\n"),
+        ("a fuel cell", "[fuel_cell]\npower_w = 50\nwaste_heat_w = 55\nstart_below = 0.2\nstop_above = 0.8\n[[fuel_cell.reactant]]\nresource = \"Coolant\"\nrate_l_per_s = 0.001\n"),
+    ] {
+        // The same part burning something else is sound.
+        assert_eq!(read(&body.replace("Coolant", "Fuel")).problems, Vec::<String>::new(), "{what}");
+        let text = format!("{head}\n{body}");
+        let line = 1 + text.lines().position(|l| l.contains("Coolant")).unwrap();
+        let d = read(body);
+        assert_eq!(d.problems, vec![format!("thing.toml:{line}:12: \"Coolant\" is the coolant: nothing can burn it")], "{what}");
+        assert!(d.parts.is_empty(), "{what}");
+    }
+    // A tank can be loaded with it.
+    assert_eq!(read("[[tank]]\nresource = \"Coolant\"\ncapacity_l = 10\n").problems, Vec::<String>::new());
+}
+
+#[test]
 fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     // What Nova ships, by itself: sound. A file that is wrong in any way
     // (an unknown key, a resource or propellant nobody defines, a tank that
@@ -271,10 +299,9 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert!(shipped.parts().all(|p| p.attach_nodes.is_empty() == p.shape.is_none()), "and no node but a procedural part's own");
     assert!(shipped.crafts().next().is_none(), "and so no craft can be stacked");
 
-    // The old design's registry, with its densities; boil-off a day.
-    let resources: Vec<(&str, &str, f64, f64)> =
-        shipped.resources().map(|r| (r.name.as_str(), r.abbreviation.as_str(), r.density, r.boiloff_per_second * 86_400.0)).collect();
+    // The resources that are designed, with their densities; boil-off a day.
     let expected = [
+        ("Ammonia", "NH3", 0.6, 0.0),
         ("Electric Charge", "EC", 0.0, 0.0),
         ("Heat", "Heat", 0.0, 0.0),
         ("Hydrazine", "N2H4", 1.0, 0.0),
@@ -286,11 +313,18 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
         ("Solid Propellant", "APCP", 1.8, 0.0),
         ("Xenon", "Xe", 2.0, 0.0),
     ];
-    assert_eq!(resources.len(), expected.len());
-    for (got, want) in resources.iter().zip(expected) {
-        assert_eq!((got.0, got.1, got.2), (want.0, want.1, want.2));
-        assert!(close(got.3, want.3, 1e-15), "{}: {} a day", got.0, got.3);
+    for (name, abbreviation, density, boiloff) in expected {
+        let r = shipped.resource(name).unwrap_or_else(|| panic!("no {name}"));
+        assert_eq!((r.abbreviation.as_str(), r.density), (abbreviation, density), "{name}");
+        assert!(close(r.boiloff_per_second * 86_400.0, boiloff, 1e-15), "{name}: {} a day", r.boiloff_per_second * 86_400.0);
     }
+
+    // One of them is the coolant (THERM-7), a storable any tank volume can
+    // hold: 113 kJ and 720 kJ a litre.
+    let coolants: Vec<_> = shipped.resources().filter_map(|r| Some((r, r.coolant?))).collect();
+    let [(ammonia, coolant)] = coolants[..] else { panic!("{coolants:?}") };
+    assert!(ammonia.name == "Ammonia" && ammonia.fluid && ammonia.boiloff_per_second == 0.0);
+    assert!(close(coolant.held_j_per_l, 112_800.0, 1e-9) && close(coolant.evaporation_j_per_l, 720_000.0, 1e-9), "{coolant:?}");
 
     // One file per part, in the directory of where the part comes from.
     let stock = shipped.parts().filter(|p| p.file.contains("/Parts/Stock/")).count();
@@ -335,6 +369,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("engine", p.engine.is_some()),
             ("tank_volume", !p.tanks.is_empty()),
             ("battery", p.battery.is_some()),
+            ("evaporator", p.evaporator.is_some()),
             ("command", p.command),
             ("decoupler", p.decoupler.is_some()),
             ("fuel_cell", p.fuel_cell.is_some()),
@@ -368,6 +403,26 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     }
     let cupola = shipped.part("cupola").unwrap();
     assert!(!cupola.command && cupola.test_load_watts > 0.0, "the cupola is not a command part (CMD-1) and has a test load (POW-21)");
+}
+
+#[test]
+fn pow_14_a_fuel_cells_power_and_heat_are_the_energy_of_its_hydrogen() {
+    // Burnt to water vapour, hydrogen gives 120 MJ/kg.
+    let hydrogen_j_per_kg = 120.0e6;
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    for catalog in [&shipped, Catalog::builtin()] {
+        let density = catalog.resource("Liquid Hydrogen").unwrap().density;
+        let mut cells = 0;
+        for p in catalog.parts() {
+            let Some(cell) = &p.fuel_cell else { continue };
+            let litres: f64 = cell.reactants.iter().filter(|r| r.0 == "Liquid Hydrogen").map(|r| r.1).sum();
+            let burnt = litres * density * hydrogen_j_per_kg;
+            let given = cell.watts + cell.waste_heat_w;
+            assert!((given - burnt).abs() <= 0.01 * burnt, "{}: {given} W of power and heat from {burnt} W of hydrogen", p.name);
+            cells += 1;
+        }
+        assert!(cells > 0, "there is a fuel cell to check");
+    }
 }
 
 /// Whether a definition file declares `path` (dotted): a table, a key, or
@@ -474,16 +529,22 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     assert!(slice.parts.iter().enumerate().all(|(i, p)| p.tanks.is_some() == (i == 2)));
 }
 
-#[test]
-fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
+/// A real install's GameData, where there is one.
+fn stock_gamedata() -> Option<PathBuf> {
     let dir = match std::env::var_os("KSP_GAMEDATA") {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../game/GameData"),
     };
     if !dir.is_dir() {
         eprintln!("no KSP install at {}: skipped", dir.display());
-        return;
+        return None;
     }
+    Some(dir)
+}
+
+#[test]
+fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
+    let Some(dir) = stock_gamedata() else { return };
     let began = std::time::Instant::now();
     let c = Catalog::from_dirs(Some(&dir), &[shipped_definitions(), extracted_definitions()]);
     println!("{} parts, {} resources, {} crafts in {:?}", c.parts().count(), c.resources().count(), c.crafts().count(), began.elapsed());
@@ -514,15 +575,60 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
         let (mut real, mut fixture) = ((**c.part(name).unwrap()).clone(), (**shaped.part(name).unwrap()).clone());
         real.file.clear();
         fixture.file.clear();
-        // The shapes are assembled from the install's `.mu` models, which
+        // The shapes and colliders are assembled from the install's `.mu` models, which
         // the stock-shaped fixture (configs only) has none of; what they
         // are is `tests/meshes.rs`'s to check against the install.
         real.shapes.clear();
         fixture.shapes.clear();
+        real.colliders.clear();
+        fixture.colliders.clear();
         assert_eq!(real, fixture);
     }
     assert_eq!(c.craft("slice").unwrap(), shaped.craft("slice").unwrap());
     assert!(c.parts().all(|p| !p.title.is_empty() && !p.title.starts_with('#')), "stock's dictionary has every stock title");
+}
+
+/// THERM-2: which way stock's fixed radiators face, from their own models
+/// and attach nodes: the two flat panels outward, away from what they are
+/// mounted on, and the edge panel, which stands on its edge, to either side.
+/// What KSP itself reports is checked in KSP (`full/radiator`).
+#[test]
+fn therm_2_stocks_flat_radiators_face_outward_and_the_edge_panel_sideways() {
+    let Some(dir) = stock_gamedata() else { return };
+    let mut c = Catalog::from_dirs(Some(&dir), &[shipped_definitions()]);
+    let names = ["radPanelSm", "radPanelLg", "radPanelEdge"];
+    let v = |v: &[f64]| Some(cp::Vec3d { x: v[0], y: v[1], z: v[2] });
+    let mut outward = std::collections::BTreeMap::new();
+    let loaded: Vec<cp::LoadedPart> = names
+        .iter()
+        .map(|name| {
+            let config = std::fs::read(dir.join(format!("Squad/Parts/Thermal/RadiatorPanels/{name}.cfg"))).unwrap();
+            let parsed = ksp_cfg::parse_bytes(&config);
+            let part = parsed.root.node("PART").unwrap();
+            // Where it attaches, and which way of the part's own stock's
+            // editor turns away from the surface (EditorLogic: it turns the
+            // part by LookRotation(surface normal) * LookRotation(node)).
+            let node = ksp_cfg::numbers(part.get("node_attach").unwrap()).unwrap();
+            outward.insert(*name, [-node[3], -node[4], node[5]]);
+            let (min, max) = c.shape(name, nova_server::meshes::ShapeKey::Fixed).unwrap().bounds().unwrap();
+            cp::LoadedPart {
+                name: name.to_string(),
+                surface_node: Some(cp::AttachNode { id: "srfAttach".into(), kind: cp::NodeKind::Surface as i32, position: v(&node[..3]), orientation: v(&node[3..6]), size: 1 }),
+                bounds: Some(cp::Bounds { min: v(&min), max: v(&max) }),
+                ..Default::default()
+            }
+        })
+        .collect();
+    c.accept_report(&loaded, &[], &Default::default()).unwrap();
+    for name in names {
+        let r = c.part(name).unwrap().radiator.clone().unwrap();
+        let normal = r.normal.unwrap_or_else(|| panic!("{name} faces no way"));
+        let along: f64 = (0..3).map(|i| normal[i] * outward[name][i]).sum();
+        match r.faces {
+            nova_server::thermal::Faces::One => assert!(along > 0.99, "{name} faces {normal:?}, and outward is {:?}", outward[name]),
+            _ => assert!(along.abs() < 0.01, "{name}'s broad faces look along {normal:?}, and outward is {:?}", outward[name]),
+        }
+    }
 }
 
 // ---- Groups: where each part sits in the editor's tree -----------------------
@@ -1060,7 +1166,7 @@ fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     // In --dev no report is coming, so the server says it at start.
     let args = server_args(&stock_shaped_gamedata(), &dirs);
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
-    args.extend(["--dev", "--control-port", "0", "--topics-port", "0"]);
+    args.extend(common::DEV_ON_FREE_PORTS);
     let server = TestServer::start(&args);
     let mut client = server.client();
     client.new_game().unwrap();
@@ -1128,6 +1234,26 @@ fn attach_nodes_come_from_the_extracted_file_until_ksp_reports_and_from_ksp_afte
     let surface = tank.surface_node.as_ref().unwrap();
     assert_eq!((surface.id.as_str(), surface.kind, surface.position), ("srfAttach", NodeKind::Surface, [0.625, 0.0, 0.0]));
     assert_eq!(tank.bounds, Some(([-0.625, -0.9, -0.625], [0.625, 0.9, 0.625])), "the bounding box KSP reported");
+
+    // THERM-2: which way a fixed radiator faces is KSP's box and surface
+    // node, and until it has said, nothing.
+    let mut c = Catalog::from_dirs(None, &[shipped_definitions()]);
+    let normal = |c: &Catalog, name: &str| c.part(name).unwrap().radiator.as_ref().unwrap().normal;
+    let names = ["radPanelLg", "radPanelEdge", "foldingRadSmall"];
+    assert!(names.iter().all(|n| normal(&c, n).is_none()));
+    let radiators: Vec<cp::LoadedPart> = names
+        .iter()
+        .map(|name| cp::LoadedPart {
+            name: name.to_string(),
+            surface_node: Some(cp::AttachNode { id: "srfAttach".into(), kind: 0, position: Some(cp::Vec3d::default()), orientation: Some(cp::Vec3d { x: 0.0, y: 0.0, z: -1.0 }), size: 1 }),
+            bounds: Some(cp::Bounds { min: Some(cp::Vec3d { x: -0.5, y: -1.0, z: -0.1 }), max: Some(cp::Vec3d { x: 0.5, y: 1.0, z: 0.0 }) }),
+            ..Default::default()
+        })
+        .collect();
+    c.accept_report(&radiators, &[], &Default::default()).unwrap();
+    assert_eq!(normal(&c, "radPanelLg"), Some([0.0, 0.0, -1.0]), "away from where it attaches");
+    assert_eq!(normal(&c, "radPanelEdge").map(|n| n.map(f64::abs)), Some([0.0, 0.0, 1.0]));
+    assert_eq!(normal(&c, "foldingRadSmall"), None, "edge-on to the sun");
 
     // KSP reports a part with no nodes: then it has none, whatever the file says.
     let mut none = loaded.clone();

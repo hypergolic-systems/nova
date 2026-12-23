@@ -209,6 +209,15 @@ def models() -> dict[str, MuModel]:
         "rtg": revolved("rtg", cylinder(0.2, 0.3)),
         "hotRtg": revolved("hotRtg", cylinder(0.2, 0.3)),
         "radiator": panelled("radiator", (0.3, 0.3, 0.1), (0.6, 1.2, 0.02)),
+        "evaporator": MuModel(
+            name="evaporator",
+            root=MuObject(
+                name="evaporator",
+                mesh=box((0.0, 0.0, 0.0), (0.3, 0.3, 0.2)),
+                renderer=MuRenderer(),
+                colliders=[MuBoxCollider(size=(0.3, 0.3, 0.2), center=(0.0, 0.0, 0.0))],
+            ),
+        ),
         "solarPanel": panelled("solarPanel", (0.2, 0.2, 0.1), (1.0, 0.5, 0.02)),
         "fixtureNoseCone": revolved(
             "fixtureNoseCone", [(0.625, -0.2), (0.625, 0.0), (0.0, 1.0)]

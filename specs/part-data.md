@@ -12,7 +12,7 @@ The definitions are Nova's old design for stock's and ReStock Plus's parts, carr
 
 ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, beside `data/Parts/Stock`). They apply only on an install that has ReStock Plus.
 
-**Nova's own parts.** Parts that are Nova's, not stock's or another mod's, have their KSP `PART` configs and models in `parts/` (installed as `GameData/Nova/Parts`) and their definitions in `data/Parts/Nova`. Their `PART` configs carry what KSP needs and nothing of Nova's design, as for any other part (D20). The first are the Payload part and the Payload Adapter (`design/payloads.md`), both procedural (§9.1, `[shape]`).
+**Nova's own parts.** Parts that are Nova's, not stock's or another mod's, have their KSP `PART` configs and models in `parts/` (installed as `GameData/Nova/Parts`) and their definitions in `data/Parts/Nova`. Their `PART` configs carry what KSP needs and nothing of Nova's design, as for any other part (D20). They are the Payload part and the Payload Adapter (`design/payloads.md`), both procedural (§9.1, `[shape]`), and the Coolant Evaporator (`design/thermal.md` THERM-8).
 
 **A definition states everything designed about a part.** Every key is read and checked strictly and kept as written. The format is documented in the head of `server/nova-server/src/defs.rs` (§9).
 
@@ -25,7 +25,7 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 | Fact | Source |
 |---|---|
 | A part's Nova design (mass, tanks, engines, every component) | Its definition in `data/Parts`. A mass or contents patch by another mod does not reach a Nova part, by design. Where a mod changes what a stock part *is* (the Oscar-B under ReStock Plus, patched to 18 units and 11.25 kg to fit its smaller model), the definition is a design decision to make for that install. |
-| Resources (density, boil-off, boiling point, latent heat) | `data/Resources/Nova.toml` (§4). |
+| Resources (density, boil-off, boiling point, latent heat, the coolant's heat figures) | `data/Resources/Nova.toml` (§4). |
 | A kerbal's mass | `data/Crew/kerbal.toml` (`[kerbal] mass_kg`, `design/crew.md` CREW-16): 45 kg, stock's figure for a kerbal in a suit. Stock's own crew and inventory mass add nothing. |
 | The definition format | The head of `server/nova-server/src/defs.rs`, which documents every key. |
 | That a part exists, and under which name | **KSP's report** (`ReportInstall`, `LoadedPart.name`): the post-patch truth. A definition is matched to `AvailablePart.name`, so a cloned or renamed part is defined under the name it ends up with, and a deleted one is a warning. The raw `PART` files are only the offline answer, before KSP connects. |
@@ -58,7 +58,7 @@ Mass in kg, force in N, impulse in N·s. Fluids in litres and litres per second,
 
 ## 4. Resources
 
-Nova does not use stock's resources. Nova's resources are the old design's registry (`legacy/Nova.Core/Resources/Resource.cs`), in `data/Resources/Nova.toml`. The densities are gameplay values, round and near the real ones; the tank volumes and mixture ratios below are balanced against them.
+Nova does not use stock's resources. It has its own, real substances defined in `data/Resources/Nova.toml`. The densities are gameplay values, round and near the real ones; the tank volumes and mixture ratios below are balanced against them.
 
 | Resource | | kg/L | Boil-off a day, uncooled | Boils at | Notes |
 |---|---|---:|---:|---:|---|
@@ -72,6 +72,7 @@ Nova does not use stock's resources. Nova's resources are the old design's regis
 | NTO | NTO | 1.45 | – | – | The hypergolic oxidiser. |
 | Xenon | Xe | 2.0 | – | – | Supercritical, as Dawn carried it; stock's is about 1. |
 | Solid Propellant | APCP | 1.8 | – | – | One pre-mixed grain. |
+| Ammonia | NH3 | 0.6 | – | – | The coolant (`design/thermal.md` THERM-7): 4700 J/kg·K over a swing of 40 K, and 1.2 MJ/kg to evaporate. |
 
 Boil-off is a fraction of the tank's *capacity* per Earth day under the plain insulation (MLI) every tank has by default; a tank can be given better (`heavy_mli`, `bac`, `zbo`), which takes 5–10 % of its volume. Every stock LF/Ox tank holds oxygen by default, so every one of them boils off 1 % of its oxygen capacity a day unless its insulation is changed. Over a launch that is grams; over a year in orbit it is the tank. (Behaviour: `design/tanks.md`.)
 
@@ -87,7 +88,7 @@ What stock's resources are to Nova:
 | IntakeAir | Nothing: the jets have no design. |
 | Ore, Ablator, EVA Propellant | No design. ISRU and EVA are deferred (decision 7); heat shields have no design (§11, question 16). |
 
-**Resources stock lacks.** **Heat** is a resource of Nova's, carried by the RTG, radiator and ion-engine definitions. Part temperatures and re-entry heating are the server's too (architecture D27), from the limits KSP reports. **Life support** (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design yet; a crewed pod is supported without it (decision 8).
+**Resources stock lacks.** **Heat** is no resource a part holds: what makes it (RTGs, fuel cells, cryocoolers, ion engines) and what takes it off (radiators, evaporators) meet on the vessel's heat bus (`design/thermal.md`). **Ammonia** is a resource of Nova's: what is aboard is the bus's coolant (THERM-7), and evaporators boil it away (THERM-8). Part temperatures and re-entry heating are the server's too (architecture D27), from the limits KSP reports. **Life support** (D10: O₂, CO₂, water, food, waste, cabin atmospheres) has no part and no design yet; a crewed pod is supported without it (decision 8).
 
 ## 5. Tanks
 
@@ -196,7 +197,7 @@ What each area needs from the part schema and the solver:
 | `generator` | `[generator]` | The old RTG decayed (exponential-decay primitive, solver spec §6.3). Stock's does not. |
 | `fuel-cell` | `[fuel_cell]` | Stock's runs whenever switched on; Nova's hysteresis thresholds are its own. |
 | `light` | `[light]`: watts | An on/off load. |
-| `thermal` | `[radiator]`, core-heat parameters on converters and drills | Heat as a resource with no store or with a thermal-mass store; first-order approach (solver spec §6.3). |
+| `thermal` | `[radiator]`, `[evaporator]`, core-heat parameters on converters and drills | One heat bus per vessel, whose store is the ammonia aboard (`design/thermal.md` THERM-1, THERM-7); an RTG has a thermal-mass store of its own (solver spec §6.3). |
 | `resource-ops` | No part data beyond `[drain]` on the release valve | A drain is a process into a vent (solver spec §3.4). |
 | `isru`, robotics controller, wheel motors | See §8.5 | |
 
@@ -310,7 +311,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 |---|---|
 | `[tank_volume]`: `volume_l`, `max_rate_l_per_s`, `holds`, `fixed_contents` | A tank volume the craft divides (§5), checked against the `[[tank]]`s and their insulation. `fixed_contents = true` declares a tank built for what its `[[tank]]`s list (a solid motor's grain, a monopropellant or xenon tank): in the editor it holds that from the start and is never loaded for an engine. Without it a tank joins a craft empty (`design/tanks.md` TANK-29). |
 | `[kerbal]`: `mass_kg` | What one seated kerbal adds to their part (`data/Crew/kerbal.toml`, one file). |
-| `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg` | The old registry's facts. |
+| `[[resource]]`: `abbreviation`, `boiloff_per_day`, `boiling_point_k`, `latent_heat_j_per_kg`, `coolant` (`specific_heat_j_per_kg_k`, `swing_k`, `evaporation_j_per_kg`) | What it is called for short, and how it boils off. `coolant` marks the one resource that is the coolant (`design/thermal.md` THERM-7): what warms it, from cold to all warm, and what a kilogram takes with it when evaporated. No engine, RCS or fuel cell can burn it. |
 | `[engine]`: `class`, `chemistry`, `[engine.gimbal]` (`range_deg`, `transform`) | The old `engineClass` (a label: `booster`, `sustainer`, `vacuum`, `ionic`), the `novaChemistry` tag, `gimbalRange` and the inherited `gimbalTransformName`. |
 | `[ion_engine]` | The old ion-thruster model, whole. |
 | `[rcs]`, `[reaction_wheel]`, `[probe]` | Attitude hardware, the probe's stored-command ledger and SAS level. |
@@ -318,9 +319,11 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's test load, a debugging aid and not a player feature. |
 | `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
 | `[rtg]` | The old RTG: decay and heat. |
-| `[fuel_cell]`: `manifold_l`, `manifold_refill_l_per_s`, `start_below`, `stop_above` | The old cell's internal reactant buffer; its start and stop thresholds (start below 20 % charge, stop above 80 %), which were code in the old design and are data. |
+| `[fuel_cell]`: `waste_heat_w`, `manifold_l`, `manifold_refill_l_per_s`, `start_below`, `stop_above` | The heat it gives off at full output (`design/power.md` POW-14): with `power_w`, the energy of the hydrogen it burns. The old cell's internal reactant buffer; its start and stop thresholds (start below 20 % charge, stop above 80 %), which were code in the old design and are data. |
 | `[decoupler]`: `explosive_node`, `[[decoupler.crossfeed]]` | Which joint goes; the old per-decoupler crossfeed list, which D8 replaces. |
-| `[antenna]`, `[docking_port]`, `[data_storage]`, `[light]`, `[thermometer]`, `[mystery_goo]`, `[radiator]` | One table per old module. |
+| `[antenna]`, `[docking_port]`, `[data_storage]`, `[light]`, `[thermometer]`, `[mystery_goo]` | One table per old module. |
+| `[radiator]`: `vacuum_cooling_w`, `atm_cooling_w`, `power_per_cooling_w`, `deploy_animation`, `faces` | What it rejects in vacuum and in one atmosphere, and its pump's draw per watt rejected (`design/thermal.md` THERM-2). One that unfolds names its `deploy_animation`; a fixed one says how many broad `faces` it has: 1, a flat panel that rejects from its outward face, or 2, a fin. |
+| `[evaporator]`: `cooling_w` | The heat it takes off the bus by boiling coolant overboard (`design/thermal.md` THERM-8). It draws no power. |
 | `[landing_leg]` | What a leg is beyond its model (`design/landing-legs.md`): its motor (`motor_power_w`, `deploy_s`, `lift_n`), its suspension (`travel_m`, `preload_n`, `spring_n_per_m`, `damping_in_n_s_per_m`, `damping_out_n_s_per_m`) and its stop (`strength_n`, `stop_m`). Where its strut and foot are is the model's, and KSP's report. |
 | `[effects]` | The Waterfall plume template the old patches named. |
 | `stand_in` | Marks a provisional value. |

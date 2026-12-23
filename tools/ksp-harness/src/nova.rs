@@ -711,7 +711,11 @@ fn connect(ctx: &mut Ctx) -> Result<()> {
         let named = started.as_deref().is_some_and(|l| l.contains(&definitions.display().to_string()));
         ctx.check(named, format!("the server read Nova's own definition files ({})", definitions.display()))?;
     }
-    let read_at_start = format!("{} parts simulated (0 stand-ins), 10 resources, 0 crafts", expected.len());
+    let mut resources = 0;
+    for file in std::fs::read_dir(definitions.join("Resources"))? {
+        resources += std::fs::read_to_string(file?.path())?.lines().filter(|l| l.trim() == "[[resource]]").count();
+    }
+    let read_at_start = format!("{} parts simulated (0 stand-ins), {resources} resources, 0 crafts", expected.len());
     ctx.check(started.is_some_and(|l| l.contains(&read_at_start)), "before KSP reported, the server had the definitions and no attach nodes: no craft could be stacked")?;
 
     let info = ctx.call("info", json!({}))?;
@@ -2304,7 +2308,7 @@ fn saves(ctx: &mut Ctx) -> Result<()> {
 // ---- flight/frame: the reference frame (specs/design/control.md CTL-25) -----
 
 /// C# evaluated in KSP, its value a string.
-fn eval_text(ctx: &mut Ctx, code: &str) -> Result<String> {
+pub(crate) fn eval_text(ctx: &mut Ctx, code: &str) -> Result<String> {
     let out = nova(ctx, "eval", json!({"code": code, "depth": 2}))?;
     if out["error"].as_str().is_some_and(|e| !e.is_empty()) {
         bail!("the evaluation failed: {}", out["error"]);

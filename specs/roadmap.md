@@ -29,7 +29,9 @@ Probe cores and their store of commands, SAS, reaction wheels, RCS, attitude: [`
 
 ### Thermal
 
-Radiators, the heat bus, RTG and ion-engine heat: [`design/thermal.md`](design/thermal.md). ENG-18's heat waits on the ion engine.
+The coolant loop, radiators, evaporators, and what puts heat on it: [`design/thermal.md`](design/thermal.md). ENG-18's heat waits on the ion engine.
+- To write, in this order: reactors and a hotter loop for them (NaK, about 800 K); mining and resource conversion; cold, heaters, and loops shared by docked vessels.
+- Settled: overheating holds equipment back and does nothing worse (THERM-7). Wear is one system for every kind of hardware, with a spec of its own, not a rule in this one.
 
 ### Vessel lifecycle, time and warp, the tracking station
 

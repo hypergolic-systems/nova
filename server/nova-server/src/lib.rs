@@ -61,6 +61,7 @@ pub mod scenery_cache;
 pub mod science;
 pub mod shape;
 pub mod staging;
+pub mod thermal;
 pub mod topics;
 pub mod trace;
 pub mod trajectory;

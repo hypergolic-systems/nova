@@ -182,6 +182,10 @@ impl Rig {
         );
     }
 
+    fn topic_command(&mut self, label: &str, id: u32, op: tp::command::Op) {
+        self.feed(label, Input::Topic(UI, tp::ClientMessage { kind: Some(tp::client_message::Kind::Command(tp::Command { id, op: Some(op) })) }));
+    }
+
     fn place(&mut self, craft: &str, i: usize) -> u32 {
         let orbit = cp::Orbit {
             body: KERBIN,
@@ -225,8 +229,13 @@ impl Rig {
 /// The session. Returns its record and how often groups were fanned out.
 fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
     let mut rig = Rig::new(name, workers);
-    let crafts = ["power-sat", "power-sat", "probe", "power-sat", "two-stage"];
+    let crafts = ["power-sat", "power-sat", "probe", "power-sat", "two-stage", "hot-sat"];
     let ids: Vec<u32> = (0..vessels).map(|i| rig.place(crafts[i % crafts.len()], i)).collect();
+    // Coolant boiled overboard, its capacity following in steps (THERM-8).
+    let evaporators: Vec<u32> = rig.core.world().vessels.values().flat_map(|v| &v.parts).filter(|p| p.name == "evaporator").map(|p| p.id).collect();
+    rig.topic_command("evaporators", 1, tp::command::Op::SetEvaporator(tp::SetEvaporator { parts: evaporators, on: true }));
+    let coolant = |rig: &Rig| -> f64 { rig.core.world().vessels.values().filter_map(|v| v.coolant).map(|c| c.litres).sum() };
+    let launched = coolant(&rig);
     let mut ut = 0.0;
     // Attitude control: the `attitude` craft flown with SAS and RCS on,
     // pitched and translated by the player.
@@ -277,6 +286,7 @@ fn session(name: &str, workers: usize, vessels: usize) -> (Record, u64) {
         rig.frame(ut, 100_000.0, 0.02);
     }
     rig.look("lagging at high warp");
+    assert!(coolant(&rig) < launched, "coolant was meant to be boiled");
     assert!(rig.core.world().vessels.len() == vessels + 1);
     // A save is the whole world at the clock.
     rig.command("save", cp::command::Op::SaveAs(cp::SaveAs { name: "threads".into() }));

@@ -87,6 +87,8 @@ export interface MockFuelCell {
   running: boolean;
   /** Litres a second of the mix at full output. */
   reactants: number;
+  /** The share of its output there is room for the heat of (POW-14). */
+  heatRoom: number;
   manifold: MockManifold;
 }
 
@@ -112,6 +114,7 @@ export interface PowerOut {
   solar: number;
   solarAvailable: number;
   cell: number;
+  cellHeldBack: boolean;
   /** The cryocooler on its tanks, and what it would draw at its stages. */
   cooler: number;
   coolerRated: number;
@@ -120,7 +123,7 @@ export interface PowerOut {
 }
 
 export const noOutput = (): PowerOut => ({
-  avionics: 0, testLoad: 0, light: 0, rtg: 0, solar: 0, solarAvailable: 0, cell: 0, cooler: 0, coolerRated: 0, coolerFraction: 0,
+  avionics: 0, testLoad: 0, light: 0, rtg: 0, solar: 0, solarAvailable: 0, cell: 0, cellHeldBack: false, cooler: 0, coolerRated: 0, coolerFraction: 0,
 });
 
 /** What the solver needs of a part: its power and its cooled tanks. */
@@ -333,7 +336,7 @@ export class MockBus {
       rank0 += o.solarAvailable;
       if (pw.rtg) rank0 += pw.rtg.newPower * pw.rtg.factor;
       const cell = pw.fuelCell;
-      if (cell && cell.running && (levelAt(cell.manifold, ut, 0, cell.manifold.capacity) > cell.manifold.capacity * EPS || cell.manifold.refilling)) rank1 += cell.watts;
+      if (cell && cell.running && (levelAt(cell.manifold, ut, 0, cell.manifold.capacity) > cell.manifold.capacity * EPS || cell.manifold.refilling)) rank1 += cell.watts * cell.heatRoom;
     }
     // Loads by class (POW-18).
     let high = 0;
@@ -378,7 +381,8 @@ export class MockBus {
       if (cell) {
         const m = cell.manifold;
         const gives = cell.running && (levelAt(m, ut, 0, m.capacity) > m.capacity * EPS || m.refilling);
-        o.cell = gives ? cell.watts * k1 : 0;
+        o.cell = gives ? cell.watts * cell.heatRoom * k1 : 0;
+        o.cellHeldBack = gives && cell.heatRoom < 1 && k1 >= 1 - EPS;
         const burn = cell.watts > 0 ? (o.cell / cell.watts) * cell.reactants : 0;
         setRate(m, (m.refilling ? m.refillRate : 0) - burn, ut, 0, m.capacity);
       }
@@ -452,6 +456,7 @@ export class MockBus {
     if (cell) {
       const m = cell.manifold;
       device(KIND.FUEL_CELL, cell.watts, o.cell, cell.running, {
+        heldBack: o.cellHeldBack,
         startBelow: cell.startBelow,
         stopAbove: cell.stopAbove,
         manifold: { level: { ut: m.ut, value: m.value, rate: m.rate, min: 0, max: m.capacity }, capacity: m.capacity, refilling: m.refilling },
@@ -550,12 +555,13 @@ export function rtgFactor(seconds: number): number {
 }
 
 /** The single Fuel Cell (data/Parts/Stock/FuelCell.toml). */
-export const fuelCell = (ut: number, opts: { running?: boolean; manifold?: number; fed?: boolean } = {}): MockFuelCell => ({
+export const fuelCell = (ut: number, opts: { running?: boolean; manifold?: number; fed?: boolean; heatRoom?: number } = {}): MockFuelCell => ({
   watts: 2500,
   startBelow: 0.2,
   stopAbove: 0.8,
   running: opts.running ?? false,
   reactants: 0.000496 + 0.000231,
+  heatRoom: opts.heatRoom ?? 1,
   manifold: {
     capacity: 1.466,
     value: 1.466 * (opts.manifold ?? 1),

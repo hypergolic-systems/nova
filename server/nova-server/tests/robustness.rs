@@ -98,10 +98,20 @@ fn pieces(lane: u32, msg: cp::client_to_server::Kind, bytes: usize) -> Vec<cp::c
 fn a_command_goes_between_the_pieces_of_an_upload() {
     let server = TestServer::start(&[]);
     let a = server.process.announcement.clone();
+    // A connection dropped is gone once the server has seen it close, and
+    // until then the next is answered that another client is connected.
     let hello = || {
-        let mut conn = Connection::open(&a.control).unwrap();
-        conn.hello(cp::PROTOCOL, &a.token, "").unwrap().unwrap();
-        conn
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let mut conn = Connection::open(&a.control).unwrap();
+            match conn.hello(cp::PROTOCOL, &a.token, "").unwrap() {
+                Ok(_) => return conn,
+                Err(r) if r.reason == cp::RejectReason::Busy as i32 && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(r) => panic!("rejected: {}", r.message),
+            }
+        }
     };
     let command = |id: u32, op: cp::command::Op| cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) });
     // A command of several megabytes, which the server answers (there is no

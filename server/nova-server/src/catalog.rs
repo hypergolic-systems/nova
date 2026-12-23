@@ -25,7 +25,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: twenty-one parts of its own) and two
+//! compiled into it (`fixtures/GameData`: twenty-two parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -44,14 +44,19 @@ use crate::meshes::{MeshLibrary, Resolved, ShapeKey};
 
 use crate::defs::{self, NodeSet, SourceFile};
 use crate::journal::pj;
+use crate::thermal::Faces;
 
 /// Standard gravity used to turn specific impulse into mass flow, m/s².
 pub const G0: f64 = 9.80665;
 
 pub const ELECTRIC_CHARGE: &str = "Electric Charge";
-/// The heat a vessel's parts make and its radiators reject, joules
-/// (thermal.md THERM-1). Not a resource of the definition files.
+/// The heat an RTG's own mass holds, joules (thermal.md THERM-4). Not a
+/// resource of the definition files.
 pub const HEAT: &str = "Heat";
+/// What a vessel's heat bus carries, joules: the room there is for heat,
+/// which radiators make and heat sources use up (thermal.md THERM-1). Not a
+/// resource of the definition files.
+pub const COLD: &str = "Cold";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResourceDef {
@@ -72,6 +77,19 @@ pub struct ResourceDef {
     /// has mass. Not electric charge (joules, in a battery), and not solid
     /// propellant, which only a tank built for it holds (`holds`).
     pub fluid: bool,
+    /// What it does for the heat bus of a vessel that carries it, for the
+    /// one resource that is coolant (thermal.md THERM-7).
+    pub coolant: Option<CoolantDef>,
+}
+
+/// What a litre of coolant does with heat (thermal.md THERM-7), worked out
+/// from its definition's figures.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct CoolantDef {
+    /// The heat that takes it from cold to warm.
+    pub held_j_per_l: f64,
+    /// The heat that boils it away.
+    pub evaporation_j_per_l: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -470,6 +488,8 @@ pub struct PartDef {
     pub rtg_heat: Option<RtgHeatDef>,
     /// A radiator (thermal.md THERM-2, THERM-3).
     pub radiator: Option<RadiatorDef>,
+    /// An evaporator (thermal.md THERM-8).
+    pub evaporator: Option<EvaporatorDef>,
     /// A probe core's store of commands (command.md CMD-1).
     pub probe: Option<ProbeDef>,
     /// RCS nozzles (control.md).
@@ -662,6 +682,27 @@ pub struct RadiatorDef {
     pub pump_w_per_w: f64,
     /// A radiator that unfolds; `None` for a fixed panel, always out.
     pub deploy: Option<DeployDef>,
+    /// Which of its sides the sun can fall on.
+    pub faces: Faces,
+    /// Which way its face looks, a unit vector in the part's own axes, from
+    /// the box KSP reports ([`crate::thermal::facing`]). `None` for a
+    /// folding one and until KSP has said: sunlight costs it nothing.
+    pub normal: Option<[f64; 3]>,
+}
+
+impl RadiatorDef {
+    /// What its pump draws with the radiator at full, watts: at the greater
+    /// of its two figures (POW-24, POW-28).
+    pub fn pump_w(&self) -> f64 {
+        self.pump_w_per_w * self.vacuum_w.max(self.atm_w)
+    }
+}
+
+/// A part that boils coolant overboard (thermal.md THERM-8).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct EvaporatorDef {
+    /// The most heat it takes off the heat bus, watts.
+    pub cooling_w: f64,
 }
 
 /// A communications antenna as its definition and KSP describe it (COMM-2).
@@ -785,7 +826,7 @@ impl LegGeometry {
     }
 }
 
-/// A panel's unfolding.
+/// The unfolding of a panel, a radiator, an antenna or a landing leg.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeployDef {
     /// The model's animation, by name.
@@ -794,7 +835,8 @@ pub struct DeployDef {
     pub retractable: bool,
     /// From KSP: how long the animation takes, seconds (`None` until KSP
     /// has said; zero where the model has no animation, which unfolds the
-    /// panel at once, as the old design did).
+    /// part at once, as the old design did). A landing leg's is its
+    /// definition's.
     pub seconds: Option<f64>,
 }
 
@@ -856,6 +898,27 @@ impl PartDef {
         self.antenna.as_ref().and_then(|a| a.deploy.as_ref())
     }
 
+    /// KSP's model has something to say of how it faces the sun or unfolds
+    /// ([`Self::set_solar_geometry`]): a solar panel, a folding radiator or
+    /// a deployable antenna. How long a landing leg takes is its
+    /// definition's.
+    pub fn measured_unfolding(&self) -> bool {
+        self.solar.is_some() || self.panel_deploy().is_some() || self.antenna_deploy().is_some()
+    }
+
+    /// Take the sun axis of its panel and the length of its deploy
+    /// animation, s, as KSP measured them.
+    fn set_solar_geometry(&mut self, axis: [f64; 3], deploy_seconds: f64) {
+        if let Some(solar) = self.solar.as_mut() {
+            solar.axis = Some(axis);
+        }
+        let panel = self.solar.as_mut().and_then(|s| s.deploy.as_mut());
+        let radiator = self.radiator.as_mut().and_then(|r| r.deploy.as_mut());
+        let antenna = self.antenna.as_mut().and_then(|a| a.deploy.as_mut());
+        for deploy in [panel, radiator, antenna].into_iter().flatten() {
+            deploy.seconds = Some(deploy_seconds);
+        }
+    }
 }
 
 /// Whether parts with these definitions have something to command them
@@ -875,6 +938,9 @@ pub fn has_command_part<'a>(defs: impl IntoIterator<Item = Option<&'a PartDef>>)
 pub struct FuelCellDef {
     /// Electrical output at full activity, watts.
     pub watts: f64,
+    /// Heat it gives off at full activity, watts, for the vessel's cooling
+    /// to take (POW-14).
+    pub waste_heat_w: f64,
     /// Reactants and their consumption at full activity, litres per second.
     pub reactants: Vec<(String, f64)>,
     pub start_below: f64,
@@ -1088,8 +1154,9 @@ pub struct Catalog {
     configs: Option<BTreeMap<String, ConfigPart>>,
     /// What a connected KSP reported: its parts and their attach nodes.
     reported: Option<BTreeMap<String, NodeSet>>,
-    /// What KSP's models say of solar panels: the axis, in part axes, and
-    /// how long the deploy animation takes (`ReportPartGeometry`).
+    /// What KSP's models say of solar panels, folding radiators and
+    /// deployable antennas: a panel's axis, in part axes, and how long the
+    /// deploy animation takes (`ReportPartGeometry`).
     solar_geometry: BTreeMap<String, ([f64; 3], f64)>,
     /// Each defined part's `Fixed` shape as its `PART` config assembles
     /// ([`crate::meshes::assemble_from_config`]), and what was wrong with it.
@@ -1134,23 +1201,15 @@ impl Catalog {
         &self.atmospheres
     }
 
-    /// Take what KSP's model says of a solar panel or deployable antenna:
-    /// the sun axis (panels) and how long the deploy animation takes.
-    /// Returns whether the part has a panel or deployable antenna.
+    /// Take what KSP's model says of a solar panel, folding radiator or
+    /// deployable antenna: the sun axis (panels) and how long the deploy
+    /// animation takes. Returns whether the part is one of them.
     pub fn set_solar_geometry(&mut self, name: &str, axis: [f64; 3], deploy_seconds: f64) -> bool {
-        let Some(part) = self.parts.get(name).filter(|p| p.solar.is_some() || p.antenna.as_ref().is_some_and(|a| a.deploy.is_some())) else {
+        let Some(part) = self.parts.get(name).filter(|p| p.measured_unfolding()) else {
             return false;
         };
         let mut part = PartDef::clone(part);
-        if let Some(solar) = part.solar.as_mut() {
-            solar.axis = Some(axis);
-            if let Some(deploy) = solar.deploy.as_mut() {
-                deploy.seconds = Some(deploy_seconds);
-            }
-        }
-        if let Some(deploy) = part.antenna.as_mut().and_then(|a| a.deploy.as_mut()) {
-            deploy.seconds = Some(deploy_seconds);
-        }
+        part.set_solar_geometry(axis, deploy_seconds);
         self.solar_geometry.insert(name.to_string(), (axis, deploy_seconds));
         self.parts.insert(name.to_string(), Arc::new(part));
         true
@@ -1395,7 +1454,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): twenty-one parts of its own, the crafts built from
+    /// (`fixtures/GameData`): twenty-two parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -1470,16 +1529,11 @@ impl Catalog {
                 part.variant_nodes.clear();
                 part.bounds = None;
             }
+            if let Some(r) = part.radiator.as_mut() {
+                r.normal = crate::thermal::facing(r.faces, part.bounds, part.surface_node.as_ref());
+            }
             if let Some((axis, seconds)) = self.solar_geometry.get(&def.name) {
-                if let Some(solar) = part.solar.as_mut() {
-                    solar.axis = Some(*axis);
-                    if let Some(deploy) = solar.deploy.as_mut() {
-                        deploy.seconds = Some(*seconds);
-                    }
-                }
-                if let Some(deploy) = part.antenna.as_mut().and_then(|a| a.deploy.as_mut()) {
-                    deploy.seconds = Some(*seconds);
-                }
+                part.set_solar_geometry(*axis, *seconds);
             }
             if let Some(leg) = part.leg.as_mut() {
                 leg.geometry = self.leg_geometry.get(&def.name).cloned();
@@ -1587,7 +1641,7 @@ impl Catalog {
 
     /// Take what KSP's models say of the parts the server named in its
     /// answer to the install report (`ReportPartGeometry`): where each solar
-    /// panel faces and how long a panel or antenna takes to unfold
+    /// panel faces and how long a panel, radiator or antenna takes to unfold
     /// (`parts`), what its actuators are, and each simulated part's meshes
     /// per state (`meshes`; Decisions 2, 12, 19, 20).
     ///
@@ -1953,7 +2007,7 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its twenty-one
+/// The fixture's KSP side, compiled in: the `PART` configs of its twenty-two
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
@@ -1961,6 +2015,7 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/crewPod.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/crewPod.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
+    ("NovaFixture/Parts/evaporator.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/evaporator.cfg")),
     ("NovaFixture/Parts/fixtureChute.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureChute.cfg")),
     ("NovaFixture/Parts/fixtureFin.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureFin.cfg")),
     ("NovaFixture/Parts/fixtureNoseCone.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureNoseCone.cfg")),
@@ -1988,6 +2043,7 @@ pub const FIXTURE_MODELS: &[(&str, &[u8])] = &[
     ("NovaFixture/Models/crewPod.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/crewPod.mu")),
     ("NovaFixture/Models/cryoTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/cryoTank.mu")),
     ("NovaFixture/Models/decoupler.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/decoupler.mu")),
+    ("NovaFixture/Models/evaporator.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/evaporator.mu")),
     ("NovaFixture/Models/fixtureChute.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureChute.mu")),
     ("NovaFixture/Models/fixtureFin.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureFin.mu")),
     ("NovaFixture/Models/fixtureNoseCone.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureNoseCone.mu")),
@@ -2016,6 +2072,7 @@ pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/crewPod.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/crewPod.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
+    ("Nova/Data/Parts/evaporator.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/evaporator.toml")),
     ("Nova/Data/Parts/fixtureChute.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureChute.toml")),
     ("Nova/Data/Parts/fixtureFin.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureFin.toml")),
     ("Nova/Data/Parts/fixtureNoseCone.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureNoseCone.toml")),
