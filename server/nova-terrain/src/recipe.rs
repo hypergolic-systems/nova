@@ -98,6 +98,45 @@ impl Cover {
     }
 }
 
+/// How the edges run between one ground and the next.
+///
+/// A share that goes slowly from none to all is a wash of one colour into
+/// another. From afar that is what it comes to; seen near enough, there is one
+/// or the other, in patches with ragged edges, more of them the greater the
+/// share.
+#[derive(Clone, Copy)]
+struct Frayed {
+    /// From about −1 to 1.
+    by: f64,
+    /// How much of it can be seen at this spacing, 0 to 1.
+    shown: f64,
+}
+impl Frayed {
+    fn at(seed: u64, p: V, wavelength_m: f64, detail: &Detail) -> Frayed {
+        let (mut by, mut l, mut a) = (0.0, wavelength_m, 0.85);
+        for i in 0..6 {
+            let w = detail.shown(l);
+            if w <= 0.0 {
+                break;
+            }
+            by += a * w * noise(seed + 7919 * i, scale(p, 1.0 / l));
+            l *= 0.42;
+            a *= 0.80;
+        }
+        // Slowly, or the first patches to show it stand out from the rest.
+        Frayed { by, shown: smoothstep(2.0, 8.0, wavelength_m / detail.spacing_m) }
+    }
+    /// `share` (0 to 1) with an edge, frayed as `much` of its width. None
+    /// stays none and all stays all.
+    fn edge(&self, share: f64, much: f64) -> f64 {
+        if self.shown <= 0.0 || share <= 0.0 || share >= 1.0 {
+            return share;
+        }
+        let ragged = share + much * 3.4 * share * (1.0 - share) * self.by;
+        lerp(share, smoothstep(0.42, 0.58, ragged), self.shown)
+    }
+}
+
 /// Broken rock on steep ground, up to `amplitude_m` in its widest blocks.
 /// `finest` is how steep the finest ground may be here
 /// ([`Detail::steepest`]).
@@ -573,6 +612,10 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
         up += 800.0 * mask(s + 16, p, 6_000.0, 5);
         up += 700.0 * belt * land.hills;
     }
+    // What grows, lies or stands bare has an edge, and a ragged one: how that
+    // runs, and by how much more the gullies hold what the ribs shed.
+    let frayed = Frayed::at(s + 110, p, 4_000.0, detail);
+    let gully = ((shape.v - h) / 45.0).clamp(-1.0, 1.0);
     let mut snow = 0.0;
     if h > snows - 3_500.0 {
         // It does not lie on a face, and wind strips it from the ribs
@@ -595,17 +638,21 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
                 if shown > 0.0 {
                     share = lerp(share, smoothstep(0.38, 0.56, much + 0.75 * mask(s + 101, p, 1_100.0, 4)), shown);
                 }
-                snow = 0.95 * share * lies;
+                snow = 0.95 * frayed.edge(share * lies, 0.35);
             }
         }
     }
-    let rock = smoothstep(line - 700.0, line + 300.0, up).max(smoothstep(lerp(0.42, 0.55, belt), lerp(0.75, 0.95, belt), face));
-    let thin = smoothstep(line - 1_500.0, line - 700.0, up);
+    let high = up - 260.0 * gully;
+    let rock = frayed.edge(smoothstep(line - 700.0, line + 300.0, high).max(smoothstep(lerp(0.42, 0.55, belt), lerp(0.75, 0.95, belt), face)), 0.55);
+    let thin = frayed.edge(smoothstep(line - 1_500.0, line - 700.0, high), 0.8);
     // Woods, with grass about the space centre, whose own lawns are, and thinner
     // where a site has them cleared.
     let mut woods = smoothstep(line - 700.0, line - 1_600.0, up) * smoothstep(5_500.0, 15_000.0, site) * (1.0 - land.cleared);
     if woods > 0.0 {
         woods *= smoothstep(-0.30, 0.25, land.wooded);
+        // Trees stand thickest in the gullies, leave steep ground, and have
+        // clearings everywhere.
+        woods = frayed.edge(woods * (0.78 - 0.45 * smoothstep(0.25, 0.6, face) + 0.30 * gully).clamp(0.0, 1.0), 1.0);
     }
     // Two rocks, one over the other in thick folded sheets that come and go.
     let faced = smoothstep(0.35, 0.65, face).max(0.6 * rock) * calm * smoothstep(0.3, 0.0, isles);
@@ -618,7 +665,7 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
         if shown > 0.0 {
             let sheet = (shape.v + dot(p, [0.31, -0.27, 0.36])) / 620.0;
             let lies = mask(s + 90, add(scale(p, 1.0 / 2_900.0), [0.3 * sheet, 0.5 * sheet, 0.8 * sheet]), 1.0, 3);
-            share = lerp(share, smoothstep(-0.08, 0.18, lies), shown);
+            share = lerp(share, smoothstep(-0.02, 0.12, lies + 0.10 * frayed.by), shown);
         }
         dark = faced * share;
     }

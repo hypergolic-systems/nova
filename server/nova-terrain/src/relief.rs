@@ -7,7 +7,6 @@
 //!
 //! For drawing only: it changes no height, and nothing stands on it.
 
-use crate::bake::ROCK_SLOPE;
 use crate::math::{cross, dot, length, normalize, scale, smoothstep, sub, Detail, V};
 use crate::sample::{Terrain, DARK_ROCK, ROCK};
 use crate::sphere::{PatchKey, CELLS};
@@ -19,6 +18,11 @@ pub const TEXELS: usize = 128;
 pub const BORDER: usize = 4;
 /// The patch itself.
 pub const INNER: usize = TEXELS - 2 * BORDER;
+
+/// The cosines of the slopes a relief has bare rock from and nothing else
+/// from: about the middle of `ROCK_SLOPE`'s, which are wide apart since what
+/// is drawn by them alone has one slope for some twenty pixels.
+const BARE: [f64; 2] = [0.80, 0.74];
 
 /// The farthest apart that what is as wide as a hill is worked out at every
 /// fourth place, m.
@@ -67,9 +71,8 @@ impl PatchKey {
 }
 
 impl Terrain {
-    /// Whether a patch of this level has ground finer than its triangles to
-    /// show that is not in a finer patch's picture already, or that no
-    /// coarser one's shows as well.
+    /// Whether patches of this level have a relief. The finest two have not:
+    /// that of the patch two levels up shows all there is.
     pub fn has_relief(&self, level: u8) -> bool {
         level + 2 <= self.planet().max_level
     }
@@ -105,10 +108,10 @@ impl Terrain {
                 let n = scale(n, 1.0 / length(n).max(1e-9));
                 let upright = dot(n, up);
                 let m = &material[k];
-                let steep = smoothstep(ROCK_SLOPE[0], ROCK_SLOPE[1], upright) as f32;
+                let steep = smoothstep(BARE[0], BARE[1], upright);
                 let dark = if planet.dark_rock { m[DARK_ROCK] } else { 0.0 };
-                let steep = steep * (1.0 - dark);
-                out.push(Texel { lean: [dot(n, x) as f32, dot(n, y) as f32], colour: planet.colour(m, upright), rock: (m[ROCK] + dark) * (1.0 - steep) + steep });
+                let bare = steep as f32 * (1.0 - dark);
+                out.push(Texel { lean: [dot(n, x) as f32, dot(n, y) as f32], colour: planet.colour_by(m, upright, steep), rock: (m[ROCK] + dark) * (1.0 - bare) + bare });
             }
         }
         out
