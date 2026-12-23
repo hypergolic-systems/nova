@@ -112,6 +112,9 @@ pub(crate) struct Touched {
     /// It was on the ground when it pushed (an impact also stops points
     /// about to strike: `IMPACT_S`).
     pub pressed: bool,
+    /// It was on the ground and closing on it in an impact, whether or not
+    /// any of what stopped the vessel came out at it.
+    pub struck: bool,
     /// It is on the strut of a leg that slides.
     pub leg: Option<usize>,
     key: [u32; 5],
@@ -300,6 +303,8 @@ impl VesselGround {
         let mut change = (V3::ZERO, V3::ZERO);
         // What each point pushed, N·s, and whether it is on the ground.
         let mut pushes: Vec<(f64, bool)> = Vec::new();
+        // Those of them that struck: on the ground, and closing on it.
+        let mut hits = BTreeSet::new();
         self.limits.clear();
         if biased {
             self.start = at;
@@ -437,6 +442,7 @@ impl VesselGround {
             for ((_, _, on), push) in points.iter().zip(&mut pushes) {
                 push.1 = *on;
             }
+            hits = on.iter().filter(|p| when(p).is_some()).map(|p| p.key).collect();
             self.points = points.into_iter().map(|p| p.0).chain(feet).collect();
             pushes.extend(feet_pushes);
         } else if im > 0.0 && !self.points.is_empty() {
@@ -527,12 +533,16 @@ impl VesselGround {
         if !biased {
             self.push = push;
             self.applied = (V3::ZERO, V3::ZERO);
-            for (p, &(push, on)) in self.points.iter().zip(&pushes).filter(|(_, p)| p.0 > 0.0) {
+            // (Of what strikes together, all the push may come out at points
+            // that were only about to: what was on the ground struck it all
+            // the same.)
+            for (p, &(push, on)) in self.points.iter().zip(&pushes).filter(|(p, of)| of.0 > 0.0 || hits.contains(&p.key)) {
+                let (on, struck) = (on && push > 0.0, hits.contains(&p.key));
                 match self.index.get(&p.key).map(|&i| &mut self.touched[i]) {
-                    Some(t) => (t.impulse, t.pressed) = (t.impulse + push, t.pressed || on),
+                    Some(t) => (t.impulse, t.pressed, t.struck) = (t.impulse + push, t.pressed || on, t.struck || struck),
                     None => {
                         self.index.insert(p.key, self.touched.len());
-                        self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: push, pressed: on, leg: hulls[p.key[0] as usize].leg.filter(|&l| legs[l].slides()), key: p.key });
+                        self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: push, pressed: on, struck, leg: hulls[p.key[0] as usize].leg.filter(|&l| legs[l].slides()), key: p.key });
                     }
                 }
             }
@@ -558,7 +568,7 @@ impl VesselGround {
         for p in &self.points {
             match self.index.get(&p.key).map(|&i| &mut self.touched[i]) {
                 Some(t) => (t.body, t.normal, t.gap, t.near) = (p.body, p.normal, p.gap, true),
-                None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: 0.0, pressed: false, leg: hulls[p.key[0] as usize].leg.filter(|&l| legs[l].slides()), key: p.key }),
+                None => self.touched.push(Touched { part: p.part, body: p.body, normal: p.normal, gap: p.gap, near: true, impulse: 0.0, pressed: false, struck: false, leg: hulls[p.key[0] as usize].leg.filter(|&l| legs[l].slides()), key: p.key }),
             }
         }
         for t in &mut self.touched {
