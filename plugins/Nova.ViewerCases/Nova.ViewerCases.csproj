@@ -37,6 +37,7 @@
     <Compile Include="../Nova.Client/Planet/GroundChanges.cs" Link="Client/GroundChanges.cs" />
     <Compile Include="../Nova.Client/Planet/Judgement.cs" Link="Client/Judgement.cs" />
     <Compile Include="../Nova.Client/Planet/PatchGrid.cs" Link="Client/PatchGrid.cs" />
+    <Compile Include="../Nova.Client/Planet/ReliefFrame.cs" Link="Client/ReliefFrame.cs" />
     <Compile Include="../Nova.Client/Planet/SeaWaves.cs" Link="Client/SeaWaves.cs" />
     <Compile Include="../Nova.Client/Planet/LavaFlow.cs" Link="Client/LavaFlow.cs" />
     <Compile Include="../Nova.Client/Planet/GroundSetting.cs" Link="Client/GroundSetting.cs" />
