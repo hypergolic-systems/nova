@@ -916,6 +916,9 @@ pub fn has_command_part<'a>(defs: impl IntoIterator<Item = Option<&'a PartDef>>)
 pub struct FuelCellDef {
     /// Electrical output at full activity, watts.
     pub watts: f64,
+    /// Heat it gives off at full activity, watts, for the vessel's cooling
+    /// to take (POW-14).
+    pub waste_heat_w: f64,
     /// Reactants and their consumption at full activity, litres per second.
     pub reactants: Vec<(String, f64)>,
     pub start_below: f64,

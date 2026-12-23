@@ -51,9 +51,10 @@ pub const CRAFTS: &[&str] = &["power"];
 /// The parts of `power`, all on the OKTO: its battery, avionics and test
 /// load; a retractable SP-W 3x2, an OX-4L that does not retract, a fixed
 /// OX-STAT; a Z-100; a fuel cell with no tank (it runs on its own store of
-/// reactants); a PB-NUK.
+/// reactants); a PB-NUK; a large radiator panel for the cell's heat
+/// (power.md POW-14).
 pub const POWER_PARTS: &[&str] =
-    &["probeCoreOcto.v2", "solarPanels1", "solarPanels4", "solarPanels5", "batteryPack", "FuelCell", "rtg"];
+    &["probeCoreOcto.v2", "solarPanels1", "solarPanels4", "solarPanels5", "batteryPack", "FuelCell", "rtg", "radPanelLg"];
 
 /// What KSP would say of the panels' models: each faces, or turns about,
 /// its part's +Y; the SP-W takes 4 s to unfold and the OX-4L 6 s.

@@ -319,7 +319,7 @@ Beyond mass, tanks, batteries, engines, decouplers, command, generators, solar p
 | `[battery] max_rate_w`, `[load] test_power_w` | The battery's rate limit; the command module's test load, a debugging aid and not a player feature. |
 | `[solar]`: `tracking`, `sun_transform`, `deploy_animation`, `retractable` | Deployable and tracking panels. |
 | `[rtg]` | The old RTG: decay and heat. |
-| `[fuel_cell]`: `manifold_l`, `manifold_refill_l_per_s`, `start_below`, `stop_above` | The old cell's internal reactant buffer; its start and stop thresholds (start below 20 % charge, stop above 80 %), which were code in the old design and are data. |
+| `[fuel_cell]`: `waste_heat_w`, `manifold_l`, `manifold_refill_l_per_s`, `start_below`, `stop_above` | The heat it gives off at full output (`design/power.md` POW-14): with `power_w`, the energy of the hydrogen it burns. The old cell's internal reactant buffer; its start and stop thresholds (start below 20 % charge, stop above 80 %), which were code in the old design and are data. |
 | `[decoupler]`: `explosive_node`, `[[decoupler.crossfeed]]` | Which joint goes; the old per-decoupler crossfeed list, which D8 replaces. |
 | `[antenna]`, `[docking_port]`, `[data_storage]`, `[light]`, `[thermometer]`, `[mystery_goo]`, `[radiator]` | One table per old module. |
 | `[landing_leg]` | What a leg is beyond its model (`design/landing-legs.md`): its motor (`motor_power_w`, `deploy_s`, `lift_n`), its suspension (`travel_m`, `preload_n`, `spring_n_per_m`, `damping_in_n_s_per_m`, `damping_out_n_s_per_m`) and its stop (`strength_n`, `stop_m`). Where its strut and foot are is the model's, and KSP's report. |

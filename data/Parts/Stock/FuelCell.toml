@@ -17,6 +17,7 @@ dry_mass_kg = 50           # stock's mass: the patch leaves it alone
 
 [fuel_cell]
 power_w = 2500
+waste_heat_w = 1667        # at full output: the 40 % of the hydrogen's energy that is not power
 start_below = 0.2          # FuelCell.cs: it starts when a battery falls to this
 stop_above = 0.8           # and stops when one has risen to this
 # Internal manifold sized for ~33 min runtime per refill cycle.

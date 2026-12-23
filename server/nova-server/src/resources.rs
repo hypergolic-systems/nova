@@ -124,7 +124,8 @@
 //!   ([`Sim::watch_total`], POW-15), and runs all the time on a vessel with
 //!   no battery. It draws from its manifold, a store of its own, which a
 //!   load refills from the tanks of its stage when the manifold falls to a
-//!   tenth, until it is full (POW-16).
+//!   tenth, until it is full (POW-16). It uses cold for the heat it gives
+//!   off, so it runs no further than its heat has somewhere to go (POW-14).
 //! - An RCS part is an engine-class load on the propellant nodes of its
 //!   stage, as an engine is (ENG-19); its demand is the mean of the
 //!   nozzle throttles of the answer KSP applied (CTL-22).
@@ -146,9 +147,10 @@
 //! five degrees of that motion. Its strength is handed over in steps of
 //! 1 %, each at a time worked out ahead ([`sun_strength_until`]).
 //!
-//! Not modelled: the heat of anything but RTGs and cryocoolers, Isp
-//! against pressure, decoupler crossfeed rules, pipe rate limits, eclipses
-//! by daughter bodies (decision D9) or by the parent body, terrain.
+//! Not modelled: the heat of anything but RTGs, cryocoolers and fuel
+//! cells, Isp against pressure, decoupler crossfeed rules, pipe rate
+//! limits, eclipses by daughter bodies (decision D9) or by the parent body,
+//! terrain.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -694,6 +696,11 @@ impl Layout {
             if let Some(cell) = &def.fuel_cell {
                 let demand = if part.fuel_cell_running { 1.0 } else { 0.0 };
                 let mut p = Process::producer(FUEL_CELL_RANK).named("fuel cell").demand(demand).output(bus, cell.watts);
+                if cell.waste_heat_w > 0.0 {
+                    // With nowhere for its heat to go it does not run
+                    // (POW-14).
+                    p = p.input(cold_bus, cell.waste_heat_w);
+                }
                 match (&part.manifold, cell.manifold) {
                     (Some(m), Some(md)) if m.capacity > 0.0 && cell.reactants.iter().map(|r| r.1).sum::<f64>() > 0.0 => {
                         // The cell burns from its manifold; a load fills
@@ -5241,7 +5248,8 @@ mod tests {
     #[test]
     fn therm_8_a_fuel_cell_does_not_run_for_an_evaporator() {
         // The RTG covers the core's load; the cell is switched on, and the
-        // coolant is all warm. Then the RTG gives less than the load.
+        // coolant is all warm, so that a radiator takes the cell's heat. Then
+        // the RTG gives less than the load.
         use crate::power_tests::{coolant_tank, part as craft_part};
         for (electric, cell) in [(125.0, 0.0), (10.0, (30.0 - 10.0) / 50.0)] {
             for on in [false, true] {
@@ -5251,6 +5259,7 @@ mod tests {
                     craft_part("hotRtg", Some(0)),
                     craft_part("fuelCell", Some(0)),
                     craft_part("evaporator", Some(0)),
+                    craft_part("radiator", Some(0)),
                     coolant_tank(0, 100.0, 100.0),
                     catalog::CraftPart { tanks: Some(reactants.to_vec()), ..craft_part("serviceTank", Some(0)) },
                 ];
@@ -5269,9 +5278,132 @@ mod tests {
         }
     }
 
+    // ---- Fuel cells' heat (power.md POW-14) ---------------------------------
+
+    fn cell_def() -> catalog::FuelCellDef {
+        catalog::Catalog::builtin().part("fuelCell").unwrap().fuel_cell.clone().unwrap()
+    }
+
+    /// A core that draws `load` watts, with a flat battery or none, so that
+    /// its fuel cell is on; a radiator of `radiator` watts (none at 0) and
+    /// `litres` of ammonia.
+    fn on_a_cell(load: f64, battery: bool, radiator: f64, litres: f64) -> (World, Sims, VesselId) {
+        use crate::power_tests::{coolant_tank, part as craft_part};
+        let reactants = ["Liquid Hydrogen", "Liquid Oxygen"].map(|r| catalog::TankDef::full(r.to_string(), 100.0, catalog::TIER_MLI));
+        let craft = vec![
+            craft_part("probeCore", None),
+            craft_part("fuelCell", Some(0)),
+            craft_part("radiator", Some(0)),
+            catalog::CraftPart { tanks: Some(reactants.to_vec()), ..craft_part("serviceTank", Some(0)) },
+            coolant_tank(0, 100.0, litres),
+        ];
+        let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
+        let core = part_mut(&mut w, v, "probeCore");
+        match battery {
+            true => core.battery.as_mut().unwrap().level = Level::constant(0.0, 0.0),
+            false => core.battery = None,
+        }
+        redefine(&mut w, v, "probeCore", |d| d.load_watts = load);
+        redefine(&mut w, v, "radiator", |d| match radiator > 0.0 {
+            true => d.radiator.as_mut().unwrap().vacuum_w = radiator,
+            false => d.radiator = None,
+        });
+        let mut sims = Sims::strict();
+        sims.sync(&mut w, &bodies());
+        (w, sims, v)
+    }
+
+    /// The fuel cell's output as a share of its rating.
+    fn cell_share(w: &World, v: VesselId) -> f64 {
+        part(w, v, "fuelCell").devices.fuel_cell
+    }
+
+    #[test]
+    fn pow_14_a_cell_gives_heat_in_proportion_to_its_output() {
+        let cell = cell_def();
+        for load in [0.0, 5.0, 20.0, 35.0, cell.watts] {
+            let (w, _, v) = on_a_cell(load, false, 500.0, 0.0);
+            assert!((cell_share(&w, v) - load / cell.watts).abs() < 1e-9, "{load} W: {}", cell_share(&w, v));
+            let rejected = 500.0 * part(&w, v, "radiator").devices.radiator;
+            assert!((rejected - cell.waste_heat_w * load / cell.watts).abs() < 1e-9, "{load} W: the radiator takes {rejected} W");
+        }
+    }
+
+    #[test]
+    fn a_cell_whose_heat_has_nowhere_to_go_is_turned_down() {
+        // POW-14: to nothing with no cooling at all, and it burns nothing;
+        // otherwise to the output whose heat the radiators take.
+        let cell = cell_def();
+        for share in [0.0, 0.25, 0.6, 1.0] {
+            let (mut w, mut sims, v) = on_a_cell(cell.watts, false, share * cell.waste_heat_w, 0.0);
+            assert!((cell_share(&w, v) - share).abs() < 1e-9, "{share}: {}", cell_share(&w, v));
+            assert!((part(&w, v, "probeCore").devices.load - share).abs() < 1e-9);
+            let (before, boiled) = (total(&w, v, "Liquid Hydrogen", 0.0), hydrogen_boiled(&w, v));
+            sims.advance(&mut w, &bodies(), 1000.0);
+            let burnt = before - total(&w, v, "Liquid Hydrogen", 1000.0) - 1000.0 * boiled;
+            assert!((burnt - 1000.0 * share * cell.reactants[0].1).abs() < 1e-9, "{share}: {burnt} L");
+        }
+    }
+
+    /// Litres of hydrogen a second that boil off.
+    fn hydrogen_boiled(w: &World, v: VesselId) -> f64 {
+        w.vessels[&v].parts.iter().flat_map(|p| &p.tanks).filter(|t| t.resource == "Liquid Hydrogen").map(|t| t.boiloff_rate).sum()
+    }
+
+    #[test]
+    fn pow_14_a_cell_runs_on_cold_coolant_until_it_is_warm_and_then_on_the_radiators() {
+        // For a load, and for a battery that is charging.
+        let cell = cell_def();
+        for battery in [false, true] {
+            let load = if battery { 0.0 } else { cell.watts };
+            let radiator = 0.2 * cell.waste_heat_w;
+            let (mut w, mut sims, v) = on_a_cell(load, battery, radiator, 0.1);
+            let full = 0.1 * held_per_litre() / (cell.waste_heat_w - radiator);
+            assert!((cell_share(&w, v) - 1.0).abs() < 1e-9, "battery {battery}: {}", cell_share(&w, v));
+            sims.advance(&mut w, &bodies(), full - 1e-3);
+            assert!((cell_share(&w, v) - 1.0).abs() < 1e-9, "at full until the coolant is warm");
+            assert!((warm(&w, v) - 1.0).abs() < 1e-4, "{}", warm(&w, v));
+            sims.advance(&mut w, &bodies(), full + 1.0);
+            assert!((cell_share(&w, v) - 0.2).abs() < 1e-9, "battery {battery}: {}", cell_share(&w, v));
+            assert_eq!(warm(&w, v), 1.0);
+        }
+    }
+
+    #[test]
+    fn therm_5_short_of_cooling_avionics_outlast_coolers() {
+        // A cooler and the avionics on a cell, with too few radiators for
+        // the heat of both: first come the avionics, and the cooler has
+        // cold only once they have all their power.
+        use crate::power_tests::part as craft_part;
+        let cell = cell_def();
+        let avionics = 30.0 / cell.watts * cell.waste_heat_w;
+        let mut last = 0.0;
+        for room in [0.5 * avionics, avionics, avionics + 1.0, avionics + 2.0, 500.0] {
+            let craft = vec![craft_part("probeCore", None), craft_part("fuelCell", Some(0)), craft_part("radiator", Some(0)), craft_part("cryoTank", Some(0))];
+            let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
+            part_mut(&mut w, v, "probeCore").battery = None;
+            part_mut(&mut w, v, "cryoTank").tanks[0].cooling_stage = 1;
+            without_radiator(&mut w, v, "cryoTank");
+            redefine(&mut w, v, "radiator", |d| d.radiator.as_mut().unwrap().vacuum_w = room);
+            let mut sims = Sims::strict();
+            sims.sync(&mut w, &bodies());
+            let load = part(&w, v, "probeCore").devices.load;
+            let cooler = part(&w, v, "cryoTank").tanks[0].cooler_stages[0].activity;
+            assert!((load - (room / avionics).min(1.0)).abs() < 1e-9, "{room} W: avionics at {load}");
+            assert!(cooler < 1e-9 || load > 1.0 - 1e-9, "{room} W: the cooler runs at {cooler} with the avionics at {load}");
+            assert!(cooler >= last, "{room} W: more room, no less cooling");
+            if room > avionics + 0.5 && room < 500.0 {
+                assert!(cooler > 0.0 && cooler < 1.0, "{room} W: the cooler has what is left: {cooler}");
+                assert!((part(&w, v, "radiator").devices.radiator - 1.0).abs() < 1e-9, "every watt of room is used");
+            }
+            last = cooler;
+        }
+        assert!((last - 1.0).abs() < 1e-9, "with room for both, both run");
+    }
+
     #[test]
     fn heat_is_conserved_with_and_without_coolant() {
-        // THERM-1, THERM-7, THERM-8: whatever is aboard and whatever is
+        // THERM-1, THERM-7, THERM-8, POW-14: whatever is aboard and whatever is
         // switched, what is made less what is rejected and evaporated is
         // what the coolant and the RTGs come to hold, and the warmth that
         // leaves with the litres taken off at each step.
@@ -5283,7 +5415,7 @@ mod tests {
             state ^= state << 17;
             (state >> 11) as f64 / (1u64 << 53) as f64
         };
-        let (mut warmed, mut without, mut stepped, mut dried) = (0, 0, 0, 0);
+        let (mut warmed, mut without, mut stepped, mut dried, mut on_cells) = (0, 0, 0, 0, 0);
         for run in 0..40 {
             let mut craft = vec![craft_part("probeCore", None), craft_part("cryoTank", Some(0))];
             for _ in 0..1 + (random() * 3.0) as usize {
@@ -5298,6 +5430,11 @@ mod tests {
             }
             for _ in 0..(random() * 3.0) as usize {
                 craft.push(craft_part("evaporator", Some(0)));
+            }
+            // Every other craft has fuel cells, on the cryogenic tank's
+            // hydrogen and oxygen.
+            for _ in 0..2 * (run % 2) {
+                craft.push(craft_part("fuelCell", Some(0)));
             }
             let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
             put_on_rails(&mut w, v);
@@ -5322,7 +5459,8 @@ mod tests {
                             h.waste_w(d.generator_watts) * catalog::rtg_decay(d.rtg_half_life.unwrap(), p.rtg_since.unwrap(), w.ut).0 - h.vacuum_rejection_w * p.devices.rtg_passive
                         });
                         let cooler: f64 = p.tanks.iter().map(|t| t.cooler_heat()).sum();
-                        rtg + cooler - d.radiator.as_ref().map_or(0.0, |r| r.vacuum_w) * p.devices.radiator - d.evaporator.map_or(0.0, |e| e.cooling_w) * p.devices.evaporator
+                        let cell = d.fuel_cell.as_ref().map_or(0.0, |c| c.waste_heat_w * p.devices.fuel_cell);
+                        rtg + cooler + cell - d.radiator.as_ref().map_or(0.0, |r| r.vacuum_w) * p.devices.radiator - d.evaporator.map_or(0.0, |e| e.cooling_w) * p.devices.evaporator
                     })
                     .sum()
             };
@@ -5349,6 +5487,12 @@ mod tests {
                     h.vacuum_rejection_w = 1000.0 * random();
                     h.thermal_mass_j_per_k = 1.0e6;
                     p.def = Some(std::sync::Arc::new(def));
+                }
+                // More than the RTGs can power, or less.
+                if let Some(core) = vessel.parts.iter_mut().find(|p| p.name == "probeCore" && run % 2 == 1) {
+                    let mut def = (**core.def.as_ref().unwrap()).clone();
+                    def.load_watts = 500.0 * random();
+                    core.def = Some(std::sync::Arc::new(def));
                 }
                 for t in vessel.parts.iter_mut().flat_map(|p| &mut p.tanks) {
                     t.cooling_stage = if random() < 0.5 { 0 } else { t.cooling_max_stage() };
@@ -5377,6 +5521,9 @@ mod tests {
                         }
                     }
                     moved += watts.abs() * (next - from);
+                    if w.vessels[&v].parts.iter().any(|p| p.devices.fuel_cell > 0.0) {
+                        on_cells += 1;
+                    }
                 }
             }
             let gained = holds(&w) - start;
@@ -5389,5 +5536,6 @@ mod tests {
         }
         assert!(warmed > 0 && without > 0, "{warmed} runs warmed their coolant, {without} had none");
         assert!(stepped > 0 && dried > 0, "{stepped} steps, {dried} runs dry");
+        assert!(on_cells > 0, "no fuel cell ran");
     }
 }

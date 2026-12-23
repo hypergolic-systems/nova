@@ -931,6 +931,7 @@ fn therm_6_a_radiators_rating_is_told_as_the_sun_comes_and_goes() {
     rig.subscribe(9, TopicKind::VesselThermal, v);
     let vessel = &rig.core.world().vessels[&v];
     let cryo = vessel.parts.iter().find(|p| p.name == "cryoTank").unwrap().id;
+    let other = vessel.parts.iter().find(|p| p.name == "radiator").unwrap().id;
     let share = nova_server::thermal::layout(vessel, 1.0).radiator(cryo);
     assert!(share < 0.7, "the sun is on it: {share}");
 
@@ -952,7 +953,12 @@ fn therm_6_a_radiators_rating_is_told_as_the_sun_comes_and_goes() {
             .expect("the thermal topic");
         let lit = rig.core.world().vessels[&v].sunlit;
         let rating = if lit { 50.0 * share } else { 50.0 };
-        assert!((told.radiators[0].capacity - rating).abs() < 1e-9 && told.capacity == told.radiators[0].capacity, "lit {lit}: {told:?}");
+        let of = |part: u32| told.radiators.iter().find(|r| r.part == part).unwrap().capacity;
+        assert!((of(cryo) - rating).abs() < 1e-9, "lit {lit}: {told:?}");
+        // The radiator nobody has said the facing of loses nothing to the
+        // sun, and the vessel's figure is the two together.
+        assert_eq!(of(other), 500.0, "lit {lit}: {told:?}");
+        assert!((told.capacity - (of(cryo) + of(other))).abs() < 1e-9, "lit {lit}: {told:?}");
         assert!(told.rejecting <= told.capacity);
         seen = (seen.0 | lit, seen.1 | !lit);
     }

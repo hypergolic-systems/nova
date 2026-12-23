@@ -1,6 +1,6 @@
 # Thermal
 
-Heat on a vessel: what makes it, where it goes, radiators, coolant, evaporators, and how hot an RTG grows. How rules are written and kept: [`README.md`](README.md). Where a cryocooler's heat comes from is in [`tanks.md`](tanks.md) (TANK-13, TANK-14, TANK-52); an RTG's heat in [`power.md`](power.md) (POW-67); an ion engine's in [`engines.md`](engines.md) (ENG-18). Which tank volumes can hold coolant is in [`tanks.md`](tanks.md) (TANK-3).
+Heat on a vessel: what makes it, where it goes, radiators, coolant, evaporators, and how hot an RTG grows. How rules are written and kept: [`README.md`](README.md). Where a cryocooler's heat comes from is in [`tanks.md`](tanks.md) (TANK-13, TANK-14, TANK-52); an RTG's heat in [`power.md`](power.md) (POW-67), and a fuel cell's (POW-14); an ion engine's in [`engines.md`](engines.md) (ENG-18). Which tank volumes can hold coolant is in [`tanks.md`](tanks.md) (TANK-3).
 
 Units: heat flows are watts (W), heat held is joules (J), temperatures are degrees Celsius (°C), thermal mass is joules per kelvin (J/K).
 
@@ -59,7 +59,7 @@ Open: does an RTG at its limit take damage?
 
 ## 5. Who is served first
 
-**THERM-5.** An RTG sheds what it can by itself before it puts anything on the bus. On the bus, an RTG's heat and an ion engine's (ENG-18) take the radiators' capacity before anything else; cryocoolers get what is left, and one that gets less than its heat runs that much less (TANK-14). Cryocoolers also come after the avionics: they are in the second power class (POW-18), so a shortage of power never takes it from the avionics to keep a cooler running.
+**THERM-5.** An RTG sheds what it can by itself before it puts anything on the bus. On the bus, an RTG's heat and an ion engine's (ENG-18) take the radiators' capacity before anything else. A fuel cell's heat (POW-14) has the place of the loads its power is for: first the heat of making the avionics' power, then cryocoolers, then the heat of making power for the lesser loads. So avionics on a fuel cell outlast the coolers. A cryocooler that gets less than its heat runs that much less (TANK-14). Cryocoolers also come after the avionics: they are in the second power class (POW-18), so a shortage of power never takes it from the avionics to keep a cooler running.
 
 ## 6. What there is to know
 

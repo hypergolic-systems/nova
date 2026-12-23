@@ -301,6 +301,8 @@ pub fn add_known(catalog: &mut Catalog) {
                 placed("solarPanel", Some(0), None, [0.45, 0.0, 0.0]),
                 placed("cryoTank", Some(0), None, [0.0, -1.3, 0.0]),
                 placed("fuelCell", Some(2), None, [0.0, -2.55, 0.0]),
+                // For the fuel cell's heat (POW-14).
+                placed("radiator", Some(2), None, [0.0, -1.3, 1.25]),
             ],
         ),
         (

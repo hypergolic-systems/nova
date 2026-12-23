@@ -204,7 +204,7 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     assert_eq!((booster.max_thrust, booster.isp, part("boosterEngine").dry_mass), (200_000.0, 300.0, 600.0));
 
     let cell = part("fuelCell").fuel_cell.as_ref().unwrap();
-    assert_eq!((cell.watts, cell.start_below, cell.stop_above), (50.0, 0.20, 0.80));
+    assert_eq!((cell.watts, cell.waste_heat_w, cell.start_below, cell.stop_above), (50.0, 55.0, 0.20, 0.80));
     assert_eq!(cell.reactants, vec![("Liquid Hydrogen".to_string(), 1.25e-5), ("Liquid Oxygen".to_string(), 5.8e-6)]);
     assert_eq!(part("decoupler").decoupler, Some(DecouplerDef { ejection_impulse: 500.0, explosive_node: nova_server::catalog::ExplosiveNode::Stack("top") }));
     assert!(part("boosterTank").decoupler.is_none() && !part("boosterTank").command);
@@ -273,7 +273,7 @@ fn therm_7_a_part_that_burns_the_coolant_is_refused() {
     for (what, body) in [
         ("an engine", "[engine]\nthrust_n = 1\nisp_s = 300\n[[engine.propellant]]\nresource = \"Fuel\"\nratio = 1\n[[engine.propellant]]\nresource = \"Coolant\"\nratio = 1\n"),
         ("RCS", "[rcs]\nthrust_n = 1\nisp_s = 230\n[[rcs.propellant]]\nresource = \"Coolant\"\nratio = 1\n"),
-        ("a fuel cell", "[fuel_cell]\npower_w = 50\nstart_below = 0.2\nstop_above = 0.8\n[[fuel_cell.reactant]]\nresource = \"Coolant\"\nrate_l_per_s = 0.001\n"),
+        ("a fuel cell", "[fuel_cell]\npower_w = 50\nwaste_heat_w = 55\nstart_below = 0.2\nstop_above = 0.8\n[[fuel_cell.reactant]]\nresource = \"Coolant\"\nrate_l_per_s = 0.001\n"),
     ] {
         // The same part burning something else is sound.
         assert_eq!(read(&body.replace("Coolant", "Fuel")).problems, Vec::<String>::new(), "{what}");
@@ -403,6 +403,26 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     }
     let cupola = shipped.part("cupola").unwrap();
     assert!(!cupola.command && cupola.test_load_watts > 0.0, "the cupola is not a command part (CMD-1) and has a test load (POW-21)");
+}
+
+#[test]
+fn pow_14_a_fuel_cells_power_and_heat_are_the_energy_of_its_hydrogen() {
+    // Burnt to water vapour, hydrogen gives 120 MJ/kg.
+    let hydrogen_j_per_kg = 120.0e6;
+    let shipped = Catalog::from_dirs(None, &[shipped_definitions()]);
+    for catalog in [&shipped, Catalog::builtin()] {
+        let density = catalog.resource("Liquid Hydrogen").unwrap().density;
+        let mut cells = 0;
+        for p in catalog.parts() {
+            let Some(cell) = &p.fuel_cell else { continue };
+            let litres: f64 = cell.reactants.iter().filter(|r| r.0 == "Liquid Hydrogen").map(|r| r.1).sum();
+            let burnt = litres * density * hydrogen_j_per_kg;
+            let given = cell.watts + cell.waste_heat_w;
+            assert!((given - burnt).abs() <= 0.01 * burnt, "{}: {given} W of power and heat from {burnt} W of hydrogen", p.name);
+            cells += 1;
+        }
+        assert!(cells > 0, "there is a fuel cell to check");
+    }
 }
 
 /// Whether a definition file declares `path` (dotted): a table, a key, or

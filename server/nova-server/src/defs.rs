@@ -54,6 +54,7 @@
 //!
 //! [fuel_cell]                # starts when a battery falls to start_below
 //! power_w = 50               # of its capacity, stops at stop_above
+//! waste_heat_w = 55          # at full output, for the vessel's cooling
 //! start_below = 0.2
 //! stop_above = 0.8
 //!
@@ -811,6 +812,7 @@ struct PropellantDoc {
 #[serde(deny_unknown_fields)]
 struct FuelCellDoc {
     power_w: Spanned<f64>,
+    waste_heat_w: Spanned<f64>,
     start_below: Spanned<f64>,
     stop_above: Spanned<f64>,
     manifold_l: Option<Spanned<f64>>,
@@ -1508,6 +1510,7 @@ fn part(
         };
         def.fuel_cell = Some(FuelCellDef {
             watts: place.positive(&cell.power_w, "power_w")?,
+            waste_heat_w: place.finite_at_least(&cell.waste_heat_w, 0.0, "waste_heat_w")?,
             reactants,
             start_below,
             stop_above,
@@ -2442,7 +2445,8 @@ mod tests {
             ("a truth that is neither", "command = \"maybe\"", "Parts/p.toml:4:11", "invalid type: string \"maybe\", expected a boolean"),
             ("an empty battery", "[battery]\ncapacity_j = 0", "Parts/p.toml:5:14", "`capacity_j = 0` is not a number above zero"),
             ("a NaN load", "[load]\npower_w = nan", "Parts/p.toml:5:11", "`power_w = NaN` is not a number of at least 0"),
-            ("a fuel cell that stops below where it starts", "[fuel_cell]\npower_w = 1\nstart_below = 0.8\nstop_above = 0.2", "Parts/p.toml:4:1", "must start below where it stops"),
+            ("a fuel cell that stops below where it starts", "[fuel_cell]\npower_w = 1\nwaste_heat_w = 1\nstart_below = 0.8\nstop_above = 0.2", "Parts/p.toml:4:1", "must start below where it stops"),
+            ("a fuel cell that does not say what heat it gives off", "[fuel_cell]\npower_w = 1\nstart_below = 0.2\nstop_above = 0.8", "Parts/p.toml:4:1", "missing field `waste_heat_w`"),
             ("an unknown key in a component", "[load]\npower_w = 1\nvolts = 2", "Parts/p.toml:6:1", "unknown field `volts`"),
             ("a negative impulse", "[decoupler]\nejection_impulse_ns = -1", "Parts/p.toml:5:23", "`ejection_impulse_ns = -1`"),
             ("text that is not TOML", "this is not toml", "Parts/p.toml:4:6", "expected"),
@@ -2534,6 +2538,7 @@ resource = "Fuel"
 direction = "up"
 [fuel_cell]
 power_w = 50
+waste_heat_w = 55
 start_below = 0.2
 stop_above = 0.8
 manifold_l = 1.5
@@ -2712,7 +2717,7 @@ max_force_n = 200000"#;
         assert_eq!((solar.watts, solar.tracking, solar.deploy.as_ref().map(|d| (d.animation.as_str(), d.retractable))), (60.0, true, Some(("solarpanels", false))));
         assert_eq!(p.engine.as_ref().map(|e| (e.max_thrust, e.isp)), Some((1000.0, 300.0)));
         assert_eq!(p.decoupler, Some(DecouplerDef { ejection_impulse: 10.0, explosive_node: crate::catalog::ExplosiveNode::Surface }));
-        assert_eq!(p.fuel_cell.as_ref().map(|c| (c.watts, c.manifold.map(|m| (m.capacity, m.refill_rate)))), Some((50.0, Some((1.5, 0.1)))));
+        assert_eq!(p.fuel_cell.as_ref().map(|c| (c.watts, c.waste_heat_w, c.manifold.map(|m| (m.capacity, m.refill_rate)))), Some((50.0, 55.0, Some((1.5, 0.1)))));
         // A fixed panel is simulated with its attributes.
         let d = part_with("[solar]\npower_w = 60\ntracking = false\nsun_transform = \"suncatcher\"");
         let p = &d.parts[0];

@@ -57,6 +57,12 @@ fn reactant_tank(parent: usize, fill: f64) -> CraftPart {
     CraftPart { tanks: Some(vec![tank("Liquid Hydrogen", 400.0), tank("Liquid Oxygen", 200.0)]), ..part("fuelTank", Some(parent)) }
 }
 
+/// A radiator that can take the heat of any fuel cell here (POW-14): 1 kW,
+/// with no pump.
+fn cell_radiator(parent: usize) -> CraftPart {
+    part("radPanelLg", Some(parent))
+}
+
 /// A tank volume with one tank of ammonia in it, `amount` litres of
 /// `capacity`.
 pub(crate) fn coolant_tank(parent: usize, capacity: f64, amount: f64) -> CraftPart {
@@ -349,6 +355,7 @@ fn pow15_a_fuel_cell_starts_below_a_fifth_of_the_total_charge_and_stops_above_fo
         decoupler,
         part("batteryPack", Some(4)),
         part("spotLight1.v2", Some(0)),
+        cell_radiator(0),
     ];
     let (mut w, v) = launch(&c, craft, false);
     let mut sims = sim(&mut w);
@@ -364,7 +371,7 @@ fn pow15_a_fuel_cell_starts_below_a_fifth_of_the_total_charge_and_stops_above_fo
     assert_bus_conserves(&w, v);
 
     // With no battery it runs all the time, turned down to what is used.
-    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0))];
+    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0)), cell_radiator(0)];
     let (mut w, v) = launch(&c, craft, false);
     sim(&mut w);
     let cell = one(&w, v, "FuelCell");
@@ -380,7 +387,7 @@ fn pow16_a_fuel_cell_runs_on_its_manifold_after_its_tanks_are_dry_and_refills_fr
     // its manifold, 1.466 L at 0.000727 L/s at full output (33.6 minutes;
     // here at 50 W of its 2500).
     let burn: f64 = 0.000496 + 0.000231;
-    let craft = vec![part("FuelCell", None), reactant_tank(0, 0.0), part("spotLight1.v2", Some(0))];
+    let craft = vec![part("FuelCell", None), reactant_tank(0, 0.0), part("spotLight1.v2", Some(0)), cell_radiator(0)];
     let (mut w, v) = launch(&c, craft.clone(), false);
     let mut sims = sim(&mut w);
     let cell = one(&w, v, "FuelCell");
@@ -403,7 +410,7 @@ fn pow16_a_fuel_cell_runs_on_its_manifold_after_its_tanks_are_dry_and_refills_fr
 
     // With full tanks: from a tenth to full at 0.1466 L/s less what burns,
     // the reactants taken from the tanks in the cell's proportions.
-    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0))];
+    let craft = vec![part("FuelCell", None), reactant_tank(0, 1.0), part("spotLight1.v2", Some(0)), cell_radiator(0)];
     let (mut w, v) = launch(&c, craft, false);
     let mut sims = sim(&mut w);
     let activity = one(&w, v, "FuelCell").devices.fuel_cell;
@@ -442,6 +449,7 @@ fn pow41_a_running_fuel_cell_is_turned_down_before_solar_and_no_battery_is_drawn
         part("FuelCell", Some(0)),
         reactant_tank(0, 1.0),
         part("solarPanels5", Some(0)),
+        cell_radiator(0),
     ];
     for (lit, solar) in [(false, 0.0), (true, 90.0)] {
         let (mut w, v) = launch(&c, craft.clone(), lit);
@@ -778,6 +786,7 @@ fn pow15_a_battery_that_lasts_the_night_never_starts_the_cell_and_one_that_does_
         part("FuelCell", Some(0)),
         reactant_tank(0, 1.0),
         part("solarPanels5", Some(0)),
+        cell_radiator(0),
     ];
     let orbits = |w: &mut World, v: VesselId, sims: &mut Sims, n: f64| -> Vec<(f64, bool, f64)> {
         let period = crate::orbit::period(3.5316e12, &low_orbit().elements);
