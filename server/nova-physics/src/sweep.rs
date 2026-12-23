@@ -10,6 +10,9 @@ use rapier3d_f64::prelude::Pose;
 
 const R: f64 = 600_000.0;
 
+/// How fast craft go, m/s.
+const SPEEDS: [f64; 6] = [0.0, 5.0, 40.0, 200.0, 600.0, 2500.0];
+
 /// A small deterministic generator (SplitMix64).
 struct Rng(u64);
 
@@ -167,6 +170,97 @@ fn scenery(place: &Place, relief: Relief, rng: &mut Rng) -> Vec<GroundMesh> {
     out
 }
 
+/// What looks have found.
+#[derive(Default)]
+struct Seen {
+    points: usize,
+    looks: usize,
+    kinds: [usize; 5],
+    /// Looks that said they touch nothing where there was something in reach.
+    skipped: usize,
+    slivers: usize,
+    /// Looks at a craft knocked toward ground it had none of in reach.
+    far: usize,
+    /// Looks by what was found once for the step.
+    slow: usize,
+}
+
+/// `count` craft begin a step at `about`, at up to one of `speeds`, and each look of it finds what
+/// going through all of `meshes` in the step's reach finds.
+fn looks(name: &str, count: usize, speeds: &[f64], meshes: &[&GroundMesh], place: &Place, rng: &mut Rng, about: &mut dyn FnMut(&mut Rng) -> V3, seen: &mut Seen) {
+    for _ in 0..count {
+        // Square to the ground, or any way round.
+        let square = rng.next() < 0.3;
+        let hulls: Vec<Hull> = (0..2)
+            .filter_map(|i| {
+                let pose = Pose::from_parts(rng.way() * rng.range(0.0, 2.0), if square { Q::IDENTITY } else { rng.turn() });
+                Some(Hull::new(i, &ConvexPolyhedron::from_convex_hull(&shape(rng))?, &pose))
+            })
+            .collect();
+        let speed = speeds[(rng.next() * speeds.len() as f64) as usize] * rng.range(0.5, 1.0);
+        // Along the ground, or any way.
+        let way = if rng.next() < 0.5 { place.way(V3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-0.1, 0.05)).normalize()) } else { rng.way() };
+        let u = way * speed;
+        let w = if square { V3::ZERO } else { rng.way() * [0.0, 0.5, 10.0, 60.0][(rng.next() * 4.0) as usize] };
+        let radius = hulls.iter().map(|h| h.centre.length() + h.radius).fold(0.0, f64::max);
+        let fast = u.length() + w.length() * radius;
+        let (dt, h) = (0.02, 0.0025);
+        let step = 0.02 + fast * (dt * 1.5 + 0.008);
+        let origin = about(rng);
+        let start = Pose::from_parts(V3::ZERO, if square { Q::from_mat3(&rapier3d_f64::math::Matrix::from_cols(place.axes[0], place.axes[1], place.axes[2])) } else { rng.turn() });
+        // As it goes through the step; it may be knocked another way than
+        // it began, at up to 25 m/s from rest, and so leave its box.
+        let knocked = if rng.next() < 0.4 { rng.way() * (2.0 * speed + rng.range(0.0, 25.0)) } else { V3::ZERO };
+        let at = |t: f64| Pose::from_parts(u * t + knocked * (t - 3.0 * h).max(0.0), Q::from_scaled_axis(w * t) * start.rotation);
+        let still = |_: usize| V3::ZERO;
+        let mut far = None;
+        for once in [-1.0, ONCE_M, f64::INFINITY] {
+            if once > 0.0 && step > 5.0 {
+                continue; // (As at each look, or as slow as the reference.)
+            }
+            let mut search = with_once(once, || Search::new(&hulls, meshes, origin, &start, &still, step, &|x| (u + w.cross(x)) * 0.0225));
+            // When, whether knocked by then, and what for: a substep's
+            // motion, what is touched, or an impact.
+            for (k, (t, hit, of)) in [(0.0, false, 0), (3.0, false, 1), (3.0, true, 0), (3.0, true, 1), (7.0, true, 2)].into_iter().enumerate() {
+                let pose = at(h * t);
+                let (u, fast) = if hit { (u + knocked, fast + knocked.length()) } else { (u, fast) };
+                let ahead = [h, 0.0, h + 0.008][of];
+                let reach = [0.005 + 2.0 * h * fast, 1e-6, fast * (h + 0.008)][of];
+                let motion = |_: usize, x: V3| (u + w.cross(x - pose.translation)) * ahead;
+                let spare = |p: &Point| past_a_sliver(p, meshes, origin, &pose, &motion);
+                let (mut found, mut all) = (Vec::new(), Vec::new());
+                everything(&hulls, meshes, origin, &start, step, &pose, reach, &motion, &mut all);
+                // A craft with no ground in the whole step's reach is not
+                // looked at again in it, also if it is knocked toward some.
+                if hit && search.is_empty() && !all.is_empty() && *far.get_or_insert_with(|| {
+                    let mut begun = Vec::new();
+                    everything(&hulls, meshes, origin, &start, step, &start, step, &|_, _| V3::ZERO, &mut begun);
+                    begun.is_empty()
+                }) {
+                    seen.far += 1;
+                    continue;
+                }
+                if of == 0 {
+                    let mut some = Vec::new();
+                    search.points(&hulls, meshes, &pose, &still, reach, &motion, Some(1e-3), &mut some);
+                    if some.is_empty() {
+                        seen.skipped += usize::from(!all.is_empty());
+                        assert!(all.iter().all(|p| p.gap > 1e-3 - p.normal.dot(motion(0, pose * p.body)) || spare(p)), "{name}: ground met and not told of");
+                    } else {
+                        compare(&some, &all, &spare, &format!("{name}, {speed:.0} m/s, once {once}, look {k}, free, reach {reach:.3}"));
+                    }
+                }
+                search.points(&hulls, meshes, &pose, &still, reach, &motion, None, &mut found);
+                seen.slivers += compare(&found, &all, &spare, &format!("{name}, {speed:.0} m/s, once {once}, look {k}, reach {reach:.3}"));
+                seen.looks += 1;
+                seen.slow += usize::from(once > 0.0 && !all.is_empty());
+                seen.points += all.len();
+                all.iter().for_each(|p| seen.kinds[p.key[4] as usize] += 1);
+            }
+        }
+    }
+}
+
 /// Every look of a step finds just the points that going through all of the
 /// ground in the step's reach finds, bit for bit and in the same order: any
 /// hull, pose, speed to 2500 m/s and turn, terrain at any slant and scenery,
@@ -176,11 +270,12 @@ fn scenery(place: &Place, relief: Relief, rng: &mut Rng) -> Vec<GroundMesh> {
 /// it far under the ground. (But for points beyond the tips of slivers of
 /// scenery, `past_a_sliver`: contacts with no ground there.) And what it
 /// leaves out of a look that says it touches nothing (`free`) the motion does
-/// not get to.
+/// not get to. (A craft knocked toward ground when it had none in reach as
+/// the step began does not find it until the next.)
 #[test]
 fn a_look_finds_what_all_the_ground_gives() {
     let mut rng = Rng(11);
-    let (mut points, mut looks, mut kinds, mut skipped, mut slivers, mut slow) = (0usize, 0usize, [0usize; 5], 0usize, 0usize, 0usize);
+    let mut seen = Seen::default();
     for ground in 0..8 {
         let place = Place::new(rng.way());
         let steep = [0.0, 0.3, 1.0, 2.5][ground % 4];
@@ -190,72 +285,69 @@ fn a_look_finds_what_all_the_ground_gives() {
             meshes.extend(scenery(&place, relief, &mut rng));
         }
         let meshes: Vec<&GroundMesh> = meshes.iter().collect();
-        for _ in 0..40 {
-            // Square to the ground, or any way round.
-            let square = rng.next() < 0.3;
-            let hulls: Vec<Hull> = (0..2)
-                .filter_map(|i| {
-                    let pose = Pose::from_parts(rng.way() * rng.range(0.0, 2.0), if square { Q::IDENTITY } else { rng.turn() });
-                    Some(Hull::new(i, &ConvexPolyhedron::from_convex_hull(&shape(&mut rng))?, &pose))
-                })
-                .collect();
-            let speed = [0.0, 5.0, 40.0, 200.0, 600.0, 2500.0][(rng.next() * 6.0) as usize] * rng.range(0.5, 1.0);
-            // Along the ground, or any way.
-            let way = if rng.next() < 0.5 { place.way(V3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-0.1, 0.05)).normalize()) } else { rng.way() };
-            let u = way * speed;
-            let w = if square { V3::ZERO } else { rng.way() * [0.0, 0.5, 10.0, 60.0][(rng.next() * 4.0) as usize] };
-            let radius = hulls.iter().map(|h| h.centre.length() + h.radius).fold(0.0, f64::max);
-            let fast = u.length() + w.length() * radius;
-            let (dt, h) = (0.02, 0.0025);
-            let step = 0.02 + fast * (dt * 1.5 + 0.008);
+        let mut about = |rng: &mut Rng| {
             let (e, n) = (rng.range(-3.0, 3.0), rng.range(-3.0, 3.0));
-            let com = V3::new(e, n, relief.height(e, n) + if rng.next() < 0.2 { rng.range(-30.0, -0.5) } else { rng.range(-0.5, 4.0) });
-            let origin = place.point(com);
-            let start = Pose::from_parts(V3::ZERO, if square { Q::from_mat3(&rapier3d_f64::math::Matrix::from_cols(place.axes[0], place.axes[1], place.axes[2])) } else { rng.turn() });
-            // As it goes through the step; it may be knocked another way than
-            // it began, at up to 25 m/s from rest, and so leave its box.
-            let knocked = if rng.next() < 0.4 { rng.way() * (2.0 * speed + rng.range(0.0, 25.0)) } else { V3::ZERO };
-            let at = |t: f64| Pose::from_parts(u * t + knocked * (t - 3.0 * h).max(0.0), Q::from_scaled_axis(w * t) * start.rotation);
-            let still = |_: usize| V3::ZERO;
-            for once in [-1.0, ONCE_M, f64::INFINITY] {
-                if once > 0.0 && step > 5.0 {
-                    continue; // (As at each look, or as slow as the reference.)
-                }
-                let mut search = with_once(once, || Search::new(&hulls, &meshes, origin, &start, &still, step, &|x| (u + w.cross(x)) * 0.0225));
-                // When, whether knocked by then, and what for: a substep's
-                // motion, what is touched, or an impact.
-                for (k, (t, hit, of)) in [(0.0, false, 0), (3.0, false, 1), (3.0, true, 0), (3.0, true, 1), (7.0, true, 2)].into_iter().enumerate() {
-                    let pose = at(h * t);
-                    let (u, fast) = if hit { (u + knocked, fast + knocked.length()) } else { (u, fast) };
-                    let ahead = [h, 0.0, h + 0.008][of];
-                    let reach = [0.005 + 2.0 * h * fast, 1e-6, fast * (h + 0.008)][of];
-                    let motion = |_: usize, x: V3| (u + w.cross(x - pose.translation)) * ahead;
-                    let spare = |p: &Point| past_a_sliver(p, &meshes, origin, &pose, &motion);
-                    let (mut found, mut all) = (Vec::new(), Vec::new());
-                    everything(&hulls, &meshes, origin, &start, step, &pose, reach, &motion, &mut all);
-                    if of == 0 {
-                        let mut some = Vec::new();
-                        search.points(&hulls, &meshes, &pose, &still, reach, &motion, Some(1e-3), &mut some);
-                        if some.is_empty() {
-                            skipped += usize::from(!all.is_empty());
-                            assert!(all.iter().all(|p| p.gap > 1e-3 - p.normal.dot(motion(0, pose * p.body))), "ground met and not told of");
-                        } else {
-                            compare(&some, &all, &spare, &format!("ground {ground}, {speed:.0} m/s, once {once}, look {k}, free, reach {reach:.3}"));
-                        }
-                    }
-                    search.points(&hulls, &meshes, &pose, &still, reach, &motion, None, &mut found);
-                    slivers += compare(&found, &all, &spare, &format!("ground {ground}, {speed:.0} m/s, once {once}, look {k}, reach {reach:.3}"));
-                    looks += 1;
-                    slow += usize::from(once > 0.0 && !all.is_empty());
-                    points += all.len();
-                    all.iter().for_each(|p| kinds[p.key[4] as usize] += 1);
-                }
-            }
-        }
+            place.point(V3::new(e, n, relief.height(e, n) + if rng.next() < 0.2 { rng.range(-30.0, -0.5) } else { rng.range(-0.5, 4.0) }))
+        };
+        looks(&format!("ground {ground}"), 40, &SPEEDS, &meshes, &place, &mut rng, &mut about, &mut seen);
     }
-    println!("{points} points in {looks} looks ({slow} of them by what was found for the step), by kind {kinds:?}; {skipped} looks left out, {slivers} points past slivers");
+    let Seen { points, looks, kinds, skipped, slivers, slow, far } = seen;
+    println!("{points} points in {looks} looks ({slow} of them by what was found for the step), by kind {kinds:?}; {skipped} looks left out, {slivers} points past slivers, {far} too far off at first");
     // The cases are not empty ones.
     assert!(points > 10 * looks && kinds.iter().all(|&k| k > 0) && skipped > 10 && slow > 100 && slivers * 20 < points, "too little seen");
+}
+
+/// The same over the ground Nova makes: patches of the Mun's finest, and its
+/// cave's floor, walls and roof with the patches round the skylight over
+/// them (there as fast as a cave allows).
+#[test]
+fn a_look_finds_what_all_of_made_ground_gives() {
+    let terrain = nova_terrain::Terrain::new(nova_terrain::recipe::by_name("Mun").unwrap(), Vec::new());
+    let (level, radius) = (terrain.planet().max_level, terrain.planet().radius_m);
+    let vertices = |m: &nova_terrain::PatchMesh| -> Vec<V3> { m.positions.iter().map(|p| V3::from_array(m.centre) + V3::new(p[0].into(), p[1].into(), p[2].into())).collect() };
+    // The patches within some 100 m.
+    let round = |up: V3| -> Vec<GroundMesh> {
+        let axes = Place::new(up).axes;
+        let mut keys: Vec<_> = (-10..=10).flat_map(|i| (-10..=10).map(move |j| (i, j))).map(|(i, j)| nova_terrain::PatchKey::containing((up + (axes[0] * i as f64 + axes[1] * j as f64) * 10.0 / radius).normalize().to_array(), level)).collect();
+        keys.sort_unstable_by_key(|k| (k.face, k.x, k.y));
+        keys.dedup();
+        keys.into_iter().filter_map(|k| { let m = terrain.patch(k); GroundMesh::new(&vertices(&m), &m.triangles, true) }).collect()
+    };
+    let mut rng = Rng(7);
+
+    let mut seen = Seen::default();
+    for i in 0..6 {
+        let up = rng.way();
+        let ground = round(up);
+        let place = Place::new(up);
+        let mut about = |rng: &mut Rng| {
+            let up = (up + (place.axes[0] * rng.range(-9.0, 9.0) + place.axes[1] * rng.range(-9.0, 9.0)) / radius).normalize();
+            up * (radius + terrain.height(up.to_array()) + if rng.next() < 0.2 { rng.range(-30.0, -0.5) } else { rng.range(-0.5, 4.0) })
+        };
+        looks(&format!("the Mun, {i}"), 20, &SPEEDS, &ground.iter().collect::<Vec<_>>(), &place, &mut rng, &mut about, &mut seen);
+    }
+    println!("the Mun: {} points in {} looks, by kind {:?}; {} left out, {} too far off at first", seen.points, seen.looks, seen.kinds, seen.skipped, seen.far);
+    assert!(seen.points > 10 * seen.looks && seen.slow > 20, "too little seen");
+
+    let up = V3::from_array(terrain.volumes()[0].opening);
+    let cave = terrain.volume_mesh(0);
+    let walls = vertices(&cave);
+    let mut ground = round(up);
+    ground.extend(GroundMesh::new(&walls, &cave.triangles, false));
+    let meshes: Vec<&GroundMesh> = ground.iter().collect();
+    // Its floor, its sides and its roof, by the way they face.
+    for (what, from, to) in [("floor", 0.7, 1.01), ("walls", -0.5, 0.5), ("roof", -1.01, -0.7)] {
+        let mut seen = Seen::default();
+        let of: Vec<(V3, V3)> = cave.triangles.iter().map(|t| t.map(|i| walls[i as usize])).map(|[a, b, c]| ((a + b + c) / 3.0, (b - a).cross(c - a).normalize_or_zero())).filter(|(x, n)| (from..to).contains(&n.dot(x.normalize()))).collect();
+        assert!(of.len() > 100, "the cave has a {what}");
+        let mut about = |rng: &mut Rng| {
+            let (x, n) = of[(rng.next() * of.len() as f64) as usize];
+            x + n * rng.range(-0.2, 3.0)
+        };
+        looks(&format!("the cave's {what}"), 30, &SPEEDS[..4], &meshes, &Place::new(up), &mut rng, &mut about, &mut seen);
+        println!("the cave's {what}: {} points in {} looks, by kind {:?}; {} left out, {} past slivers", seen.points, seen.looks, seen.kinds, seen.skipped, seen.slivers);
+        assert!(seen.points > 4 * seen.looks && seen.slow > 20, "too little seen");
+    }
 }
 
 fn prism(sides: usize, bottom: f64, top: f64, r: f64) -> Vec<V3> {

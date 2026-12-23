@@ -848,6 +848,7 @@ dependencies = [
 name = "nova-physics"
 version = "0.0.0"
 dependencies = [
+ "nova-terrain",
  "rapier3d-f64",
 ]
 
