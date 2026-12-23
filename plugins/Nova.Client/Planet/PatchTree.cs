@@ -106,8 +106,10 @@ namespace Nova.Client.Planet {
     public GroundChange Change;
     public bool Fresh;
     public float WantedAt = float.MinValue;
-    // The share of its parent's shape it is drawn with.
-    public float Morph;
+    // The share of its parent's shape it is drawn with, and how near it is to
+    // giving way to its parent, 0 to 1: its relief is its parent's by then,
+    // and its own shape is gone before.
+    public float Morph, Leaving;
     // The distance it is split within, m.
     internal double Reach;
     internal int ReachedIn = -2, HiddenIn = -2, SplitIn = -2, ForcedIn = -2, AskedIn = -2, BesideIn = -2;
@@ -287,7 +289,7 @@ namespace Nova.Client.Planet {
         n.WantedAt = now;
         n.ReachedIn = frame;
         if (Hidden(n)) Leave(n);
-        else if (n.Built) { n.Morph = 0f; next.Add(n); }
+        else if (n.Built) { n.Morph = n.Leaving = 0f; next.Add(n); }
         else { Whole = Settled = false; if (!n.Failed && !n.Fresh) Want(n, 1e9f); }
       }
       Opened = false;
@@ -375,7 +377,7 @@ namespace Nova.Client.Planet {
       foreach (PatchNode c in n.Children) {
         c.ReachedIn = frame;
         if (c.HiddenIn == frame) { Leave(c); continue; }
-        c.Morph = morph;
+        c.Morph = c.Leaving = morph;
         if (n.Key.Level >= Curved && morph < 1f) {
           double own = c.Key.Level < MaxLevel ? ReachOf(c, n) : 0.0;
           c.Morph = Math.Max(morph, ShapeOf((eye - c.Middle).Length, own, n.Reach, ShapedWithin));

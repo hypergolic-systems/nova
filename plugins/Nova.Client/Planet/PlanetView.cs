@@ -441,7 +441,7 @@ namespace Nova.Client.Planet {
         PatchNode n = tree.Drawn[i];
         if (hidden[i] != 0) continue;
         Patch p = ((Node)n).Patch;
-        PatchPool.SetMorph(p, n.Morph);
+        PatchPool.SetMorph(p, n.Morph, n.Leaving);
         PatchPool.Draw(p, drawn);
         if (!p.Shown) p.ShownIn = frame;
         PatchPool.Show(p, true);

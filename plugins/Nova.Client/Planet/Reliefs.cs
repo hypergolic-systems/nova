@@ -46,7 +46,7 @@ namespace Nova.Client.Planet {
     static Vector4 V(Vec3 v, double w) => new Vector4((float)v.X, (float)v.Y, (float)v.Z, (float)w);
 
     // What the shader wants of a patch's relief, or that it has none.
-    public static void Lay(MaterialPropertyBlock block, Patch p, float morph) {
+    public static void Lay(MaterialPropertyBlock block, Patch p, float leaving) {
       if (p.Relief == null) { block.SetVector(XId, Vector4.zero); return; }
       block.SetTexture(ColourId, p.Relief.colour);
       block.SetTexture(LeanId, p.Relief.lean);
@@ -55,7 +55,7 @@ namespace Nova.Client.Planet {
       block.SetVector(WId, V(p.Over.W, 1.0));
       block.SetVector(XId, V(p.Over.X, p.ReliefShare));
       // Its parent's, about, by the time it is drawn in its parent's shape.
-      block.SetVector(YId, V(p.Over.Y, Mathf.Max(p.ReliefIsOwn ? morph : 0f, p.ReliefBlur)));
+      block.SetVector(YId, V(p.Over.Y, Mathf.Max(p.ReliefIsOwn ? leaving : 0f, p.ReliefBlur)));
     }
   }
 
@@ -104,7 +104,7 @@ namespace Nova.Client.Planet {
         while (own.Key.Level + 2 > tree.MaxLevel) own = (Node)own.Parent;
         // Water hides what is under it.
         if (!n.Deep) Ask(g, own);
-        Wear(n.Patch, own, n.Morph);
+        Wear(n.Patch, own, n);
       }
       if (frame % 10 == 0) CancelReliefs(g, all: false);
       figures.ReliefLayMs += clock.Elapsed.TotalMilliseconds - start;
@@ -134,7 +134,7 @@ namespace Nova.Client.Planet {
       }
     }
 
-    void Wear(Patch p, Node from, float morph) {
+    void Wear(Patch p, Node from, Node of) {
       Node n = from;
       while (n != null && n.Relief == null) n = (Node)n.Parent;
       Relief r = ReliefsOff ? null : n?.Relief;
@@ -156,7 +156,7 @@ namespace Nova.Client.Planet {
         p.ReliefBlur = Mathf.Max(0f, p.ReliefBlur - step);
         p.Morph = -1f;
       }
-      if (p.Morph < 0f) PatchPool.SetMorph(p, morph);
+      if (p.Morph < 0f) PatchPool.SetMorph(p, of.Morph, of.Leaving);
     }
 
     static void DropRelief(Globe g, Node n) {

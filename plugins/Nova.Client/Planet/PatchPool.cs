@@ -30,7 +30,7 @@ namespace Nova.Client.Planet {
     public int Kept;
     // And the frame it was last shown afresh in.
     public int ShownIn;
-    public float Morph = -1f;
+    public float Morph = -1f, Leaving;
     public Water Water;
     public Molten Molten;
     public Material[] Drawn;
@@ -151,7 +151,7 @@ namespace Nova.Client.Planet {
       p.Drawn = null;
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;
-      SetMorph(p, 0f);
+      SetMorph(p, 0f, 0f);
       c.Patch = p;
       return true;
     }
@@ -186,9 +186,13 @@ namespace Nova.Client.Planet {
       return p;
     }
 
-    // 0: the patch's own shape; 1: its parent's.
-    public static void SetMorph(Patch p, float morph) {
-      if (Mathf.Abs(morph - p.Morph) < 1f / 256f && (morph > 0f) == (p.Morph > 0f) && (morph < 1f) == (p.Morph < 1f)) return;
+    static bool Same(float a, float b) => Mathf.Abs(a - b) < 1f / 256f && (a > 0f) == (b > 0f) && (a < 1f) == (b < 1f);
+
+    // 0: the patch's own shape, 1: its parent's; and the same of its relief
+    // (PatchNode.Leaving).
+    public static void SetMorph(Patch p, float morph, float leaving) {
+      if (Same(morph, p.Morph) && Same(leaving, p.Leaving)) return;
+      p.Leaving = leaving;
       p.Morph = morph;
       Cells(p, morph >= 1f && !NeverCoarse);
       if (block == null) block = new MaterialPropertyBlock();
@@ -196,7 +200,7 @@ namespace Nova.Client.Planet {
       block.SetFloat(MorphId, morph);
       block.SetVector(UpId, new Vector4((float)(p.Centre.x / r), (float)(p.Centre.y / r), (float)(p.Centre.z / r), (float)r));
       block.SetVector(TexOffsetId, new Vector4(PatchTree.Wrap(p.Centre.x), PatchTree.Wrap(p.Centre.y), PatchTree.Wrap(p.Centre.z), 0f));
-      Relief.Lay(block, p, morph);
+      Relief.Lay(block, p, leaving);
       p.Renderer.SetPropertyBlock(block);
       Sea.SetMorph(p, morph);
       Lava.SetMorph(p, morph);
