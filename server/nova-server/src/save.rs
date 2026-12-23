@@ -747,8 +747,8 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             antenna_relay: has_antenna && saved_ant.is_some_and(|a| a.relay_mode),
             antenna_tripped: has_antenna && saved_ant.is_some_and(|a| a.tripped),
             antenna_originating: false,
-            // Never saved: off at every load (POW-21).
             evaporator_on,
+            // Never saved: off at every load (POW-21).
             test_load: false,
             thrust_fraction: 0.0,
             devices: Devices::default(),
