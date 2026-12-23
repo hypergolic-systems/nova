@@ -21,9 +21,11 @@
 //!
 //! Terrain faces away from its planet's centre and its triangles are told
 //! apart by what is under a point (straight down), so that every point is
-//! over exactly one of them (two on their common edge). Scenery has no
-//! winding to go by: a closed surface is a solid, faced outward; an open one
-//! is a sheet, met from the side a hull is on.
+//! over exactly one of them (two on their common edge). Where terrain is the
+//! roof of a cave (`GroundMesh::new`'s `rock_m`) what is in the cave is under
+//! it and not in it. Scenery has no winding to go by: a closed surface is a
+//! solid, faced outward; an open one is a sheet, met from the side a hull is
+//! on.
 //!
 //! Where to look (`Search`): each look at the ground asks only for the
 //! triangles its own answer can come from, so a fast vessel over finely
@@ -49,7 +51,7 @@ const CONE_EDGES: f64 = 1e-6;
 /// Two triangles whose planes differ by less than this are one surface, rad.
 const FLAT: f64 = 1e-9;
 /// A point is not taken to be in scenery deeper than this, m.
-const DEEPEST_M: f64 = 0.3;
+pub const DEEPEST_M: f64 = 0.3;
 /// A point this little behind a surface is on it, m.
 const HAIR_M: f64 = 1e-6;
 /// Two terrain meshes may leave a crack this wide between them, m (stock's
@@ -82,6 +84,9 @@ struct Tri {
     piece: u32,
     edges: [u32; 3],
     corners: [u32; 3],
+    /// A point farther under it than this, straight down, is not in the
+    /// ground, m: there is air under terrain that is a roof.
+    deep: f64,
 }
 
 /// An edge of the mesh, its triangles, and the directions from it into
@@ -120,7 +125,13 @@ pub(crate) struct GroundMesh {
 impl GroundMesh {
     /// `None` for a mesh with no triangle to stand on. Every index must be
     /// in range and every vertex finite.
-    pub fn new(vertices: &[V3], triangles: &[[u32; 3]], terrain: bool) -> Option<GroundMesh> {
+    ///
+    /// `rock_m`, if given, is how thick the ground is under each vertex where
+    /// there is air under that, infinite where not: a point is in terrain down
+    /// to half of it, or as deep as in scenery where that is less. Farther
+    /// down it is nearer the roof's underside, and what is there is that
+    /// surface's to say.
+    pub fn new(vertices: &[V3], triangles: &[[u32; 3]], terrain: bool, rock_m: &[f64]) -> Option<GroundMesh> {
         let centre = vertices.iter().copied().sum::<V3>() / vertices.len().max(1) as f64;
         // The same place twice is one corner: exact copies, as a modeller's
         // meshes hold them along hard edges.
@@ -137,6 +148,10 @@ impl GroundMesh {
                 })
             })
             .collect();
+        let mut deep = vec![f64::INFINITY; corners.len()];
+        for (&c, &rock) in weld.iter().zip(rock_m) {
+            deep[c as usize] = deep[c as usize].min((0.5 * rock).max(DEEPEST_M));
+        }
         // Triangles with an area, outward from the planet if terrain.
         let mut kept: Vec<[u32; 3]> = Vec::new();
         for t in triangles {
@@ -220,7 +235,8 @@ impl GroundMesh {
             .zip(&piece)
             .map(|(c, &piece)| {
                 let p = c.map(|i| corners[i as usize].p);
-                Tri { p, n: (p[1] - p[0]).cross(p[2] - p[0]).normalize(), piece, edges: [NONE; 3], corners: *c }
+                let deep = c.iter().map(|&i| deep[i as usize]).fold(f64::INFINITY, f64::min);
+                Tri { p, n: (p[1] - p[0]).cross(p[2] - p[0]).normalize(), piece, edges: [NONE; 3], corners: *c, deep }
             })
             .collect();
         for t in &tris {
@@ -1030,11 +1046,14 @@ impl Look<'_> {
             let meets = if gap > 0.0 && closing > gap { p + ahead * (gap / closing) } else { p };
             let point = Point { part: self.hull.part, body, normal: n, gap, key: [self.index, v, m, t, 0] };
             if mesh.terrain {
+                let under = -gap > tri.deep * n.dot(self.up);
                 let off = outside(tri, self.up, meets);
                 if off <= 1e-9 {
                     covered = true;
-                    out.push(point);
-                } else if off <= CRACK_M && open_side(mesh, tri, self.up, meets) && beside.is_none_or(|(d, _)| off < d) {
+                    if !under {
+                        out.push(point);
+                    }
+                } else if !under && off <= CRACK_M && open_side(mesh, tri, self.up, meets) && beside.is_none_or(|(d, _)| off < d) {
                     beside = Some((off, point));
                 }
                 continue;

@@ -8,10 +8,10 @@
 //! What needs the whole world before then (a save, a launch) brings it in
 //! at once and waits for it.
 
-use nova_physics::V3;
+use nova_physics::{DEEPEST_M, V3};
 use nova_terrain::{Edit, EditError, EditShape, Terrain};
 
-use crate::made_ground::{surface_height, Prepared, DELIVERY_TICKS};
+use crate::made_ground::{surface_height, Prepared, CAVE_MARGIN_M, DELIVERY_TICKS};
 use crate::pool::Started;
 
 /// The steepest a change may make ground that was level: 63 degrees.
@@ -23,6 +23,13 @@ pub const MAX_STEEPNESS_HERE: f64 = 8.0;
 pub const MAX_HERE: usize = 24;
 /// The most changes a body may have.
 pub const MAX_CHANGES: usize = 1000;
+/// The least rock a change may leave over a cave, m. The physics takes what
+/// is within [`DEEPEST_M`] of the roof's underside to be the roof's, which
+/// pushes it down, and what is in the upper half of the rock to be the
+/// ground's, which pushes it up: half of it is as much as the first comes to
+/// straight up behind an underside as steep as 60 degrees, and as much as the
+/// mesh may be off the rock it stands for. Nothing is then ever in both.
+pub const LEAST_ROOF_M: f64 = 2.0 * (CAVE_MARGIN_M + 2.0 * DEEPEST_M);
 /// The most that may be waiting for their ground.
 pub const MAX_PENDING: usize = 8;
 /// Ticks a change takes for each patch of ground it makes again.
@@ -77,6 +84,11 @@ pub fn check(terrain: &Terrain, others: &[Edit], edit: &Edit) -> Result<(), Refu
     if others.len() >= MAX_CHANGES {
         return too_much(format!("The ground of {} has been changed {MAX_CHANGES} times: it takes no more", terrain.planet().name));
     }
+    // On the ground there will be: those on their way change it too.
+    let over_cave = (0..terrain.volumes().len()).any(|i| terrain.edit_touches_volume(edit, i));
+    let asked = over_cave || matches!(edit.shape, EditShape::Flatten { .. });
+    let coming = (asked && terrain.edits() != others).then(|| Terrain::new(terrain.planet().clone(), others.to_vec()));
+    let terrain = coming.as_ref().unwrap_or(terrain);
     let steep = match edit.shape {
         EditShape::Flatten { radius_m, height_m } => {
             // By the most it moves the ground, over the last four tenths of
@@ -89,9 +101,6 @@ pub fn check(terrain: &Terrain, others: &[Edit], edit: &Edit) -> Result<(), Refu
                 let d = [0.0, 0.6, 0.8, 1.0][i / 8] * radius_m / terrain.planet().radius_m;
                 (up + (east * c + north * s) * d).normalize()
             });
-            // On the ground there will be: those on their way change it too.
-            let coming = (terrain.edits() != others).then(|| Terrain::new(terrain.planet().clone(), others.to_vec()));
-            let terrain = coming.as_ref().unwrap_or(terrain);
             3.75 * places.map(|p| (surface_height(terrain, p) - height_m).abs()).fold(0.0, f64::max) / radius_m
         }
         _ => steepness(edit),
@@ -104,6 +113,9 @@ pub fn check(terrain: &Terrain, others: &[Edit], edit: &Edit) -> Result<(), Refu
     let (n, sum) = here.fold((0, 0.0), |(n, sum), o| (n + 1, sum + steepness(o)));
     if n >= MAX_HERE || sum + steep > MAX_STEEPNESS_HERE {
         return too_much("The ground here has been changed too often: change it somewhere else".into());
+    }
+    if over_cave && terrain.with_edit(*edit).0.thins_roof(terrain, edit, LEAST_ROOF_M) {
+        return too_much("There is a cave under the ground here, and the change would leave too thin a roof over it: change the ground by less, or somewhere else".into());
     }
     Ok(())
 }
@@ -161,6 +173,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The Mun with these changes, one after another, each of them accepted
+    /// but the last, which is asked for while the others are on their way.
+    fn one_by_one(shapes: &[(f64, EditShape)]) -> Result<(), Refusal> {
+        let t = mun();
+        let v = &t.volumes()[0];
+        let up = V3::from_array(v.opening);
+        // The way the tube runs from its opening, for the longer of its ends.
+        let along = V3::from_array(v.centre).normalize() - up;
+        let along = (along - up * along.dot(up)).normalize();
+        let mut others: Vec<Edit> = Vec::new();
+        for (k, (x, shape)) in shapes.iter().enumerate() {
+            let dir = (up + along * (x / t.planet().radius_m)).normalize().to_array();
+            let edit = Edit { id: k as u64 + 1, dir, shape: *shape };
+            let said = check(&t, &others, &edit);
+            if k + 1 == shapes.len() {
+                return said;
+            }
+            assert_eq!(said, Ok(()), "{k} of {shapes:?}");
+            others.push(edit);
+        }
+        Ok(())
+    }
+
+    /// A change that leaves too thin a roof over a cave is refused, alone or
+    /// after others that did not; what raises the ground over it, digs a
+    /// little or is beside it is not.
+    #[test]
+    fn a_cave_keeps_its_roof() {
+        let crater = |radius_m, depth_m| EditShape::Crater { radius_m, depth_m };
+        let mound = |radius_m, height_m| EditShape::Mound { radius_m, height_m };
+        for good in [
+            (130.0, crater(40.0, 5.0)),
+            (130.0, mound(60.0, 40.0)),
+            (400.0, crater(100.0, 60.0)),
+            // In the skylight, round its edge, and what buries it.
+            (0.0, crater(20.0, 5.0)),
+            (35.0, crater(10.0, 3.0)),
+            (35.0, mound(20.0, 5.0)),
+            (0.0, mound(100.0, 80.0)),
+        ] {
+            assert_eq!(one_by_one(&[good]), Ok(()), "{good:?}");
+        }
+        for bad in [
+            &[(130.0, crater(40.0, 25.0))][..],
+            &[(130.0, crater(100.0, 80.0))],
+            // The skylight's edge dug down to where the cave widens, and a
+            // lip built over the shaft, which narrows there.
+            &[(35.0, crater(40.0, 25.0))],
+            &[(0.0, mound(60.0, 40.0))],
+            &[(130.0, crater(40.0, 8.0)), (130.0, crater(40.0, 8.0)), (130.0, crater(40.0, 8.0))],
+            // Dug where the ground was raised first: no roof is left either.
+            &[(130.0, mound(40.0, 5.0)), (130.0, crater(40.0, 30.0))],
+        ] {
+            let Err(Refusal::TooMuch(why)) = one_by_one(bad) else { panic!("{bad:?} is accepted") };
+            assert!(why.contains("cave"), "{bad:?}: {why}");
+        }
+        // What was raised may be dug away again.
+        assert_eq!(one_by_one(&[(130.0, mound(40.0, 25.0)), (130.0, crater(40.0, 25.0))]), Ok(()));
     }
 
     /// Needles, stacks and what cannot be seen are refused, with a reason.

@@ -837,6 +837,14 @@ fn solve(rows: &mut [Row], slides: &mut [Slide], mass: f64, z: &mut V6) -> (usiz
         }
         for r in rows.iter_mut() {
             r.limit = (r.limit + share * r.off).max(0.0);
+            // What the last solve gives stands, whether the limits agree with
+            // it or not: the middle is then no farther out than the limit.
+            // About one farther out the moment would drive the vessel, not
+            // damp it.
+            let far = (r.centre[0] * r.centre[0] + r.centre[1] * r.centre[1]).sqrt();
+            if outer + 2 == LIMITS && r.rocks.is_some() && far > r.limit {
+                r.centre = r.centre.map(|c| c * (r.limit / far));
+            }
         }
     }
     (taken, false)

@@ -148,7 +148,7 @@ fn scenery(place: &Place, relief: Relief, rng: &mut Rng) -> Vec<GroundMesh> {
     let turn = Q::from_scaled_axis(V3::Z * rng.range(0.0, 3.0));
     let v: Vec<V3> = (0..8).map(|i| place.point(turn * V3::new(if i & 1 > 0 { s } else { -s }, if i & 2 > 0 { 1.5 * s } else { -s }, if i & 4 > 0 { 0.7 * s } else { -1.0 }) + V3::new(e, n, h))).collect();
     let t = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]];
-    out.extend(GroundMesh::new(&v, &t, false));
+    out.extend(GroundMesh::new(&v, &t, false, &[]));
     // A vault, as a cave's roof or its floor.
     let (mut v, mut t) = (Vec::new(), Vec::new());
     let k = 24u32;
@@ -166,7 +166,7 @@ fn scenery(place: &Place, relief: Relief, rng: &mut Rng) -> Vec<GroundMesh> {
             t.push([a + 1, a + k + 2, a + k + 1]);
         }
     }
-    out.extend(GroundMesh::new(&v, &t, false));
+    out.extend(GroundMesh::new(&v, &t, false, &[]));
     out
 }
 
@@ -280,7 +280,7 @@ fn a_look_finds_what_all_the_ground_gives() {
         let place = Place::new(rng.way());
         let steep = [0.0, 0.3, 1.0, 2.5][ground % 4];
         let relief = Relief { slope: (rng.range(-steep, steep), rng.range(-steep, steep)), rough: rng.range(0.0, 1.0) };
-        let mut meshes: Vec<GroundMesh> = patches(&place, relief, 1.3, 80.0).iter().filter_map(|(v, t)| GroundMesh::new(v, t, true)).collect();
+        let mut meshes: Vec<GroundMesh> = patches(&place, relief, 1.3, 80.0).iter().filter_map(|(v, t)| GroundMesh::new(v, t, true, &[])).collect();
         if ground % 2 == 1 {
             meshes.extend(scenery(&place, relief, &mut rng));
         }
@@ -311,7 +311,7 @@ fn a_look_finds_what_all_of_made_ground_gives() {
         let mut keys: Vec<_> = (-10..=10).flat_map(|i| (-10..=10).map(move |j| (i, j))).map(|(i, j)| nova_terrain::PatchKey::containing((up + (axes[0] * i as f64 + axes[1] * j as f64) * 10.0 / radius).normalize().to_array(), level)).collect();
         keys.sort_unstable_by_key(|k| (k.face, k.x, k.y));
         keys.dedup();
-        keys.into_iter().filter_map(|k| { let m = terrain.patch(k); GroundMesh::new(&vertices(&m), &m.triangles, true) }).collect()
+        keys.into_iter().filter_map(|k| { let m = terrain.patch(k); GroundMesh::new(&vertices(&m), &m.triangles, true, &[]) }).collect()
     };
     let mut rng = Rng(7);
 
@@ -333,7 +333,7 @@ fn a_look_finds_what_all_of_made_ground_gives() {
     let cave = terrain.volume_mesh(0);
     let walls = vertices(&cave);
     let mut ground = round(up);
-    ground.extend(GroundMesh::new(&walls, &cave.triangles, false));
+    ground.extend(GroundMesh::new(&walls, &cave.triangles, false, &[]));
     let meshes: Vec<&GroundMesh> = ground.iter().collect();
     // Its floor, its sides and its roof, by the way they face.
     for (what, from, to) in [("floor", 0.7, 1.01), ("walls", -0.5, 0.5), ("roof", -1.01, -0.7)] {

@@ -54,20 +54,28 @@ impl GroundMesh {
     /// Scenery. Its winding is not read: a closed surface is a solid, an
     /// open one a sheet met from either side.
     pub fn scenery(vertices: &[V3], triangles: &[[u32; 3]]) -> Option<GroundMesh> {
-        GroundMesh::of(vertices, triangles, false)
+        GroundMesh::of(vertices, triangles, false, &[])
     }
 
     /// Terrain: a surface that faces away from the body's centre whatever
     /// its winding.
     pub fn terrain(vertices: &[V3], triangles: &[[u32; 3]]) -> Option<GroundMesh> {
-        GroundMesh::of(vertices, triangles, true)
+        GroundMesh::of(vertices, triangles, true, &[])
     }
 
-    fn of(vertices: &[V3], triangles: &[[u32; 3]], terrain: bool) -> Option<GroundMesh> {
+    /// Terrain with a cave under some of it: `rock_m` thick under each
+    /// vertex before there is air, infinite where there is none. What is
+    /// under more than half of that is in the cave and not in the ground:
+    /// the cave's roof, given as scenery, keeps it there.
+    pub fn terrain_over_air(vertices: &[V3], triangles: &[[u32; 3]], rock_m: &[f64]) -> Option<GroundMesh> {
+        GroundMesh::of(vertices, triangles, true, rock_m)
+    }
+
+    fn of(vertices: &[V3], triangles: &[[u32; 3]], terrain: bool, rock_m: &[f64]) -> Option<GroundMesh> {
         if vertices.iter().any(|v| !v.is_finite()) || triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
             return None;
         }
-        Mesh::new(vertices, triangles, terrain).map(|m| GroundMesh(Arc::new(m)))
+        Mesh::new(vertices, triangles, terrain, rock_m).map(|m| GroundMesh(Arc::new(m)))
     }
 }
 

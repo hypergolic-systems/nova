@@ -108,7 +108,7 @@ pub const CAVE_NEAR_M: f64 = 50_000.0;
 /// A cave's mesh is this near the rock it stands for, m
 /// (`nova_terrain::Terrain::is_in_volume`): what is no deeper in the rock is not
 /// taken to be in it.
-const CAVE_MARGIN_M: f64 = 1.5;
+pub const CAVE_MARGIN_M: f64 = 1.5;
 
 /// How far under the made ground a body-fixed point is, m; 0 where it is
 /// above it or in a cave's air. The one judge of what is under the ground.
@@ -664,7 +664,17 @@ impl MadeGround {
 
 /// [`meshes`] as the physics takes them.
 fn ground_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Option<GroundMesh>> {
-    pool.map(&mut meshes(terrain, quads, pool), |(vertices, triangles)| GroundMesh::terrain(vertices, triangles))
+    let mut made: Vec<(QuadKey, Mesh)> = quads.iter().copied().zip(meshes(terrain, quads, pool)).collect();
+    pool.map(&mut made, |(k, (vertices, triangles))| {
+        let under = terrain.volumes_under(patch_key(*k));
+        if under.is_empty() {
+            return GroundMesh::terrain(vertices, triangles);
+        }
+        let deepest = under.iter().map(|i| 2.0 * terrain.volumes()[*i].half_m).fold(0.0, f64::max);
+        let radius = terrain.planet().radius_m;
+        let rock: Vec<f64> = vertices.iter().map(|v| terrain.roof_m(v.normalize_or_zero().to_array(), v.length() - radius, deepest)).collect();
+        GroundMesh::terrain_over_air(vertices, triangles, &rock)
+    })
 }
 
 /// [`MadeGround::meshes`], of `terrain`.
