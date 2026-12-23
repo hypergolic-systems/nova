@@ -524,6 +524,50 @@ fn nothing_strikes_through_the_ground() {
     assert!(struck > 30, "{struck} of 48 struck the ground");
 }
 
+/// What stops a craft is a strike: the ground never takes much more out of
+/// its motion in a step than its parts can bear with none of them struck,
+/// and destroyed. However the step falls: here one point is on the ground
+/// and all the push may be at others that were about to strike with it.
+#[test]
+fn nothing_is_stopped_by_the_ground_unharmed() {
+    const TOLERANCE: f64 = 8.0;
+    let mut rng = Rng(77);
+    let (mut strikes, mut failed) = (0, Vec::new());
+    for i in 0..160 {
+        let speed = [60.0, 200.0, 600.0, 2500.0][i % 4];
+        let dive = [0.1, 0.4, 1.0, 1.5][i / 4 % 4];
+        let a = rng.range(0.0, 6.28);
+        let flight = Flight {
+            parts: stack(2 + i % 3, TOLERANCE),
+            legs: false,
+            place: Place::new(rng.way()),
+            relief: Relief { slope: (0.0, 0.0), rough: rng.range(0.0, 0.5) },
+            height: 8.0,
+            velocity: V3::new(a.cos() * f64::cos(dive), a.sin() * f64::cos(dive), -f64::sin(dive)) * speed,
+            rotation: rng.turn(),
+            spin: rng.way() * rng.range(0.0, 1.0),
+            steps: (12.0 / (speed * f64::sin(dive) * 0.02)).ceil().min(60.0) as usize,
+        };
+        let (mut was, mut step, mut over) = (flight.place.way(flight.velocity), 0, false);
+        flight.fly(|world, v, report| {
+            let now = world.centre_of_mass_velocity(v);
+            let stopped = (now - was).length();
+            // (Until the first strike: what is destroyed stays here.)
+            if !over && !report.vessels[0].crashed.is_empty() {
+                (strikes, over) = (strikes + 1, true);
+            }
+            if !over && stopped > 3.0 * TOLERANCE {
+                failed.push((i, speed, dive, step, stopped));
+                over = true;
+            }
+            (was, step) = (now, step + 1);
+        });
+    }
+    println!("{strikes} strikes, {} stopped unharmed", failed.len());
+    assert!(strikes > 120, "{strikes} struck");
+    assert!(failed.is_empty(), "stopped by the ground with no part struck (flight, m/s, dive, step, change m/s): {failed:?}");
+}
+
 /// The work of a level pass a few metres over fine ground: what a craft
 /// sweeps grows with its speed, not with its square.
 #[test]

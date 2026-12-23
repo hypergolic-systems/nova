@@ -796,7 +796,7 @@ impl World {
         // prediction distance: by the step's end it may have bounced clear
         // of touching.)
         let mut impacts: BTreeMap<(u32, usize), f64> = BTreeMap::new();
-        for t in touches.iter().filter(|t| t.pressed) {
+        for t in touches.iter().filter(|t| t.pressed || t.struck) {
             let Some(v) = self.vessels.get(&t.vessel) else {
                 continue;
             };
@@ -827,6 +827,11 @@ impl World {
                 let along = (self.rapier.bodies[v.body].rotation() * v.ground.legs[l].axis).dot(t.contact.normal);
                 speed *= (1.0 - along * along).max(0.0).sqrt();
             }
+            // What struck and pushed nothing has struck only if it is
+            // destroyed by it: else it is on the ground as if it had not.
+            if !t.pressed && !v.parts[t.part].crashes_at(speed) {
+                continue;
+            }
             let e = impacts.entry((t.vessel, t.part)).or_insert(0.0);
             *e = e.max(speed);
         }
@@ -842,7 +847,7 @@ impl World {
             }
             v.ground.legs.iter_mut().for_each(|l| l.held = false);
         }
-        for t in touches {
+        for t in touches.into_iter().filter(|t| t.touching || t.pressed || t.impulse > 0.0) {
             let Some(v) = self.vessels.get_mut(&t.vessel) else { continue };
             v.leaning |= matches!(t.other, Other::Vessel(_));
             if matches!(t.other, Other::Vessel(_)) {
@@ -1122,6 +1127,7 @@ impl World {
                 other: Other::Ground,
                 touching: t.near,
                 pressed: t.pressed,
+                struck: t.struck,
                 leg: t.leg,
                 depth: -t.gap,
                 impulse: t.impulse,
@@ -1158,6 +1164,7 @@ impl World {
                             other: Other::Vessel(them.0 .0),
                             touching: pt.dist <= TOUCH_M,
                             pressed: true,
+                            struck: true,
                             leg: None,
                             depth: -pt.dist,
                             impulse: pt.data.impulse,
@@ -1373,6 +1380,9 @@ struct Touch {
     /// It was pushed there in the step (rather than only near, or about to
     /// strike and stopped with what did).
     pressed: bool,
+    /// It struck there, though none of what stopped it may have come out
+    /// at this point.
+    struck: bool,
     /// It is on the strut of a leg that slides (`VesselGround::legs`).
     leg: Option<usize>,
     /// How deep the shapes overlap, m (negative: apart), and the normal
