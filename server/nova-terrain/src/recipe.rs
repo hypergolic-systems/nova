@@ -659,8 +659,8 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
     // level ground it follows old swales. -1 dry to 1 damp.
     let east = [-dir[1], dir[0], 0.0];
     let turned = -(shape.g[2] * (4.0 * dir[2]).clamp(-1.0, 1.0) + 0.8 * dot(shape.g, east));
-    let swale = 1.0 - 4.5 * mask(s + 130, p, 5_200.0, 4).abs();
-    let damp = (0.75 * (gully_m / 28.0).clamp(-1.0, 1.0) + 0.45 * lerp(swale, (-rolls / 9.0).clamp(-1.0, 1.0), 0.5 * calm) + 0.5 * (2.0 * turned).clamp(-1.0, 1.0) + 0.4 * land.watered - 0.1).clamp(-1.0, 1.0);
+    let swale = 1.0 - 2.5 * mask(s + 130, p, 5_200.0, 4).abs();
+    let damp = (0.75 * (gully_m / 28.0).clamp(-1.0, 1.0) + 0.45 * lerp(0.6 * swale, (-rolls / 9.0).clamp(-1.0, 1.0), 0.5 * calm) + 0.5 * (2.0 * turned).clamp(-1.0, 1.0) + 0.4 * land.watered - 0.1).clamp(-1.0, 1.0);
     if woods > 0.0 {
         woods *= smoothstep(-0.30, 0.25, land.wooded) * lerp(0.16, 1.0, smoothstep(-0.55, 0.40, damp).max((4.0 * land.cleared).min(1.0)));
         // They leave steep ground, and have a ragged edge.
@@ -693,7 +693,7 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
     }
     // Deserts are gravel and pale dust as much as sand, steppes greener in
     // some places than in others.
-    let m = Cover::of(0).lay(1, woods).lay(2, steppe * (0.86 + 0.5 * land.bare)).lay(3, desert).lay(2, 0.48 * parched * (1.0 - steppe.max(desert)).max(0.0)).lay(3, 0.18 * parched * smoothstep(0.20, 0.45, face)).lay(4, 0.7 * desert * smoothstep(0.0, 0.35, land.bare)).lay(6, 0.5 * desert * smoothstep(0.0, -0.3, land.bare)).lay(0, 0.7 * land.watered * steppe.max(desert)).lay(1, 0.55 * land.watered * steppe.max(desert)).lay(2, thin).lay(4, rock).lay(7, lava.max(dark)).lay(6, smoothstep(9.0, 3.0, h)).lay(5, icy.max(snow)).weights();
+    let m = Cover::of(0).lay(1, woods).lay(2, steppe * (0.86 + 0.5 * land.bare)).lay(3, desert).lay(2, 0.38 * parched * (1.0 - steppe.max(desert)).max(0.0)).lay(3, 0.18 * parched * smoothstep(0.20, 0.45, face)).lay(4, 0.7 * desert * smoothstep(0.0, 0.35, land.bare)).lay(6, 0.5 * desert * smoothstep(0.0, -0.3, land.bare)).lay(0, 0.7 * land.watered * steppe.max(desert)).lay(1, 0.55 * land.watered * steppe.max(desert)).lay(2, thin).lay(4, rock).lay(7, lava.max(dark)).lay(6, smoothstep(9.0, 3.0, h)).lay(5, icy.max(snow)).weights();
 
     let zone = if h < 0.0 {
         if river > 0.5 {

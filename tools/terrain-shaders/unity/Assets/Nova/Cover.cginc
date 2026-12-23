@@ -47,7 +47,9 @@ float cover_has (float share, float u) {
 void cover (inout float4 w, float3 at, float3 centre, float3 lean, float pixel) {
   float all = w.x + w.y + w.z + w.w;
   float3 p = at + lean * 500;
-  float wide = saturate(420 / (2 * pixel) - 1) * _Patches;
+  // From high up, where the clumps in the textures are as wide as a pixel too,
+  // patches in full would be camouflage.
+  float wide = saturate(420 / (2 * pixel) - 1) * lerp(1, 0.55, saturate(pixel / 10)) * _Patches;
   [branch] if (all < 0.02 || max(w.x, max(w.y, max(w.z, w.w))) > 0.995 * all || wide <= 0) return;
   float middle = saturate(130 / (2 * pixel) - 1), fine = saturate(38 / (2 * pixel) - 1);
   // The edges of the wide patches bend by the next, and theirs by the finest.

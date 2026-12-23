@@ -163,6 +163,13 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   missing. The list is emptied instead.
 - Ground and globe share one tint. Stock darkens the Mun's globe by a material colour; ours does
   not, so the darkness has to be in the palette.
+- Stock's haze over far ground is in its own terrain shaders: ground drawn with another gets none.
+  Its sky is a formula, so ours is the same one stopped at the ground (`Air.cginc`). The sky just
+  over a horizon has far more air before it than the ground just under it, so on planets this small
+  the far air is drawn thicker than it is and the near air thinner.
+- A blend of grass and wood is a wash however good its textures. What reads as land is patches with
+  edges (`Cover.cginc`), as many of each as the vertices say, and shares that follow the water
+  (`damp` in `recipe.rs`). In full from high up they are camouflage, so they fade with the pixel.
 - macOS under OpenGL has no BC7; globes fall back to DXT5.
 - Stock's `PQSCity2` sites lower their legs by rays at layer 15. They get a collider for the length
   of that one call (`StockTerrain.cs`).
