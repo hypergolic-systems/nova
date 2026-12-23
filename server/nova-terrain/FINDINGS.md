@@ -1,225 +1,216 @@
-# Findings
+# Nova's own terrain: findings
 
-## No-go 1: can it make interesting enough terrain, at the speed we need?
+Nova can make its own ground for Kerbin, the Mun and Duna: one generator, used by the server's
+physics and by what KSP draws. It is a proof of concept, off by default. The owner decided **go** on
+2026-12-22.
 
-**Speed: yes.** Four worker threads keep up with a 200 m/s descent, 300 m/s at
-500 m and low orbit on all three planets. At the client's present drawing
-distance the worst second needs about 1.3 threads and a scene's first view
-takes up to 2.2 s. **The verdict below depends on drawing rough ground finer:
-that needs about 2 threads in the worst second, up to 7.8 s for a first view
-in the mountains, and up to 2 300 patches (4.6 million triangles).**
+A gap is marked **[TO FILL]** where a timing of the merged build is still due.
 
-**Interesting: yes for mountain faces, cliffs and dry river valleys, drawn
-finer; not yet for steppes, volcanoes seen close, or islands seen from the
-beach.** At the present drawing distance rock faces look smooth: the detail is
-in the generator, but too few triangles are drawn to show it.
+## What was built
 
-This is judged from our own viewer's pictures of the ground; the globes are
-compared with stock's below.
-
-### The owner's landforms
-
-"Close" is from the ground and from 1 km; "far" is from 50 km. **Every "good"
-here was judged from pictures drawn with `--rough 4 --grain`**: split finer than
-the client splits, and with a stand-in for ground textures. Drawn as the client
-splits today, mountain faces and cliffs are only fair.
-
-| Landform | Close | Far | Falls short in |
-|---|---|---|---|
-| Mountain faces | Good: ribs, gullies, tilted ledges, rock showing through snow | Fair | Some crests are drawn as saws. From orbit they are a brown and grey net with patches of snow on the highest |
-| Rock cliffs | Good: 500 to 1 000 m gorge walls with flutes, ledges, buttresses and scree | Good | No overhangs. The ground beyond the brink is plain. Odd pinnacles stand on some brinks |
-| Archipelagos | Fair: a steep green island and a curved beach | Good | From the beach, little but slope and water. Few small islands or stacks; some seas read as lakes in a green sheet |
-| Real volcanoes | Fair: rugged high slopes, summit crater | Good: a dark cone with a snow cap | Close up they could be any mountain: no lava flows with edges, no fresh vents. A few white teeth are left along the rim |
-| Steppes | Weak: broad steps of 75 to 95 m ending in low scarps, with outliers, and flat plain between | Fair | Much of it is still plain to the horizon. Needs dry channels and scattered rock |
-| River valleys | Good in dry country: a level river in a stepped gorge | Good | Not drainage; see below |
-
-**Rivers are not drainage.** Water does not flow in this generator. A river is
-a line of equal value in a noise, cut to sea level. So it is always level,
-always reaches the sea, and makes convincing gorges and valleys. But it has no
-tree of tributaries, does not widen downstream, and may close on itself. In
-mountains the valley floor climbs to about 750 m and is dry. Gullies do run
-downhill and branch, but each knows only the slope where it stands. A player
-following a river will notice; one flying over it probably will not. Real
-drainage means a pass over the whole planet beforehand, stored as data.
-
-**The Mun** is convincing from 500 m up to a globe: terraced and rayed craters,
-joined lava plains, a winding rille. On foot it is bland, and rays show a
-ripple when drawn coarsely. **Duna** has a canyon with stepped walls, tables,
-dune seas and a cracked northern plain. Level beds crossed by upright flutes
-make a waffle grid on its canyon walls. Beds are now buried in the gullies and
-stand out only on the ribs, which breaks up most of it; it still shows on the
-tallest buttresses. From orbit its shield volcanoes are still faint round discs.
-
-### The planets from space
-
-Drawn by `globe-view`, which lights a globe as KSP lights its scaled ones
-(gamma space, sun at 0.9) and stands within 5 to 8 % of KSP's own pictures of
-the first recipes. **These verdicts are from that stand-in, not from KSP.**
-
-| | Against stock's | Mean colour of the disc by day: stock, first recipes, now |
+| Piece | Where | What it does |
 |---|---|---|
-| Kerbin | Better: varied coasts, dry belts, woods, ice. Snow lies in broken patches on high ground, brighter than stock's | 35 49 55; 56 to 122, 74 to 123, 68 to 95; 32 to 81, 49 to 83, 53 to 58 |
-| Mun | Better: joined dark maria whose shores fade and break up, bright rays, highlands full of craters | 81 80 78; 115 to 135 grey; 84 to 106 grey |
-| Duna | Somewhat better by day: joined, ragged canyon troughs with dark floors, dark regions, sand that thins out in streaks. Stock's still has more relief where the sun is low | 98 48 35; 140 to 147, 95 to 100, 67 to 69; 99 to 109, 50 to 54, 34 to 36 |
+| Generator | `server/nova-terrain` | Pure and deterministic, f64, `libm` only. A planet is a Rust function over noise and landforms (`recipe.rs`, `landform.rs`), not data. Gives height, materials, zone, and `omitted_m`: what the chosen spacing leaves out |
+| Patches | `mesh.rs` | A quadtree on a cube sphere; 32 x 32 cells a patch, finest cells 1.2 to 1.9 m |
+| Cave | `volume.rs` | One, on the Mun at 5.25 N, 31.5 E: a skylight and a tube, one mesh of 149,000 triangles |
+| Edits | `edit.rs` | Crater, mound, flatten; a list on top of the recipe |
+| Lava | `lava/` | A flow on an island volcano, Kerbin 16.996 S, 18.253 W. Solid ground with a moving surface drawn on it; it does not spread or do damage |
+| Globes | `bake.rs` | The planets from afar, baked from the same samples |
+| C library | `server/nova-terrain-ffi` | `nt_*`: worker threads, skirts, which patches are hidden, globes, lava meshes |
+| Server | `made_ground.rs`, `ground_edits.rs` | Makes the finest patches ahead of vessels, on the pool |
+| Client | `plugins/Nova.Client/Planet/` | Chooses, uploads and draws patches; sea, lava, globes; switches stock's off |
+| Shaders | `tools/terrain-shaders` | Ground, sea and lava, with generated textures, as Unity bundles for three systems |
 
-Left as they are on purpose, and still weak:
+How they fit:
 
-- Steppe is mostly plain from the ground.
-- A volcano close up could be any mountain; from orbit volcanoes are bullseyes.
-- Islands are all of one grain.
-- Rivers keep one width from end to end.
+- **Neither side sends the other any ground.** Both make it, so both must have the same library.
+  Raise `VERSION` (`nova-terrain-ffi`) and `Native.Version` with every change to the interface *or
+  to a height*; the client refuses a library of another version, but nothing compares it with the
+  server's.
+- **The server's patches enter at counted ticks**, not when they happen to be ready, so a flight
+  replays to the same bytes on any number of workers. A vessel whose ground is late is held. A job
+  that panics leaves its patch bare.
+- **`made_ground::depth_under` is the one judge of "under the ground".** A cave's air is not.
+  Patches are terrain to the contacts, a cave's walls scenery.
+- **Edits are the only ground that is saved, sent or journaled.** The server accepts one, gives it
+  an entry tick, and sends the whole list (`TerrainEdits`). The client swaps every patch of an edit
+  in one frame. Only the development command `DevTerrainEdit` makes them. It refuses banks that are
+  too steep, places changed too often, and less than 4.2 m of roof over a cave.
+- **A save names the ground it was made on** and is refused over the other. A KSP and a server set
+  differently are refused at Welcome.
+- **Stock's PQS stays alive**, invisible and without colliders: the space centre and stock's height
+  queries hang on it. Nova answers its heights.
+- **The sea is drawn only.** To the server it is flat and solid at sea level.
+- The space centre stands on level ground at 65 m. Island Airfield, Cove and MahiMahi have islands
+  made for them.
 
-What mattered, in order: darker and more saturated palettes; edges broken by
-noise with energy at every scale; more than one shade in each kind of country.
-None of it needed the shader: the Mun's three unused materials became dark and
-pale highlands and crater floors.
+## The three no-go criteria
 
-    cargo run --release -p nova-terrain --example globe-view -- Mun 4096 16 mun.png 8,0,10 8,0,70
+### 1. Interesting terrain within the frame budget: passed
 
-### Tears, found in review
+Mountains with ridged peaks, gorges, a lava flow, lakes, islands, terraced craters, a branched
+canyon, dune seas and a cave. Weakest: steppes, volcanoes seen close, and rivers, which are level
+lines of a noise, not drainage: no tributaries, one width throughout.
 
-The first version had vertical tears: places where the ground leapt with no
-slope between. The worst were 104 m in Kerbin's mountains and about 1 900 m
-inside a bend of Duna's canyon. Our test looked at isolated pairs of points and
-could hardly meet one.
+The generator runs on worker threads. On a busy 2018 Threadripper a patch takes about 7 to 18 ms of
+one thread; over the cave about 11 to 21 ms, 33 at the skylight. The worst second of a flight over
+rough ground needs up to 2 threads.
 
-Most had one cause. Gullies are cut to a depth and direction taken from the
-ground's slope, so where the slope leaps, as at a crease, the gullies on either
-side do not meet. Slopes fed to `Detail::erode` must be continuous, and creases
-are now rounded (`Field::over`, `Highest`). The others were dunes whose two
-sides did not meet at the brink, a canyon width read from the nearest leg of
-its course, and texture that switched off at the shoreline.
+On the server (same machine, the core thread's own time), low passes over fine ground cost a worst
+tick of 5.7 ms on the Mun at 560 m/s, 3.5 on Kerbin at 300 and 5.5 on Duna at 800. Before the
+contact search was bounded they cost 43 to 516. **Striking the ground above about 900 m/s still
+costs a tick of 38 to 147 ms**, a visible hitch in a crash. An edit near the cave takes 35 to 250 ms
+to check, in the tick.
 
-A second review found what was left: the middles of large craters, torn by up
-to 41 m. The slope of the central peak did not come to nothing there, so it
-pointed every way at once. The peak is now level at its middle.
+### 2. Unity 2019 can draw it: passed
 
-A third found that a new rule read the distance to Duna's canyon far outside
-the canyon, where the recipe swapped a rough course for a finer one: the scarp
-leapt by up to 38 m round a ring 62 km out. The swap had been harmless only
-because nothing read the value there. The canyon is now one continuous shape.
-While mending it we made the same kind of fault again, 72 m, where the fallen
-ground at the canyon's mouth stopped being asked for inside the reach of its
-smooth join; a walk aimed there found it. **Anything skipped "because it is too
-far to matter" must be past the reach of every use of it, smooth joins
-included.**
+Measured on a Mac mini with an Intel UHD 630 (i3-8100B), OpenGL, 1600 x 900, 2x anti-aliasing,
+terrain detail High, by `tools/mac-bench/bench.py`. The clock is paused, the UI hidden, the Sun 35
+degrees up, a vessel behind the camera: these are the costs of drawing, not of play. Same settings
+for stock. Only the space centre is the same place in both; the others are places of the same kind.
+Compare means: frames come in turns there, so medians mislead.
 
-All the tears we know of are mended. What the tests cover:
-
-- Walks of 400 m in 2 m steps, 1 500 spread over each planet, and longer or
-  denser ones over mountains, islands, dunes, coasts, river mouths, canyon bends
-  and summit craters. Every steep step is halved down to a hundredth of a
-  millimetre, and 5 cm left there fails.
-- Walks in 2 cm steps straight over the middle of every large crater a survey
-  finds on the Mun and Duna, 300 small ones on each, and volcanoes, basins and
-  poles. The spread walks never cross a point, which is how these were missed.
-- Walks of 6 km across the shores of the Mun's maria and the edge of Duna's
-  lowlands; from bare ground onto both of Duna's ice sheets; over every bend,
-  join and end of its canyon; and 1 876 walks of 12 km all round it.
-- Eleven faults were planted, each a skip moved to where it matters: ice,
-  canyon (three), scarp, the Mun's shores (two) and basins, steppe steps, sea
-  cliffs, rivers. All were found. Three were found by a single walk (one of
-  the canyon's, its mouth, and the steppe), so those walks are only just dense
-  enough.
-- Once, by hand: 16 000 walks of 12 km in 8 m steps over each planet and 12 000
-  of 24 km round the canyon, 108 million samples. No tear.
-- The slope at the middle of each kind of crater and volcano, by itself.
-
-They sample; they do not prove there is no tear elsewhere. This class of fault
-is easy to bring back: anyone writing a recipe has to know that a slope must be
-continuous, and must come to nothing at the middle of anything round.
-
-### Drawing distance decides how rock looks
-
-The client splits a patch when it is nearer than 1.7 times its side. A face
-2 km away then has a vertex about every 37 m, and nothing under about 100 m
-across can be drawn. The viewer's `--rough 4` splits out to 4 sides, but only
-where a patch says it leaves out more than 1.2 % of its distance (`omitted_m`).
-The same cliff then shows its flutes and ledges. Flat ground costs little more.
-
-| Flight at 300 m/s, 500 m up | Patches, now | Patches, `--rough 4` | Threads, now | Threads, `--rough 4` |
-|---|---|---|---|---|
-| Kerbin, plain (10, 40) | 721 | 916 | 0.5 | 0.5 |
-| Kerbin, gorge (5.4, -147.6) | 580 | 1 561 | 0.8 | 1.7 |
-| Kerbin, mountains (3, -136.8) | 790 | 2 266 | 0.8 | 1.8 |
-| Mun, highlands (10, 40) | 598 | 1 477 | 0.5 | 1.3 |
-| Duna, canyon (-8, -80) | 298 | 565 | 0.1 | 0.5 |
-
-Threads here are the most new patches in one second times what a patch cost in
-that same first view. Rugged ground costs 14 to 17 ms a patch, more than a
-planet's average.
-
-A patch is 2 048 triangles, so the mountains are 4.6 million. The generator
-affords that; whether KSP's renderer does is a question for no-go 2. The cheaper
-way is a normal map per patch, finer than its mesh. **I recommend one of the
-two; without either, cliffs look like putty at 1 to 5 km.**
-
-### Cost
-
-AMD Threadripper 2970WX (2018), plain x86-64, one thread, 1 089 vertices a
-patch. The machine was busy (load 39 to 102 on 42 cores), so these are high
-rather than low: one noise call took 31 to 81 ns between runs. Sixty patches a
-level spread over the planet, the best of three runs of each.
-
-| | Mean a patch, by level | Worst patch |
+| View | Nova, ms | Stock, ms |
 |---|---|---|
-| Kerbin | 7 to 11 ms | 18 ms |
-| Mun | 4 to 17 ms | 33 ms |
-| Duna | 6 to 16 ms | 75 ms |
+| Space centre, KSP's own camera, mean | **[TO FILL]** | **[TO FILL]** |
+| Space centre, KSP's own camera, 99 % | **[TO FILL]** | **[TO FILL]** |
+| Kerbin mountain | **[TO FILL]** | **[TO FILL]** |
+| Kerbin plain | **[TO FILL]** | **[TO FILL]** |
+| Kerbin sea | **[TO FILL]** | **[TO FILL]** |
+| Kerbin lava | **[TO FILL]** | none |
+| Mun, 2 m | **[TO FILL]** | **[TO FILL]** |
+| Mun, 300 m | **[TO FILL]** | **[TO FILL]** |
+| Mun, 3 km | **[TO FILL]** | **[TO FILL]** |
+| Mun, 20 km | **[TO FILL]** | **[TO FILL]** |
+| Mun cave | **[TO FILL]** | none |
+| Duna | **[TO FILL]** | **[TO FILL]** |
+| Orbits | **[TO FILL]** | **[TO FILL]** |
+| Descents, mean and 99 % | **[TO FILL]** | **[TO FILL]** |
 
-The aim of 15 ms everywhere is met on Kerbin and nearly on the other two, whose
-finest patches average up to 17 ms. The recipes this replaced took 14 to
-22, 12 to 37 and 24 to 39 ms at a lighter load (about 27).
+- The depth pass (ground laid in depth before it is shaded): **[TO FILL]**
+- This build with the terrain off, against `main`: **[TO FILL]**
 
-| Worst of the flights | First view, 4 threads | Threads in the worst second |
-|---|---|---|
-| Falling at 200 m/s from 6 km | 0.9 to 1.7 s | 1.3 |
-| 300 m/s, 500 m up | 1.1 to 2.2 s | 0.9 |
-| Orbit at 15 km | 0.7 to 1.4 s | 0.3 |
-| Orbit at 75 km | 0.4 to 0.9 s | 0.1 |
-| Falling, `--rough 4` | 1.5 to 4.2 s | 1.4 |
-| 300 m/s, `--rough 4` | 2.2 to 7.8 s | 1.8 |
-| Orbit at 15 km, `--rough 4` | 0.7 to 1.5 s | 0.5 |
+Not measured anywhere: Apple's own GPUs, Metal, Direct3D, Windows. Those shaders compile and have
+never been seen drawn, except macOS under OpenGL.
 
-The first view is all patches round the eye, not only those in sight. It is a
-wait on entering a scene; drawing coarse patches first would hide most of it.
-"Threads" is the most new patches in any one second times a patch's cost: the
-bench uses the slowest level's mean over the whole planet, which is too low for
-rugged ground, so the 1.8 is from the first view's cost there. Neither counts
-sending a mesh to KSP.
+### 3. Not worse-looking than stock: passed, by the owner's eye
 
-Not done: about a fifth of a patch goes on sampling its parent again for the
-blend between levels, which keeping the parent's heights would save.
+The owner judged inland Kerbin, the last doubt, "good enough for a go". From pictures side by side
+in KSP, the Mun, Duna and all three planets from orbit look better than stock's, as do Kerbin's
+lakes and most coasts. Stock is still better at mountain faces from 3 km (ours are smooth and grey)
+and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
 
-Looking right from space costs little. The recipes from before that work and
-these, sampled in turn in one process, 6 000 places spread over each planet at
-2, 30, 300, 1 200 and 10 000 m, the best of 20, run
-three times (load 24 to 38, and 58 to 70 for the last):
+## Learned the hard way
 
-| | Mean change | Worst spacing |
-|---|---|---|
-| Kerbin | +2 to +6 % | +7 % |
-| Mun | -6 to -9 % | +5 % |
-| Duna | -6 to -8 % | +6 % |
+**Writing recipes**
 
-An earlier figure of 14 % for the Mun was too low; it was 19 %. What it cost was
-finding the craters, not drawing them, and that is now quicker for every planet
-without moving any ground: things too far off are dropped before their place is
-worked out, and most of the highlands are told from the plains without noise.
-The figures a patch above are from before this and were not measured again.
+- Gullies are cut by the slope they are given. That slope must be continuous, must come to nothing
+  at the middle of anything round, and must not turn about within a gully's width (`bend`).
+  Otherwise the ground tears: walls of up to 1.9 km were found, and many "saw teeth" on ridges were
+  small tears.
+- Anything skipped as "too far to matter" must be past the reach of every use of it, smooth joins
+  included. We made this fault twice.
+- Random pairs of points never find a tear. `tests/planets.rs` walks in small steps and halves each
+  steep one; aim a walk at every new gate.
+- `omitted_m` must own up to everything a coarse spacing leaves out. Splitting and hiding rest on
+  it.
+- A recipe change moves the server's ground. Run the server's ground tests too.
 
-### How to make the pictures and figures
+**Drawing in KSP**
+
+- Off Direct3D 11, KSP draws with two cameras that join at about 400 m. What is transparent is drawn
+  twice there unless it guards against it (`once()`).
+- Nearly all the cost was shading pixels: hills behind hills, and near ground shaded by both
+  cameras. Hiding patches, the depth pass and leaving near ground out of the far camera cured it.
+  Arrays indexed by a variable, and noise worked out by hashing, were dear too; the noise is now
+  read from a texture.
+- KSP forces anisotropic filtering at its upper quality levels, whatever a texture asks. Shorten the
+  gradients instead (`_Slant`).
+- A patch with a hole in it must never hide another. Judge what is hidden again only when the eye
+  has moved 0.1 m: a standing craft's camera trembles.
+- Skirts must take their depth from the coarser neighbour's line, not from the patch's own error.
+- Lowering stock's `maxLevel` left ocean quads on its list of moving ones, and squares of sea went
+  missing. The list is emptied instead.
+- Ground and globe share one tint. Stock darkens the Mun's globe by a material colour; ours does
+  not, so the darkness has to be in the palette.
+- macOS under OpenGL has no BC7; globes fall back to DXT5.
+- Stock's `PQSCity2` sites lower their legs by rays at layer 15. They get a collider for the length
+  of that one call (`StockTerrain.cs`).
+
+**Physics**
+
+- The contacts' reach grows with speed, so their cost grew with its square on fine ground. The
+  search now follows the path swept.
+- Contact with terrain has no limit of depth. A thin roof over a cave therefore pinches a craft from
+  both sides. Two rules keep it safe *together*: a least roof, and ground over a cave being ground
+  only to half its rock. Never take one without the other.
+- `StageHold` does not hold the picture while a load swaps the ground.
+
+**Testing it**
+
+- `planet_watch` looks only at patches that are meant to be shown. It says nothing of a patch
+  wrongly hidden, nor of a gap between two. For hiding, compare pictures with `op=planet_hidden
+  drawn=true`.
+- A camera held far from the vessel shows holes about 400 m off, from single precision. No player's
+  camera does that; the hook refuses beyond 10 km.
+- Software rendering draws dotted lines where materials meet; a GPU does not.
+- Single frames of 230 to 295 ms on the bench machine happen with stock too.
+
+## Known limits, and what is left
+
+- **After a quickload or revert** craft and ground disagree for 40 to 90 ms, and over a second at
+  the cave. `StageHold` would have to be extended.
+- **Edits.** A change waits for later ones that share a coarse patch: 7.8 s was seen, and steady
+  editing has no bound. Bound this before edits are gameplay. There is no undo. Globes do not show
+  edits.
+- **Foretold impacts.** Of 35 low Mun orbits that meet a mountain, 9 are foretold late or not at
+  all. The check in each tick still ends them at the ground.
+- **Buildings.** The server has none at Island Airfield, Cove or MahiMahi (issue #226): a craft
+  sinks 17 to 19 m through that runway to the ground.
+- **Gaps.** A patch beside one two levels finer can leave a gap, 17.6 m at worst. The cure costs 14
+  to 16 % of such a patch; an ignored test holds the case.
+- **Torn ground.** The rims of archipelago volcanoes are still torn. Mending them lowers the rims 40
+  to 190 m and moves the ground under the lava's route.
+- **Camera.** KSP's can go under Nova's ground on Duna's steep slopes and in the Mun's basins far
+  below the datum.
+- **Sea.** No buoyancy: craft stand on it and do not bob.
+- **Cave.** Nearly black away from the skylight; craft lights were not tried. KSP crashed there
+  once, with no usable trace; long repeats did not.
+- **Lava.** From about 9 km the lake shows a little through nearer rock.
+- **Memory.** An earlier build used about 1 GB more than stock at the main menu.
+- **First start.** Baking the globes took about 2 min 45 s on the bench machine; after that they are
+  read from disk. The main menu's planets stay stock's.
+- **Windows.** The library is not built; `client-install` says so.
+- **Tests.** No harness scenario runs with the terrain on.
+- **Other bodies** keep KSP's ground.
+
+## Turning it on
+
+Set `NOVA_TERRAIN=nova` for KSP. A server KSP starts itself follows; one started by hand needs the
+same variable, or `--terrain nova`. Unset or empty is KSP's terrain. Saves made before the ground
+was named in them do not open on it.
+
+    tools/terrain-shaders/build.sh      # bundles; needs Unity 2019.4 and an OpenGL display
+    just client-install <ksp>           # installs them with the library, and warns if either is missing or old
+    just terrain-mac-build              # the library for a Mac's KSP, before `just laptop`
+    NOVA_TERRAIN=nova just laptop-server
+    open --env NOVA_TERRAIN=nova KSP.app                # on the Mac
+
+Tests:
+
+    cargo test --release -p nova-terrain -p nova-terrain-ffi
+    cargo test --release -p nova-server --test generated_ground --test cave --test terrain_edits --test other_ground
+    just viewer-cases
+    tools/terrain-shaders/build.sh test                 # and sea-test, lava-test
+
+Pictures without KSP, and frame times in it:
 
     cargo run --release -p nova-terrain --example terrain-view -- view Kerbin \
       --lat 1.151 --lon -151.98 --alt 600 --heading 90 --pitch -8 --rough 4 --grain -o cliff.png
-    ... bench Kerbin --lat 3 --lon -136.8 --rough 4
+    cargo run --release -p nova-terrain --example globe-view -- Mun 4096 16 mun.png 8,0,10 8,0,70
+    tools/mac-bench/bench.py run nova --out <dir> --places tools/mac-bench/places/nova.txt   # needs MAC_BENCH_HOST
+    tools/terrain-bench.sh <data dir>                   # whatever KSP is attached
 
-`--grain` is a stand-in for ground textures and is no part of the generator;
-nor are the viewer's shadows.
+A change to the ground, for a server with development commands:
 
-### Verdict
-
-Go on no-go 1, on two conditions: finer splitting or normal maps on rough
-ground, and more work on volcanoes and, still, on steppes. The generator can afford the
-finer splitting on four threads, with a first view of up to 8 s in mountains
-unless coarse patches are drawn first. Whether KSP can draw it is not known.
+    just dbg --data-dir <dir> control '{"dev_terrain_edit": {"body": 2, "latitude": 0.0916, "longitude": 0.5498, "crater": {"radius_m": 30, "depth_m": 8}}}'
