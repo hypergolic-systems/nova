@@ -1956,14 +1956,14 @@ message RtgThermal {
   Ramp held = 5;
   double thermal_mass = 6;
   double max_temp_c = 7;
-  double max_passive = 8;
+  double max_passive = 8;  // in the air about the vessel
   double max_outlet = 9;
 }
 
 message RadiatorStatus {
   uint32 part = 1;
   double rejecting = 2;  // heat rejected now
-  double capacity = 3;   // its rating
+  double capacity = 3;   // its rating where the vessel is: in sunlight or shadow, in the air about it
   double pump = 4;       // what its pump draws now, watts of electricity
   bool out = 5;          // it can reject: fixed, or unfolded
   Deploy deploy = 6;     // a folding one's state; absent for a fixed panel

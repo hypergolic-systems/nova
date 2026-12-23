@@ -247,10 +247,12 @@
 //! atm_rejection_w = 2200
 //!
 //! [radiator]                 # takes heat off the vessel's heat bus (thermal.md)
-//! vacuum_cooling_w = 5000
-//! atm_cooling_w = 7000
-//! power_per_cooling_w = 2.5e-6   # watts of electricity per watt rejected
-//! deploy_animation = "Deploy"    # optional: it unfolds
+//! vacuum_cooling_w = 1500
+//! atm_cooling_w = 2100
+//! power_per_cooling_w = 0.01     # watts of electricity per watt rejected
+//! deploy_animation = "Deploy"    # it unfolds; or, for a fixed one,
+//! # faces = 1                    # 1: a flat panel, rejecting from its outward
+//!                                # face; 2: a fin with two broad faces
 //!
 //! [probe]                    # a store of commands (command.md); sas_level unused;
 //!                            # only on a probe core: `command = true`, no seats (CMD-1)
@@ -468,6 +470,7 @@ use crate::catalog::{
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 use crate::shape::ShapeDef;
+use crate::thermal::Faces;
 
 /// Components a definition can declare that the server does not simulate
 /// yet. A part carrying one loads with it inert ([`PartDef::inert`]).
@@ -1010,6 +1013,8 @@ struct RadiatorDoc {
     /// Watts of electricity per watt rejected.
     power_per_cooling_w: f64,
     deploy_animation: Option<String>,
+    /// How many of a fixed radiator's sides reject heat.
+    faces: Option<Spanned<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -1562,6 +1567,18 @@ fn part(
     if let Some(radiator) = &doc.radiator {
         let _ = declared("radiator", radiator.span())?;
         let r = radiator.get_ref();
+        let faces = match (&r.faces, &r.deploy_animation) {
+            (None, Some(_)) => Faces::EdgeOn,
+            (Some(faces), Some(_)) => {
+                return Err(place.problem(faces.span(), "`radiator.faces` is for a fixed radiator: one with a `deploy_animation` turns edge-on to the sun"));
+            }
+            (None, None) => return Err(place.problem(radiator.span(), "a fixed [radiator] says how many `faces` it has: 1 or 2")),
+            (Some(faces), None) => match faces.get_ref() {
+                1 => Faces::One,
+                2 => Faces::Two,
+                _ => return Err(place.problem(faces.span(), "`radiator.faces` is 1 or 2")),
+            },
+        };
         def.radiator = Some(crate::catalog::RadiatorDef {
             vacuum_w: r.vacuum_cooling_w,
             atm_w: r.atm_cooling_w,
@@ -1572,6 +1589,8 @@ fn part(
                 retractable: true,
                 seconds: None,
             }),
+            faces,
+            normal: None,
         });
     }
     if let Some(rcs) = &doc.rcs {
@@ -2602,6 +2621,11 @@ max_force_n = 200000"#;
         // A radiator and an RTG's heat are simulated (thermal.md).
         let r = p.radiator.as_ref().expect("a radiator");
         assert_eq!((r.vacuum_w, r.atm_w, r.pump_w_per_w, r.deploy.as_ref().map(|d| d.animation.as_str())), (5000.0, 7000.0, 2.5e-6, Some("Deploy")));
+        assert_eq!(r.faces, Faces::EdgeOn, "a folding one turns edge-on to the sun (THERM-2)");
+        for (faces, read) in [(1, Faces::One), (2, Faces::Two)] {
+            let d = part_with(&format!("[radiator]\nvacuum_cooling_w = 1\natm_cooling_w = 1\npower_per_cooling_w = 0\nfaces = {faces}"));
+            assert_eq!(d.parts[0].radiator.as_ref().map(|r| r.faces), Some(read), "{:?}", d.problems);
+        }
         assert_eq!(p.inert["mystery_goo"]["initial_samples"].as_array().map(Vec::len), Some(3));
         // Every attribute the format lists as unused is here too.
         let mut unused: Vec<String> = UNUSED_ATTRIBUTES.iter().map(|a| a.to_string()).filter(|a| a != "tank_volume").collect();
@@ -2696,6 +2720,9 @@ max_force_n = 200000"#;
             ("an unknown console", "console = \"flight\"", "console = \"helm\"", "`console = \"helm\"` is not flight, engineering or remote"),
             ("an unknown key in a seat", "console = \"flight\"", "console = \"flight\"\ncolour = 2", "unknown field `colour`"),
             ("a fixed panel that retracts", "deploy_animation = \"solarpanels\"\nretractable = false", "retractable = false", "`retractable` is for a panel with a `deploy_animation`"),
+            ("faces on a folding radiator", "power_per_cooling_w = 2.5e-6", "power_per_cooling_w = 2.5e-6\nfaces = 1", "`radiator.faces` is for a fixed radiator"),
+            ("a fixed radiator that does not say its faces", "power_per_cooling_w = 2.5e-6\ndeploy_animation = \"Deploy\"", "power_per_cooling_w = 2.5e-6", "a fixed [radiator] says how many `faces` it has"),
+            ("a radiator with three faces", "power_per_cooling_w = 2.5e-6\ndeploy_animation = \"Deploy\"", "power_per_cooling_w = 2.5e-6\nfaces = 3", "`radiator.faces` is 1 or 2"),
             ("a generator beside an RTG", "[reaction_wheel]", "[generator]\npower_w = 1\n[reaction_wheel]", "a part has a [generator] or an [rtg], not both"),
             ("a store on a crewed part", "[reaction_wheel]", "[probe]\nsas_level = 2\ncommand_capacity_bytes = 2000\ncommand_decay_bytes_per_s = 0\ncommand_receive_bytes_per_s = 100\ninput_cost_bytes_per_s = 50\n[reaction_wheel]", "a [probe] store is for a probe core"),
             ("an RTG with a negative half-life", "half_life_days = 32032", "half_life_days = -1", "`rtg.half_life_days = -1`"),

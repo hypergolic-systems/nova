@@ -544,7 +544,7 @@ pub(crate) fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::Par
         }
         if let Some(solar) = &d.solar {
             let making = p.deploy.as_ref().is_none_or(|x| x.generating());
-            let available = if running && v.sunlit && making { solar.watts * crate::world::solar_fraction(v) * v.sunlight } else { 0.0 };
+            let available = if running && v.sunlit && making { solar.watts * crate::thermal::layout(v, v.sunlight).solar * v.sunlight } else { 0.0 };
             devices.push(pb::PowerDevice {
                 available_power: available,
                 deploy: solar.deploy.as_ref().map(|dd| {
@@ -584,7 +584,12 @@ pub(crate) fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::Par
         }
         // A radiator's pump draws for the heat it rejects (POW-24, THERM-2).
         if let Some(r) = d.radiator.as_ref().filter(|r| r.pump_w_per_w > 0.0) {
-            devices.push(device(Kind::RadiatorPump, r.vacuum_w * r.pump_w_per_w, p.devices.radiator, -1.0, running && p.radiator_out()));
+            let rated = r.pump_w();
+            let now = r.vacuum_w * r.pump_w_per_w * p.devices.radiator;
+            devices.push(pb::PowerDevice {
+                power: if now == 0.0 { 0.0 } else { -now },
+                ..device(Kind::RadiatorPump, rated, 0.0, -1.0, running && p.radiator_out())
+            });
         }
     }
     // The cryocoolers of its tanks, as one consumer.
@@ -751,6 +756,7 @@ fn propulsion_payload(v: &Vessel, roster: &[crate::world::Kerbal], ut: f64) -> P
 /// A vessel's heat: its RTGs, radiators and cryocoolers (thermal.md).
 fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
     let mut out = pb::VesselThermal { vessel: v.id, ..Default::default() };
+    let shares = crate::thermal::layout(v, v.sunlight);
     for p in &v.parts {
         let Some(d) = p.def() else { continue };
         if let (Some(h), Some(held)) = (&d.rtg_heat, p.rtg_heat) {
@@ -769,24 +775,27 @@ fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
                 held: Some(ramp(&held, h.capacity_j())),
                 thermal_mass: h.thermal_mass_j_per_k,
                 max_temp_c: h.max_temp_c,
-                max_passive: h.vacuum_rejection_w,
+                max_passive: crate::thermal::rating_w(h.vacuum_rejection_w, h.atm_rejection_w, 1.0, v.ambient_atm),
                 max_outlet: h.max_heat_out_w,
             });
             out.made += made;
         }
         if let Some(r) = &d.radiator {
             let rejecting = r.vacuum_w * p.devices.radiator;
+            // Its rating where the vessel is now, in sunlight or shadow.
+            let (sunlit, shaded) = crate::thermal::radiator_ratings(r, shares.radiator(p.id), v.ambient_atm);
+            let rating = if v.sunlit { sunlit } else { shaded };
             out.radiators.push(pb::RadiatorStatus {
                 part: p.id,
                 rejecting,
-                capacity: r.vacuum_w,
+                capacity: rating,
                 pump: rejecting * r.pump_w_per_w,
                 out: p.radiator_out(),
                 deploy: r.deploy.as_ref().map(|dd| deploy_proto(p.deploy.unwrap_or(crate::world::Deploy::extended(0.0)), dd.retractable)),
             });
             out.rejecting += rejecting;
             if p.radiator_out() {
-                out.capacity += r.vacuum_w;
+                out.capacity += rating;
             }
         }
         for (ti, t) in p.tanks.iter().enumerate().filter(|(_, t)| !t.cooler_stages.is_empty()) {

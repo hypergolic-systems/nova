@@ -95,12 +95,18 @@
 //!   it something to reject (solver-spec §3.3 point 7).
 //! - A battery charges and discharges at most at its rate (POW-4).
 //! - A solar panel's demand is the fraction of its rating its vessel's
-//!   layout gives ([`crate::world::solar_fraction`], POW-11), zero while it
+//!   layout gives ([`crate::thermal::layout`], POW-11), zero while it
 //!   is folded or unfolding (POW-12), and is bound to the vessel's sunlight
 //!   condition, which a periodic schedule switches at shadow entry and exit
 //!   while the vessel is on rails. The condition's value in sunlight is the
 //!   strength of sunlight at the vessel's distance ([`sun_strength`],
 //!   POW-10): inside Kerbin's orbit a panel's activity passes 1.
+//! - A radiator's demand is its rating where the vessel is against its
+//!   vacuum figure (THERM-2), so in air it may pass 1. Sunlight costs a
+//!   fixed radiator some of it, by the attitude the panels are rated at
+//!   too. What it has in shadow beyond that is a second producer, bound to
+//!   a `dark` condition which the sunlight schedule switches against the
+//!   panels' own.
 //! - An RTG's demand is what its decay has left of it, a step every 46
 //!   days ([`catalog::rtg_decay`], POW-13).
 //! - A fuel cell is switched by watches on the vessel's batteries together
@@ -129,10 +135,9 @@
 //! five degrees of that motion. Its strength is handed over in steps of
 //! 1 %, each at a time worked out ahead ([`sun_strength_until`]).
 //!
-//! Not modelled: a radiator's rating against pressure and sunlight, the
-//! heat of anything but RTGs and cryocoolers, Isp against pressure,
-//! decoupler crossfeed rules, pipe rate limits, eclipses by daughter bodies
-//! (decision D9) or by the parent body, terrain.
+//! Not modelled: the heat of anything but RTGs and cryocoolers, Isp
+//! against pressure, decoupler crossfeed rules, pipe rate limits, eclipses
+//! by daughter bodies (decision D9) or by the parent body, terrain.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,6 +150,7 @@ use nova_solver::{Builder, NodeId, Problem, Process, ProcessId, ResourceId, Role
 
 use crate::catalog::{self, ELECTRIC_CHARGE};
 use crate::pool::Pool;
+use crate::thermal::{self, Mounting, Shares};
 use crate::trace::{Subsystem, TraceRecord};
 use crate::trajectory;
 use crate::world::{Kerbal, Level, Orbit, PartId, SurfaceFix, Vessel, VesselId, World, NEVER_DISCARDED};
@@ -298,6 +304,9 @@ enum ProcessKey {
     Antenna(PartId),
     /// A radiator taking heat from the bus, its pump drawing power (THERM-2).
     Radiator(PartId),
+    /// What a fixed radiator rejects in shadow beyond what sunlight leaves
+    /// it (THERM-2).
+    RadiatorShade(PartId),
     /// A thermometer observing (science.md SCI-4).
     Thermometer(PartId),
     /// An RTG's decay heat into its own mass (THERM-4).
@@ -392,8 +401,9 @@ impl Fluids {
 }
 
 impl Layout {
-    /// The vessel's problem with store levels as the mirror has them at `ut`.
-    fn build(vessel: &Vessel, roster: &[Kerbal], ut: f64) -> Layout {
+    /// The vessel's problem with store levels as the mirror has them at
+    /// `ut`, its panels and radiators giving `shares`.
+    fn build(vessel: &Vessel, roster: &[Kerbal], shares: &Shares, ut: f64) -> Layout {
         let stage_of = vessel.discard_stages();
         let present: BTreeSet<i32> = stage_of.values().copied().collect();
         let events = vessel.stages.len();
@@ -555,7 +565,7 @@ impl Layout {
                     processes.push((ProcessKey::RtgHeat(part.id), waste));
                 }
                 if rtg.vacuum_rejection_w > 0.0 {
-                    b.process(Process::load(CLASS_PASSIVE).named("rtg passive").input(node, rtg.vacuum_rejection_w));
+                    b.process(Process::load(CLASS_PASSIVE).named("rtg passive").demand(passive_demand(vessel, part)).input(node, rtg.vacuum_rejection_w));
                     processes.push((ProcessKey::RtgPassive(part.id), rtg.vacuum_rejection_w));
                 }
                 if rtg.max_heat_out_w > 0.0 {
@@ -568,16 +578,24 @@ impl Layout {
                 // pump drawing in proportion (THERM-2), while it is out
                 // (THERM-3). It is a producer of cold, so it runs only for
                 // a source of heat that wants it.
-                let demand = if part.radiator_out() { 1.0 } else { 0.0 };
-                let mut p = Process::producer(RADIATOR_RANK).named("radiator").demand(demand).output(cold_bus, radiator.vacuum_w);
-                if radiator.pump_w_per_w > 0.0 {
-                    p = p.input(bus, radiator.vacuum_w * radiator.pump_w_per_w);
-                }
-                b.process(p);
+                let (sunlit, shade) = radiator_demands(vessel, part, shares);
+                let mut producer = |name: &str, demand: f64| {
+                    let mut p = Process::producer(RADIATOR_RANK).named(name).demand(demand).output(cold_bus, radiator.vacuum_w);
+                    if radiator.pump_w_per_w > 0.0 {
+                        p = p.input(bus, radiator.vacuum_w * radiator.pump_w_per_w);
+                    }
+                    b.process(p);
+                };
+                producer("radiator", sunlit);
                 processes.push((ProcessKey::Radiator(part.id), radiator.vacuum_w));
+                if radiator.deploy.is_none() {
+                    // What it has only in shadow.
+                    producer("radiator in shadow", shade);
+                    processes.push((ProcessKey::RadiatorShade(part.id), radiator.vacuum_w));
+                }
             }
             if let Some(solar) = def.solar.as_ref().filter(|s| s.watts > 0.0) {
-                b.process(Process::producer(GENERATOR_RANK).named("solar").demand(solar_demand(vessel, part)).output(bus, solar.watts));
+                b.process(Process::producer(GENERATOR_RANK).named("solar").demand(solar_demand(part, shares)).output(bus, solar.watts));
                 processes.push((ProcessKey::Solar(part.id), solar.watts));
             }
             if let Some(cell) = &def.fuel_cell {
@@ -707,11 +725,39 @@ fn generator_demand(part: &crate::world::Part, ut: f64) -> f64 {
 
 /// A solar panel's setpoint, before sunlight: the fraction of its rating
 /// its vessel's layout gives, while it is making power (POW-11, POW-12).
-fn solar_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+fn solar_demand(part: &crate::world::Part, shares: &Shares) -> f64 {
     if part.deploy.as_ref().is_some_and(|d| !d.generating()) {
         return 0.0;
     }
-    crate::world::solar_fraction(vessel)
+    shares.solar
+}
+
+/// A radiator's setpoints, in units of its vacuum figure (THERM-2): its
+/// rating in sunlight, and what it has beyond that in shadow. Nothing while
+/// it is not out (THERM-3).
+fn radiator_demands(vessel: &Vessel, part: &crate::world::Part, shares: &Shares) -> (f64, f64) {
+    let Some(r) = part.def().and_then(|d| d.radiator.as_ref()).filter(|r| r.vacuum_w > 0.0 && part.radiator_out()) else {
+        return (0.0, 0.0);
+    };
+    let (sunlit, shaded) = thermal::radiator_ratings(r, shares.radiator(part.id), vessel.ambient_atm);
+    (sunlit / r.vacuum_w, (shaded - sunlit).max(0.0) / r.vacuum_w)
+}
+
+/// What an RTG can shed by itself in the air about it, in units of its
+/// vacuum figure (THERM-4).
+fn passive_demand(vessel: &Vessel, part: &crate::world::Part) -> f64 {
+    part.def()
+        .and_then(|d| d.rtg_heat.as_ref())
+        .filter(|h| h.vacuum_rejection_w > 0.0)
+        .map_or(0.0, |h| thermal::rating_w(h.vacuum_rejection_w, h.atm_rejection_w, 1.0, vessel.ambient_atm) / h.vacuum_rejection_w)
+}
+
+/// The shares of `vessel`'s panels and radiators in sunlight of strength
+/// `s`, with what they were worked out from.
+fn shares_of(vessel: &Vessel, s: f64) -> (Mounting, f64, Shares) {
+    let mounting = Mounting::of(vessel);
+    let shares = mounting.shares(s);
+    (mounting, s, shares)
 }
 
 /// An activity, 0 or 1 where it is that but for rounding.
@@ -1229,6 +1275,11 @@ struct GroupSim {
     watches: BTreeMap<WatchKey, WatchId>,
     watch_keys: BTreeMap<usize, WatchKey>,
     sun: ConditionId,
+    /// 1 in shadow and 0 in sunlight, for what a fixed radiator has only in
+    /// shadow. Scheduled with `sun`, only on a vessel that has one
+    /// (`shades`).
+    dark: ConditionId,
+    shades: bool,
     sun_schedules: Vec<ScheduleId>,
     /// The rails the sunlight schedule was made for, and the UT it is good
     /// until, the end of its window ([`sun_window`]) or the next step of
@@ -1242,6 +1293,10 @@ struct GroupSim {
     /// The strength of sunlight as handed over ([`sun_strength`]): what the
     /// `sun` condition is while the vessel is lit.
     sun_strength: f64,
+    /// What the panels and radiators give, with the mounting and strength of
+    /// sunlight it was worked out from: a flown vessel is solved again every
+    /// tick, and looking for its best attitude is 200 looks at each of them.
+    shares: (Mounting, f64, Shares),
 }
 
 impl GroupSim {
@@ -1253,9 +1308,11 @@ impl GroupSim {
         options: Options,
         touched: &mut Touched,
     ) -> Result<GroupSim, SimError> {
-        let layout = Layout::build(vessel, roster, ut);
+        let shares = shares_of(vessel, sun_strength(bodies, vessel, ut));
+        let layout = Layout::build(vessel, roster, &shares.2, ut);
         let mut sim = Sim::with_options(&layout.problem, ut, options)?;
         let sun = sim.add_condition(1.0);
+        let dark = sim.add_condition(0.0);
         let mut vs = GroupSim {
             vessel: vessel.id,
             sim,
@@ -1264,11 +1321,14 @@ impl GroupSim {
             watches: BTreeMap::new(),
             watch_keys: BTreeMap::new(),
             sun,
+            dark,
+            shades: false,
             sun_schedules: Vec::new(),
             rails: (None, None),
             sun_until: f64::INFINITY,
             sun_plan: None,
             sun_strength: 1.0,
+            shares,
         };
         vs.settle(vessel, roster, bodies, touched)?;
         // Stores that were already on their way (a load, a split) carry on
@@ -1281,7 +1341,8 @@ impl GroupSim {
     /// The vessel's part set or tree changed: rebuild the problem, carrying
     /// over everything that survives.
     fn restructure(&mut self, vessel: &Vessel, roster: &[Kerbal], bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
-        let layout = Layout::build(vessel, roster, self.sim.time());
+        self.sync_shares(vessel, sun_strength(bodies, vessel, self.sim.time()));
+        let layout = Layout::build(vessel, roster, &self.shares.2, self.sim.time());
         let new_store: BTreeMap<StoreKey, usize> = layout.stores.iter().enumerate().map(|(i, k)| (*k, i)).collect();
         let new_process: BTreeMap<ProcessKey, usize> =
             layout.processes.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
@@ -1324,9 +1385,12 @@ impl GroupSim {
     /// simulation: bindings, watches, the sunlight schedule, demands.
     fn settle(&mut self, vessel: &Vessel, roster: &[Kerbal], bodies: &Ephemeris, touched: &mut Touched) -> Result<(), SimError> {
         for (i, (key, _)) in self.layout.processes.iter().enumerate() {
-            if matches!(key, ProcessKey::Solar(_)) {
-                touched.note(&self.sim.bind(ProcessId(i), self.sun)?);
-            }
+            let condition = match key {
+                ProcessKey::Solar(_) => self.sun,
+                ProcessKey::RadiatorShade(_) => self.dark,
+                _ => continue,
+            };
+            touched.note(&self.sim.bind(ProcessId(i), condition)?);
         }
         self.sync_sun(vessel, bodies, touched)?;
         self.sync_demands(vessel, roster, touched)?;
@@ -1481,7 +1545,8 @@ impl GroupSim {
         let rails = (vessel.orbit, vessel.surface);
         let now = self.sim.time();
         let held = !vessel.on_rails();
-        let standing = self.sun_plan.filter(|_| self.rails == rails && !held);
+        let shades = self.layout.processes.iter().any(|(k, _)| matches!(k, ProcessKey::RadiatorShade(_)));
+        let standing = self.sun_plan.filter(|_| self.rails == rails && self.shades == shades && !held);
         if standing.is_some() && now < self.sun_until {
             return Ok(());
         }
@@ -1489,6 +1554,7 @@ impl GroupSim {
             self.sim.cancel(id);
         }
         self.rails = rails;
+        self.shades = shades;
         // Working out the shadow is hundreds of looks at the orbit, so a
         // step of strength alone does not do it again.
         let (plan, plan_until) = standing.filter(|(_, until)| now < *until).unwrap_or_else(|| {
@@ -1510,34 +1576,51 @@ impl GroupSim {
                     self.sim.schedule_periodic(back(d.sunset), d.period, Action::SetCondition(self.sun, 0.0))?,
                     self.sim.schedule_periodic(back(d.sunrise), d.period, Action::SetCondition(self.sun, strength))?,
                 ];
+                if shades {
+                    self.sun_schedules.push(self.sim.schedule_periodic(back(d.sunset), d.period, Action::SetCondition(self.dark, 1.0))?);
+                    self.sun_schedules.push(self.sim.schedule_periodic(back(d.sunrise), d.period, Action::SetCondition(self.dark, 0.0))?);
+                }
             }
             Sunlight::Once { lit, changes_at, .. } if changes_at > now => {
                 let after = if lit { 0.0 } else { strength };
                 self.sun_schedules = vec![self.sim.schedule(changes_at, Action::SetCondition(self.sun, after))?];
+                if shades {
+                    let after = if lit { 1.0 } else { 0.0 };
+                    self.sun_schedules.push(self.sim.schedule(changes_at, Action::SetCondition(self.dark, after))?);
+                }
             }
             Sunlight::Once { .. } | Sunlight::Steady { .. } => {}
         }
-        let value = if plan.lit(now) { strength } else { 0.0 };
+        let (value, dark) = if plan.lit(now) { (strength, 0.0) } else { (0.0, 1.0) };
         if self.sim.condition(self.sun) != value {
             touched.note(&self.sim.set_condition(self.sun, value)?);
+        }
+        if shades && self.sim.condition(self.dark) != dark {
+            touched.note(&self.sim.set_condition(self.dark, dark)?);
         }
         Ok(())
     }
 
+    /// The shares of the panels and radiators as they are mounted now, in
+    /// sunlight of strength `s`: looked for again only when either changed.
+    fn sync_shares(&mut self, vessel: &Vessel, s: f64) {
+        if self.shares.1 != s || self.shares.0 != Mounting::of(vessel) {
+            self.shares = shares_of(vessel, s);
+        }
+    }
+
     /// Bring the demands the player and the world set in line with the
-    /// vessel. Fuel cells are left alone: their controller owns them.
+    /// vessel. Fuel cells are left alone: their controller owns them. After
+    /// [`Self::sync_sun`]: the attitude depends on the strength of sunlight.
     fn sync_demands(&mut self, vessel: &Vessel, roster: &[Kerbal], touched: &mut Touched) -> Result<(), SimError> {
         let now = self.sim.time();
         let batteries = self.layout.stores.iter().any(|k| matches!(k, StoreKey::Battery(_)));
-        let fraction = crate::world::solar_fraction(vessel);
+        self.sync_shares(vessel, self.sun_strength);
         for i in 0..self.layout.processes.len() {
             let wanted = match self.layout.processes[i].0 {
                 ProcessKey::Engine(part) => vessel.part(part).map_or(0.0, |p| crate::world::engine_demand(vessel, p, roster, now)),
                 ProcessKey::Generator(part) => vessel.part(part).map_or(0.0, |p| generator_demand(p, now)),
-                ProcessKey::Solar(part) => match vessel.part(part) {
-                    Some(p) if p.deploy.as_ref().is_none_or(|d| d.generating()) => fraction,
-                    _ => 0.0,
-                },
+                ProcessKey::Solar(part) => vessel.part(part).map_or(0.0, |p| solar_demand(p, &self.shares.2)),
                 ProcessKey::TestLoad(part) => {
                     if vessel.part(part).is_some_and(|p| p.test_load) {
                         1.0
@@ -1577,14 +1660,10 @@ impl GroupSim {
                 }
                 ProcessKey::Boiloff(..) | ProcessKey::Leak(..) | ProcessKey::Avionics(_) | ProcessKey::Light(_) => 1.0,
                 ProcessKey::RtgHeat(part) => vessel.part(part).map_or(0.0, |p| generator_demand(p, now)),
-                ProcessKey::RtgPassive(_) | ProcessKey::RtgOutlet(_) => 1.0,
-                ProcessKey::Radiator(part) => {
-                    if vessel.part(part).is_some_and(|p| p.radiator_out()) {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                }
+                ProcessKey::RtgPassive(part) => vessel.part(part).map_or(0.0, |p| passive_demand(vessel, p)),
+                ProcessKey::RtgOutlet(_) => 1.0,
+                ProcessKey::Radiator(part) => vessel.part(part).map_or(0.0, |p| radiator_demands(vessel, p, &self.shares.2).0),
+                ProcessKey::RadiatorShade(part) => vessel.part(part).map_or(0.0, |p| radiator_demands(vessel, p, &self.shares.2).1),
             };
             if self.sim.setpoint(ProcessId(i)) != wanted {
                 touched.note(&self.sim.set_demand(ProcessId(i), wanted)?);
@@ -1679,10 +1758,25 @@ impl GroupSim {
             Box::new(touched.processes.iter().copied())
         };
         let mut cooled: BTreeSet<(PartId, usize)> = BTreeSet::new();
+        let mut radiators: BTreeSet<PartId> = BTreeSet::new();
         for i in processes {
             let Some(&(key, rated)) = self.layout.processes.get(i) else { continue };
             let id = ProcessId(i);
             let activity = self.sim.activity(id);
+            // An event names a process for a change of its demand as well.
+            // What these ask for is what their part could give, which is
+            // told with what it gives and may change without it.
+            if !touched.all {
+                match key {
+                    ProcessKey::Radiator(part) | ProcessKey::RadiatorShade(part) | ProcessKey::RtgPassive(part) => {
+                        changes.thermal.insert(part);
+                    }
+                    ProcessKey::Solar(part) => {
+                        changes.power.insert(part);
+                    }
+                    _ => {}
+                }
+            }
             match key {
                 ProcessKey::Engine(part) => {
                     let demand = self.sim.demand(id);
@@ -1738,11 +1832,13 @@ impl GroupSim {
                     let _ = (activity, rated);
                     cooled.insert((part, ti));
                 }
-                ProcessKey::Radiator(part) | ProcessKey::RtgPassive(part) | ProcessKey::RtgOutlet(part) | ProcessKey::RtgHeat(part) => {
+                ProcessKey::Radiator(part) | ProcessKey::RadiatorShade(part) => {
+                    radiators.insert(part);
+                }
+                ProcessKey::RtgPassive(part) | ProcessKey::RtgOutlet(part) | ProcessKey::RtgHeat(part) => {
                     let Some(p) = self.part_mut(vessel, part) else { continue };
                     let mut devices = p.devices;
                     match key {
-                        ProcessKey::Radiator(_) => devices.radiator = snap(activity),
                         ProcessKey::RtgPassive(_) => devices.rtg_passive = snap(activity),
                         ProcessKey::RtgOutlet(_) => devices.rtg_outlet = snap(activity),
                         _ => {}
@@ -1750,10 +1846,6 @@ impl GroupSim {
                     if p.devices != devices {
                         p.devices = devices;
                         changes.thermal.insert(part);
-                        // A radiator's pump is an electrical load.
-                        if matches!(key, ProcessKey::Radiator(_)) {
-                            changes.power.insert(part);
-                        }
                     }
                 }
                 ProcessKey::Avionics(part)
@@ -1798,6 +1890,26 @@ impl GroupSim {
                         changes.power.insert(part);
                     }
                 }
+            }
+        }
+
+        // A fixed radiator is two processes, what it rejects in sunlight or
+        // shadow and what it rejects in shadow alone.
+        for part in radiators {
+            let rejecting = self
+                .layout
+                .processes
+                .iter()
+                .enumerate()
+                .filter(|(_, (k, _))| matches!(*k, ProcessKey::Radiator(p) | ProcessKey::RadiatorShade(p) if p == part))
+                .map(|(i, _)| self.sim.activity(ProcessId(i)))
+                .sum::<f64>();
+            let Some(p) = self.part_mut(vessel, part) else { continue };
+            if p.devices.radiator != snap(rejecting) {
+                p.devices.radiator = snap(rejecting);
+                changes.thermal.insert(part);
+                // Its pump is an electrical load.
+                changes.power.insert(part);
             }
         }
 
@@ -1870,14 +1982,20 @@ impl GroupSim {
         }
 
         let sunlit = self.sim.condition(self.sun) > 0.0;
-        // A step of strength changes what a panel could give even where it
-        // is turned down and goes on giving the same.
+        // A step of strength changes what a panel or a fixed radiator could
+        // give even where it is turned down and goes on giving the same.
         if vessel.sunlit != sunlit || vessel.sunlight != self.sun_strength {
             vessel.sunlit = sunlit;
             vessel.sunlight = self.sun_strength;
             for (key, _) in &self.layout.processes {
-                if let ProcessKey::Solar(part) = key {
-                    changes.power.insert(*part);
+                match key {
+                    ProcessKey::Solar(part) => {
+                        changes.power.insert(*part);
+                    }
+                    ProcessKey::RadiatorShade(part) => {
+                        changes.thermal.insert(*part);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2390,6 +2508,7 @@ impl GroupSim {
             | ProcessKey::Light(p)
             | ProcessKey::Antenna(p)
             | ProcessKey::Radiator(p)
+            | ProcessKey::RadiatorShade(p)
             | ProcessKey::Thermometer(p)
             | ProcessKey::RtgHeat(p)
             | ProcessKey::RtgPassive(p)
@@ -3676,7 +3795,7 @@ mod tests {
 
         // Drain rank is the staging order, as `drain_rank_from_staging`
         // gives it: the decoupler's stage is the second of three events.
-        let layout = Layout::build(vessel, &w.roster, 0.0);
+        let layout = Layout::build(vessel, &w.roster, &thermal::layout(vessel, 1.0), 0.0);
         for (i, key) in layout.stores.iter().enumerate() {
             let StoreKey::Tank(p, _) = key else { continue };
             let expect = if *p == part(&w, v, "boosterTank").id {
@@ -4285,5 +4404,165 @@ mod tests {
         let rejecting = (surplus + 1.0) * part(&w, v, "radiator").devices.radiator;
         assert!((rejecting - (outlet + cooler_heat)).abs() < 1e-9, "what the radiator rejects is what is put on the bus");
         assert_eq!(held(&w, v, 10.0), 0.0);
+    }
+
+    /// Change a part's definition on the vessel it is on.
+    fn redefine(w: &mut World, v: VesselId, name: &str, f: impl FnOnce(&mut catalog::PartDef)) {
+        let mut def = (**part(w, v, name).def.as_ref().unwrap()).clone();
+        f(&mut def);
+        part_mut(w, v, name).def = Some(std::sync::Arc::new(def));
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        vessel.revision += 1;
+        vessel.dirty = true;
+    }
+
+    /// An RTG that sheds nothing by itself, a panel and a fixed radiator
+    /// facing the same way: the RTG has 1875 W for a radiator of 500 W.
+    fn facing_the_sun() -> (World, Sims, VesselId) {
+        let (mut w, sims, v) = launch_of(&["probeCore", "hotRtg", "solarPanel", "radiator"]);
+        redefine(&mut w, v, "hotRtg", |d| d.rtg_heat.as_mut().unwrap().vacuum_rejection_w = 0.0);
+        redefine(&mut w, v, "solarPanel", |d| d.solar.as_mut().unwrap().axis = Some([1.0, 0.0, 0.0]));
+        redefine(&mut w, v, "radiator", |d| d.radiator.as_mut().unwrap().normal = Some([1.0, 0.0, 0.0]));
+        put_on_rails(&mut w, v);
+        (w, sims, v)
+    }
+
+    /// What the vessel's radiator rejects, W, checked against what its RTG
+    /// puts on the bus.
+    #[track_caller]
+    fn rejecting(w: &World, v: VesselId) -> f64 {
+        let r = part(w, v, "radiator");
+        let rejecting = r.def().unwrap().radiator.as_ref().unwrap().vacuum_w * r.devices.radiator;
+        let made = rtg_def().max_heat_out_w * part(w, v, "hotRtg").devices.rtg_outlet;
+        assert!((rejecting - made).abs() < 1e-6, "{rejecting} W rejected of {made} W put on the bus");
+        rejecting
+    }
+
+    #[test]
+    fn therm_2_a_radiator_facing_with_its_panel_loses_to_the_sun_and_has_its_whole_rating_in_shadow() {
+        let (mut w, mut sims, v) = facing_the_sun();
+        sims.sync(&mut w, &bodies());
+        let share = thermal::layout(&w.vessels[&v], 1.0).radiator(part(&w, v, "radiator").id);
+        assert!(share < 0.7, "the sun is on it: {share}");
+        let day = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
+        // Over three orbits, in and out of the shadow.
+        let mut seen = (false, false);
+        for k in 1..90 {
+            let ut = 3.0 * day.period * k as f64 / 90.0;
+            sims.advance(&mut w, &bodies(), ut);
+            let lit = day.lit(ut);
+            assert_eq!(w.vessels[&v].sunlit, lit);
+            let expected = if lit { 500.0 * share } else { 500.0 };
+            assert!((rejecting(&w, v) - expected).abs() < 1e-6, "at {ut}, lit {lit}: {} W, not {expected}", rejecting(&w, v));
+            seen = (seen.0 | lit, seen.1 | !lit);
+        }
+        assert_eq!(seen, (true, true));
+        // The same after a rebuild, and with the whole cycles of a year
+        // skipped, as on a simulation started where it is.
+        let year = 9_203_545.0;
+        sims.advance(&mut w, &bodies(), year);
+        let mut fresh = w.clone();
+        Sims::new().sync(&mut fresh, &bodies());
+        assert_eq!(part(&w, v, "radiator").devices, part(&fresh, v, "radiator").devices);
+        let ran = rejecting(&w, v);
+        w.vessels.get_mut(&v).unwrap().revision += 1;
+        sims.sync(&mut w, &bodies());
+        assert_eq!(rejecting(&w, v), ran);
+    }
+
+    #[test]
+    fn therm_2_the_attitude_is_chosen_again_when_the_strength_of_sunlight_steps() {
+        // Falling from Kerbin's distance to a fifth of it: the shares are
+        // those for the sunlight there is, whatever the length of the steps.
+        let (mut w, mut sims, v) = facing_the_sun();
+        let mut elements = OrbitalElements::circular(0.6 * 13_599_840_256.0);
+        elements.eccentricity = 2.0 / 3.0;
+        elements.mean_anomaly_at_epoch = std::f64::consts::PI;
+        w.vessels.get_mut(&v).unwrap().orbit = Some(Orbit { body: 0, elements });
+        sims.sync(&mut w, &bodies());
+        let radiator = part(&w, v, "radiator").id;
+        // The first is what the vessel starts with.
+        let mut shares = BTreeSet::from([thermal::layout(&w.vessels[&v], w.vessels[&v].sunlight).radiator(radiator).to_bits()]);
+        let half = 0.5 * crate::orbit::period(bodies().bodies()[0].mu, &elements);
+        for k in 1..=20 {
+            let changes = sims.advance(&mut w, &bodies(), half * k as f64 / 20.0);
+            let s = w.vessels[&v].sunlight;
+            let share = thermal::layout(&w.vessels[&v], s).radiator(radiator);
+            assert!((rejecting(&w, v) - 500.0 * share).abs() < 1e-6, "at {s}: {} W, not {}", rejecting(&w, v), 500.0 * share);
+            if shares.insert(share.to_bits()) {
+                assert!(changes[&v].thermal.contains(&radiator), "a rating that changed is told");
+            }
+        }
+        assert!(shares.len() > 5, "the attitude changed on the way in");
+    }
+
+    #[test]
+    fn therm_2_pressure_moves_a_radiators_rating_to_its_figure_at_one_atmosphere() {
+        let (mut w, mut sims, v) = facing_the_sun();
+        redefine(&mut w, v, "radiator", |d| {
+            let r = d.radiator.as_mut().unwrap();
+            (r.vacuum_w, r.atm_w, r.pump_w_per_w) = (1500.0, 2100.0, 0.01);
+            (r.faces, r.normal) = (thermal::Faces::EdgeOn, None);
+            r.deploy = Some(Default::default());
+        });
+        // Room for all it can take.
+        redefine(&mut w, v, "hotRtg", |d| d.rtg_heat.as_mut().unwrap().thermal_w = 4000.0);
+        part_mut(&mut w, v, "radiator").deploy = Some(crate::world::Deploy::extended(0.0));
+        let radiator = part(&w, v, "radiator").id;
+        for (ambient, expected) in [(0.0, 1500.0), (0.5, 1800.0), (1.0, 2100.0)] {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            vessel.ambient_atm = ambient;
+            vessel.dirty = true;
+            let changes = sims.sync(&mut w, &bodies());
+            assert!((rejecting(&w, v) - expected).abs() < 1e-6, "at {ambient} atm: {} W, not {expected}", rejecting(&w, v));
+            assert!(changes[&v].thermal.contains(&radiator));
+        }
+        // Folded it rejects nothing in any air (THERM-3).
+        part_mut(&mut w, v, "radiator").deploy = Some(crate::world::Deploy::folded(0.0));
+        w.vessels.get_mut(&v).unwrap().dirty = true;
+        sims.sync(&mut w, &bodies());
+        assert_eq!(rejecting(&w, v), 0.0);
+    }
+
+    #[test]
+    fn therm_2_sunlight_costs_a_fixed_radiator_nothing_at_one_atmosphere() {
+        let (mut w, mut sims, v) = facing_the_sun();
+        w.vessels.get_mut(&v).unwrap().ambient_atm = 1.0;
+        sims.sync(&mut w, &bodies());
+        let day = daylight(&bodies(), &low_orbit(), 0.0).unwrap();
+        for (ut, lit) in [(day.sunrise + day.period - 1.0, false), (day.sunrise + day.period + 1.0, true)] {
+            sims.advance(&mut w, &bodies(), ut);
+            assert_eq!(w.vessels[&v].sunlit, lit);
+            assert_eq!(rejecting(&w, v), 500.0);
+        }
+    }
+
+    #[test]
+    fn therm_4_an_rtg_in_kerbins_air_stays_below_its_limit() {
+        // By itself: what it makes is more than it sheds in vacuum and less
+        // than it sheds at one atmosphere.
+        let (mut w, mut sims, v) = launch_of(&["probeCore", "hotRtg"]);
+        let h = rtg_def();
+        let waste = h.waste_w(125.0);
+        assert!(h.vacuum_rejection_w < waste && waste < h.atm_rejection_w);
+        let set = |w: &mut World, atm: f64| {
+            let vessel = w.vessels.get_mut(&v).unwrap();
+            vessel.ambient_atm = atm;
+            vessel.dirty = true;
+        };
+        set(&mut w, 1.0);
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 1.0e6);
+        assert_eq!(held(&w, v, 1.0e6), 0.0);
+        // Carried up into vacuum it warms; brought back down it cools.
+        set(&mut w, 0.0);
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 1.001e6);
+        let hot = held(&w, v, 1.001e6);
+        assert!((hot - 1000.0 * (waste - h.vacuum_rejection_w)).abs() < 1.0, "{hot} J");
+        set(&mut w, 1.0);
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 1.0011e6);
+        assert!((hot - held(&w, v, 1.0011e6) - 100.0 * (h.atm_rejection_w - waste)).abs() < 1.0);
     }
 }

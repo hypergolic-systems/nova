@@ -271,7 +271,8 @@ pub struct Devices {
     pub antenna: f64,
     /// A fuel cell's manifold being refilled, as a fraction of its rate.
     pub refill: f64,
-    /// A radiator: the share of its rating it is rejecting (THERM-2).
+    /// A radiator: what it is rejecting, as a share of its vacuum figure;
+    /// above 1 where air lets it reject more (THERM-2).
     pub radiator: f64,
     /// An RTG: the share of its passive rejection it is shedding, and of
     /// its outlet it is passing to the radiators (THERM-4).
@@ -826,6 +827,11 @@ pub struct Vessel {
     /// distance from the Sun (power.md POW-10), whether or not it is in
     /// shadow there. From the simulation; derived, never saved.
     pub sunlight: f64,
+    /// The pressure of the air about it, atmospheres, in the steps it is
+    /// handed to the simulation in ([`crate::thermal::ambient_atm`],
+    /// thermal.md THERM-2). The core sets it from where the vessel is before
+    /// every solve; derived, never saved.
+    pub ambient_atm: f64,
     /// The gauge of its batteries together (power.md POW-8).
     pub bus_gauge: Gauge,
     /// Why the resource simulation of this vessel has stopped, if it has
@@ -1825,6 +1831,7 @@ impl World {
                 dirty: true,
                 sunlit: true,
                 sunlight: 1.0,
+                ambient_atm: 0.0,
                 bus_gauge: Gauge::Nominal,
                 fault: None,
                 assume_flown: false,
@@ -1928,6 +1935,7 @@ impl World {
                 dirty: true,
                 sunlit: v.sunlit,
                 sunlight: v.sunlight,
+                ambient_atm: v.ambient_atm,
                 fault: None,
                 assume_flown: v.assume_flown,
                 held_for_ground: false,
@@ -2181,64 +2189,6 @@ pub fn orbit_situation(bodies: &nova_sim::Ephemeris, orbit: &Orbit) -> Situation
     } else {
         Situation::Orbiting
     }
-}
-
-/// Samples of the sun's direction over the sphere in [`solar_fraction`]
-/// (the old `SolarOptimizer.SampleCount`).
-const SUN_SAMPLES: usize = 200;
-
-/// What a vessel's panels give together, as a fraction of their ratings,
-/// with the vessel held at the best attitude for its own layout (power.md
-/// POW-11; the old design's `SolarOptimizer.ComputeOptimalRate` and
-/// `VirtualVessel.ComputeSolarRates`). Of the panels that are making
-/// power: a fixed panel gives its rating times the cosine of the sun's
-/// angle to its face, a tracking panel its rating times the sine of the
-/// sun's angle to its axis; the vessel's output is the best total over
-/// 200 directions of the sun spread evenly over the sphere (a Fibonacci
-/// spiral), and every panel is given the same fraction of its rating.
-///
-/// A panel's face or axis is KSP's ([`catalog::SolarDef::axis`]), turned
-/// into the vessel's axes by the part's rest pose. Until KSP has said
-/// where every such panel faces the layout is not known, and every panel
-/// gives its full rating (power.md POW-40, provisional).
-pub fn solar_fraction(v: &Vessel) -> f64 {
-    let mut panels: Vec<([f64; 3], f64, bool)> = Vec::new();
-    let mut rated = 0.0;
-    for p in &v.parts {
-        let Some(solar) = p.def().and_then(|d| d.solar.as_ref()) else { continue };
-        if !p.deploy.as_ref().is_none_or(Deploy::generating) || !(solar.watts > 0.0) {
-            continue;
-        }
-        let Some(axis) = solar.axis else { return 1.0 };
-        let rot = p.placement.org_rot.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
-        panels.push((quat_rotate(quat_unit(rot), axis), solar.watts, solar.tracking));
-        rated += solar.watts;
-    }
-    if !(rated > 0.0) {
-        return 0.0;
-    }
-    let golden = std::f64::consts::PI * (3.0 - 5.0f64.sqrt());
-    let mut best = 0.0f64;
-    for i in 0..SUN_SAMPLES {
-        let y = 1.0 - (2.0 * i as f64 + 1.0) / SUN_SAMPLES as f64;
-        let r = (1.0 - y * y).sqrt();
-        let theta = golden * i as f64;
-        let d = [theta.cos() * r, y, theta.sin() * r];
-        let mut total = 0.0;
-        for (axis, watts, tracking) in &panels {
-            let dot = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
-            if *tracking {
-                let perp = 1.0 - dot * dot;
-                if perp > 0.0 {
-                    total += watts * perp.sqrt();
-                }
-            } else if dot > 0.0 {
-                total += watts * dot;
-            }
-        }
-        best = best.max(total);
-    }
-    (best / rated).clamp(0.0, 1.0)
 }
 
 /// `root` and everything below it.

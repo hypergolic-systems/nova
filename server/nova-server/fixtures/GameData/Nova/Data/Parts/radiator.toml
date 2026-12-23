@@ -8,6 +8,7 @@ dry_mass_kg = 10
 vacuum_cooling_w = 500
 atm_cooling_w = 500
 power_per_cooling_w = 0
+faces = 1
 
 # The strength KSP gives the part, transcribed once from its PART config,
 # NovaFixture/Parts/radiator.cfg (specs/architecture.md D34).

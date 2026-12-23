@@ -832,6 +832,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         dirty: true,
         sunlit: true,
         sunlight: 1.0,
+        ambient_atm: 0.0,
         fault: None,
         assume_flown: false,
         held_for_ground: false,
@@ -1157,7 +1158,7 @@ mod tests {
     }
 
     /// What a save must preserve: everything except what the simulation
-    /// recomputes from it (activities, thrust, sunlight) and the structure
+    /// recomputes from it (activities, thrust, sunlight, ambient pressure) and the structure
     /// revision (per session). Store segments are preserved to the bit.
     fn comparable(mut w: World) -> World {
         for v in w.vessels.values_mut() {
@@ -1168,6 +1169,7 @@ mod tests {
             v.dirty = true;
             v.sunlit = true;
             v.sunlight = 1.0;
+            v.ambient_atm = 0.0;
             for p in &mut v.parts {
                 p.thrust_fraction = 0.0;
                 p.devices = Devices::default();

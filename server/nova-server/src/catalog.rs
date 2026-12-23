@@ -44,6 +44,7 @@ use crate::meshes::{MeshLibrary, Resolved, ShapeKey};
 
 use crate::defs::{self, NodeSet, SourceFile};
 use crate::journal::pj;
+use crate::thermal::Faces;
 
 /// Standard gravity used to turn specific impulse into mass flow, m/s².
 pub const G0: f64 = 9.80665;
@@ -666,6 +667,20 @@ pub struct RadiatorDef {
     pub pump_w_per_w: f64,
     /// A radiator that unfolds; `None` for a fixed panel, always out.
     pub deploy: Option<DeployDef>,
+    /// Which of its sides the sun can fall on.
+    pub faces: Faces,
+    /// Which way its face looks, a unit vector in the part's own axes, from
+    /// the box KSP reports ([`crate::thermal::facing`]). `None` for a
+    /// folding one and until KSP has said: sunlight costs it nothing.
+    pub normal: Option<[f64; 3]>,
+}
+
+impl RadiatorDef {
+    /// What its pump draws with the radiator at full, watts: at the greater
+    /// of its two figures (POW-24, POW-28).
+    pub fn pump_w(&self) -> f64 {
+        self.pump_w_per_w * self.vacuum_w.max(self.atm_w)
+    }
 }
 
 /// A communications antenna as its definition and KSP describe it (COMM-2).
@@ -1473,6 +1488,9 @@ impl Catalog {
                 (part.attach_nodes, part.surface_node) = crate::shape::nodes(shape);
                 part.variant_nodes.clear();
                 part.bounds = None;
+            }
+            if let Some(r) = part.radiator.as_mut() {
+                r.normal = crate::thermal::facing(r.faces, part.bounds, part.surface_node.as_ref());
             }
             if let Some((axis, seconds)) = self.solar_geometry.get(&def.name) {
                 if let Some(solar) = part.solar.as_mut() {

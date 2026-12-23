@@ -1129,6 +1129,26 @@ fn attach_nodes_come_from_the_extracted_file_until_ksp_reports_and_from_ksp_afte
     assert_eq!((surface.id.as_str(), surface.kind, surface.position), ("srfAttach", NodeKind::Surface, [0.625, 0.0, 0.0]));
     assert_eq!(tank.bounds, Some(([-0.625, -0.9, -0.625], [0.625, 0.9, 0.625])), "the bounding box KSP reported");
 
+    // THERM-2: which way a fixed radiator faces is KSP's box and surface
+    // node, and until it has said, nothing.
+    let mut c = Catalog::from_dirs(None, &[shipped_definitions()]);
+    let normal = |c: &Catalog, name: &str| c.part(name).unwrap().radiator.as_ref().unwrap().normal;
+    let names = ["radPanelLg", "radPanelEdge", "foldingRadSmall"];
+    assert!(names.iter().all(|n| normal(&c, n).is_none()));
+    let radiators: Vec<cp::LoadedPart> = names
+        .iter()
+        .map(|name| cp::LoadedPart {
+            name: name.to_string(),
+            surface_node: Some(cp::AttachNode { id: "srfAttach".into(), kind: 0, position: Some(cp::Vec3d::default()), orientation: Some(cp::Vec3d { x: 0.0, y: 0.0, z: -1.0 }), size: 1 }),
+            bounds: Some(cp::Bounds { min: Some(cp::Vec3d { x: -0.5, y: -1.0, z: -0.1 }), max: Some(cp::Vec3d { x: 0.5, y: 1.0, z: 0.0 }) }),
+            ..Default::default()
+        })
+        .collect();
+    c.accept_report(&radiators, &[], &Default::default()).unwrap();
+    assert_eq!(normal(&c, "radPanelLg"), Some([0.0, 0.0, -1.0]), "away from where it attaches");
+    assert_eq!(normal(&c, "radPanelEdge").map(|n| n.map(f64::abs)), Some([0.0, 0.0, 1.0]));
+    assert_eq!(normal(&c, "foldingRadSmall"), None, "edge-on to the sun");
+
     // KSP reports a part with no nodes: then it has none, whatever the file says.
     let mut none = loaded.clone();
     none.iter_mut().find(|p| p.name == "Decoupler.1").unwrap().attach_nodes.clear();

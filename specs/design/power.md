@@ -53,17 +53,19 @@ When more power is available than is wanted, the second group is turned down bef
 
 **POW-66.** A vessel on the ground is also in shadow while the ground stands between it and the Sun: it is night while the Sun is below its horizon, and terrain (a ridge, a crater wall) shades it as a body does. POW-65 applies on the ground too.
 
-**POW-11.** How much a vessel's panels give depends on how they face each other, not on where the vessel is actually pointing. The vessel is taken to be held at the best attitude for its own panel layout:
+**POW-11.** How much a vessel's panels give depends on how they face each other, not on where the vessel is actually pointing. The vessel is taken to be held at the one attitude that is best for its own panels and radiators together:
 - a fixed panel gives its share of the sunlight times the cosine of the sun's angle to its face;
 - a tracking panel turns about its axis and gives its share times the sine of the sun's angle to that axis;
-- the vessel's output is the best total over every direction the sun could be in (200 directions sampled), and each panel is credited a share of it in proportion to its rating;
-- only panels that are making power count (deployed, in sunlight).
+- a radiator loses to sunlight what THERM-2 says ([`thermal.md`](thermal.md));
+- of the directions the sun could be in (200 sampled), the attitude is the one with the greatest product of what the panels give against their ratings and what the radiators reject against theirs. The vessel's output is the panels' total there, and each panel is credited a share of it in proportion to its rating;
+- only panels that are deployed and radiators that are out count. With no such panels, or no such radiators, that factor is 1; so a vessel with no fixed radiator, which alone lose to sunlight, has the best attitude for its panels alone;
+- the attitude is chosen again whenever the strength of sunlight steps (POW-10).
 
-One panel alone gives its full share, to the resolution of the sampled directions (over 99 % for a fixed panel). Four identical fixed panels facing out round a stack at right angles to each other give at most √2 of their four ratings, about 35 % of their total.
+One panel alone gives its full share, to the resolution of the sampled directions (over 99 % for a fixed panel). Four identical fixed panels facing out round a stack at right angles to each other give at most √2 of their four ratings, about 35 % of their total. A panel and a flat radiator on one face at Kerbin give 100 % and 62 %, the sun full on both; at Moho, with 6.7 times the sunlight, the vessel turns to 78° from the sun and they give 20 % and 50 %. Mounted at right angles, both give their full share in either place.
 
 **POW-12.** A panel whose definition says it deploys starts every launch folded and makes power only once fully extended. In flight the player extends it, and retracts it if its definition says it retracts; each takes the length of its animation, and a retracting panel goes on making power until it is folded. A panel that is moving takes no command until the move ends. The player acts on one panel at a time, or on all the vessel's panels at once (POW-27); acting on a panel does not act on its symmetry counterparts. A panel that does not deploy is always making power in sunlight.
 
-**POW-40.** Until KSP has said which way every panel of a vessel faces, the layout is not known and every panel gives its full share of the sunlight.
+**POW-40.** Until KSP has said which way every panel of a vessel faces, the layout is not known and every panel gives its full share of the sunlight; the attitude is then the radiators' own best.
 
 **POW-42.** A panel whose animation KSP has not described unfolds and folds at once.
 

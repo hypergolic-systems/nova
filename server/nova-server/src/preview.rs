@@ -194,10 +194,8 @@ pub fn rated_def(def: &PartDef, loadout: &[crate::catalog::TankDef], catalog: &C
     if let Some(w) = inert("ion_engine", "rated_power_w").filter(|w| *w > 0.0) {
         devices.push((RatedKind::IonEngine, -w));
     }
-    if let Some(per) = inert("radiator", "power_per_cooling_w").filter(|w| *w > 0.0) {
-        // At full: its larger cooling, in an atmosphere (POW-24's table).
-        let cooling = inert("radiator", "vacuum_cooling_w").unwrap_or(0.0).max(inert("radiator", "atm_cooling_w").unwrap_or(0.0));
-        devices.push((RatedKind::RadiatorPump, -per * cooling));
+    if let Some(w) = def.radiator.as_ref().map(|r| r.pump_w()).filter(|w| *w > 0.0) {
+        devices.push((RatedKind::RadiatorPump, -w));
     }
     if let Some(w) = def.leg.as_ref().map(|l| l.motor_power_w).filter(|w| *w > 0.0) {
         devices.push((RatedKind::LandingLeg, -w));
@@ -415,6 +413,7 @@ fn burn_vessel(world: &World, live: &crate::world::Vessel) -> Result<(StagePrevi
     v.dirty = true;
     v.sunlit = true;
     v.sunlight = 1.0;
+    v.ambient_atm = 0.0;
     v.fault = None;
     v.assume_flown = true;
     let id = v.id;

@@ -11,6 +11,7 @@ use nova_sim::{Ephemeris, OrbitalElements};
 
 use crate::catalog::{Catalog, CraftDef, CraftPart, Placement, TankDef, TIER_MLI};
 use crate::resources::{sun_strength, sun_strength_until, Sims};
+use crate::thermal::layout;
 use crate::world::{Deploy, Gauge, Kinematics, Level, Orbit, PartId, Situation, Vessel, VesselId, World};
 
 const KERBIN: u32 = 1;
@@ -20,7 +21,7 @@ fn bodies() -> Ephemeris {
 }
 
 /// The definitions Nova ships, every part taken on trust (no KSP).
-fn shipped() -> Catalog {
+pub(crate) fn shipped() -> Catalog {
     static SHIPPED: OnceLock<Catalog> = OnceLock::new();
     SHIPPED
         .get_or_init(|| {
@@ -46,7 +47,7 @@ fn held(lit: bool) -> Kinematics {
     }
 }
 
-fn part(name: &str, parent: Option<usize>) -> CraftPart {
+pub(crate) fn part(name: &str, parent: Option<usize>) -> CraftPart {
     CraftPart { part: name.into(), parent, stage: None, feeds: vec![], placement: Placement::default(), tanks: None, antenna_relay: false, legs_extended: false, shape: Default::default(), seat_titles: Vec::new(), source: (0, 0) }
 }
 
@@ -56,7 +57,7 @@ fn reactant_tank(parent: usize, fill: f64) -> CraftPart {
     CraftPart { tanks: Some(vec![tank("Liquid Hydrogen", 400.0), tank("Liquid Oxygen", 200.0)]), ..part("fuelTank", Some(parent)) }
 }
 
-fn launch(catalog: &Catalog, parts: Vec<CraftPart>, lit: bool) -> (World, VesselId) {
+pub(crate) fn launch(catalog: &Catalog, parts: Vec<CraftPart>, lit: bool) -> (World, VesselId) {
     let mut w = World::new("power");
     let craft = CraftDef { name: "t".into(), title: "t".into(), parts, root_height: 0.0 };
     let v = w.launch_craft(catalog, &craft, held(lit)).unwrap();
@@ -81,7 +82,7 @@ fn id(w: &World, v: VesselId, name: &str) -> PartId {
     one(w, v, name).id
 }
 
-fn edit(w: &mut World, v: VesselId, f: impl FnOnce(&mut Vessel)) {
+pub(crate) fn edit(w: &mut World, v: VesselId, f: impl FnOnce(&mut Vessel)) {
     let vessel = w.vessels.get_mut(&v).unwrap();
     f(vessel);
     vessel.dirty = true;
@@ -456,8 +457,22 @@ fn pow41_a_running_fuel_cell_is_turned_down_before_solar_and_no_battery_is_drawn
     }
 }
 
+#[test]
+fn pow_28_a_radiators_pump_is_in_the_budget() {
+    let c = shipped();
+    let rated = |name: &str| {
+        let def = c.part(name).unwrap();
+        crate::preview::rated_def(def, &def.tanks, &c).map_or(vec![], |p| p.devices)
+    };
+    // At the most it rejects, 2100 W in air, at 0.01 W a watt.
+    let pump = rated("foldingRadSmall");
+    assert_eq!(pump.len(), 1);
+    assert!(pump[0].0 == crate::preview::RatedKind::RadiatorPump && (pump[0].1 + 21.0).abs() < 1e-9, "{pump:?}");
+    assert!(rated("radPanelLg").is_empty(), "a fixed panel has no pump");
+}
+
 /// A part's rest rotation `degrees` about the stack (+Y).
-fn about_y(degrees: f64) -> Placement {
+pub(crate) fn about_y(degrees: f64) -> Placement {
     let h = (degrees.to_radians() / 2.0) as f32;
     Placement { org_rot: Some(nova_proto::save::Quat { x: 0.0, y: h.sin(), z: 0.0, w: h.cos() }), ..Placement::default() }
 }
@@ -472,10 +487,10 @@ fn pow11_a_layout_gives_what_the_best_attitude_for_it_gives_and_one_panel_its_ra
     let (w, v) = launch(&c, craft.clone(), true);
     // One panel alone: its rating, to the spacing of the 200 directions
     // sampled (the old optimiser's own resolution).
-    assert!(crate::world::solar_fraction(&w.vessels[&v]) > 0.99, "one panel alone: its rating");
+    assert!(layout(&w.vessels[&v], 1.0).solar > 0.99, "one panel alone: its rating");
     craft.extend([panel(90.0), panel(180.0), panel(270.0)]);
     let (mut w, v) = launch(&c, craft, true);
-    let f = crate::world::solar_fraction(&w.vessels[&v]);
+    let f = layout(&w.vessels[&v], 1.0).solar;
     // Four round a stack: two at 45° at best, 2 cos 45° of 4 panels.
     let best = 2.0 * std::f64::consts::FRAC_1_SQRT_2 / 4.0;
     assert!(f <= best + 1e-12 && f > best - 0.01, "{f} against {best}");
@@ -489,10 +504,10 @@ fn pow11_a_layout_gives_what_the_best_attitude_for_it_gives_and_one_panel_its_ra
     let (w, v) = launch(&c, vec![part("probeCoreOcto.v2", None), part("solarPanels1", Some(0))], true);
     let mut vessel = w.vessels[&v].clone();
     vessel.parts[1].deploy = Some(Deploy::extended(0.0));
-    assert!(crate::world::solar_fraction(&vessel) > 0.9999);
+    assert!(layout(&vessel, 1.0).solar > 0.9999);
     // POW-40: until KSP has said where the panels face, each its rating.
     let (w, v) = launch(&shipped(), vec![part("probeCoreOcto.v2", None), part("solarPanels5", Some(0)), part("solarPanels5", Some(0))], true);
-    assert_eq!(crate::world::solar_fraction(&w.vessels[&v]), 1.0);
+    assert_eq!(layout(&w.vessels[&v], 1.0).solar, 1.0);
 }
 
 const SUN: u32 = 0;

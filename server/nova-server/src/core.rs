@@ -1255,7 +1255,19 @@ impl Core {
 
     /// The resource simulations brought in line with the world
     /// ([`Sims::sync`]), traced.
+    ///
+    /// The air about each vessel is looked at first, here and nowhere else:
+    /// a load, a launch and a split are so given the pressure where the
+    /// vessel is before their first solve, by the rule every tick goes by.
     fn sims_sync(&mut self) -> resources::ChangeSet {
+        let ut = self.world.ut;
+        for v in self.world.vessels.values_mut() {
+            let ambient = crate::thermal::ambient_atm(&self.bodies, v, ut);
+            if v.ambient_atm != ambient {
+                v.ambient_atm = ambient;
+                v.dirty = true;
+            }
+        }
         self.sims.set_tracing(self.tracing(Subsystem::Resources, None));
         let changes = self.sims.sync(&mut self.world, &self.bodies);
         self.take_resource_trace();

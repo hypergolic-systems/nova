@@ -860,3 +860,101 @@ fn pow_10_a_flown_vessels_panel_follows_its_distance_from_the_sun() {
     assert!(rig.device(PowerDeviceKind::SolarPanel).on);
     rig.assert_bus_balances();
 }
+
+/// THERM-2, THERM-4: the air about a vessel is known before anything on it
+/// is solved, whatever brought it there, and is a function of where it is
+/// alone: the same after a quickload as in the run that went on.
+#[test]
+fn therm_2_the_air_about_a_vessel_is_known_before_its_first_solve() {
+    let mut rig = Rig::new("ambient");
+    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "two-stage".into(), ..Default::default() }));
+    let ambient = |rig: &Rig, v: u32| rig.core.world().vessels[&v].ambient_atm;
+    assert_eq!(ambient(&rig, v), 1.0, "on the pad, before a tick has passed");
+
+    // Up in thinner air, and out of it.
+    let k = rig.core.world().vessels[&v].kinematics;
+    let r = k.position.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let v3 = |a: [f64; 3], s: f64| Some(cp::Vec3d { x: a[0] * s, y: a[1] * s, z: a[2] * s });
+    rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+    rig.frame(0.1);
+    let lift = |rig: &mut Rig, height: f64| {
+        rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+            vessel: v,
+            position: v3(k.position, (600_000.0 + height) / r),
+            velocity: v3([0.0; 3], 0.0),
+            translation_only: true,
+            ..Default::default()
+        }));
+        rig.frame(rig.ut + 0.1);
+        ambient(rig, v)
+    };
+    let thin = lift(&mut rig, 5_000.0);
+    assert!(thin > 0.3 && thin < 0.6, "{thin} atm at 5 km");
+    assert!((thin * 20.0 - (thin * 20.0).round()).abs() < 1e-9, "in twentieths: {thin}");
+
+    // Saved and loaded there.
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+    let devices = |rig: &Rig| rig.core.world().vessels[&v].parts.iter().map(|p| p.devices).collect::<Vec<_>>();
+    let (saved, at_save) = (devices(&rig), ambient(&rig, v));
+    assert_eq!(lift(&mut rig, 80_000.0), 0.0, "above the air");
+    rig.command(cp::command::Op::Quickload(cp::Quickload {}));
+    assert_eq!(ambient(&rig, v), at_save);
+    assert_eq!(devices(&rig), saved);
+}
+
+/// THERM-6: a radiator's rating as it is told is what it could reject where
+/// the vessel is, by day and by night, also while it rejects the same few
+/// watts throughout.
+#[test]
+fn therm_6_a_radiators_rating_is_told_as_the_sun_comes_and_goes() {
+    // KSP's word on the panel and on the cryo tank's radiator: both face +X.
+    let mut c = nova_server::catalog::Catalog::builtin().clone();
+    let v3 = |x: f64, y: f64, z: f64| Some(cp::Vec3d { x, y, z });
+    let loaded: Vec<cp::LoadedPart> = c
+        .parts()
+        .map(|p| cp::LoadedPart {
+            name: p.name.clone(),
+            attach_nodes: p.attach_nodes.iter().map(common::node_to_proto).collect(),
+            surface_node: Some(cp::AttachNode { id: "srfAttach".into(), kind: cp::NodeKind::Surface as i32, position: v3(0.0, 0.0, 0.0), orientation: v3(1.0, 0.0, 0.0), size: 1 }),
+            bounds: (p.name == "cryoTank").then(|| cp::Bounds { min: v3(0.0, -1.0, -1.0), max: v3(0.5, 1.0, 1.0) }),
+            ..Default::default()
+        })
+        .collect();
+    c.accept_report(&loaded, &[], &Default::default()).unwrap();
+    assert!(c.set_solar_geometry("solarPanel", [1.0, 0.0, 0.0], 0.0));
+
+    let mut rig = Rig::with("radiator-rating", Some(c));
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let place = cp::DevPlace { craft: "power-sat".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true };
+    let v = rig.command(cp::command::Op::DevPlace(place));
+    rig.frame(10.0);
+    rig.subscribe(9, TopicKind::VesselThermal, v);
+    let vessel = &rig.core.world().vessels[&v];
+    let cryo = vessel.parts.iter().find(|p| p.name == "cryoTank").unwrap().id;
+    let share = nova_server::thermal::layout(vessel, 1.0).radiator(cryo);
+    assert!(share < 0.7, "the sun is on it: {share}");
+
+    let mut seen = (false, false);
+    for k in 1..=40 {
+        rig.frame(10.0 + 50.0 * k as f64);
+        let told = rig
+            .messages
+            .iter()
+            .flat_map(|m| &m.events)
+            .filter_map(|e| match &e.kind {
+                Some(Ev::Data(d)) => match &d.payload {
+                    Some(Payload::Thermal(t)) => Some(t.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .next_back()
+            .expect("the thermal topic");
+        let lit = rig.core.world().vessels[&v].sunlit;
+        let rating = if lit { 50.0 * share } else { 50.0 };
+        assert!((told.radiators[0].capacity - rating).abs() < 1e-9 && told.capacity == told.radiators[0].capacity, "lit {lit}: {told:?}");
+        assert!(told.rejecting <= told.capacity);
+        seen = (seen.0 | lit, seen.1 | !lit);
+    }
+    assert_eq!(seen, (true, true));
+}
