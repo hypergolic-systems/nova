@@ -144,7 +144,11 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
 - Judge a mix of grounds in linear light, and in a picture as fine as a screen.
 - KSP's setting for terrain shaders is 0 on every install where nobody has touched it. It does not
   mean that the player wants the plain ground.
-- KSP's texture quality (`masterTextureLimit`) does not reach texture arrays.
+- KSP's texture quality (`masterTextureLimit`) does not reach texture arrays, and what it does to the
+  reliefs and the globes cannot be seen.
+- Patches drawn by the shader on top of grounds that meet by their heights, over a relief, cannot be
+  seen either: they are left to the shader for weak cards.
+- A hard edge is for near ground. Woods with one from orbit are camouflage.
 
 **Drawing in KSP**
 

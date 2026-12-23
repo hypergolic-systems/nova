@@ -77,9 +77,9 @@
 //   NOVA_PLAIN  keyword: for weak graphics cards. Textures have no relief and
 //               do not blend from one material to the next; colours do.
 //
-// Texture samples a pixel, besides at most three of _Noise: at most 24 in the
-// base pass (6 with NOVA_PLAIN and one tile) and 12 for each further light;
-// 2 where one material, one direction and one tile count.
+// Texture samples a pixel in the base pass, _Noise and the relief among them:
+// 28 at most in the views of views.sh and 4 to 12 in the mean (build.sh draw
+// counts them).
 Shader "Nova/Terrain" {
   Properties {
     _Albedo ("Albedo, height in alpha", 2DArray) = "" {}
