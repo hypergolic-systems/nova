@@ -6,7 +6,9 @@ mod common;
 use common::made::{data_dir, in_cave, level, InCave, Rig};
 use nova_physics::{Q, V3};
 use nova_proto::control as cp;
+use nova_server::ground_edits::{check, Refusal, LEAST_ROOF_M};
 use nova_server::world::Situation;
+use nova_terrain::{Edit, EditShape, Terrain};
 
 /// `craft` on the Mun's plain near the cave, in flight, and the Mun's id.
 fn near(rig: &mut Rig, craft: &str) -> (u32, u32) {
@@ -370,4 +372,124 @@ fn how_long_the_cave_takes() {
     took.sort_by(f64::total_cmp);
     let n = took.len();
     println!("{n} ticks in through the skylight: median {:.2}, 99 % {:.1}, longest {:.1} ms (the first {entry:.1})", took[n / 2], took[n * 99 / 100], took[n - 1]);
+}
+
+/// `rig`'s world saved with `edits` too, and that save loaded: ground
+/// changed as it could be before a change was judged by the cave under it.
+fn load_with(rig: &mut Rig, dir: &std::path::Path, body: u32, edits: Vec<Edit>) {
+    rig.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+    let mut world = nova_server::save::from_proto(&nova_server::save::to_proto(rig.core.world())).unwrap();
+    world.terrain_edits.insert(body, edits);
+    let file = dir.join("saves/quicksave.nvs");
+    assert!(file.exists());
+    std::fs::write(file, nova_server::save::encode(&world)).unwrap();
+    rig.command(cp::command::Op::Quickload(cp::Quickload::default()));
+}
+
+/// Where the ground is no more than `most_m` thick over 4 m of the cave's
+/// air or more, on a grid of a metre within `wide_m` of a direction: the
+/// place, how high the ground is there, and how thick; thinnest first.
+fn thin_roof(t: &Terrain, about: V3, wide_m: f64, most_m: f64) -> Vec<(V3, f64, f64)> {
+    let r = t.planet().radius_m;
+    let east = V3::Z.cross(about).normalize();
+    let north = about.cross(east);
+    let n = wide_m as i32;
+    let mut found = Vec::new();
+    for i in -n..=n {
+        for j in -n..=n {
+            let dir = (about + (east * f64::from(i) + north * f64::from(j)) / r).normalize();
+            if t.is_opening(dir.to_array()) {
+                continue;
+            }
+            let ground = t.height(dir.to_array());
+            let air = |down: f64| t.is_in_volume((dir * (r + ground - down)).to_array(), 0.0);
+            let Some(k) = (1..=(most_m / 0.05) as i32).map(|k| f64::from(k) * 0.05).find(|d| air(*d)) else { continue };
+            if (0..=40).all(|a| air(k + 0.05 + f64::from(a) * 0.1)) {
+                found.push((dir, ground, k));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.2.total_cmp(&b.2));
+    found
+}
+
+/// The ways a craft is set under a thin roof: how far under
+/// it, m, and how fast it rises, m/s.
+const RISES: [(f64, f64); 4] = [(1.0, 0.0), (1.0, 0.5), (1.0, 2.0), (1.6, 2.0)];
+
+/// `v` set under each of these roofs in turn, rising: it stays whole, its
+/// speed is never more than a fall's, and where the roof is `sound_m` thick
+/// or more it comes down again, as it does under any other.
+fn rises_under(rig: &mut Rig, v: u32, mun: u32, roofs: &[(V3, f64, f64)], sound_m: f64) {
+    let whole = rig.parts(v);
+    let r = rig.terrain(mun).planet().radius_m;
+    let spin = V3::new(0.0, 0.0, nova_server::world::spin(&rig.body("Mun")));
+    for &(dir, ground, roof) in roofs {
+        for (under, rise) in RISES {
+            let floor_m = ground - roof - under;
+            rig.set_in_cave(v, &InCave { dir, plain_m: ground, floor_m, along: V3::ZERO }, 0.0, [0.0, 0.0, rise]);
+            let mut fastest = 0.0f64;
+            for _ in 0..200 {
+                rig.tick();
+                assert_eq!(rig.parts(v), whole, "roof {roof:.2} m, {under} m under it, rising at {rise}");
+                let k = rig.kinematics(v);
+                fastest = fastest.max((V3::from_array(k.velocity) - spin.cross(V3::from_array(k.position))).length());
+            }
+            let fell = floor_m - (rig.fixed(v).length() - r);
+            assert!(fastest < 8.0, "roof {roof:.2} m, {under} m under it, rising at {rise}: {fastest} m/s");
+            assert!(roof < sound_m || fell > 1.0, "roof {roof:.2} m, {under} m under it, rising at {rise}: it fell {fell} m");
+        }
+    }
+}
+
+/// Up to eight of these, over the whole of them.
+fn some<T: Copy>(of: &[T]) -> Vec<T> {
+    of.iter().step_by(of.len().div_ceil(8).max(1)).copied().collect()
+}
+
+/// A crater dug down to the cave is refused. In a save that has one from
+/// before it was, a craft under what is left of the roof is not thrown, nor
+/// held where the rock is thicker than what the physics takes for surface.
+#[test]
+fn under_a_roof_dug_too_thin_nothing_is_thrown() {
+    let dir = data_dir("cave-thin");
+    let mut rig = Rig::open(dir.clone(), 0);
+    let (v, mun) = near(&mut rig, "probe");
+    let t = rig.terrain(mun);
+    let at = in_cave(&t, 130.0, 0.0);
+    let crater = |depth_m| Edit { id: 1, dir: at.dir.to_array(), shape: EditShape::Crater { radius_m: 40.0, depth_m } };
+    assert!(thin_roof(&t, at.dir, 60.0, LEAST_ROOF_M).is_empty(), "as made it is thick");
+    assert!(matches!(check(&t, &[], &crater(25.0)), Err(Refusal::TooMuch(_))));
+    load_with(&mut rig, &dir, mun, vec![crater(25.0)]);
+    let thin = thin_roof(&rig.terrain(mun), at.dir, 60.0, 1.0);
+    assert!(thin[0].2 < 0.1 && thin.last().unwrap().2 > 0.8, "roofs of {} to {}", thin[0].2, thin.last().unwrap().2);
+    rises_under(&mut rig, v, mun, &some(&thin), 2.0 * nova_physics::DEEPEST_M);
+}
+
+/// Under the thinnest roof that a change may leave a craft moves as it does
+/// anywhere in the cave, and on top of it stands as on any ground.
+#[test]
+fn the_thinnest_roof_accepted_is_a_roof_from_both_sides() {
+    let dir = data_dir("cave-least");
+    let mut rig = Rig::open(dir.clone(), 0);
+    let (v, mun) = near(&mut rig, "probe");
+    let t = rig.terrain(mun);
+    let at = in_cave(&t, 130.0, 0.0);
+    let crater = |depth_m: f64| Edit { id: 1, dir: at.dir.to_array(), shape: EditShape::Crater { radius_m: 40.0, depth_m } };
+    let deepest = (0..100).map(|k| 25.0 - 0.25 * f64::from(k)).map(crater).find(|e| check(&t, &[], e).is_ok()).unwrap();
+    load_with(&mut rig, &dir, mun, vec![deepest]);
+    let changed = rig.terrain(mun);
+    let roofs = thin_roof(&changed, at.dir, 60.0, 2.0 * LEAST_ROOF_M);
+    let least = roofs[0].2;
+    assert!(least > LEAST_ROOF_M - 0.5 && least < LEAST_ROOF_M + 0.5, "the thinnest is {least} m");
+    rises_under(&mut rig, v, mun, &some(&roofs), 0.0);
+    let (dir, plain_m, _) = roofs[0];
+    rig.set_in_cave(v, &InCave { dir, plain_m, floor_m: plain_m, along: V3::ZERO }, 2.0, [0.0; 3]);
+    let mut lowest = f64::MAX;
+    for _ in 0..500 {
+        rig.tick();
+        let p = rig.fixed(v);
+        lowest = lowest.min(p.length() - changed.planet().radius_m - changed.height(p.normalize().to_array()));
+    }
+    assert!(lowest > 0.0, "it went {lowest} m under the plain");
 }

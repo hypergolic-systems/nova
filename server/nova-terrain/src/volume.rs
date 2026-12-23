@@ -335,6 +335,34 @@ impl Terrain {
         return f64::INFINITY;
         const STEP_M: f64 = 0.1;
     }
+    /// Whether an edit leaves less than `least_m` of rock over a volume's air
+    /// where there was more, or where it was open. `before` is this ground
+    /// without it. Looked for at the finest patches' vertices, which their
+    /// ground is flat between; and not at those beside an opening, whose edge
+    /// thins to nothing however steep its walls are.
+    pub fn thins_roof(&self, before: &Terrain, edit: &Edit, least_m: f64) -> bool {
+        (0..self.volumes.len()).filter(|i| self.edit_touches_volume(edit, *i)).any(|i| {
+            let v = &self.volumes[i];
+            let [nx, ny] = v.cells.map(|n| n as i64);
+            let roof = |t: &Terrain, i: i64, j: i64| {
+                let dir = v.corner(i as usize, j as usize);
+                t.roof_m(dir, t.surface(dir, 0.0).height_m, least_m)
+            };
+            (1..ny).flat_map(|j| (1..nx).map(move |i| (i, j))).any(|(i, j)| {
+                let dir = v.corner(i as usize, j as usize);
+                let l = v.local(scale(dir, v.radius_m + v.datum_m));
+                if length(sub(dir, edit.dir)) * v.radius_m > edit.reach_m() || !(v.shape.column)(l[0], l[1], 0.0) {
+                    return false;
+                }
+                let new = roof(self, i, j);
+                if new == 0.0 || new >= least_m {
+                    return false;
+                }
+                let old = roof(before, i, j);
+                (old == 0.0 || new < old) && (-1..=1).all(|a| (-1..=1).all(|b| roof(self, i + a, j + b) > 0.0))
+            })
+        })
+    }
     /// Whether a point is in a volume's air (or within `margin_m` of it) and
     /// under where the ground would be if every volume were closed: in the
     /// cave, not above it, also where the cave is open to the sky.

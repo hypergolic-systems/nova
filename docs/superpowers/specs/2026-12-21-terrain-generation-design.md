@@ -48,7 +48,7 @@ Ground scatter, new oceans (stock's stays), science reading the zones, other bod
 
 **The KSC.** The ground blends to stock's site height around the buildings and keeps its coast.
 
-**Patches.** An edit is a small record (shape, place, size, order) applied by the generator on both sides. Only touched meshes are rebuilt.
+**Patches.** An edit is a small record (shape, place, size, order) applied by the generator on both sides. Only touched meshes are rebuilt. An edit that would leave too thin a roof over a cave is refused: the ground pushes up what is in it and the roof pushes it down, and in a roof thinner than both reach nothing has a place to be.
 
 **Shaders.** Custom ones where the Unity toolchain allows, built through Unity's own CLI for Linux, macOS and Windows. Stock's shaders are the fallback. Triplanar mapping, so that cliffs are not smeared.
 

@@ -108,7 +108,7 @@ pub const CAVE_NEAR_M: f64 = 50_000.0;
 /// A cave's mesh is this near the rock it stands for, m
 /// (`nova_terrain::Terrain::is_in_volume`): what is no deeper in the rock is not
 /// taken to be in it.
-const CAVE_MARGIN_M: f64 = 1.5;
+pub const CAVE_MARGIN_M: f64 = 1.5;
 
 /// How far under the made ground a body-fixed point is, m; 0 where it is
 /// above it or in a cave's air. The one judge of what is under the ground.
