@@ -25,7 +25,7 @@ ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, be
 | Fact | Source |
 |---|---|
 | A part's Nova design (mass, tanks, engines, every component) | Its definition in `data/Parts`. A mass or contents patch by another mod does not reach a Nova part, by design. Where a mod changes what a stock part *is* (the Oscar-B under ReStock Plus, patched to 18 units and 11.25 kg to fit its smaller model), the definition is a design decision to make for that install. |
-| Resources (density, boil-off, boiling point, latent heat) | `data/Resources/Nova.toml` (§4). |
+| Resources (density, boil-off, boiling point, latent heat, the coolant's heat figures) | `data/Resources/Nova.toml` (§4). |
 | A kerbal's mass | `data/Crew/kerbal.toml` (`[kerbal] mass_kg`, `design/crew.md` CREW-16): 45 kg, stock's figure for a kerbal in a suit. Stock's own crew and inventory mass add nothing. |
 | The definition format | The head of `server/nova-server/src/defs.rs`, which documents every key. |
 | That a part exists, and under which name | **KSP's report** (`ReportInstall`, `LoadedPart.name`): the post-patch truth. A definition is matched to `AvailablePart.name`, so a cloned or renamed part is defined under the name it ends up with, and a deleted one is a warning. The raw `PART` files are only the offline answer, before KSP connects. |
@@ -72,6 +72,7 @@ Nova does not use stock's resources. Nova's resources are the old design's regis
 | NTO | NTO | 1.45 | – | – | The hypergolic oxidiser. |
 | Xenon | Xe | 2.0 | – | – | Supercritical, as Dawn carried it; stock's is about 1. |
 | Solid Propellant | APCP | 1.8 | – | – | One pre-mixed grain. |
+| Ammonia | NH3 | 0.6 | – | – | The coolant (`design/thermal.md` THERM-7): 4700 J/kg·K over a swing of 40 K, and 1.2 MJ/kg to evaporate. Not from the old registry. |
 
 Boil-off is a fraction of the tank's *capacity* per Earth day under the plain insulation (MLI) every tank has by default; a tank can be given better (`heavy_mli`, `bac`, `zbo`), which takes 5–10 % of its volume. Every stock LF/Ox tank holds oxygen by default, so every one of them boils off 1 % of its oxygen capacity a day unless its insulation is changed. Over a launch that is grams; over a year in orbit it is the tank. (Behaviour: `design/tanks.md`.)
 

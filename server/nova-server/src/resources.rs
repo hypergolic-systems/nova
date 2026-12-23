@@ -93,6 +93,10 @@
 //!   of it, curtailed before anything that makes power. With heat on the
 //!   bus a radiator would be a load, and a fuel cell would run only to give
 //!   it something to reject (solver-spec §3.3 point 7).
+//! - Coolant is a store of cold on that bus, full when it is cold, of a
+//!   capacity by what the vessel's tanks of it held when the capacity was
+//!   last worked out (THERM-7, [`crate::thermal::Coolant`]). Those tanks sit
+//!   on one node of the vessel's, whatever stage they are in.
 //! - A battery charges and discharges at most at its rate (POW-4).
 //! - A solar panel's demand is the fraction of its rating its vessel's
 //!   layout gives ([`crate::thermal::layout`], POW-11), zero while it
@@ -281,6 +285,9 @@ enum StoreKey {
     HeatVent(PartId),
     /// A reaction wheel's own store of energy (POW-22).
     Wheel(PartId),
+    /// The cold in the vessel's coolant, all its tanks of it together
+    /// (THERM-7).
+    Coolant,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -418,9 +425,9 @@ impl Layout {
         let mut b = Builder::new();
         let ec = b.resource(ELECTRIC_CHARGE);
         let bus = b.node_named(ec, "bus");
-        // The vessel's heat bus (thermal.md THERM-1): no store of its own;
-        // it carries cold, the room there is for heat, which radiators make
-        // and what gives off heat uses up.
+        // The vessel's heat bus (thermal.md THERM-1): it carries cold, the
+        // room there is for heat, which radiators make and what gives off
+        // heat uses up.
         let cold = b.resource(catalog::COLD);
         let cold_bus = b.node_named(cold, "cold bus");
         // Heat itself is held only in an RTG's own mass.
@@ -429,6 +436,13 @@ impl Layout {
         let mut stores = Vec::new();
         let mut processes = Vec::new();
         let mut part_index = BTreeMap::new();
+        // Coolant is the one store on it (THERM-7), full when it is cold.
+        if let Some(c) = &vessel.coolant {
+            b.store(cold_bus, Store::new(c.cold.at(ut, c.capacity_j), c.capacity_j).named("coolant"));
+            stores.push(StoreKey::Coolant);
+        }
+        // Where every tank of coolant sits, whatever its stage and marks.
+        let mut coolant_node: Option<NodeId> = None;
 
         for (pi, part) in vessel.parts.iter().enumerate() {
             part_index.insert(part.id, pi);
@@ -446,7 +460,17 @@ impl Layout {
                 if !(tank.capacity > 0.0) || tank.resource == ELECTRIC_CHARGE {
                     continue;
                 }
-                let shared = fluids.tank(&mut b, stage, &feeds, &tank.resource);
+                // All the coolant aboard is the heat bus's: one node and one
+                // rank for the vessel, not a propellant's by stage.
+                let (shared, rank) = if tank.coolant.is_some() {
+                    let node = *coolant_node.get_or_insert_with(|| {
+                        let r = fluids.resource(&mut b, &tank.resource);
+                        b.node_named(r, "coolant tanks")
+                    });
+                    (node, 0)
+                } else {
+                    (fluids.tank(&mut b, stage, &feeds, &tank.resource), rank)
+                };
                 let store = Store::new(tank.level.at(ut, tank.capacity), tank.capacity)
                     .named(&format!("tank {}/{ti}", part.id))
                     .rank(rank);
@@ -1373,6 +1397,7 @@ impl GroupSim {
                 StoreKey::Manifold(part) => vessel.part(part).and_then(|p| p.manifold.as_ref()).map(|m| m.level),
                 StoreKey::RtgHeat(part) => vessel.part(part).and_then(|p| p.rtg_heat),
                 StoreKey::Wheel(part) => vessel.part(part).and_then(|p| p.wheel.as_ref()).map(|w| w.level),
+                StoreKey::Coolant => vessel.coolant.map(|c| c.cold),
                 StoreKey::Vent(..) | StoreKey::HeatVent(_) => None,
             };
             if let Some(level) = level {
@@ -1748,6 +1773,23 @@ impl GroupSim {
                         changes.power.insert(part);
                     }
                 }
+                StoreKey::Coolant => {
+                    let simulated = self.layout.problem.stores[i].capacity;
+                    let Some(c) = vessel.coolant.as_mut() else { continue };
+                    // A simulation that was behind when its vessel came
+                    // apart still has the coolant of the whole: the vessel
+                    // has its share of it, as warm.
+                    let cold = if c.capacity_j == simulated {
+                        level
+                    } else {
+                        let share = c.capacity_j / simulated;
+                        Level { ut: level.ut, value: (level.value * share).min(c.capacity_j), rate: level.rate * share }
+                    };
+                    if c.cold != cold {
+                        c.cold = cold;
+                        changes.thermal.extend(thermal::coolant_tanks(&vessel.parts).map(|(part, _)| part));
+                    }
+                }
                 StoreKey::Vent(..) | StoreKey::HeatVent(_) => {}
             }
         }
@@ -2027,6 +2069,10 @@ fn freeze(vessel: &mut Vessel, ut: f64, reason: String, changes: &mut Changes) {
         changes.tanks.insert(part.id);
         changes.power.insert(part.id);
         changes.output.insert(part.id);
+    }
+    if let Some(c) = &mut vessel.coolant {
+        c.cold = Level::constant(ut, c.cold.at(ut, c.capacity_j));
+        changes.thermal.extend(thermal::coolant_tanks(&vessel.parts).map(|(part, _)| part));
     }
     vessel.fault = Some(reason);
     changes.summary = true;
@@ -2474,6 +2520,7 @@ impl GroupSim {
             Some(StoreKey::RtgHeat(p)) => ("rtg_heat", Some(*p), None),
             Some(StoreKey::HeatVent(p)) => ("heat_vent", Some(*p), None),
             Some(StoreKey::Wheel(p)) => ("wheel", Some(*p), None),
+            Some(StoreKey::Coolant) => ("coolant", None, None),
             None => ("unknown", None, None),
         };
         let mut m = serde_json::Map::new();
@@ -4564,5 +4611,266 @@ mod tests {
         sims.sync(&mut w, &bodies());
         sims.advance(&mut w, &bodies(), 1.0011e6);
         assert!((hot - held(&w, v, 1.0011e6) - 100.0 * (h.atm_rejection_w - waste)).abs() < 1.0);
+    }
+
+    // ---- Coolant (thermal.md THERM-7) ----------------------------------------
+
+    /// What the fixture's radiator rejects, watts.
+    const RADIATOR_W: f64 = 500.0;
+
+    fn held_per_litre() -> f64 {
+        catalog::Catalog::builtin().resource("Ammonia").unwrap().coolant.unwrap().held_j_per_l
+    }
+
+    /// The heat an RTG that sheds nothing by itself has for the bus.
+    fn set_heat(w: &mut World, v: VesselId, watts: f64) {
+        redefine(w, v, "hotRtg", |d| {
+            let electric = d.generator_watts;
+            let h = d.rtg_heat.as_mut().unwrap();
+            (h.vacuum_rejection_w, h.thermal_w) = (0.0, electric + watts);
+        });
+    }
+
+    /// An RTG with `watts` of heat for a radiator of 500 W, and a tank of
+    /// 100 L with `litres` of ammonia in it.
+    fn with_coolant(watts: f64, litres: f64) -> (World, Sims, VesselId) {
+        use crate::power_tests::{coolant_tank, part};
+        let craft = vec![part("probeCore", None), part("hotRtg", Some(0)), part("radiator", Some(0)), coolant_tank(0, 100.0, litres)];
+        let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
+        set_heat(&mut w, v, watts);
+        let mut sims = Sims::strict();
+        sims.sync(&mut w, &bodies());
+        (w, sims, v)
+    }
+
+    fn coolant(w: &World, v: VesselId) -> thermal::Coolant {
+        w.vessels[&v].coolant.expect("coolant aboard")
+    }
+
+    fn warm(w: &World, v: VesselId) -> f64 {
+        thermal::warm_share(&coolant(w, v), w.ut)
+    }
+
+    /// What the RTG puts on the bus, watts.
+    fn outlet(w: &World, v: VesselId) -> f64 {
+        rtg_def().max_heat_out_w * part(w, v, "hotRtg").devices.rtg_outlet
+    }
+
+    #[test]
+    fn therm_7_coolant_takes_the_excess_until_it_is_warm() {
+        let (mut w, mut sims, v) = with_coolant(RADIATOR_W + 1000.0, 100.0);
+        assert_eq!(warm(&w, v), 0.0, "launched cold");
+        let full = 100.0 * held_per_litre() / 1000.0;
+        assert!((full - 11_280.0).abs() < 1e-6, "the design's figures: {full} s");
+        assert!((sims.next_event(v).unwrap() - full).abs() < 1e-6, "{:?}", sims.next_event(v));
+        for k in 1..=10 {
+            let ut = full * k as f64 / 10.0 - 1e-3;
+            sims.advance(&mut w, &bodies(), ut);
+            assert!((outlet(&w, v) - 1500.0).abs() < 1e-6, "the source is at full at {ut}: {} W", outlet(&w, v));
+            assert!((warm(&w, v) - ut / full).abs() < 1e-9, "at {ut}: {}", warm(&w, v));
+        }
+        assert_eq!(held(&w, v, w.ut), 0.0, "the RTG itself stays cold");
+        // Warm, it takes no more: the source is held to the radiator.
+        let changes = sims.advance(&mut w, &bodies(), full + 100.0);
+        assert!(changes[&v].thermal.contains(&part(&w, v, "serviceTank").id), "the coolant's change is told");
+        assert_eq!((warm(&w, v), coolant(&w, v).cold.rate), (1.0, 0.0));
+        assert!((outlet(&w, v) - RADIATOR_W).abs() < 1e-6, "{} W", outlet(&w, v));
+    }
+
+    #[test]
+    fn therm_7_coolant_recools_at_the_spare_capacity() {
+        let (mut w, mut sims, v) = with_coolant(RADIATOR_W + 1000.0, 100.0);
+        sims.advance(&mut w, &bodies(), 5640.0);
+        assert!((warm(&w, v) - 0.5).abs() < 1e-9);
+        // With the source off the radiator runs at full until it is cold.
+        set_heat(&mut w, v, 0.0);
+        sims.sync(&mut w, &bodies());
+        let cools = coolant(&w, v).capacity_j / 2.0 / RADIATOR_W;
+        sims.advance(&mut w, &bodies(), 5640.0 + cools / 2.0);
+        assert!((warm(&w, v) - 0.25).abs() < 1e-9, "{}", warm(&w, v));
+        assert_eq!(part(&w, v, "radiator").devices.radiator, 1.0);
+        sims.advance(&mut w, &bodies(), 5640.0 + cools + 1.0);
+        assert_eq!((warm(&w, v), coolant(&w, v).cold.rate), (0.0, 0.0));
+        assert_eq!(part(&w, v, "radiator").devices.radiator, 0.0);
+    }
+
+    #[test]
+    fn therm_7_a_load_below_the_rating_leaves_the_coolant_cold_and_makes_no_events() {
+        let (mut w, mut sims, v) = with_coolant(RADIATOR_W - 100.0, 100.0);
+        let before = sims.stats().0;
+        for day in 1..=10 {
+            sims.advance(&mut w, &bodies(), 86_400.0 * day as f64);
+            assert_eq!(warm(&w, v), 0.0);
+        }
+        assert_eq!(sims.stats().0, before);
+        assert!((outlet(&w, v) - (RADIATOR_W - 100.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn therm_7_capacity_follows_what_the_tanks_hold() {
+        let (w, _, v) = with_coolant(1500.0, 40.0);
+        let c = coolant(&w, v);
+        assert_eq!((c.litres, c.capacity_j), (40.0, 40.0 * held_per_litre()));
+        assert_eq!(c.cold.at(0.0, c.capacity_j), c.capacity_j);
+        // Launched empty it has none, and heat goes no further than the
+        // radiator takes it (THERM-1).
+        let (mut w, mut sims, v) = with_coolant(1500.0, 0.0);
+        sims.advance(&mut w, &bodies(), 100.0);
+        assert_eq!(w.vessels[&v].coolant, None);
+        assert!((outlet(&w, v) - RADIATOR_W).abs() < 1e-6);
+    }
+
+    #[test]
+    fn therm_7_every_tank_of_ammonia_is_one_store_whatever_its_stage() {
+        // Two tanks either side of a decoupler, one part full.
+        use crate::power_tests::{coolant_tank, part};
+        let decoupler = catalog::CraftPart { stage: Some(0), ..part("decoupler", Some(0)) };
+        let craft = vec![part("probeCore", None), part("hotRtg", Some(0)), part("radiator", Some(0)), coolant_tank(0, 100.0, 100.0), decoupler, coolant_tank(4, 50.0, 20.0)];
+        let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
+        set_heat(&mut w, v, RADIATOR_W + 1000.0);
+        let stages: BTreeSet<i32> = w.vessels[&v].discard_stages().into_values().collect();
+        assert!(stages.len() > 1, "they are in different stages");
+        let mut sims = Sims::strict();
+        sims.sync(&mut w, &bodies());
+        assert!((sims.next_event(v).unwrap() - 120.0 * held_per_litre() / 1000.0).abs() < 1e-6);
+        assert_eq!(total(&w, v, "Ammonia", 0.0), 120.0);
+        // Warming spends none of it.
+        sims.advance(&mut w, &bodies(), 20_000.0);
+        assert_eq!(total(&w, v, "Ammonia", 20_000.0), 120.0);
+    }
+
+    #[test]
+    fn therm_7_a_failed_simulation_leaves_the_coolant_where_it_was() {
+        let (mut w, mut sims, v) = with_coolant(RADIATOR_W + 1000.0, 100.0);
+        redefine(&mut w, v, "radiator", |d| d.radiator.as_mut().unwrap().atm_w = 900.0);
+        sims.sync(&mut w, &bodies());
+        sims.advance(&mut w, &bodies(), 1000.0);
+        let before = warm(&w, v);
+        sims.fail_next_solve(v);
+        let vessel = w.vessels.get_mut(&v).unwrap();
+        (vessel.ambient_atm, vessel.dirty) = (0.5, true);
+        let changes = sims.sync(&mut w, &bodies());
+        assert!(w.vessels[&v].fault.is_some());
+        assert!(changes[&v].thermal.contains(&part(&w, v, "serviceTank").id));
+        w.ut = 5000.0;
+        assert!((warm(&w, v) - before).abs() < 1e-12);
+    }
+
+    #[test]
+    fn therm_7_a_split_of_a_vessel_whose_simulation_is_behind_keeps_the_warm_share() {
+        use crate::power_tests::{coolant_tank, part};
+        let craft = vec![part("probeCore", None), part("hotRtg", Some(0)), part("radiator", Some(0)), coolant_tank(0, 100.0, 100.0), coolant_tank(0, 100.0, 60.0)];
+        let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
+        set_heat(&mut w, v, RADIATOR_W + 1000.0);
+        let mut sims = Sims::strict();
+        sims.sync(&mut w, &bodies());
+        // The world's clock moves on without the vessel's simulation.
+        sims.advance_some(&mut w, &bodies(), 3000.0, &BTreeSet::new());
+        assert_eq!(sims.time_of(v), Some(0.0));
+        let whole = coolant(&w, v);
+        let before = warm(&w, v);
+        assert!(before > 0.1);
+        let dropped = *w.vessels[&v].part_ids().last().unwrap();
+        let new = w.split(v, &[(vec![dropped], None)]).unwrap()[0];
+        sims.sync(&mut w, &bodies());
+        let (a, b) = (coolant(&w, v), coolant(&w, new));
+        assert!((warm(&w, v) - before).abs() < 1e-9, "{} not {before}", warm(&w, v));
+        assert!((warm(&w, new) - before).abs() < 1e-9);
+        assert_eq!((a.litres, b.litres), (100.0, 60.0));
+        assert!((a.capacity_j + b.capacity_j - whole.capacity_j).abs() < 1e-6 * whole.capacity_j);
+    }
+
+    #[test]
+    fn heat_is_conserved_with_and_without_coolant() {
+        // THERM-1, THERM-7: whatever is aboard and whatever is switched,
+        // what is made less what is rejected is what the coolant and the
+        // RTGs come to hold.
+        use crate::power_tests::{coolant_tank, part as craft_part};
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut warmed, mut without) = (0, 0);
+        for run in 0..20 {
+            let mut craft = vec![craft_part("probeCore", None), craft_part("cryoTank", Some(0))];
+            for _ in 0..1 + (random() * 3.0) as usize {
+                craft.push(craft_part("hotRtg", Some(0)));
+            }
+            for _ in 0..(random() * 4.0) as usize {
+                craft.push(craft_part("radiator", Some(0)));
+            }
+            for _ in 0..(random() * 3.0) as usize {
+                let litres = 20.0 * random();
+                craft.push(coolant_tank(0, 20.0, litres));
+            }
+            let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
+            put_on_rails(&mut w, v);
+            let mut sims = Sims::strict();
+            sims.sync(&mut w, &bodies());
+            let holds = |w: &World| -> f64 {
+                let vessel = &w.vessels[&v];
+                let coolant = vessel.coolant.map_or(0.0, |c| c.capacity_j - c.cold.at(w.ut, c.capacity_j));
+                coolant + vessel.parts.iter().filter_map(|p| Some(p.rtg_heat?.at(w.ut, p.def()?.rtg_heat.as_ref()?.capacity_j()))).sum::<f64>()
+            };
+            // Watts put on the bus and taken off it; an RTG's own mass has
+            // its waste heat in, and what it sheds and passes on out. What
+            // it loses at its limit is not a flow of the mirror's: it is
+            // left out by keeping each RTG on its way there.
+            let net = |w: &World| -> f64 {
+                w.vessels[&v]
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        let d = p.def().unwrap();
+                        let rtg = d.rtg_heat.as_ref().map_or(0.0, |h| {
+                            h.waste_w(d.generator_watts) * catalog::rtg_decay(d.rtg_half_life.unwrap(), p.rtg_since.unwrap(), w.ut).0 - h.vacuum_rejection_w * p.devices.rtg_passive
+                        });
+                        let cooler: f64 = p.tanks.iter().map(|t| t.cooler_heat()).sum();
+                        rtg + cooler - d.radiator.as_ref().map_or(0.0, |r| r.vacuum_w) * p.devices.radiator
+                    })
+                    .sum()
+            };
+            let (start, mut flowed, mut moved) = (holds(&w), 0.0, 0.0);
+            if w.vessels[&v].coolant.is_none() {
+                without += 1;
+            }
+            for _ in 0..4 {
+                // Heat the radiators may or may not cope with; a mass so
+                // great that no RTG reaches its limit.
+                let vessel = w.vessels.get_mut(&v).unwrap();
+                for p in vessel.parts.iter_mut().filter(|p| p.rtg_heat.is_some()) {
+                    let mut def = (**p.def.as_ref().unwrap()).clone();
+                    let h = def.rtg_heat.as_mut().unwrap();
+                    h.thermal_w = 125.0 + 3000.0 * random();
+                    h.vacuum_rejection_w = 1000.0 * random();
+                    h.thermal_mass_j_per_k = 1.0e6;
+                    p.def = Some(std::sync::Arc::new(def));
+                }
+                for t in vessel.parts.iter_mut().flat_map(|p| &mut p.tanks) {
+                    t.cooling_stage = if random() < 0.5 { 0 } else { t.cooling_max_stage() };
+                }
+                vessel.revision += 1;
+                vessel.dirty = true;
+                sims.sync(&mut w, &bodies());
+                let end = w.ut + 5000.0 * random();
+                while w.ut < end {
+                    let from = w.ut;
+                    let watts = net(&w);
+                    let next = sims.next_event(v).unwrap_or(end).clamp(from + 1e-6, end);
+                    sims.advance(&mut w, &bodies(), next);
+                    flowed += watts * (next - from);
+                    moved += watts.abs() * (next - from);
+                }
+            }
+            let gained = holds(&w) - start;
+            assert!((gained - flowed).abs() <= 1e-6 * moved.max(1.0), "run {run}: {gained} J held, {flowed} J made and not rejected");
+            if w.vessels[&v].coolant.is_some_and(|c| thermal::warm_share(&c, w.ut) > 0.0) {
+                warmed += 1;
+            }
+        }
+        assert!(warmed > 0 && without > 0, "{warmed} runs warmed their coolant, {without} had none");
     }
 }

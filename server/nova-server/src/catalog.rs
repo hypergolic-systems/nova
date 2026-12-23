@@ -77,6 +77,19 @@ pub struct ResourceDef {
     /// has mass. Not electric charge (joules, in a battery), and not solid
     /// propellant, which only a tank built for it holds (`holds`).
     pub fluid: bool,
+    /// What it does for the heat bus of a vessel that carries it, for the
+    /// one resource that is coolant (thermal.md THERM-7).
+    pub coolant: Option<CoolantDef>,
+}
+
+/// What a litre of coolant does with heat (thermal.md THERM-7), worked out
+/// from its definition's figures.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct CoolantDef {
+    /// The heat that takes it from cold to warm.
+    pub held_j_per_l: f64,
+    /// The heat that boils it away.
+    pub evaporation_j_per_l: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

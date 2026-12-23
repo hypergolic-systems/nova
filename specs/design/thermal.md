@@ -1,14 +1,23 @@
 # Thermal
 
-Heat on a vessel: what makes it, where it goes, radiators, and how hot an RTG grows. How rules are written and kept: [`README.md`](README.md). Where a cryocooler's heat comes from is in [`tanks.md`](tanks.md) (TANK-13, TANK-14, TANK-52); an RTG's heat in [`power.md`](power.md) (POW-67); an ion engine's in [`engines.md`](engines.md) (ENG-18).
+Heat on a vessel: what makes it, where it goes, radiators, coolant, and how hot an RTG grows. How rules are written and kept: [`README.md`](README.md). Where a cryocooler's heat comes from is in [`tanks.md`](tanks.md) (TANK-13, TANK-14, TANK-52); an RTG's heat in [`power.md`](power.md) (POW-67); an ion engine's in [`engines.md`](engines.md) (ENG-18). Which tank volumes can hold coolant is in [`tanks.md`](tanks.md) (TANK-3).
 
 Units: heat flows are watts (W), heat held is joules (J), temperatures are degrees Celsius (°C), thermal mass is joules per kelvin (J/K).
 
-This spec names no part. Each radiator's and RTG's figures are in its part definition (`specs/part-data.md`). Examples use hypothetical parts.
+This spec names no part. Each radiator's and RTG's figures are in its part definition, and the coolant's in its resource definition (`specs/part-data.md`). Examples use hypothetical parts.
 
 ## 1. The heat bus
 
-**THERM-1.** Each vessel has one heat bus. The parts that make heat put it on the bus; the vessel's radiators take it off. The bus holds nothing: what goes on it is, at every moment, what the radiators take, so a heat source runs only as far as there is radiator capacity for its heat. What the bus has to share out is therefore room for heat, which is called *cold* here: heat sources use it, radiators provide it. Radiators provide it only as heat sources ask for it, and no power source runs only to give a radiator something to reject.
+**THERM-1.** Each vessel has one heat bus, its coolant loop, at about 290 K. The parts that make heat put it on the bus; the vessel's radiators take it off. Both come with their lines filled, so a radiator needs no coolant aboard to work. With none aboard the bus holds nothing: what goes on it is, at every moment, what the radiators take, so a heat source runs only as far as there is radiator capacity for its heat. Coolant aboard gives the bus a heat capacity (THERM-7). What the bus has to share out is room for heat, which is called *cold* here: heat sources use it, radiators provide it, and coolant stores it. Radiators provide it only as heat sources ask for it or as warm coolant has room for it, and no power source runs only to give a radiator something to reject.
+
+**THERM-7.** Ammonia is the coolant, and all of it aboard a vessel is coolant, whichever tanks it is in and whatever stage they belong to. It gives the bus a heat capacity: litres held × density × specific heat × the swing from cold to warm, which for ammonia (0.6 kg/L, 4700 J/kg·K, 40 K) is 113 kJ/L. All of it is at one temperature, so a vessel's coolant has one figure, from 0 % (cold) to 100 % (warm).
+- A craft launches with its coolant cold. The capacity follows what its tanks are launched with, not their size; a tank of ammonia launched empty gives none.
+- Heat beyond what the radiators take warms the coolant, at a constant rate for a constant load. A load within the radiators' rating leaves it cold.
+- While it is warm at all the radiators run at their full rating, not in proportion to how warm it is, and what they have to spare cools it, until it is cold.
+- At 100 % it takes no more: heat sources are held to what the radiators take, in the order of THERM-5, as with no coolant. Nothing worse happens.
+- When a vessel comes apart each piece keeps the same percentage, with the ammonia in its own tanks. A tank that is dropped, or destroyed, takes its share of the capacity and of the heat with it, and a piece with no ammonia has no coolant.
+
+100 L of ammonia (60 kg) takes in 11.3 MJ: with 1.5 kW of heat and 500 W of radiators it is warm after 11 280 s, a little over three hours. With the heat off, the 500 W of radiators cool it again in 22 560 s.
 
 ## 2. Radiators
 

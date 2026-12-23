@@ -57,6 +57,13 @@ fn reactant_tank(parent: usize, fill: f64) -> CraftPart {
     CraftPart { tanks: Some(vec![tank("Liquid Hydrogen", 400.0), tank("Liquid Oxygen", 200.0)]), ..part("fuelTank", Some(parent)) }
 }
 
+/// A tank volume with one tank of ammonia in it, `amount` litres of
+/// `capacity`.
+pub(crate) fn coolant_tank(parent: usize, capacity: f64, amount: f64) -> CraftPart {
+    let tank = TankDef { amount, ..TankDef::full("Ammonia".to_string(), capacity, TIER_MLI) };
+    CraftPart { tanks: Some(vec![tank]), ..part("serviceTank", Some(parent)) }
+}
+
 pub(crate) fn launch(catalog: &Catalog, parts: Vec<CraftPart>, lit: bool) -> (World, VesselId) {
     let mut w = World::new("power");
     let craft = CraftDef { name: "t".into(), title: "t".into(), parts, root_height: 0.0 };

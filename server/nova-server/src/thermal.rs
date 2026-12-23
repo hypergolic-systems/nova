@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 
 use nova_sim::Ephemeris;
 
-use crate::catalog::{AttachNode, RadiatorDef};
+use crate::catalog::{AttachNode, CoolantDef, RadiatorDef};
 use crate::trajectory;
-use crate::world::{quat_rotate, quat_unit, Deploy, Part, PartId, Vessel};
+use crate::world::{quat_rotate, quat_unit, Deploy, Level, Part, PartId, Tank, Vessel};
 
 /// Which of a radiator's sides sunlight can fall on (THERM-2).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -298,6 +298,67 @@ fn turned(p: &Part, axis: [f64; 3]) -> [f64; 3] {
 /// in the attitude.
 pub fn layout(v: &Vessel, s: f64) -> Shares {
     Mounting::of(v).shares(s)
+}
+
+/// A vessel's coolant: all that is in its tanks together, at one
+/// temperature (THERM-7).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Coolant {
+    /// What the tanks held when the capacity was last worked out.
+    pub litres: f64,
+    /// The heat that takes it from cold to warm, J.
+    pub capacity_j: f64,
+    /// The cold left, J: the room it has for heat. All of the capacity when
+    /// it is cold, nothing when it is all warm.
+    pub cold: Level,
+}
+
+impl Coolant {
+    /// `litres` of coolant with `cold` left in it; `None` for no coolant,
+    /// or an amount whose capacity is no number.
+    pub fn of(litres: f64, def: &CoolantDef, cold: impl FnOnce(f64) -> Level) -> Option<Coolant> {
+        let capacity_j = litres * def.held_j_per_l;
+        (capacity_j > 0.0 && capacity_j.is_finite()).then(|| Coolant { litres, capacity_j, cold: cold(capacity_j) })
+    }
+
+    /// The coolant of a craft launched at `ut`: cold.
+    pub fn launched(parts: &[Part], ut: f64) -> Option<Coolant> {
+        Coolant::of(coolant_litres(parts, ut), &coolant_def(parts)?, |capacity| Level::constant(ut, capacity))
+    }
+
+    /// What `parts` take of it at `ut`, when its vessel, whose tanks held
+    /// `total` litres, comes apart: litres in proportion to what their own
+    /// tanks hold, as warm as the rest. A piece with every litre has it as
+    /// it was, on the segment it was on.
+    pub fn piece(&self, parts: &[Part], total: f64, ut: f64) -> Option<Coolant> {
+        let share = coolant_litres(parts, ut) / total;
+        if share == 1.0 {
+            return Some(*self);
+        }
+        let left = self.cold.at(ut, self.capacity_j) / self.capacity_j;
+        Coolant::of(self.litres * share, &coolant_def(parts)?, |capacity| Level::constant(ut, left * capacity))
+    }
+}
+
+/// How warm the coolant is at `ut`: 0 cold, 1 all warm (THERM-7).
+pub fn warm_share(c: &Coolant, ut: f64) -> f64 {
+    1.0 - c.cold.at(ut, c.capacity_j) / c.capacity_j
+}
+
+/// The coolant in the tanks of `parts` at `ut`, litres.
+pub fn coolant_litres(parts: &[Part], ut: f64) -> f64 {
+    coolant_tanks(parts).map(|(_, t)| t.level.at(ut, t.capacity)).sum()
+}
+
+/// What a litre of the coolant in `parts` does with heat; `None` if they
+/// have no tank of it. Only one resource is coolant, so any tank says.
+pub fn coolant_def(parts: &[Part]) -> Option<CoolantDef> {
+    coolant_tanks(parts).find_map(|(_, t)| t.coolant)
+}
+
+/// The tanks of coolant, with their parts.
+pub fn coolant_tanks(parts: &[Part]) -> impl Iterator<Item = (PartId, &Tank)> {
+    parts.iter().flat_map(|p| p.tanks.iter().map(|t| (p.id, t))).filter(|(_, t)| t.coolant.is_some())
 }
 
 #[cfg(test)]

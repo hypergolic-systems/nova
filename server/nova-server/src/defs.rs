@@ -347,6 +347,9 @@
 //!                            # loaded with it. Default: true for whatever
 //!                            # has density. False for a solid propellant,
 //!                            # which only a tank built for it (`holds`) holds.
+//! # Optional, for one resource of all the files: it is the coolant, and
+//! # what is aboard a vessel is its heat bus's store (thermal.md THERM-7).
+//! coolant = { specific_heat_j_per_kg_k = 4700, swing_k = 40, evaporation_j_per_kg = 1200000 }
 //! ```
 //!
 //! # A kerbal: `[kerbal]`
@@ -466,7 +469,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::catalog::{
-    AttachNode, Console, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, StructureDef, TankDef, TankVolumeDef,
+    AttachNode, Console, CoolantDef, GimbalDef, RcsDef, WheelDef, DecouplerDef, EngineDef, FuelCellDef, GroupNode, NodeKind, PartDef, Propellant, ResourceDef, SeatDef, StructureDef, TankDef, TankVolumeDef,
     TIER_BAC, TIER_HEAVY_MLI, TIER_MLI, TIER_ZBO,
 };
 use crate::shape::ShapeDef;
@@ -1134,6 +1137,16 @@ struct ResourceDoc {
     boiling_point_k: Option<Spanned<f64>>,
     latent_heat_j_per_kg: Option<Spanned<f64>>,
     fluid: Option<Spanned<bool>>,
+    coolant: Option<Spanned<CoolantDoc>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoolantDoc {
+    specific_heat_j_per_kg_k: Spanned<f64>,
+    /// Kelvin between cold and warm.
+    swing_k: Spanned<f64>,
+    evaporation_j_per_kg: Spanned<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1286,6 +1299,20 @@ fn at_path<'a>(raw: &'a toml::Table, path: &str) -> Option<&'a toml::Value> {
         value = value.as_table()?.get(piece)?;
     }
     Some(value)
+}
+
+/// What a litre of a coolant of `density` kg/L does with heat.
+fn coolant(place: &Place, doc: &Spanned<CoolantDoc>, density: f64) -> Result<CoolantDef, String> {
+    let c = doc.get_ref();
+    let specific_heat = place.positive(&c.specific_heat_j_per_kg_k, "specific_heat_j_per_kg_k")?;
+    let swing = place.positive(&c.swing_k, "swing_k")?;
+    let evaporation = place.positive(&c.evaporation_j_per_kg, "evaporation_j_per_kg")?;
+    let def = CoolantDef { held_j_per_l: density * specific_heat * swing, evaporation_j_per_l: density * evaporation };
+    // No density, or figures whose product is no number.
+    if [def.held_j_per_l, def.evaporation_j_per_l].iter().any(|j| !(j.is_finite() && *j > 0.0)) {
+        return Err(place.problem(doc.span(), "a litre of the coolant has to hold some heat: its density and its figures give none, or no number"));
+    }
+    Ok(def)
 }
 
 /// A part file, checked. `resources` are the ones defined; `raw` is the
@@ -2040,6 +2067,8 @@ pub fn read(files: &[SourceFile]) -> Definitions {
     let mut out = Definitions::default();
     let mut resources: BTreeMap<String, ResourceDef> = BTreeMap::new();
     let mut resource_files: BTreeMap<String, String> = BTreeMap::new();
+    // The resource that is coolant, and the file that says so.
+    let mut coolant_of: Option<(String, String)> = None;
     let mut node_files: BTreeMap<String, String> = BTreeMap::new();
     let mut part_files: Vec<&SourceFile> = Vec::new();
     // The declared tree's paths; None until a file of groups is read
@@ -2168,12 +2197,23 @@ pub fn read(files: &[SourceFile]) -> Definitions {
                         Some(fluid) => *fluid.get_ref(),
                         None => *r.density_kg_per_l.get_ref() > 0.0,
                     },
+                    coolant: match &r.coolant {
+                        Some(c) => Some(coolant(&place, c, *r.density_kg_per_l.get_ref())?),
+                        None => None,
+                    },
                 })
             };
             match read() {
                 Ok(def) => match resource_files.get(&def.name) {
                     Some(first) => out.problems.push(place.problem(r.name.span(), format!("resource {:?} is already defined in {first}", def.name))),
                     None => {
+                        if let Some(c) = &r.coolant {
+                            if let Some((name, first)) = &coolant_of {
+                                out.problems.push(place.problem(c.span(), format!("the coolant is already {name:?}, in {first}: only one resource can be")));
+                                continue;
+                            }
+                            coolant_of = Some((def.name.clone(), file.path.clone()));
+                        }
                         resource_files.insert(def.name.clone(), file.path.clone());
                         resources.insert(def.name.clone(), def);
                     }
@@ -2814,7 +2854,7 @@ max_force_n = 200000"#;
         let text = "[[resource]]\nname = \"H\"\nabbreviation = \"LH2\"\ndensity_kg_per_l = 0.07\nboiloff_per_day = 0.0864\nboiling_point_k = 20.3\nlatent_heat_j_per_kg = 446000\n[[resource]]\nname = \"S\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\n";
         let d = read(&files(&[("r.toml", text)]));
         assert_eq!(d.problems, Vec::<String>::new());
-        assert_eq!(d.resources[0], ResourceDef { name: "H".into(), abbreviation: "LH2".into(), density: 0.07, boiloff_per_second: 0.0864 / 86_400.0, boiling_point_k: 20.3, latent_heat_j_per_kg: 446_000.0, fluid: true });
+        assert_eq!(d.resources[0], ResourceDef { name: "H".into(), abbreviation: "LH2".into(), density: 0.07, boiloff_per_second: 0.0864 / 86_400.0, boiling_point_k: 20.3, latent_heat_j_per_kg: 446_000.0, fluid: true, coolant: None });
         assert_eq!(d.resources[1].boiloff_per_second, 1e-6);
         let d = read(&files(&[("r.toml", "[[resource]]\nname = \"A\"\ndensity_kg_per_l = 1\nboiloff_per_s = 1e-6\nboiloff_per_day = 0.1\n")]));
         assert_eq!(d.problems, vec!["r.toml:5:19: a resource has `boiloff_per_s` or `boiloff_per_day`, not both".to_string()]);
@@ -2825,6 +2865,41 @@ max_force_n = 200000"#;
         assert!(d.resources.is_empty());
         let d = read(&files(&[("r.toml", "[[resource]]\ndensity_kg_per_l = 1\n")]));
         assert!(d.problems[0].contains("missing field `name`"), "{}", d.problems[0]);
+    }
+
+    #[test]
+    fn therm_7_the_coolants_figures_are_read_strictly_and_only_one_resource_has_them() {
+        let resource = |name: &str, coolant: &str| format!("[[resource]]\nname = \"{name}\"\ndensity_kg_per_l = 0.5\n{coolant}\n");
+        let of = |heat: &str, swing: &str, boil: &str| format!("coolant = {{ specific_heat_j_per_kg_k = {heat}, swing_k = {swing}, evaporation_j_per_kg = {boil} }}");
+        let good = resource("A", &of("1000", "20", "300000"));
+        let d = read(&files(&[("r.toml", &good)]));
+        assert_eq!(d.problems, Vec::<String>::new());
+        assert_eq!(d.resources[0].coolant, Some(CoolantDef { held_j_per_l: 10_000.0, evaporation_j_per_l: 150_000.0 }));
+
+        for bad in ["0", "-1", "nan", "inf"] {
+            for (text, key) in [
+                (of(bad, "20", "300000"), "specific_heat_j_per_kg_k"),
+                (of("1000", bad, "300000"), "swing_k"),
+                (of("1000", "20", bad), "evaporation_j_per_kg"),
+            ] {
+                let column = text.find(&format!("{key} = ")).unwrap() + key.len() + 4;
+                let d = read(&files(&[("r.toml", &resource("A", &text))]));
+                assert_eq!(d.problems.len(), 1, "{text}: {:?}", d.problems);
+                assert!(d.problems[0].starts_with(&format!("r.toml:4:{column}: `{key} = ")), "{}", d.problems[0]);
+                assert!(d.resources.is_empty());
+            }
+        }
+        // Figures whose product is no number, and a resource with no mass.
+        let d = read(&files(&[("r.toml", &resource("A", &of("1e300", "1e300", "1")))]));
+        assert!(d.problems[0].starts_with("r.toml:4:11: "), "{:?}", d.problems);
+        let d = read(&files(&[("r.toml", &good.replace("0.5", "0"))]));
+        assert!(d.problems[0].starts_with("r.toml:4:11: "), "{:?}", d.problems);
+        // A second, in the same file or another.
+        let second = resource("B", &of("1000", "20", "300000"));
+        let d = read(&files(&[("r.toml", &format!("{good}{second}"))]));
+        assert_eq!(d.problems, vec!["r.toml:8:11: the coolant is already \"A\", in r.toml: only one resource can be".to_string()]);
+        let d = read(&files(&[("a.toml", &good), ("b.toml", &second)]));
+        assert_eq!(d.problems, vec!["b.toml:4:11: the coolant is already \"A\", in a.toml: only one resource can be".to_string()]);
     }
 
     #[test]

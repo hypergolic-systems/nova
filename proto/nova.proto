@@ -359,6 +359,18 @@ message VesselState {
   double launch_time = 8;
   // nova-server: SAS and RCS switches, the control point and SAS's hold.
   VesselControl control = 9;
+  // nova-server: the coolant in the vessel's tanks as a store of cold
+  // (thermal.md THERM-7); null with none aboard.
+  CoolantState coolant = 10;
+}
+
+message CoolantState {
+  // What the loop's heat capacity was last worked out from: not always
+  // exactly what the tanks hold.
+  double litres = 1;
+  // Joules of cold left at the save's UT: the room there is for heat.
+  double cold_j = 2;
+  StoreSegment segment = 3;
 }
 
 // What the player set for how a vessel is flown (specs/design/control.md

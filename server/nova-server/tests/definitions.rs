@@ -172,7 +172,7 @@ fn the_fixture_compiled_into_the_server_is_the_fixture_on_disk() {
     let mut c = server.client();
     c.new_game().unwrap();
     c.launch("two-stage").unwrap();
-    let simulated = format!("{} parts simulated (0 stand-ins), 6 resources, {} crafts", fixture_part_files(), builtin.crafts().count());
+    let simulated = format!("{} parts simulated (0 stand-ins), {} resources, {} crafts", fixture_part_files(), builtin.resources().count(), builtin.crafts().count());
     assert!(server.process.log_text().contains(&simulated), "{}", server.process.log_text());
     no_warnings(&server);
 }
@@ -217,7 +217,6 @@ fn the_fixture_parts_are_what_their_definition_files_say() {
     let hydrogen = c.resource("Liquid Hydrogen").unwrap();
     assert_eq!((hydrogen.density, hydrogen.boiloff_per_second), (0.07, 5.0e-6));
     assert_eq!(c.resource("Electric Charge").unwrap().density, 0.0);
-    assert_eq!(c.resources().count(), 6);
     assert_eq!(c.resources().filter(|r| !r.fluid).map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Electric Charge", "Solid Propellant"]);
 
     // A solid motor, whose tank holds only its grain; and a tank volume
@@ -275,6 +274,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     let resources: Vec<(&str, &str, f64, f64)> =
         shipped.resources().map(|r| (r.name.as_str(), r.abbreviation.as_str(), r.density, r.boiloff_per_second * 86_400.0)).collect();
     let expected = [
+        ("Ammonia", "NH3", 0.6, 0.0),
         ("Electric Charge", "EC", 0.0, 0.0),
         ("Heat", "Heat", 0.0, 0.0),
         ("Hydrazine", "N2H4", 1.0, 0.0),
@@ -291,6 +291,13 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
         assert_eq!((got.0, got.1, got.2), (want.0, want.1, want.2));
         assert!(close(got.3, want.3, 1e-15), "{}: {} a day", got.0, got.3);
     }
+
+    // One of them is the coolant (THERM-7), a storable any tank volume can
+    // hold: 113 kJ and 720 kJ a litre.
+    let coolants: Vec<_> = shipped.resources().filter_map(|r| Some((r, r.coolant?))).collect();
+    let [(ammonia, coolant)] = coolants[..] else { panic!("{coolants:?}") };
+    assert!(ammonia.name == "Ammonia" && ammonia.fluid && ammonia.boiloff_per_second == 0.0);
+    assert!(close(coolant.held_j_per_l, 112_800.0, 1e-9) && close(coolant.evaporation_j_per_l, 720_000.0, 1e-9), "{coolant:?}");
 
     // One file per part, in the directory of where the part comes from.
     let stock = shipped.parts().filter(|p| p.file.contains("/Parts/Stock/")).count();

@@ -6,7 +6,7 @@ Terms: a *tank volume* is the physical part, a fixed number of litres. Within it
 
 ## 1. Resources
 
-**TANK-1.** Nova's propellants are real substances in SI units. A tank holds litres. Each resource is defined once, in Nova's resource definitions, with a density in kg/L; whether it is a fluid (something a general-purpose tank volume can hold); and, for a resource that boils off, its loss under plain insulation as a share of capacity a day, its boiling point and its latent heat of vaporisation. A resource with none of the last three does not boil off.
+**TANK-1.** Nova's propellants are real substances in SI units. A tank holds litres. Each resource is defined once, in Nova's resource definitions, with a density in kg/L; whether it is a fluid (something a general-purpose tank volume can hold); and, for a resource that boils off, its loss under plain insulation as a share of capacity a day, its boiling point and its latent heat of vaporisation. A resource with none of the last three does not boil off. One resource, ammonia, is the coolant: a fluid that does not boil off, so its tanks have no insulation, whose definition also gives its specific heat, its swing from cold to warm and the heat that evaporates it. What it does for a vessel's heat is THERM-7 ([`thermal.md`](thermal.md)).
 
 **TANK-2.** Amounts of fluid are litres and their rates litres per second. Electric charge is joules and its rate watts; it is held in batteries, never in tanks.
 
