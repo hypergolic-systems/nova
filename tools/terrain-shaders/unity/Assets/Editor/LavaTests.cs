@@ -31,6 +31,7 @@ public static class LavaTests {
     The_lake_is_taken_over_unseen();
     The_lake_hides_the_ground_from_any_height();
     Coarse_ground_does_not_cut_the_lake();
+    Coarse_ground_does_not_cut_a_stream();
     Its_seams_keep_their_light_from_any_height();
     What_is_left_of_the_lake_is_seen_from_afar();
     The_ground_under_it_is_not_drawn();
@@ -297,6 +298,18 @@ public static class LavaTests {
       Above(s, high, 215);
       float least = s.Shoot(16, 16).GetPixels().Min(p => p.r);
       Check("ground " + 0.01f * high + " m over the lake does not cut it from " + high + " m", least > 0.01f, "at its dimmest " + least.ToString("0.00"));
+    }
+  }
+
+  // Nor the streams, which lie in beds of their own.
+  static void Coarse_ground_does_not_cut_a_stream() {
+    foreach (float high in new[] { 6000f, 9000f, 20000f, 40000f }) using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Line(l, false);
+      Look(s, high, 90, 2 * Mathf.Rad2Deg * Mathf.Atan(1500 / high));
+      float clear = s.Shoot(128, 128).GetPixels().Max(p => p.r);
+      Behind(s, Color.black, 0.01f * high);
+      float most = s.Shoot(128, 128).GetPixels().Max(p => p.r);
+      Check("ground " + 0.01f * high + " m over a stream does not cut it from " + high + " m", clear > 0.1f && most > 0.9f * clear, "at its brightest " + most.ToString("0.00") + " of " + clear.ToString("0.00"));
     }
   }
 

@@ -69,9 +69,9 @@ v2f vert (appdata v) {
     p += v.right * (side * reach * metre);
   }
   float in_front = o.pos.w;
-  // The lake lies in a hollow, which coarse ground fills: farther off it is
-  // brought nearer.
-  float nearer = v.flow.w > 0.5 ? lerp(0.006, 0.015, smoothstep(2500, 6000, away)) : 0.006;
+  // Lava lies in a hollow or a bed, which coarse ground fills: farther off it
+  // is brought nearer (nova-terrain's tests hold the ground to it).
+  float nearer = lerp(0.006, 0.015, smoothstep(2500, 6000, away));
   float4 near = UnityObjectToClipPos(float4(lerp(p, eye, nearer), 1));
   if (near.w > 0) o.pos.z = near.z / near.w * o.pos.w;
   // Nearer than any of it is seen there is none: a triangle lies wholly

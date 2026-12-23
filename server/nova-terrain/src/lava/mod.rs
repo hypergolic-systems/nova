@@ -432,7 +432,11 @@ impl Lava {
         }
 
         let shown = detail.shown(FINE_M);
-        detail.omitted_m += (1.0 - shown) * (h - was).abs();
+        // What is cut deep is wide too, with its banks: it is still seen where
+        // the rest is not. Without it, the crater's rim stands across the lava
+        // in its breach from some kilometres off.
+        let cut = detail.shown(FINE_M + 2.0 * (h - was).abs());
+        detail.omitted_m += (1.0 - cut) * (h - was).abs();
         // In what is drawn, blurred by the distance between the vertices.
         let edge = |e: f64| smoothstep(-0.5 * spacing, 0.5 * spacing + 2.0, e);
         let mut lay = |m: usize, share: f64| {
@@ -458,7 +462,7 @@ impl Lava {
         if q < 0.0 {
             lay(7, shown);
         }
-        (if shown < 1.0 { lerp(was, h, shown) } else { h }, share_new.max(share_old) > 0.5)
+        (if cut < 1.0 { lerp(was, h, cut) } else { h }, share_new.max(share_old) > 0.5)
     }
 
     /// What flows at a place, or beside it: `None` farther from the lava than
