@@ -42,6 +42,20 @@ impl Rig {
 
     /// A server and its client in the main menu, with no game.
     pub fn bare(data_dir: PathBuf, workers: usize, dev: bool, nova_terrain: bool) -> Rig {
+        Rig::of(data_dir, workers, dev, nova_terrain, Catalog::builtin().clone())
+    }
+
+    /// [`Rig::new`] on Nova's design for stock's parts, their geometry
+    /// reported: what `pod-lander` is of.
+    pub fn stock(name: &str) -> Rig {
+        let catalog = Catalog::from_dirs(None, &[super::shipped_definitions(), super::extracted_definitions()]);
+        let mut rig = Rig::of(data_dir(name), 0, true, true, catalog);
+        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        rig.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report()));
+        rig
+    }
+
+    fn of(data_dir: PathBuf, workers: usize, dev: bool, nova_terrain: bool, catalog: Catalog) -> Rig {
         let config = Config {
             data_dir,
             dev,
@@ -55,7 +69,7 @@ impl Rig {
             nova_terrain,
             rules: Default::default(),
         };
-        let mut core = Core::with_catalog(config, Catalog::builtin().clone());
+        let mut core = Core::with_catalog(config, catalog);
         core.set_sim_workers(workers);
         let mut rig = Rig { core, now: 0.0, next: 1, transcript: Vec::new(), lists: Vec::new() };
         rig.feed(Input::ControlOpened(KSP));

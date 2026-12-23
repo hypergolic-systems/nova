@@ -64,6 +64,43 @@ fn a_vessel_stands_in_the_cave() {
     }
 }
 
+/// A lander stands on its feet, whole and still: on the plain,
+/// on ground raised under it as it stands, and on the cave's floor.
+#[test]
+fn a_lander_stands_on_its_legs_on_made_ground() {
+    let mut rig = Rig::stock("cave-legs");
+    let (v, mun) = near(&mut rig, nova_server::crafts::POD_LANDER);
+    let whole = rig.parts(v);
+    let stands = |rig: &mut Rig, seconds: usize, what: &str| {
+        for _ in 0..50 * seconds {
+            rig.tick();
+            assert_eq!(rig.parts(v), whole, "{what}: whole");
+        }
+        let stood = rig.fixed(v);
+        for _ in 0..100 {
+            rig.tick();
+        }
+        let legs: Vec<_> = rig.core.world().vessels[&v].parts.iter().filter_map(|p| p.leg).collect();
+        // On uneven ground the fourth foot of a stiff craft may hang.
+        assert!(legs.len() == 4 && legs.iter().all(|l| l.out) && legs.iter().filter(|l| l.down).count() >= 3, "{what}: on its feet: {legs:?}");
+        assert!((rig.fixed(v) - stood).length() < 1e-4, "{what}: still, not {} m in 2 s", (rig.fixed(v) - stood).length());
+        assert_eq!(rig.kinematics(v).situation, Situation::Landed, "{what}");
+        nothing_in_rock(rig, mun, 0.5, what);
+        stood.length()
+    };
+    rig.command(cp::command::Op::SetLegs(cp::SetLegs { vessel: v, extended: true }));
+    let plain = stands(&mut rig, 40, "the plain");
+    let at = rig.fixed(v).normalize();
+    let shape = cp::dev_terrain_edit::Shape::Mound(cp::TerrainMound { radius_m: 60.0, height_m: 2.0 });
+    rig.command(cp::command::Op::DevTerrainEdit(cp::DevTerrainEdit { body: mun, latitude: at.z.asin(), longitude: at.y.atan2(at.x), shape: Some(shape) }));
+    let raised = stands(&mut rig, 20, "raised ground");
+    assert!((raised - plain - 2.0).abs() < 0.2, "raised by {} m", raised - plain);
+    let at = in_cave(&rig.terrain(mun), 100.0, 0.0);
+    rig.set_in_cave(v, &at, 6.0, [0.0, 0.0, -1.0]);
+    stands(&mut rig, 30, "the cave's floor");
+    assert!(under(&rig, v, &at) > 40.0);
+}
+
 /// Flying about in the cave is flying: nothing of it is taken for being
 /// under the ground.
 #[test]

@@ -645,3 +645,28 @@ fn how_long_a_tick_takes() {
         }
     }
 }
+
+/// A standing craft does not creep on generated ground. (With Rapier's
+/// contacts it did at half of the places looked at, these among them, by up
+/// to a millimetre a second.)
+#[test]
+fn a_standing_craft_does_not_creep() {
+    let mut rig = Rig::new("creep", 0);
+    let mun = rig.body("Mun").id.0;
+    let terrain = rig.terrain(mun);
+    for (lat, lon) in [(0.3, 0.7), (0.1902, 2.4021), (-0.6912, 5.8520), (0.7648, 0.1352), (-0.7808, 6.2026), (-0.4214, 4.8011)] {
+        let (lat, lon) = level(&terrain, lat, lon);
+        let v = rig.landed("dart", mun, lat, lon);
+        // It comes to rest first: a dart may lie down.
+        for _ in 0..1500 {
+            rig.tick();
+        }
+        let stood = rig.fixed(v);
+        for _ in 0..200 {
+            rig.tick();
+        }
+        let crept = (rig.fixed(v) - stood).length();
+        assert!(crept < 1e-5, "at {lat:.3}, {lon:.3}: {crept} m in 4 s");
+        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+    }
+}
