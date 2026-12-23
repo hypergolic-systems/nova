@@ -1,7 +1,7 @@
 //! Landforms that stand at a place: cliffs, craters and volcanoes, scattered
 //! over the sphere or set down by hand.
 
-use crate::math::{add, cross, dot, floor, hash, length, noise, noise_field, scale, smoothstep, sub, turn, unit, Detail, Field, V};
+use crate::math::{add, bent_ranges, cross, dot, floor, hash, length, mask_field, noise, noise_field, normalize, scale, smoothstep, sub, turn, unit, Detail, Field, Highest, V};
 
 /// How far `p` is from the place in direction `centre`, m.
 pub fn away_from(p: V, centre: V, radius_m: f64) -> Field {
@@ -459,5 +459,133 @@ impl Peaks {
         let all = 1.0 / (self.all + 1.0);
         let g = scale(self.turned, all);
         (Field { v: self.most.sqrt().sqrt().sqrt(), g }, all * (self.bend + (self.steep2 - dot(g, self.leans)).max(0.0)))
+    }
+}
+
+/// Land raised out of the sea for something that stands there: hills with a
+/// shore round them, and level ground where the buildings are.
+///
+/// Stock sets its other sites' buildings on whatever ground is at their
+/// middle, so the ground must have, round it, the shape the buildings were
+/// made for.
+#[derive(Clone, Debug)]
+pub struct Island {
+    /// The middle of the buildings.
+    pub site: V,
+    /// It changes nothing farther than this from the site, m.
+    pub reach_m: f64,
+    pub hills: Vec<Hill>,
+    /// How far its shore wanders, m.
+    pub ragged_m: f64,
+    /// How high the ground at the site is, m.
+    pub height_m: f64,
+    /// Half as long and as wide as the ground that is wholly level (or as the
+    /// stands make it), east and north, about a place that far from the site;
+    /// and how far beyond it the island's own ground is reached again.
+    pub yard: [f64; 4],
+    pub yard_fades_m: f64,
+    /// Buildings with a level place of their own: metres east and north of the
+    /// site, how wide it is, and how much higher than the site.
+    pub stands: Vec<[f64; 4]>,
+    pub seed: u64,
+}
+/// One hill of an island, and the land about it: where it is from the site,
+/// half as long and as wide as its shore, the way it is long in (the sine and
+/// cosine of its bearing), and how high it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Hill {
+    pub east_m: f64,
+    pub north_m: f64,
+    pub long_m: f64,
+    pub wide_m: f64,
+    pub way: (f64, f64),
+    pub height_m: f64,
+}
+/// What an [`Island`] makes of the ground at a place.
+#[derive(Clone, Copy, Debug)]
+pub struct Raised {
+    pub up: Field,
+    /// How much of the ground here is the island's, 0 to 1.
+    pub isle: f64,
+    /// How much of it is the buildings', and the height they need.
+    pub yard: f64,
+    pub level_m: f64,
+    /// About how fast the slope changes, per metre ([`Detail::erode`]).
+    pub bend: f64,
+}
+impl Island {
+    /// The ground at `p` (`dir` times the radius), which was `ground` high
+    /// before; nothing where the island does not reach.
+    #[inline(always)]
+    pub fn raise(&self, p: V, dir: V, radius_m: f64, ground: Field) -> Option<Raised> {
+        let reach = self.reach_m / radius_m;
+        if dot(dir, self.site) <= 1.0 - 0.5 * reach * reach {
+            return None;
+        }
+        self.raised(p, radius_m, ground)
+    }
+    #[inline(never)]
+    fn raised(&self, p: V, radius_m: f64, ground: Field) -> Option<Raised> {
+        let near = away_from(p, self.site, radius_m).step(self.reach_m, 0.85 * self.reach_m);
+        let east = normalize([-self.site[1], self.site[0], 0.0]);
+        let north = cross(self.site, east);
+        let along = |way: V, from: f64| Field { v: dot(p, way) - from, g: way };
+        // How far inland of its shore this is, and its hills.
+        let (mut inland, mut hills, mut bend) = (Field::flat(-1e5), Highest::default(), 0.0);
+        for hill in &self.hills {
+            let (x, y) = (along(east, hill.east_m), along(north, hill.north_m));
+            let (s, c) = hill.way;
+            let (u, v) = ((x * s + y * c) * (1.0 / hill.long_m), (x * c + y * -s) * (1.0 / hill.wide_m));
+            let out = u * u + v * v;
+            // Round on top, not a point.
+            let far = (out.v + 0.01).sqrt();
+            let far = out.map(far, 0.5 / far);
+            inland = inland.over((far * -1.0 + 1.0) * hill.wide_m, 250.0);
+            let up = far.step(1.0, 0.1);
+            hills.add(up * hill.height_m);
+            bend += up.v * hill.height_m * 6.0 / (hill.wide_m * hill.wide_m);
+        }
+        // A beach, and a shelf before it that falls away into deep water: most
+        // of the reach is that water, where nothing more need be asked.
+        let shelf = |inland: Field| inland.step(-6_000.0, 1_500.0) * 430.0 + -385.2;
+        if inland.v < -2.0 * self.ragged_m && shelf(inland + 2.0 * self.ragged_m).v <= ground.v {
+            return None;
+        }
+        // Its shore is ragged, but not the feet of its hills.
+        let foot = inland.step(0.0, 900.0);
+        let inland = inland + mask_field(self.seed, p, 1_900.0, 6, 0.64) * (2.0 * self.ragged_m);
+        let hills = hills.get();
+        let (spurs, spurs_bend) = bent_ranges(self.seed + 10, p, 2_900.0, 3);
+        let top = shelf(inland) + hills * (spurs * 0.75 + 0.62) * foot;
+        let isle = (top - ground).step(0.0, 60.0) * near;
+        let up = ground.towards(top, isle);
+        // The buildings' own ground.
+        let (x, y) = (along(east, self.yard[0]), along(north, self.yard[1]));
+        let beyond = |x: Field, half: f64| if x.v.abs() > half { x.abs() + -half } else { Field::flat(0.0) };
+        let (x, y) = (beyond(x, self.yard[2]), beyond(y, self.yard[3]));
+        let off2 = x * x + y * y;
+        let off = off2.v.sqrt();
+        let yard = off2.map(off, 0.5 / off.max(1e-3)).step(self.yard_fades_m, 0.0);
+        let level = if yard.v > 0.0 { self.level(along(east, 0.0), along(north, 0.0)) } else { Field::flat(self.height_m) };
+        // Gullies as wide as the island is have no place on it: as if its
+        // slope always turned about within one.
+        const TURNS: f64 = 1.0e-3;
+        Some(Raised { up: up.towards(level, yard), isle: isle.v, yard: yard.v, level_m: level.v, bend: isle.v * (TURNS + bend * (0.62 + 0.75 * spurs.v) + spurs_bend * 0.75 * hills.v) })
+    }
+    /// The height the buildings need: each stand's own on it, and between them
+    /// the nearer's the more.
+    fn level(&self, x: Field, y: Field) -> Field {
+        let (mut sum, mut all) = (Field::flat(0.0), Field::flat(0.0));
+        for [east, north, wide, up] in &self.stands {
+            let (x, y) = ((x + -east) * (1.0 / wide), (y + -north) * (1.0 / wide));
+            let d2 = x * x + y * y + 0.05;
+            let w = 1.0 / (d2.v * d2.v);
+            let w = d2.map(w, -2.0 * w / d2.v);
+            (sum, all) = (sum + w * *up, all + w);
+        }
+        if all.v <= 0.0 {
+            return Field::flat(self.height_m);
+        }
+        sum * all.map(1.0 / all.v, -1.0 / (all.v * all.v)) + self.height_m
     }
 }

@@ -713,3 +713,154 @@ fn no_gully_leaves_a_wall_in_the_mountains() {
         assert!(worst.0 < most, "a gully's side of {:.2} at {lat:.5} {lon:.5}, where a plane's are {:.2} at most", worst.0, most / 1.5);
     }
 }
+
+/// The direction `east_m` and `north_m` from a place.
+fn beside(t: &Terrain, lat: f64, lon: f64, east_m: f64, north_m: f64) -> V {
+    let up = direction(lat, lon);
+    let east = normalize([-up[1], up[0], 0.0]);
+    normalize(add(up, scale(add(scale(east, east_m), scale(cross(up, east), north_m)), 1.0 / t.planet().radius_m)))
+}
+
+/// Stock's other sites stand on whatever ground is at their middle, each
+/// building at a height of its own over that. So there must be land, and it
+/// must meet every building's foot. The places and feet were measured in a
+/// running KSP; metres east, north and up from the middle's ground.
+const ISLAND_AIRFIELD: (f64, f64) = (-1.54092, -71.90989);
+const COVE: (f64, f64) = (3.74748, -72.21311);
+const MAHI_MAHI: (f64, f64) = (-49.80236, -120.76560);
+
+/// The mound the runway and hangars stand on is 18 m high all over, and its
+/// sides go down far below: level ground under it neither shows through nor
+/// leaves a gap.
+#[test]
+fn the_island_airfield_has_level_ground() {
+    let t = terrain("Kerbin");
+    let at = |e: f64, n: f64| t.height(beside(&t, ISLAND_AIRFIELD.0, ISLAND_AIRFIELD.1, e, n));
+    let middle = at(0.0, 0.0);
+    assert!((middle - 115.0).abs() < 0.05, "its middle is at {middle} m, stock's at 115");
+    for e in (-17..=17).map(|i| i as f64 * 50.0) {
+        for n in (-8..=22).map(|i| i as f64 * 25.0) {
+            assert!((at(e, n) - middle).abs() < 0.05, "{} m at {e} m east, {n} m north, {middle} m in the middle", at(e, n));
+        }
+    }
+}
+
+/// It is an island of hills, with a beach, about as large as stock's; and
+/// there is sea all the way round it.
+#[test]
+fn the_airfields_island_is_one() {
+    let t = terrain("Kerbin");
+    let at = |e: f64, n: f64| t.height(beside(&t, ISLAND_AIRFIELD.0, ISLAND_AIRFIELD.1, e, n));
+    // Everything joined to the airfield over land, in 100 m squares.
+    let (mut seen, mut next) = (std::collections::HashSet::from([(0i32, 0i32)]), vec![(0i32, 0i32)]);
+    let (mut high, mut beach) = (0.0f64, 0);
+    while let Some((i, j)) = next.pop() {
+        let h = at(i as f64 * 100.0, j as f64 * 100.0);
+        high = high.max(h);
+        beach += (h < 6.0) as i32;
+        assert!(i.abs().max(j.abs()) < 70, "land goes on {i}, {j} hundred metres away");
+        for to in [(i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)] {
+            if !seen.contains(&to) && at(to.0 as f64 * 100.0, to.1 as f64 * 100.0) > 0.0 {
+                seen.insert(to);
+                next.push(to);
+            }
+        }
+    }
+    let km2 = seen.len() as f64 * 0.01;
+    println!("the airfield's island: {km2} km2, {high:.0} m high, {beach} squares of beach");
+    // Stock's covers 22 km2 and is 1,144 m high.
+    assert!((14.0..34.0).contains(&km2), "{km2} km2");
+    assert!((700.0..1_500.0).contains(&high), "its hills are {high} m high");
+    assert!(beach >= 15, "a beach of only {beach} squares");
+    // Between it and the space centre there is water a ship could take.
+    let (from, to) = (from_ksc(&t, 0.0, 0.0), beside(&t, ISLAND_AIRFIELD.0, ISLAND_AIRFIELD.1, 0.0, 0.0));
+    let sea = (0..=400).filter(|k| t.height(normalize(add(scale(from, 1.0 - *k as f64 / 400.0), scale(to, *k as f64 / 400.0)))) < -10.0).count();
+    let km = length(add(from, scale(to, -1.0))) * t.planet().radius_m / 1_000.0;
+    assert!(sea as f64 / 400.0 * km > 10.0, "only {:.1} km of sea before it", sea as f64 / 400.0 * km);
+}
+
+/// Each building: its middle, how far it reaches, and its floor. Its walls go
+/// down 5 m below that.
+#[test]
+fn coves_and_mahi_mahis_buildings_stand_on_the_ground() {
+    let t = terrain("Kerbin");
+    let cove = [(-7.0, 143.5, 9.0, 17.5), (-20.5, 162.0, 9.0, 19.5), (-34.5, 180.0, 9.0, 21.2), (-124.0, 50.0, 9.0, 16.1), (-159.0, 83.0, 15.0, 21.9)];
+    let mahi_mahi = [(-39.5, -115.5, 9.0, -3.5), (-63.5, -129.5, 9.0, -3.9), (-86.5, -143.0, 9.0, -4.8), (-110.5, 31.5, 15.0, -2.3), (-179.0, -17.0, 9.0, -5.7)];
+    for (name, site, buildings) in [("Cove", COVE, cove), ("MahiMahi", MAHI_MAHI, mahi_mahi)] {
+        let at = |e: f64, n: f64| t.height(beside(&t, site.0, site.1, e, n));
+        let round = |e: f64, n: f64, far: f64| (0..36).map(move |k| (far * (k / 12) as f64 / 2.0, (k as f64 * 30.0).to_radians())).map(move |(f, a)| (e + f * a.cos(), n + f * a.sin()));
+        let middle = at(0.0, 0.0);
+        // The pad, its legs and the ends of its ramps.
+        for (e, n) in round(0.0, 0.0, 45.0) {
+            let h = at(e, n);
+            assert!(h > 0.0, "{name}: the sea is under its pad, {e:.0} m east, {n:.0} m north");
+            assert!((h - middle).abs() < 0.8, "{name}: {h} m under its pad's edge, {middle} m under its middle");
+        }
+        for (e, n, far, floor) in buildings {
+            for (e, n) in round(e, n, far) {
+                let over = middle + floor - at(e, n);
+                assert!((0.3..2.0).contains(&over), "{name}: the floor {e:.0} m east, {n:.0} m north is {over} m over the ground");
+                assert!(at(e, n) > 1.0, "{name}: under water");
+            }
+        }
+    }
+}
+
+/// Neither is a lone pad in the sea: each is an island with hills and with sea
+/// around it, that a player finds from the air.
+#[test]
+fn cove_and_mahi_mahi_are_on_islands() {
+    let t = terrain("Kerbin");
+    for (name, site) in [("Cove", COVE), ("MahiMahi", MAHI_MAHI)] {
+        let heights: Vec<f64> = (-50..=50).flat_map(|i| (-50..=50).map(move |j| (i as f64 * 100.0, j as f64 * 100.0))).map(|(e, n)| t.height(beside(&t, site.0, site.1, e, n))).collect();
+        let (land, high) = (heights.iter().filter(|h| **h > 0.0).count() as f64 * 0.01, heights.iter().copied().fold(f64::MIN, f64::max));
+        println!("{name}: {land} km2 of land, {high:.0} m high");
+        assert!((3.0..30.0).contains(&land), "{name}: {land} km2 of land");
+        assert!(high > 120.0, "{name}: its highest ground is at {high} m");
+    }
+}
+
+/// From the sites' level ground the land goes over into the island's own, or
+/// down into the water, without a wall. (Up in the hills there may be faces.)
+#[test]
+fn no_wall_stands_round_the_sites() {
+    let t = terrain("Kerbin");
+    for (name, site, far) in [("the airfield", ISLAND_AIRFIELD, 1_500.0), ("Cove", COVE, 600.0), ("MahiMahi", MAHI_MAHI, 700.0)] {
+        for bearing in (0..120).map(|b| (b as f64 * 3.0).to_radians()) {
+            let at = |m: f64| t.height(beside(&t, site.0, site.1, m * bearing.sin(), m * bearing.cos()));
+            for m in (0..).map(|k| k as f64 * 6.0).take_while(|m| *m < far && at(*m) < at(0.0) + 80.0) {
+                let rise = (at(m + 6.0) - at(m)).abs() / 6.0;
+                assert!(rise < 1.3, "{name}: {rise:.1} metres a metre, {m} m out at {:.0} degrees", bearing.to_degrees());
+            }
+        }
+    }
+}
+
+/// Around the three sites: their shores, their hills and the edges of their
+/// level ground.
+fn round_the_sites() -> impl Iterator<Item = V> {
+    let t = terrain("Kerbin");
+    [(ISLAND_AIRFIELD, 5_500.0), (COVE, 3_500.0), (MAHI_MAHI, 3_500.0)].into_iter().flat_map(move |(site, far)| {
+        let t = t.clone();
+        (0..500).map(move |i| {
+            let (f, (s, c)) = (far * ((i as f64 + 0.5) / 500.0).sqrt(), (2.399_963 * i as f64).sin_cos());
+            beside(&t, site.0, site.1, f * c, f * s)
+        })
+    })
+}
+#[test]
+fn the_sites_ground_is_not_torn() {
+    no_tears("Kerbin", &round_the_sites().enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+}
+#[test]
+fn what_is_left_out_of_the_sites_is_owned_up_to() {
+    let t = terrain("Kerbin");
+    for d in round_the_sites() {
+        let fine = t.height(d);
+        for spacing in [2.0, 8.0, 20.0, 45.0, 90.0, 180.0, 400.0, 900.0, 2_000.0, 6_000.0] {
+            let s = t.sample(d, spacing);
+            let off = (s.height_m - fine).abs();
+            assert!(off <= s.omitted_m + 1e-6, "{d:?}, spacing {spacing}: {off} m off, {} m left out", s.omitted_m);
+        }
+    }
+}

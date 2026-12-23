@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use crate::landform::{away_from, cliff, craters, horn, scattered, Peaks, Crater, CraterLaw, Craters, Volcano};
+use crate::landform::{away_from, cliff, craters, horn, scattered, Crater, CraterLaw, Craters, Hill, Island, Peaks, Volcano};
 use crate::math::{add, cross, direction, dot, length, lerp, mask, mask_field, noise, noise_field, bent_ranges, ranges, scale, smoothstep, sub, unit, warp, warp_field, Detail, Field, Highest, V};
 use crate::sample::{Planet, Surface};
 
@@ -90,6 +90,61 @@ static KERBIN_VOLCANOES: LazyLock<Vec<Volcano>> = LazyLock::new(|| {
     .enumerate()
     .map(|(i, &(lat, lon, radius_m, height_m, caldera_m, caldera_depth_m, hollow))| Volcano { centre: direction(lat, lon), radius_m, height_m, caldera_m, caldera_depth_m, hollow, seed: 900 + i as u64 * 10 })
     .collect()
+});
+
+/// The ground under stock's other sites, which would be under the sea without
+/// it: the Island Airfield, Cove and MahiMahi. Where they are, how high each
+/// building stands over the middle one, and the airfield's height were read
+/// from a running KSP; the airfield's island has stock's size and its place in
+/// a chain of four.
+static KERBIN_SITES: LazyLock<[Island; 3]> = LazyLock::new(|| {
+    let hill = |east_m, north_m, long_m, wide_m, bearing_deg: f64, height_m| Hill { east_m, north_m, long_m, wide_m, way: libm::sincos(bearing_deg.to_radians()), height_m };
+    [
+        Island {
+            site: direction(-1.54092, -71.90989),
+            reach_m: 34_000.0,
+            hills: vec![
+                hill(-850.0, -2_350.0, 2_900.0, 1_900.0, 55.0, 860.0),
+                hill(100.0, 0.0, 2_350.0, 1_600.0, 70.0, 100.0),
+                hill(-7_400.0, -8_900.0, 1_750.0, 1_300.0, 20.0, 850.0),
+                hill(-7_500.0, -18_500.0, 1_250.0, 850.0, 60.0, 500.0),
+                hill(-5_200.0, -25_000.0, 2_500.0, 1_450.0, 100.0, 700.0),
+            ],
+            ragged_m: 800.0,
+            height_m: 115.0,
+            yard: [0.0, 175.0, 870.0, 385.0],
+            yard_fades_m: 700.0,
+            stands: vec![],
+            seed: 700,
+        },
+        // On a beach at the head of a bay.
+        Island {
+            site: direction(3.74748, -72.21311),
+            reach_m: 11_000.0,
+            hills: vec![
+                hill(-1_300.0, 510.0, 1_900.0, 1_150.0, 25.0, 420.0),
+                hill(1_150.0, 710.0, 1_700.0, 1_000.0, 140.0, 300.0),
+                hill(-100.0, 1_060.0, 1_500.0, 1_150.0, 90.0, 180.0),
+            ],
+            ragged_m: 480.0,
+            height_m: 3.0,
+            yard: [-60.0, 70.0, 150.0, 130.0],
+            yard_fades_m: 260.0,
+            stands: vec![[0.0, 0.0, 48.0, 0.0], [-7.0, 143.5, 9.0, 16.5], [-20.5, 162.0, 9.0, 18.5], [-34.5, 180.0, 9.0, 20.2], [-124.0, 50.0, 12.0, 15.2], [-159.0, 83.0, 18.0, 20.9]],
+            seed: 720,
+        },
+        Island {
+            site: direction(-49.80236, -120.76560),
+            reach_m: 11_000.0,
+            hills: vec![hill(-300.0, 100.0, 2_000.0, 1_350.0, 40.0, 20.0), hill(-1_500.0, 900.0, 1_700.0, 1_150.0, 10.0, 260.0)],
+            ragged_m: 700.0,
+            height_m: 65.0,
+            yard: [-65.0, -55.0, 135.0, 110.0],
+            yard_fades_m: 320.0,
+            stands: vec![[0.0, 0.0, 48.0, 0.0], [-39.5, -115.5, 9.0, -4.6], [-63.5, -129.5, 9.0, -4.9], [-86.5, -143.0, 9.0, -5.8], [-110.5, 31.5, 18.0, -3.3], [-179.0, -17.0, 12.0, -6.8]],
+            seed: 740,
+        },
+    ]
 });
 
 /// A river's course: metres from its middle, wandering.
@@ -292,6 +347,19 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
         h = h.towards(top, (top - h).step(0.0, 60.0) * isles);
     }
 
+    // Land for the sites that would be in the sea.
+    let (mut isles, mut yard) = (isles, (0.0, 0.0));
+    if c.v < 0.0 {
+        for island in KERBIN_SITES.iter() {
+            if let Some(raised) = island.raise(p, dir, r, h) {
+                h = raised.up;
+                isles = isles.max(raised.isle);
+                yard = (raised.yard, raised.level_m);
+                bend = raised.bend;
+            }
+        }
+    }
+
     let mut lava = 0.0f64;
     for v in KERBIN_VOLCANOES.iter() {
         let (up, rock) = v.field(dir, r);
@@ -301,7 +369,7 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
     // What water made of it: gullies down every slope, deepest in hard high
     // rock, then broken rock on what is steep.
-    let calm = smoothstep(5_500.0, 14_000.0, site.v);
+    let calm = smoothstep(5_500.0, 14_000.0, site.v) * (1.0 - yard.0);
     let land = smoothstep(-90.0, 5.0, h.v);
     let shape = h;
     let wear = (0.075 + 0.05 * steppe + 0.075 * belt.v.max(isles).max(0.9 * walls).max(1.4 * lava)) * (1.0 - 0.6 * sands) * calm * land * (1.0 - quiet);
@@ -368,6 +436,9 @@ fn kerbin_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     if h.abs() < 40.0 {
         h = lerp(h, h * (h.abs() + 5.0) / 45.0, soft);
     }
+
+    // The other sites' level ground, which may be as low as a beach.
+    h = lerp(h, yard.1, yard.0);
 
     // The space centre's ground.
     let flat = smoothstep(13_000.0, 5_500.0, site.v);
