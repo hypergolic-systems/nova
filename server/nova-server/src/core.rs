@@ -1287,6 +1287,10 @@ impl Core {
             Some(Shape::Mound(s)) => EditShape::Mound { radius_m: s.radius_m, height_m: s.height_m },
             None => return Outcome::new(cp::Status::InvalidArgument, "A change to the ground without a shape"),
         };
+        // Before it is judged, which is costly over a cave.
+        if self.ground_changes.len() >= crate::ground_edits::MAX_PENDING {
+            return refused("The ground is still being changed: try again in a moment");
+        }
         let (lat, lon) = (e.latitude, e.longitude);
         // Those there will be when this one comes.
         let mut edits = self.world.terrain_edits.get(&e.body).cloned().unwrap_or_default();
@@ -1296,9 +1300,6 @@ impl Core {
             Ok(()) => {}
             Err(crate::ground_edits::Refusal::Invalid(why)) => return Outcome::new(cp::Status::InvalidArgument, why),
             Err(crate::ground_edits::Refusal::TooMuch(why)) => return refused(&why),
-        }
-        if self.ground_changes.len() >= crate::ground_edits::MAX_PENDING {
-            return refused("The ground is still being changed: try again in a moment");
         }
         edits.push(edit);
         let Some(making) = self.physics.prepare_ground(&self.world, &self.bodies, e.body, edits, &edit) else { return refused("the ground is not made here") };

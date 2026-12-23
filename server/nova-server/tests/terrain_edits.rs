@@ -552,6 +552,10 @@ fn what_cannot_be_changed_is_refused() {
         assert!(asked < 100);
     }
     assert!(asked > 1);
+    // That is said before the change is judged, which is costly over a cave:
+    // even of one that could not be made.
+    let full = refuse(&mut rig, edit(mun, at, mound(50.0, 20_000.0)), Refused);
+    assert!(full.contains("still being changed"), "{full}");
     arrive(&mut rig);
     rig.tick();
     rig.command(edit(mun, (-0.5, 2.0), mound(50.0, 0.5)));
