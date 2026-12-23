@@ -263,6 +263,16 @@ namespace Nova.Client {
   //         (Planetarium.InverseRotAngle) in every frame, and the body
   //         flown over was drawn turned by the other's. The body left lets
   //         go first, by stock's own way out.
+  //
+  // M. The map view.
+  //    52.  MapView.OnDestroy (private), a postfix: a scene's map is gone, so
+  //         the map is not up. The flag that says it is (MapIsEnabled) is
+  //         static, and stock clears it here for the tracking station's map
+  //         only: a flight left with its map open left the flag set in the
+  //         space centre, the main menu and the game after it, where all that
+  //         is drawn near the camera only outside the map (Nova's ground, and
+  //         stock's sky, sun and fog) took the map to be up. Whether Nova is
+  //         in charge makes no difference.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -770,6 +780,11 @@ namespace Nova.Client {
         NovaClient.Instance.Quickload();
         return false;
       }
+    }
+
+    [HarmonyPatch(typeof(MapView), "OnDestroy")]
+    static class MapGone {
+      static void Postfix() => MapView.MapIsEnabled = false;
     }
 
     [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.RevertToLaunch))]
