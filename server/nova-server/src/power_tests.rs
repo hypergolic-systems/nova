@@ -838,3 +838,99 @@ fn pow15_a_battery_that_lasts_the_night_never_starts_the_cell_and_one_that_does_
         assert!((total - at).abs() < 1e-3, "{switches:?}");
     }
 }
+
+/// A vessel on rails with everything that acts on its heat bus at once: a
+/// fuel cell cycling on its batteries, a folding radiator unfolding at
+/// `UNFOLDS` whose pump the cell powers, coolant half warm and an evaporator
+/// that is on.
+fn cooled_cell() -> (Catalog, World, VesselId) {
+    let c = shipped();
+    let tank = TankDef { amount: 60.0, ..TankDef::full("Ammonia".to_string(), 100.0, TIER_MLI) };
+    let mut craft = vec![
+        part("probeCoreOcto.v2", None),
+        part("batteryPack", Some(0)),
+        part("FuelCell", Some(0)),
+        reactant_tank(0, 1.0),
+        part("foldingRadSmall", Some(0)),
+        CraftPart { tanks: Some(vec![tank]), ..part("fuelTank", Some(0)) },
+        part("NovaEvaporator", Some(0)),
+    ];
+    // Within the batteries' rate, so that they alone carry it for a while.
+    craft.extend((0..6).map(|_| part("spotLight1.v2", Some(0))));
+    let (mut w, v) = launch(&c, craft, true);
+    edit(&mut w, v, |v| {
+        v.orbit = Some(low_orbit());
+        v.parts[4].deploy.as_mut().unwrap().start(true, 10.0, UNFOLDS - 10.0);
+        v.parts[6].evaporator_on = true;
+        let coolant = v.coolant.as_mut().unwrap();
+        coolant.cold = Level::constant(0.0, 0.5 * coolant.capacity_j);
+    });
+    (c, w, v)
+}
+
+const UNFOLDS: f64 = 10.0;
+const COOLED_FOR: f64 = 20_000.0;
+
+/// What it did by `COOLED_FOR`: the cell went on and off, the radiator
+/// rejected and drew for it, and ammonia was boiled in steps.
+#[track_caller]
+fn assert_cooled(w: &World, v: VesselId, switches: usize) {
+    assert!(switches >= 4, "the cell cycles: {switches} switches");
+    assert!(one(w, v, "foldingRadSmall").radiator_out());
+    let coolant = w.vessels[&v].coolant.unwrap();
+    assert!(coolant.litres < 57.0, "steps were taken: {coolant:?}");
+    assert_eq!(w.vessels[&v].fault, None);
+}
+
+#[test]
+fn therm_8_pow_14_a_cell_a_pumped_radiator_and_an_evaporator_are_the_same_however_an_advance_is_cut() {
+    let run = |spans: usize| {
+        let (_, mut w, v) = cooled_cell();
+        let mut sims = sim(&mut w);
+        let (mut switches, mut was, mut pumped) = (0, one(&w, v, "FuelCell").fuel_cell_running, false);
+        for k in 1..=spans {
+            sims.advance(&mut w, &bodies(), COOLED_FOR * k as f64 / spans as f64);
+            let on = one(&w, v, "FuelCell").fuel_cell_running;
+            switches += usize::from(on != was);
+            was = on;
+            pumped |= one(&w, v, "foldingRadSmall").devices.radiator > 0.0;
+        }
+        (w, v, switches, pumped)
+    };
+    let (whole, ..) = run(1);
+    for spans in [2, 7, 400] {
+        let (w, v, switches, pumped) = run(spans);
+        if spans == 400 {
+            assert_cooled(&w, v, switches);
+            assert!(pumped);
+        }
+        assert!(w == whole, "{spans} spans");
+    }
+}
+
+#[test]
+fn therm_8_pow_14_a_cell_a_pumped_radiator_and_an_evaporator_go_on_after_a_load_as_if_unsaved() {
+    // Saved while the radiator unfolds, and at times in the cell's cycle
+    // and between steps of the coolant.
+    for saved_at in [UNFOLDS / 2.0, 31.0, 4_321.5] {
+        let (c, mut w, v) = cooled_cell();
+        let mut sims = sim(&mut w);
+        sims.advance(&mut w, &bodies(), saved_at);
+        let mut loaded = crate::save::decode_with(&c, &crate::save::encode(&w)).unwrap();
+        let mut loaded_sims = sim(&mut loaded);
+        let (mut switches, mut was) = (0, one(&w, v, "FuelCell").fuel_cell_running);
+        for k in 0..=200 {
+            let ut = saved_at + (COOLED_FOR - saved_at) * k as f64 / 200.0;
+            if k > 0 {
+                assert_eq!(sims.advance(&mut w, &bodies(), ut), loaded_sims.advance(&mut loaded, &bodies(), ut), "saved at {saved_at}, at {ut}");
+            }
+            let mut expect = w.clone();
+            expect.vessels.get_mut(&v).unwrap().revision = loaded.vessels[&v].revision;
+            assert!(loaded == expect, "saved at {saved_at}, at {ut}");
+            let on = one(&w, v, "FuelCell").fuel_cell_running;
+            switches += usize::from(on != was);
+            was = on;
+        }
+        assert_cooled(&w, v, switches);
+    }
+}
