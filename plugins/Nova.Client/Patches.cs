@@ -253,6 +253,16 @@ namespace Nova.Client {
   //    49.    Planetarium.UpdateCBsRecursive (private): the home body stands
   //         at angle 0 in every scene loaded.
   //    50.  FloatingOrigin.setOffset: its centre on a grid.
+  //
+  // L. The body the world turns with.
+  //    51.  OrbitPhysicsManager.setDominantBody (private): low over a body
+  //         stock turns its world with it (CelestialBody.inverseRotation),
+  //         and it lets go only as the vessel climbs out. A quickload or a
+  //         revert that goes to another body in the live scene, which stock
+  //         never does, left both turning: each writes the world's one angle
+  //         (Planetarium.InverseRotAngle) in every frame, and the body
+  //         flown over was drawn turned by the other's. The body left lets
+  //         go first, by stock's own way out.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -441,6 +451,15 @@ namespace Nova.Client {
     static class PuppetOrbitPlacement {
       static bool Prefix(OrbitDriver __instance) =>
         !(InCharge && HighLogic.LoadedSceneIsFlight && __instance.vessel != null && __instance.vessel.loaded && NovaClient.Instance.Knows(__instance.vessel));
+    }
+
+    // L. The body the world turns with.
+    [HarmonyPatch(typeof(OrbitPhysicsManager), "setDominantBody")]
+    static class LeavingBody {
+      static void Prefix(OrbitPhysicsManager __instance, CelestialBody body) {
+        CelestialBody left = __instance.dominantBody;
+        if (InCharge && left != null && left != body && left.inverseRotation) OrbitPhysicsManager.SetRotatingFrame(false);
+      }
     }
 
     // J. The clock is the server's.
