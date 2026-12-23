@@ -349,6 +349,7 @@
 //!                            # which only a tank built for it (`holds`) holds.
 //! # Optional, for one resource of all the files: it is the coolant, and
 //! # what is aboard a vessel is its heat bus's store (thermal.md THERM-7).
+//! # No engine, RCS or fuel cell can burn it.
 //! coolant = { specific_heat_j_per_kg_k = 4700, swing_k = 40, evaporation_j_per_kg = 1200000 }
 //! ```
 //!
@@ -1427,10 +1428,19 @@ fn part(
             axis: None,
         });
     }
+    // The coolant is the heat bus's (thermal.md THERM-7): its tanks feed
+    // nothing by stage, so what burnt it would get none.
+    let burnt = |name: &Spanned<String>| -> Result<&ResourceDef, String> {
+        let resource = known(name)?;
+        if resource.coolant.is_some() {
+            return Err(place.problem(name.span(), format!("{:?} is the coolant: nothing can burn it", resource.name)));
+        }
+        Ok(resource)
+    };
     let propellants = |list: &[PropellantDoc], span: Range<usize>, what: &str| -> Result<Vec<Propellant>, String> {
         let mut propellants = Vec::new();
         for p in list {
-            let resource = known(&p.resource)?;
+            let resource = burnt(&p.resource)?;
             propellants.push(Propellant {
                 resource: resource.name.clone(),
                 ratio: place.positive(&p.ratio, "ratio")?,
@@ -1471,7 +1481,7 @@ fn part(
         let cell = cell.get_ref();
         let mut reactants = Vec::new();
         for r in &cell.reactant {
-            reactants.push((known(&r.resource)?.name.clone(), place.positive(&r.rate_l_per_s, "rate_l_per_s")?));
+            reactants.push((burnt(&r.resource)?.name.clone(), place.positive(&r.rate_l_per_s, "rate_l_per_s")?));
         }
         let start_below = place.finite_at_least(&cell.start_below, 0.0, "start_below")?;
         let stop_above = place.finite_at_least(&cell.stop_above, 0.0, "stop_above")?;

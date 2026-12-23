@@ -58,7 +58,7 @@ Mass in kg, force in N, impulse in N·s. Fluids in litres and litres per second,
 
 ## 4. Resources
 
-Nova does not use stock's resources. Nova's resources are the old design's registry (`legacy/Nova.Core/Resources/Resource.cs`), in `data/Resources/Nova.toml`. The densities are gameplay values, round and near the real ones; the tank volumes and mixture ratios below are balanced against them.
+Nova does not use stock's resources. It has its own, real substances defined in `data/Resources/Nova.toml`. The densities are gameplay values, round and near the real ones; the tank volumes and mixture ratios below are balanced against them.
 
 | Resource | | kg/L | Boil-off a day, uncooled | Boils at | Notes |
 |---|---|---:|---:|---:|---|
@@ -72,7 +72,7 @@ Nova does not use stock's resources. Nova's resources are the old design's regis
 | NTO | NTO | 1.45 | – | – | The hypergolic oxidiser. |
 | Xenon | Xe | 2.0 | – | – | Supercritical, as Dawn carried it; stock's is about 1. |
 | Solid Propellant | APCP | 1.8 | – | – | One pre-mixed grain. |
-| Ammonia | NH3 | 0.6 | – | – | The coolant (`design/thermal.md` THERM-7): 4700 J/kg·K over a swing of 40 K, and 1.2 MJ/kg to evaporate. Not from the old registry. |
+| Ammonia | NH3 | 0.6 | – | – | The coolant (`design/thermal.md` THERM-7): 4700 J/kg·K over a swing of 40 K, and 1.2 MJ/kg to evaporate. |
 
 Boil-off is a fraction of the tank's *capacity* per Earth day under the plain insulation (MLI) every tank has by default; a tank can be given better (`heavy_mli`, `bac`, `zbo`), which takes 5–10 % of its volume. Every stock LF/Ox tank holds oxygen by default, so every one of them boils off 1 % of its oxygen capacity a day unless its insulation is changed. Over a launch that is grams; over a year in orbit it is the tank. (Behaviour: `design/tanks.md`.)
 

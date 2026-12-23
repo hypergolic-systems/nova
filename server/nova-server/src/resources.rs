@@ -4762,8 +4762,19 @@ mod tests {
         let craft = vec![part("probeCore", None), part("hotRtg", Some(0)), part("radiator", Some(0)), coolant_tank(0, 100.0, 100.0), coolant_tank(0, 100.0, 60.0)];
         let (mut w, v) = crate::power_tests::launch(catalog::Catalog::builtin(), craft, true);
         set_heat(&mut w, v, RADIATOR_W + 1000.0);
+        // Its decay steps within the gap, so that catching up moves the
+        // coolant onto another segment.
+        let half_life = 500_000.0;
+        redefine(&mut w, v, "hotRtg", |d| d.rtg_half_life = Some(half_life));
+        assert!(catalog::rtg_decay(half_life, 0.0, 0.0).1 < 3000.0);
         let mut sims = Sims::strict();
         sims.sync(&mut w, &bodies());
+        // The same vessel, whole and never behind.
+        let mut control = w.clone();
+        control.vessels.get_mut(&v).unwrap().dirty = true;
+        let mut control_sims = Sims::strict();
+        control_sims.sync(&mut control, &bodies());
+        control_sims.advance(&mut control, &bodies(), 3000.0);
         // The world's clock moves on without the vessel's simulation.
         sims.advance_some(&mut w, &bodies(), 3000.0, &BTreeSet::new());
         assert_eq!(sims.time_of(v), Some(0.0));
@@ -4774,7 +4785,8 @@ mod tests {
         let new = w.split(v, &[(vec![dropped], None)]).unwrap()[0];
         sims.sync(&mut w, &bodies());
         let (a, b) = (coolant(&w, v), coolant(&w, new));
-        assert!((warm(&w, v) - before).abs() < 1e-9, "{} not {before}", warm(&w, v));
+        let truth = warm(&control, v);
+        assert!((warm(&w, v) - truth).abs() < 1e-9, "{} not the unsplit vessel's {truth}", warm(&w, v));
         assert!((warm(&w, new) - before).abs() < 1e-9);
         assert_eq!((a.litres, b.litres), (100.0, 60.0));
         assert!((a.capacity_j + b.capacity_j - whole.capacity_j).abs() < 1e-6 * whole.capacity_j);

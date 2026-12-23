@@ -259,6 +259,35 @@ fn a_kerbal_weighs_what_novas_data_says() {
 }
 
 #[test]
+fn therm_7_a_part_that_burns_the_coolant_is_refused() {
+    let resources = "[[resource]]\nname = \"Fuel\"\ndensity_kg_per_l = 1\n[[resource]]\nname = \"Coolant\"\ndensity_kg_per_l = 0.5\ncoolant = { specific_heat_j_per_kg_k = 1000, swing_k = 20, evaporation_j_per_kg = 300000 }\n";
+    let groups = std::fs::read_to_string(shipped_definitions().join("Parts/groups.toml")).unwrap();
+    let head = format!("part = \"thing\"\ngroup = \"tanks.xenon\"\ndry_mass_kg = 1\n{STRUCTURE}");
+    let read = |body: &str| {
+        defs::read(&[
+            defs::SourceFile { path: "groups.toml".into(), text: groups.clone() },
+            defs::SourceFile { path: "r.toml".into(), text: resources.into() },
+            defs::SourceFile { path: "thing.toml".into(), text: format!("{head}\n{body}") },
+        ])
+    };
+    for (what, body) in [
+        ("an engine", "[engine]\nthrust_n = 1\nisp_s = 300\n[[engine.propellant]]\nresource = \"Fuel\"\nratio = 1\n[[engine.propellant]]\nresource = \"Coolant\"\nratio = 1\n"),
+        ("RCS", "[rcs]\nthrust_n = 1\nisp_s = 230\n[[rcs.propellant]]\nresource = \"Coolant\"\nratio = 1\n"),
+        ("a fuel cell", "[fuel_cell]\npower_w = 50\nstart_below = 0.2\nstop_above = 0.8\n[[fuel_cell.reactant]]\nresource = \"Coolant\"\nrate_l_per_s = 0.001\n"),
+    ] {
+        // The same part burning something else is sound.
+        assert_eq!(read(&body.replace("Coolant", "Fuel")).problems, Vec::<String>::new(), "{what}");
+        let text = format!("{head}\n{body}");
+        let line = 1 + text.lines().position(|l| l.contains("Coolant")).unwrap();
+        let d = read(body);
+        assert_eq!(d.problems, vec![format!("thing.toml:{line}:12: \"Coolant\" is the coolant: nothing can burn it")], "{what}");
+        assert!(d.parts.is_empty(), "{what}");
+    }
+    // A tank can be loaded with it.
+    assert_eq!(read("[[tank]]\nresource = \"Coolant\"\ncapacity_l = 10\n").problems, Vec::<String>::new());
+}
+
+#[test]
 fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     // What Nova ships, by itself: sound. A file that is wrong in any way
     // (an unknown key, a resource or propellant nobody defines, a tank that
@@ -270,9 +299,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
     assert!(shipped.parts().all(|p| p.attach_nodes.is_empty() == p.shape.is_none()), "and no node but a procedural part's own");
     assert!(shipped.crafts().next().is_none(), "and so no craft can be stacked");
 
-    // The old design's registry, with its densities; boil-off a day.
-    let resources: Vec<(&str, &str, f64, f64)> =
-        shipped.resources().map(|r| (r.name.as_str(), r.abbreviation.as_str(), r.density, r.boiloff_per_second * 86_400.0)).collect();
+    // The resources that are designed, with their densities; boil-off a day.
     let expected = [
         ("Ammonia", "NH3", 0.6, 0.0),
         ("Electric Charge", "EC", 0.0, 0.0),
@@ -286,10 +313,10 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
         ("Solid Propellant", "APCP", 1.8, 0.0),
         ("Xenon", "Xe", 2.0, 0.0),
     ];
-    assert_eq!(resources.len(), expected.len());
-    for (got, want) in resources.iter().zip(expected) {
-        assert_eq!((got.0, got.1, got.2), (want.0, want.1, want.2));
-        assert!(close(got.3, want.3, 1e-15), "{}: {} a day", got.0, got.3);
+    for (name, abbreviation, density, boiloff) in expected {
+        let r = shipped.resource(name).unwrap_or_else(|| panic!("no {name}"));
+        assert_eq!((r.abbreviation.as_str(), r.density), (abbreviation, density), "{name}");
+        assert!(close(r.boiloff_per_second * 86_400.0, boiloff, 1e-15), "{name}: {} a day", r.boiloff_per_second * 86_400.0);
     }
 
     // One of them is the coolant (THERM-7), a storable any tank volume can
