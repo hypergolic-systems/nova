@@ -35,6 +35,7 @@ pub fn all() -> impl Iterator<Item = &'static Scenario> {
         crate::nova::ALL,
         crate::nova_debug::ALL,
         crate::nova_viewer::ALL,
+        crate::nova_camera::ALL,
         crate::nova_scenery::ALL,
         crate::nova_fleet::ALL,
         crate::nova_aero::ALL,
