@@ -419,10 +419,12 @@ namespace Nova.Client {
           FlightGlobals.fetch.SetVesselTarget(vessel, true);
           return TargetId();
         }
+        // Opens or closes flight's map, or (no `open`) only says whether stock
+        // takes the map to be up, in any scene.
         case "map": {
-          bool open = Text(args, "open", "true").ToLowerInvariant() == "true";
-          if (open && !MapView.MapIsEnabled) MapView.EnterMapView();
-          if (!open && MapView.MapIsEnabled) MapView.ExitMapView();
+          string open = Text(args, "open", "").ToLowerInvariant();
+          if (open == "true" && !MapView.MapIsEnabled) MapView.EnterMapView();
+          if (open == "false" && MapView.MapIsEnabled) MapView.ExitMapView();
           return MapView.MapIsEnabled;
         }
         // The pointer, with no mouse: stock's own hover handlers are called

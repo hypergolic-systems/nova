@@ -85,6 +85,11 @@ pub const ALL: &[Scenario] = &[
         ..Scenario::ksp(Needs::PRUNED, frame)
     },
     Scenario {
+        name: "flight/map",
+        about: "a flight left with its map open, running or paused, for the space centre, the tracking station and the main menu: the map is up only where there is one, so what is drawn near the camera is drawn (with NOVA_TERRAIN=nova in the harness's environment, Nova's ground at the space centre too); a quickload in the map leaves it open, and it still closes",
+        ..Scenario::ksp(Needs::PRUNED, map)
+    },
+    Scenario {
         name: "failures/no-server",
         about: "(with NOVA_SERVER_BIN pointing nowhere) a server that cannot start is reported to the player, and the game stays stock",
         ..Scenario::ksp(Needs { env: &[("NOVA_SERVER_BIN", "/nonexistent/nova-server")], own_ksp: true, log_errors: true, ..Needs::PRUNED }, no_server)
@@ -824,6 +829,82 @@ fn scenes(ctx: &mut Ctx) -> Result<()> {
     ctx.check(ui.vessels.contains_key(&id), "the server's vessel is still in the world")?;
 
     ctx.check(files_under(&ctx.ksp.ksp_dir.join("saves").join("Nova")).is_empty(), "through all of it KSP wrote no file to its save folder")?;
+    finish(ctx, log_from, warnings)
+}
+
+/// Stock's flag that the map is up (static, read by whatever draws near the
+/// camera) against whether the scene has a map open; and Nova's own ground,
+/// where KSP runs with it.
+fn map_is(ctx: &mut Ctx, up: bool, place: &str) -> Result<()> {
+    let says = nova(ctx, "map", json!({}))?;
+    ctx.check(says == up, format!("{place}: the map is {} (stock says {says})", if up { "up" } else { "not up" }))?;
+    let on = nova(ctx, "status", json!({}))?["scene"] == "SPACECENTER";
+    if on && !nova(ctx, "planet", json!({}))?.is_null() {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let drawn = loop {
+            let drawn = f(&nova(ctx, "planet", json!({}))?["drawn"]);
+            if drawn > 0.0 || Instant::now() > deadline {
+                break drawn;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        ctx.check(drawn > 0.0, format!("{place}: Nova's ground is drawn ({drawn} patches)"))?;
+    }
+    Ok(())
+}
+
+fn map(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let open = |ctx: &mut Ctx, place: &str| -> Result<()> {
+        nova(ctx, "map", json!({"open": true}))?;
+        // Stock's own opening takes a moment more than its flag.
+        std::thread::sleep(Duration::from_secs(1));
+        map_is(ctx, true, place)
+    };
+    let launch = |ctx: &mut Ctx| -> Result<()> {
+        command_ok(ctx, "launch", "launch", json!({"craft": "slice"}))?;
+        crate::nova_fleet::arrive(ctx, "FLIGHT")?;
+        map_is(ctx, false, "a new flight")
+    };
+
+    ctx.step("to the space centre from the map");
+    to_pad(ctx)?;
+    open(ctx, "the first flight")?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre")?;
+
+    ctx.step("a quickload in the map, then to the space centre from the paused map");
+    launch(ctx)?;
+    command_ok(ctx, "quicksave", "quicksave", json!({}))?;
+    open(ctx, "the second flight")?;
+    let epoch = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "quickload", "quickload", json!({}))?;
+    wait_status(ctx, "the quickload's world to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > epoch)?;
+    ctx.wait(&["flight_ready==true"], 60)?;
+    map_is(ctx, true, "after the quickload")?;
+    nova(ctx, "map", json!({"open": false}))?;
+    map_is(ctx, false, "closed by the player")?;
+    open(ctx, "opened again")?;
+    nova(ctx, "eval", json!({"code": "FlightDriver.SetPause(true, true);"}))?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre")?;
+
+    ctx.step("to the tracking station, whose map is always up, and from it");
+    launch(ctx)?;
+    open(ctx, "the third flight")?;
+    crate::nova_fleet::enter(ctx, "TRACKSTATION")?;
+    map_is(ctx, true, "the tracking station")?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre")?;
+
+    ctx.step("to the main menu, and into a game from it");
+    launch(ctx)?;
+    open(ctx, "the fourth flight")?;
+    crate::nova_fleet::enter(ctx, "MAINMENU")?;
+    map_is(ctx, false, "the main menu")?;
+    new_game(ctx)?;
+    map_is(ctx, false, "the new game's space centre")?;
     finish(ctx, log_from, warnings)
 }
 
