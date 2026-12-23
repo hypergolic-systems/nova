@@ -161,3 +161,37 @@ fn the_lake_is_cut_as_its_patches_are() {
     assert!(!unsafe { nt_lava_lake(h, &up, &east, &north, half, SIDE as u32, null_mut()) } && !unsafe { nt_lava_lake(null_mut(), &up, &east, &north, half, 3, null_mut()) });
     unsafe { nt_close(h) };
 }
+
+/// Two craters over each other in the lake cut what either does; and with one
+/// of them removed the lake, from afar and beside, is as if it had never been.
+#[test]
+fn a_crater_removed_leaves_the_others_hole() {
+    const SIDE: usize = 65;
+    let h = open("Kerbin");
+    let lake = *nodes(h).iter().find(|n| n.marks & IS_LAKE != 0).unwrap();
+    let (up, half) = (lake.direction, f64::from(lake.half_width_m));
+    let unit = |a: [f64; 3]| a.map(|c| c / a.iter().map(|c| c * c).sum::<f64>().sqrt());
+    let east = unit([-up[1], up[0], 0.0]);
+    let north = [up[1] * east[2] - up[2] * east[1], up[2] * east[0] - up[0] * east[2], up[0] * east[1] - up[1] * east[0]];
+    let crater = |id: u64, e: f64| Edit { id, dir: unit(std::array::from_fn(|c| up[c] + east[c] * e / 600_000.0)), shape: EditShape::Crater { radius_m: 60.0, depth_m: 12.0 } };
+    let with = |edits: &[Edit]| {
+        let bytes: Vec<u8> = edits.iter().flat_map(Edit::to_bytes).collect();
+        assert!(unsafe { nt_edit(h, bytes.as_ptr(), bytes.len()) });
+        while !unsafe { nt_is_made(h) } {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut out = vec![f32::NAN; SIDE * SIDE];
+        let cut = unsafe { nt_lava_lake(h, &up, &east, &north, half, SIDE as u32, out.as_mut_ptr()) };
+        (cut.then_some(out), nodes(h))
+    };
+    let (one, two) = (crater(1, -40.0), crater(2, 40.0));
+    let (first, second, both) = (with(&[one]), with(&[two]), with(&[one, two]));
+    let (f, s, b) = (first.0.unwrap(), second.0.clone().unwrap(), both.0.unwrap());
+    for i in 0..b.len() {
+        assert!(b[i] <= f[i].min(s[i]) && (b[i] < 0.0) >= (f[i].min(s[i]) < 0.0), "place {i}: {} m with both, {} and {} alone", b[i], f[i], s[i]);
+    }
+    assert!(f.iter().zip(&s).any(|(f, s)| *f < 0.0 && *s < 0.0) && f != s);
+    assert!(with(&[two]) == second, "a crater removed left something");
+    assert!(with(&[]).0.is_none());
+    unsafe { nt_close(h) };
+}

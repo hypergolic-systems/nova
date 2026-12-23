@@ -158,14 +158,13 @@ impl Terrain {
             return f64::INFINITY;
         }
         let spacing_m = spacing_m.max(self.spacing(self.planet.max_level));
-        let off = self.edits.off_holes(dir, self.planet.radius_m, surface_m, spacing_m, crate::lava::MOVED_M, false);
+        let off = self.edits.off_holes(dir, self.planet.radius_m, surface_m, spacing_m, crate::lava::MOVED_M);
         if off <= 0.0 {
             return off;
         }
-        // Edits that each move it by less may do so together. Steep, so that
-        // the lava ends near where the ground is so far off.
+        // Edits that each move it by less may do so together.
         let moved = self.moved_m(dir, surface_m, spacing_m);
-        if moved > 0.0 { off.min(8.0 * (crate::lava::MOVED_M - moved)) } else { off }
+        if moved > 0.0 { off.min(edit::off_moved(moved, crate::lava::MOVED_M)) } else { off }
     }
     /// How far places are from where the edits took the lava lake's lava
     /// away, m, as [`Terrain::lava_left`] but known at any distance: `side`
@@ -174,15 +173,15 @@ impl Terrain {
     pub fn lake_left(&self, middle: V, east: V, north: V, half_m: f64, side: usize) -> Option<Vec<f32>> {
         let r = self.planet.radius_m;
         let wide = 1.5 * half_m;
-        self.edits.list().iter().any(|e| length(sub(e.dir, middle)) * r < e.reach_m() + wide).then_some(())?;
+        let within = |more_m: f64| self.edits.list().iter().filter(move |e| length(sub(e.dir, middle)) * r < e.reach_m() + wide + more_m);
+        within(0.0).next()?;
         let level = self.lava()?.at(middle, 0.0)?.surface_m;
-        let spacing = self.spacing(self.planet.max_level);
+        let near = self.edits.holes(within(LAKE_FAR_M), level, self.spacing(self.planet.max_level), crate::lava::MOVED_M);
         let at = |i: usize| (2.0 * i as f64 / (side - 1) as f64 - 1.0) * half_m / r;
         let left = |k: usize| {
             let (e, n) = (at(k % side), at(k / side));
             let dir = normalize(std::array::from_fn(|c| middle[c] + east[c] * e + north[c] * n));
-            let off = self.edits.off_holes(dir, r, level, spacing, crate::lava::MOVED_M, true);
-            off.min(self.lava_left(dir, level, 0.0)).min(1e4) as f32
+            near.off(dir, r, self.planet.max_relief_m, LAKE_FAR_M) as f32
         };
         let all: Vec<f32> = (0..side * side).map(left).collect();
         all.iter().any(|m| *m < 0.0).then_some(all)
@@ -238,5 +237,104 @@ impl Terrain {
     /// The finest ground's height above the radius, m.
     pub fn height(&self, dir: V) -> f64 {
         self.sample(dir, 0.0).height_m
+    }
+}
+
+/// [`Terrain::lake_left`] counts no farther than this, m: what the client
+/// keeps of it goes no farther.
+const LAKE_FAR_M: f64 = 1000.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{EditShape, HOLES};
+    use crate::math::{hash, unit};
+    use crate::recipe;
+
+    const SIDE: usize = 65;
+    const HALF_M: f64 = 363.0;
+
+    /// The lake's middle, east and north.
+    fn axes(t: &Terrain) -> [V; 3] {
+        let l = t.lava().unwrap();
+        let up = l.direction(l.streams().iter().filter(|s| s.age == lava::Age::Live).map(|s| s.nodes[0]).max_by(|a, b| a.wide_m.total_cmp(&b.wide_m)).unwrap().at);
+        let east = normalize([-up[1], up[0], 0.0]);
+        let north = [up[1] * east[2] - up[2] * east[1], up[2] * east[0] - up[0] * east[2], up[0] * east[1] - up[1] * east[0]];
+        [up, east, north]
+    }
+    fn place([up, east, north]: [V; 3], e: f64, n: f64) -> V {
+        normalize(std::array::from_fn(|c| up[c] + (east[c] * e + north[c] * n) / 600_000.0))
+    }
+    /// `n` edits of every shape, their middles within `within_m` of the lake's.
+    fn some(at: [V; 3], n: u64, seed: u64, within_m: f64) -> Vec<Edit> {
+        (0..n)
+            .map(|i| {
+                let h = hash(seed, i as i64, 0, 0);
+                let r = |k: u64| unit(h, k);
+                let (radius_m, tall) = (15.0 + 90.0 * r(0), 0.2 + 15.0 * r(1) * r(1));
+                let shape = match i % 4 {
+                    0 | 1 => EditShape::Crater { radius_m, depth_m: tall },
+                    2 => EditShape::Mound { radius_m, height_m: tall },
+                    _ => EditShape::Flatten { radius_m, height_m: 700.0 * r(4) },
+                };
+                Edit { id: i + 1, dir: place(at, (2.0 * r(2) - 1.0) * within_m, (2.0 * r(3) - 1.0) * within_m), shape }
+            })
+            .collect()
+    }
+
+    /// What is left of the lake is what every edit's hole, and the ground they
+    /// move together, leave at each place: as asked of one place at a time.
+    #[test]
+    fn what_is_left_of_the_lake_is_what_each_edit_leaves() {
+        let bare = Terrain::new(recipe::kerbin(), Vec::new());
+        let at = axes(&bare);
+        let level = bare.lava().unwrap().at(at[0], 0.0).unwrap().surface_m;
+        for (n, within_m) in [(1, 100.0), (2, 200.0), (9, 500.0), (40, 400.0), (60, 5000.0)] {
+            let edits = some(at, n, n, within_m);
+            let t = Terrain::new(recipe::kerbin(), edits.clone());
+            let spacing = t.spacing(t.planet.max_level);
+            let Some(left) = t.lake_left(at[0], at[1], at[2], HALF_M, SIDE) else { panic!("{n} edits took nothing") };
+            for (k, left) in left.into_iter().enumerate() {
+                let to = |i: usize| (2.0 * i as f64 / (SIDE - 1) as f64 - 1.0) * HALF_M;
+                let dir = place(at, to(k % SIDE), to(k / SIDE));
+                let holes = edits.iter().map(|e| (e, e.hole_m(level, spacing, lava::MOVED_M))).filter(|(_, m)| *m > 0.0);
+                let off = holes.map(|(e, m)| length(sub(dir, e.dir)) * t.planet.radius_m - m).fold(f64::INFINITY, f64::min);
+                let want = off.min(t.lava_left(dir, level, 0.0)).min(LAKE_FAR_M);
+                assert!((f64::from(left) - want).abs() < 1e-3, "{n} edits, place {k}: {left} m for {want}");
+            }
+        }
+    }
+
+    /// Edits that cannot reach the lake cost it nothing but being passed
+    /// over, and each of the others is worked out once.
+    #[test]
+    fn an_edits_hole_in_the_lake_is_worked_out_once() {
+        let bare = Terrain::new(recipe::kerbin(), Vec::new());
+        let at = axes(&bare);
+        let near = some(at, 4, 1, 100.0);
+        let far = (0..200).map(|i| Edit { id: 100 + i, dir: place(at, 4000.0 + 900.0 * i as f64, 50.0), shape: near[0].shape });
+        let t = Terrain::new(recipe::kerbin(), near.iter().copied().chain(far).collect());
+        let before = HOLES.with(|n| n.get());
+        assert!(t.lake_left(at[0], at[1], at[2], HALF_M, SIDE).is_some());
+        let worked = HOLES.with(|n| n.get()) - before;
+        assert!(worked <= near.len(), "{worked} holes were worked out for {} edits on the lake", near.len());
+    }
+
+    /// Not a check: what [`Terrain::lake_left`] costs.
+    #[test]
+    #[ignore]
+    fn how_long_the_lake_takes() {
+        let at = axes(&Terrain::new(recipe::kerbin(), Vec::new()));
+        for (n, within_m) in [(1, 100.0), (10, 300.0), (100, 300.0), (1000, 300.0), (10, 100_000.0), (100, 100_000.0), (1000, 100_000.0)] {
+            let mut edits = some(at, n, 5, within_m);
+            edits[0].dir = at[0];
+            let t = Terrain::new(recipe::kerbin(), edits);
+            let took = (0..9).map(|_| {
+                let start = std::time::Instant::now();
+                assert!(t.lake_left(at[0], at[1], at[2], HALF_M, SIDE).is_some());
+                start.elapsed().as_secs_f64() * 1e3
+            });
+            println!("{n} edits within {within_m} m: {:.2} ms", took.fold(f64::MAX, f64::min));
+        }
     }
 }

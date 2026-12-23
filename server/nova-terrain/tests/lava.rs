@@ -623,6 +623,49 @@ fn a_crater_knows_how_far_the_lava_is() {
     }
 }
 
+/// Two edits at once on the lava take what either takes and nothing that
+/// neither reaches; and when one is removed, the other's hole is as if it had
+/// always been alone.
+#[test]
+fn two_edits_on_the_lava_take_what_each_does() {
+    let bare = kerbin();
+    let l = bare.lava().unwrap();
+    let main = live(l).max_by_key(|s| s.nodes.len()).unwrap();
+    let k = main.nodes.len() / 2;
+    let (a, b) = (main.nodes[k], main.nodes[k + 1]);
+    let r = right(&a, &b);
+    let place = |along: f64, side: f64| l.direction([a.at[0] - r[1] * along + r[0] * side, a.at[1] + r[0] * along + r[1] * side]);
+    let crater = |id, along, radius_m| Edit { id, dir: place(along, 0.0), shape: EditShape::Crater { radius_m, depth_m: radius_m / 5.0 } };
+    let mound = |id, along, radius_m| Edit { id, dir: place(along, 0.0), shape: EditShape::Mound { radius_m, height_m: 8.0 } };
+    // Overlapping, one within the other, side by side; and a crater filled up.
+    for [one, two] in [[crater(1, -40.0, 60.0), crater(2, 40.0, 60.0)], [crater(1, 0.0, 80.0), crater(2, 10.0, 25.0)], [crater(1, -110.0, 40.0), crater(2, 110.0, 40.0)], [crater(1, 0.0, 50.0), mound(2, 0.0, 50.0)]] {
+        let made = |edits: &[Edit]| Terrain::new(recipe::kerbin(), edits.to_vec());
+        let (first, second, both) = (made(&[one]), made(&[two]), made(&[two, one]));
+        // As whoever is told of a removal makes it.
+        let removed = Terrain::new(recipe::kerbin(), both.edits().iter().copied().filter(|e| e.id != 1).collect());
+        let edge = |t: &Terrain, dir: V| t.lava_at(dir, 0.0).map(|m| m.edge_m);
+        let (mut gone, mut there) = (0, 0);
+        for i in -60..=60 {
+            for j in -4..=4 {
+                let dir = place(5.0 * i as f64, 0.2 * a.wide_m * j as f64);
+                let was = edge(&bare, dir);
+                if was.map_or(true, |m| m <= 0.0) {
+                    continue;
+                }
+                let left = |t: &Terrain| edge(t, dir).is_some_and(|m| m > 0.0);
+                assert!(!left(&both) || left(&first) && left(&second), "{one:?} or {two:?} took lava that is there with both, {i} {j}");
+                let moved = both.moved_m(dir, l.at(dir, 0.0).unwrap().surface_m, 0.0);
+                assert!(left(&both) || !left(&first) || !left(&second) || moved > nova_terrain::lava::MOVED_M, "lava is gone that neither {one:?} nor {two:?} took, {i} {j}");
+                let reached = [one, two].iter().any(|e| length(std::array::from_fn(|c| dir[c] - e.dir[c])) * 600_000.0 < e.reach_m());
+                assert!(reached || edge(&both, dir) == was, "lava neither reaches is changed, {i} {j}");
+                assert_eq!(edge(&removed, dir), edge(&second, dir), "{one:?} is removed and {two:?} is not as if alone, {i} {j}");
+                if left(&both) { there += 1 } else { gone += 1 }
+            }
+        }
+        assert!(gone > 0 && there > 0, "{one:?}, {two:?}: {gone} gone, {there} left");
+    }
+}
+
 /// Ground near the lava knows how far it is, across the borders of patches.
 #[test]
 fn what_the_lava_lights_is_known() {

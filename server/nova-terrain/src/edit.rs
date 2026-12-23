@@ -125,6 +125,8 @@ impl Edit {
     /// crater's bowl, all of it, and whatever ground it moves by over
     /// `moved_m`. 0 if it nowhere does.
     pub(crate) fn hole_m(&self, h: f64, spacing_m: f64, moved_m: f64) -> f64 {
+        #[cfg(test)]
+        HOLES.with(|n| n.set(n.get() + 1));
         let moved = |d: f64| (self.apply(h, d, &mut [0.0; crate::sample::MATERIALS], &mut Detail::new(spacing_m)) - h).abs() > moved_m;
         if !moved(0.0) {
             return 0.0;
@@ -179,6 +181,10 @@ impl Edit {
         }
     }
 }
+
+// How many holes this thread worked out.
+#[cfg(test)]
+thread_local!(pub(crate) static HOLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 /// How wide a patch, or part of one, is on the unit sphere for what it is on
 /// the cube, square to its sides and at least. The lines at `u` and `u + d` of
@@ -253,22 +259,21 @@ impl Edits {
         most
     }
     /// How far a place is outside every edit's [`Edit::hole_m`], m; less than
-    /// 0 within one. Infinite with no such edit within its reach, or, with
-    /// `afar`, with none at all.
-    pub fn off_holes(&self, dir: V, radius_m: f64, h: f64, spacing_m: f64, moved_m: f64, afar: bool) -> f64 {
+    /// 0 within one. Infinite with no such edit within its reach.
+    pub fn off_holes(&self, dir: V, radius_m: f64, h: f64, spacing_m: f64, moved_m: f64) -> f64 {
         let mut off = f64::INFINITY;
-        let mut take = |e: &Edit, d: f64| {
+        self.reaching(dir, radius_m, |e, d| {
             let hole = e.hole_m(h, spacing_m, moved_m);
             if hole > 0.0 {
                 off = off.min(d - hole);
             }
-        };
-        if afar {
-            self.list.iter().for_each(|e| take(e, length(sub(dir, e.dir)) * radius_m));
-        } else {
-            self.reaching(dir, radius_m, take);
-        }
+        });
         off
+    }
+    /// Some of its edits, in its order, with their holes in a surface `h`
+    /// high: to ask of many places.
+    pub fn holes<'a>(&self, some: impl Iterator<Item = &'a Edit>, h: f64, spacing_m: f64, moved_m: f64) -> Holes<'a> {
+        Holes { of: some.map(|e| (e, e.hole_m(h, spacing_m, moved_m))).collect(), h, spacing_m, moved_m }
     }
     pub fn list(&self) -> &[Edit] {
         &self.list
@@ -284,6 +289,50 @@ impl Edits {
             any = true;
         });
         if any { out.clamp(-most_m, most_m) } else { h }
+    }
+}
+
+/// How far lava ends from where edits together moved the ground by `moved`
+/// metres, over `most_m` where it is gone, m. Steep, so that it ends near
+/// where the ground is so far off.
+pub(crate) fn off_moved(moved: f64, most_m: f64) -> f64 {
+    8.0 * (most_m - moved)
+}
+
+/// Of [`Edits::holes`].
+pub(crate) struct Holes<'a> {
+    of: Vec<(&'a Edit, f64)>,
+    h: f64,
+    spacing_m: f64,
+    moved_m: f64,
+}
+impl Holes<'_> {
+    /// How far a place is outside every hole and the ground the edits move
+    /// together, m, and no more than `far_m`; less than 0 within. `most_m` as
+    /// [`Edits::apply`] has it.
+    pub fn off(&self, dir: V, radius_m: f64, most_m: f64, far_m: f64) -> f64 {
+        let (mut off, mut h, mut any) = (far_m, self.h, false);
+        let mut detail = Detail::new(self.spacing_m);
+        for (e, hole) in &self.of {
+            let to = sub(dir, e.dir);
+            let (d2, reach) = (dot(to, to) * (radius_m * radius_m), e.reach_m());
+            // Neither nearer than another nor within its reach: most are not.
+            let care = (off + hole).max(reach);
+            if d2 >= care * care && care > 0.0 {
+                continue;
+            }
+            let d = length(to) * radius_m;
+            if *hole > 0.0 {
+                off = off.min(d - hole);
+            }
+            if off > 0.0 && d < reach {
+                h = e.apply(h, d, &mut [0.0; crate::sample::MATERIALS], &mut detail);
+                any = true;
+            }
+        }
+        // Once within a hole the rest move nothing that counts.
+        let moved = if any && off > 0.0 { (h.clamp(-most_m, most_m) - self.h).abs() } else { 0.0 };
+        if moved > 0.0 { off.min(off_moved(moved, self.moved_m)) } else { off }
     }
 }
 
