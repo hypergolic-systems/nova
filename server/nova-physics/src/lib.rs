@@ -21,6 +21,8 @@ mod contact;
 mod ground;
 mod leg;
 mod loads;
+#[cfg(test)]
+mod sweep;
 mod vessel;
 mod world;
 

@@ -1255,6 +1255,13 @@ impl World {
         self.vessels.get(&h.0).map_or((0, 0), |v| (v.ground.iterations, v.ground.unconverged))
     }
 
+    /// How much of the ground the last step examined for the vessel's
+    /// contacts: triangles and pairs of features, each time one was looked
+    /// at. The work, whatever the machine. 0 for a handle not in this world.
+    pub fn contact_work(&self, h: VesselHandle) -> usize {
+        self.vessels.get(&h.0).map_or(0, |v| v.ground.looked())
+    }
+
     /// Every joint's strength (one per part with a joint, in part order)
     /// and its load smoothed for breaking, as shares of it; empty for a
     /// handle not in this world.
