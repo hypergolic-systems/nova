@@ -559,7 +559,7 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
             // Between the two there are none, so that they need not agree.
             let hard = bare * smoothstep(0.0, 0.35, walls) * smoothstep(0.3, 0.1, belt);
             if hard > 0.0 {
-                
+
                 (h, ledge) = detail.beds(h, land.lie_m, 230.0, 0.9 * hard);
             }
             h += bare * detail.broken(s + 19, p, 230.0, 15.0 + 13.0 * smoothstep(0.7, 1.8, steep) + crags, 7, 0.55);
