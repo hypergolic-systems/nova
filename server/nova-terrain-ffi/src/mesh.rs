@@ -9,6 +9,7 @@ use nova_terrain::{PatchKey, PatchMesh, Terrain, CELLS, MATERIALS};
 
 use crate::hidden::{self, Outline, BLOCKS};
 use crate::lava::{flow, Flow};
+use crate::relief::{relief, Relief};
 
 /// A material weight of one.
 pub const WHOLE: u8 = 255;
@@ -35,6 +36,8 @@ pub const LEAN: f32 = 127.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Job {
     Patch(PatchKey),
+    /// A patch's relief, and not its mesh.
+    Relief(PatchKey),
     /// The planet's volume of this number, a cave.
     Volume(u32),
 }
@@ -80,6 +83,8 @@ pub struct Built {
     pub indices: Indices,
     /// What flows over it, if anything does.
     pub lava: Option<Flow>,
+    /// A [`Job::Relief`]'s, which has nothing else.
+    pub relief: Option<Relief>,
     pub bounds: [[f32; 3]; 2],
     pub outline: Box<Outline>,
     pub error_m: f32,
@@ -88,11 +93,11 @@ pub struct Built {
 
 impl Built {
     pub fn failed(job: Job) -> Built {
-        Built { job, centre: [0.0; 3], vertices: Vec::new(), indices: Indices::Short(Vec::new()), lava: None, bounds: [[0.0; 3]; 2], outline: Box::new([Default::default(); BLOCKS * BLOCKS]), error_m: 0.0, build_ms: 0.0 }
+        Built { job, centre: [0.0; 3], vertices: Vec::new(), indices: Indices::Short(Vec::new()), lava: None, relief: None, bounds: [[0.0; 3]; 2], outline: Box::new([Default::default(); BLOCKS * BLOCKS]), error_m: 0.0, build_ms: 0.0 }
     }
     pub fn bytes(&self) -> u64 {
         let lava = self.lava.as_ref().map_or(0, |l| std::mem::size_of_val(&l.vertices[..]) + std::mem::size_of_val(&l.indices[..]));
-        (std::mem::size_of_val(&self.vertices[..]) + self.indices.len() * self.indices.bytes() + lava) as u64
+        (std::mem::size_of_val(&self.vertices[..]) + self.indices.len() * self.indices.bytes() + lava + self.relief.as_ref().map_or(0, |r| r.colour.len() + r.lean.len())) as u64
     }
 }
 
@@ -105,6 +110,7 @@ pub fn build(terrain: &Terrain, job: Job) -> Built {
     let mesh = match job {
         Job::Patch(key) => terrain.patch(key),
         Job::Volume(i) => terrain.volume_mesh(i as usize),
+        Job::Relief(key) => return Built { relief: Some(relief(terrain, key)), ..Built::failed(job) },
     };
 
     let vertex = |i: usize| {
@@ -149,7 +155,7 @@ pub fn build(terrain: &Terrain, job: Job) -> Built {
     } else {
         hidden::open(radius_m, mesh.positions.iter().chain(&mesh.morph).map(|&v| from_centre(v)))
     });
-    Built { job, centre: mesh.centre, vertices, indices, lava, bounds, outline, error_m: mesh.error_m, build_ms: 0.0 }
+    Built { job, centre: mesh.centre, vertices, indices, lava, relief: None, bounds, outline, error_m: mesh.error_m, build_ms: 0.0 }
 }
 
 /// The vertices along each side, in the order that has the patch on its left,

@@ -33,7 +33,7 @@ bool relief (float3 at, inout float3 n, inout float4 w0, inout float4 w1, inout 
   n = normalize(lerp(n, fine, much));
 
   // nova_terrain_ffi's relief.rs.
-  float2 share = c.rg * 0.6 + 0.1;
+  float2 share = c.rg * 0.80 + 0.06;
   tint = lerp(tint, float3(share, max(1 - share.x - share.y, 0)) * (3 * c.a * c.a), much);
 
   // Rock takes the place of the rest, and the rest of rock.

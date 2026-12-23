@@ -14,7 +14,7 @@ pub struct Relief {
 }
 
 /// From this much, and this much more.
-pub const SHARES: [f32; 2] = [0.1, 0.6];
+pub const SHARES: [f32; 2] = [0.06, 0.80];
 
 /// Of either texture.
 pub const BYTES: usize = {

@@ -40,6 +40,11 @@ namespace Nova.Client.Planet {
       // Of the changed ground, to be drawn when its change is (GroundChanges).
       public Patch Next;
       public double NextErrorM;
+      public Relief Relief;
+      public bool ReliefAsked;
+      // The mesh (PatchNode.Meshes) the relief was asked for with: with
+      // another it is of older ground.
+      public int ReliefOf = -1, ReliefWantedIn;
     }
 
     sealed class Globe {
@@ -54,6 +59,8 @@ namespace Nova.Client.Planet {
       // once it has faded but still hides the sea beneath it.
       public Material[] Drawing, Hiding;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
+      // The reliefs asked for.
+      public readonly Dictionary<PatchKey, Node> Reliefs = new Dictionary<PatchKey, Node>();
       // The cave's mesh, on its way into Unity.
       public PatchPool.Coming Coming;
       public float LeftAt;
@@ -99,6 +106,8 @@ namespace Nova.Client.Planet {
       public readonly float[] Samples = new float[4096];
       public long HeightCalls = NovaTerrain.HeightCalls, HeightTicks = NovaTerrain.HeightTicks;
       public long QuadHeightCalls = NovaTerrain.QuadHeightCalls, QuadHeightTicks = NovaTerrain.QuadHeightTicks;
+      public int Reliefs;
+      public double ReliefBuildMs, ReliefUploadMs, ReliefLayMs;
       public int Coarser, MostDrawn, MostHeld;
       public float Since, FirstViewS = -1f, OpenedAt;
     }
@@ -179,9 +188,11 @@ namespace Nova.Client.Planet {
       Follow();
       Place();
       Collect(globe);
+      CollectReliefs(globe);
       Swap(globe);
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
+      LayReliefs(globe);
       Sea.Draw(ground, eye, camera, opacity, shown);
       // And what a new list took earlier in the frame (Change).
       double ms = clock.Elapsed.TotalMilliseconds + listMs;
@@ -272,6 +283,7 @@ namespace Nova.Client.Planet {
     // A body not drawn: its roots as they come, and the rest let go in time.
     void Idle(Globe g) {
       if (g.Asked.Count > 0) Collect(g);
+      if (g.Reliefs.Count > 0) CollectReliefs(g);
       Swap(g);
       if (g.Trimmed || (globe == null && Time.realtimeSinceStartup - g.LeftAt < LeftS)) return;
       g.Trimmed = true;
@@ -290,6 +302,7 @@ namespace Nova.Client.Planet {
         stale.Clear();
         foreach (Node n in globe.Asked.Values) if (n.Key.Level > 0 && !Changing(globe, n)) stale.Add(n.Key);
         foreach (PatchKey k in stale) Forget(globe, globe.Asked[k]);
+        CancelReliefs(globe, all: true);
         foreach (Patch p in shown) PatchPool.Show(p, false);
         shown.Clear();
         before.Clear();
@@ -506,6 +519,7 @@ namespace Nova.Client.Planet {
     void Drop(Globe g, PatchNode n) {
       var node = (Node)n;
       Forget(g, node);
+      DropRelief(g, node);
       if (n.Children != null) foreach (PatchNode c in n.Children) Drop(g, c);
       if (node.Next != null) PatchPool.Free(node.Next);
       node.Next = null;
@@ -630,7 +644,7 @@ namespace Nova.Client.Planet {
         ["cave_pieces_ms"] = string.Join(" ", f.CaveMs), ["uploads"] = f.Uploads, ["built"] = f.Built, ["released"] = f.Released, ["failed"] = f.Failed,
         ["build_ms_a_patch"] = f.BuildMs / Math.Max(1, f.Built), ["worst_build_ms"] = f.WorstBuildMs,
         ["garbage_kb_a_second"] = f.Garbage / 1e3 / seconds, ["first_view_s"] = f.FirstViewS,
-        ["library_mb"] = s.Bytes / 1e6, ["queue"] = s.Waiting + s.Building + s.Ready,
+        ["library_mb"] = s.Bytes / 1e6, ["reliefs"] = Relief.Held, ["relief_mb"] = Relief.Held * 2.0 * ReliefFrame.Bytes / 1e6, ["reliefs_waiting"] = v.globe.Reliefs.Count, ["relief_ms_a_patch"] = f.ReliefBuildMs / Math.Max(1, f.Reliefs), ["relief_upload_ms_a_patch"] = f.ReliefUploadMs / Math.Max(1, f.Reliefs), ["relief_lay_ms_a_frame"] = f.ReliefLayMs / frames, ["queue"] = s.Waiting + s.Building + s.Ready,
       };
       if (reset) v.figures = new Figures { Since = Time.realtimeSinceStartup, OpenedAt = f.OpenedAt, FirstViewS = f.FirstViewS };
       return answer;

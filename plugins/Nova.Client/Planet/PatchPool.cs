@@ -31,6 +31,12 @@ namespace Nova.Client.Planet {
     public Material[] Drawn;
     // What the library tells hidden patches by (Native.Hidden), its own memory.
     public System.IntPtr Outline;
+    // What is laid over it (Reliefs.cs), or null: its own or a coarser
+    // patch's; how much of it, and by how many levels it is blurred besides.
+    public Relief Relief;
+    public ReliefFrame Over;
+    public bool ReliefIsOwn;
+    public float ReliefShare, ReliefBlur;
   }
 
   // Makes patches from the library's meshes and keeps their objects for the
@@ -161,6 +167,7 @@ namespace Nova.Client.Planet {
       block.SetFloat(MorphId, morph);
       block.SetVector(UpId, new Vector4((float)(p.Centre.x / r), (float)(p.Centre.y / r), (float)(p.Centre.z / r), (float)r));
       block.SetVector(TexOffsetId, new Vector4(PatchTree.Wrap(p.Centre.x), PatchTree.Wrap(p.Centre.y), PatchTree.Wrap(p.Centre.z), 0f));
+      Relief.Lay(block, p, morph);
       p.Renderer.SetPropertyBlock(block);
       Sea.SetMorph(p, morph);
       Lava.SetMorph(p, morph);
@@ -185,6 +192,7 @@ namespace Nova.Client.Planet {
       if (p.Object == null) return;
       Show(p, false);
       p.Filter.sharedMesh = null;
+      p.Relief = null;
       Sea.Free(p);
       Lava.Free(p);
       if (p.Mesh != null) Object.Destroy(p.Mesh);
