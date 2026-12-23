@@ -864,3 +864,58 @@ fn what_is_left_out_of_the_sites_is_owned_up_to() {
         }
     }
 }
+
+/// The buttresses of a peak are left out of a coarse sample too. Their share of
+/// what it may be off by tells only where little else is left out, or where
+/// they stand farthest out: high on steep faces.
+#[test]
+fn what_is_left_out_of_a_peaks_buttresses_is_owned_up_to() {
+    let t = terrain("Kerbin");
+    let hands = 8;
+    let places: Vec<V> = in_zone("Kerbin", "Mountains", 4_000).into_iter().map(|w| w.0).collect();
+    std::thread::scope(|scope| {
+        for hand in 0..hands {
+            let (t, places) = (&t, &places);
+            scope.spawn(move || {
+                for (i, d) in places.iter().enumerate().skip(hand).step_by(hands) {
+                    let top = climb(t.planet().radius_m, *d, 3_000.0, i as u64, |d| t.sample(d, 400.0).height_m).0;
+                    let (a, b) = (normalize([-top[1], top[0], 0.0]), cross(top, normalize([-top[1], top[0], 0.0])));
+                    for k in 0..24 {
+                        let (f, (s, c)) = (300.0 + 120.0 * k as f64, (2.399_963 * k as f64).sin_cos());
+                        let d = normalize(add(top, scale(add(scale(a, c), scale(b, s)), f / t.planet().radius_m)));
+                        let fine = t.height(d);
+                        for spacing in [45.0, 90.0, 180.0, 400.0] {
+                            let m = t.sample(d, spacing);
+                            let off = (m.height_m - fine).abs();
+                            assert!(off <= m.omitted_m + 1e-6, "{d:?}, spacing {spacing}: {off} m off, {} m left out", m.omitted_m);
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Where the ground is looked at too coarsely for its sheets of dark rock and
+/// its drifts of snow, it has as much of both as they come to: seen from
+/// orbit a range is neither darker nor whiter than the same range near by.
+#[test]
+fn far_off_a_range_has_as_much_dark_rock_and_snow_as_near_by() {
+    let t = terrain("Kerbin");
+    // The coarsest that shows all of each, and the finest that shows none:
+    // the ground's own shape is nearly the same at both. Rock is of two kinds,
+    // and how much is bare differs a little; which kind it is does not. In
+    // the mountains ribs are dark too, so that is asked of other faces.
+    let share = |places: &[V], spacing: f64, of: fn(&[f32; 8]) -> (f32, f32)| {
+        let (some, all) = places.iter().map(|d| of(&t.sample(*d, spacing).material)).fold((0.0, 0.0), |s, x| (s.0 + x.0 as f64, s.1 + x.1 as f64));
+        some / all
+    };
+    let faces: Vec<V> = ["Highlands", "Steppe", "Plains", "Coast"].iter().flat_map(|z| in_zone("Kerbin", z, 20_000)).map(|w| w.0).collect();
+    let mountains: Vec<V> = in_zone("Kerbin", "Mountains", 20_000).into_iter().map(|w| w.0).collect();
+    let dark = |spacing| share(&faces, spacing, |m| (m[7], m[4] + m[7]));
+    let snow = |spacing| share(&mountains, spacing, |m| (m[5], 1.0));
+    for (what, near, far) in [("dark rock", dark(362.0), dark(726.0)), ("snow", snow(274.0), snow(551.0))] {
+        println!("{what}: {near:.4} of the ground near by, {far:.4} from afar");
+        assert!((far / near - 1.0).abs() < 0.3, "{what}: {near:.4} of the ground near by, {far:.4} from afar");
+    }
+}
