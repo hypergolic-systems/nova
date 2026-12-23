@@ -26,6 +26,7 @@ bool relief (float3 at, inout float3 n, inout float4 w0, inout float4 w1, inout 
   [branch] if (much <= 0) return false;
   float3 p = float3(dot(_ReliefU.xyz, at) + _ReliefU.w, dot(_ReliefV.xyz, at) + _ReliefV.w, dot(_ReliefW.xyz, at) + 1);
   float4 uv = float4(p.xy / p.z, 0, _ReliefY.w);
+  TAKES(2)
   float4 c = tex2Dbias(_ReliefColour, uv);
   float2 lean = tex2Dbias(_ReliefLean, uv).xy * 2 - 1;
 

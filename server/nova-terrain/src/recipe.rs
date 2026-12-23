@@ -565,7 +565,11 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
             h += bare * detail.broken(s + 19, p, 230.0, 15.0 + 13.0 * smoothstep(0.7, 1.8, steep) + crags, 7, 0.55);
         }
     }
-    h += calm * dry * (1.0 - 0.6 * river) * (1.0 - quiet) * detail.fbm(s + 14, p, 1_300.0, lerp(16.0, 6.0, steppe.max(desert)), 9, 0.47);
+    // How deep in a gully the place is, m; and how low in the rolling ground,
+    // for what grows there.
+    let gully_m = shape.v + land.ribs_m * hewn - h;
+    let rolls = detail.fbm(s + 14, p, 1_300.0, lerp(16.0, 6.0, steppe.max(desert)), 9, 0.47);
+    h += calm * dry * (1.0 - 0.6 * river) * (1.0 - quiet) * rolls;
 
     // No gully ends in a pool below the river's own banks.
     h = h.max(bank);
@@ -650,12 +654,23 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
     // Woods, with grass about the space centre, whose own lawns are, and thinner
     // where a site has them cleared.
     let mut woods = smoothstep(line - 700.0, line - 1_600.0, up) * smoothstep(5_500.0, 15_000.0, site) * (1.0 - land.cleared);
+    // Water gathers in gullies and hollows and by rivers, and stays on slopes
+    // turned from the Sun or toward the wind, which comes from the east. On
+    // level ground it follows old swales. -1 dry to 1 damp.
+    let east = [-dir[1], dir[0], 0.0];
+    let turned = -(shape.g[2] * (4.0 * dir[2]).clamp(-1.0, 1.0) + 0.8 * dot(shape.g, east));
+    let swale = 1.0 - 4.5 * mask(s + 130, p, 5_200.0, 4).abs();
+    let damp = (0.75 * (gully_m / 28.0).clamp(-1.0, 1.0) + 0.45 * lerp(swale, (-rolls / 9.0).clamp(-1.0, 1.0), 0.5 * calm) + 0.5 * (2.0 * turned).clamp(-1.0, 1.0) + 0.4 * land.watered - 0.1).clamp(-1.0, 1.0);
     if woods > 0.0 {
-        woods *= smoothstep(-0.30, 0.25, land.wooded);
-        // Trees stand thickest in the gullies, leave steep ground, and have
-        // clearings everywhere.
-        woods = frayed.edge(woods * (0.78 - 0.45 * smoothstep(0.25, 0.6, face) + 0.30 * gully).clamp(0.0, 1.0), 1.0);
+        woods *= smoothstep(-0.30, 0.25, land.wooded) * lerp(0.16, 1.0, smoothstep(-0.55, 0.40, damp).max((4.0 * land.cleared).min(1.0)));
+        // They leave steep ground, and have a ragged edge.
+        woods = frayed.edge(woods * (1.0 - 0.45 * smoothstep(0.25, 0.6, face)), 1.0);
     }
+    // Copses on the plain the space centre is on, off its lawns.
+    woods = woods.max(0.45 * smoothstep(3_000.0, 4_800.0, site) * smoothstep(20_000.0, 12_000.0, site) * smoothstep(0.05, 0.6, damp) * (1.0 - thin));
+    // Where it is dry the grass is thin and pale, and bare earth shows on the
+    // steeper of it.
+    let parched = smoothstep(0.15, -0.7, damp) * (1.0 - icy) * smoothstep(2_300.0, 4_500.0, site);
     // Two rocks, one over the other in thick folded sheets that come and go.
     let faced = smoothstep(0.35, 0.65, face).max(0.6 * rock) * calm * smoothstep(0.3, 0.0, isles);
     let mut dark = 0.0;
@@ -678,7 +693,7 @@ fn kerbin_ground(planet: &Planet, dir: V, land: &KerbinLand, detail: &mut Detail
     }
     // Deserts are gravel and pale dust as much as sand, steppes greener in
     // some places than in others.
-    let m = Cover::of(0).lay(1, woods).lay(2, steppe * (0.86 + 0.5 * land.bare)).lay(3, desert).lay(4, 0.7 * desert * smoothstep(0.0, 0.35, land.bare)).lay(6, 0.5 * desert * smoothstep(0.0, -0.3, land.bare)).lay(0, 0.7 * land.watered * steppe.max(desert)).lay(1, 0.55 * land.watered * steppe.max(desert)).lay(2, thin).lay(4, rock).lay(7, lava.max(dark)).lay(6, smoothstep(9.0, 3.0, h)).lay(5, icy.max(snow)).weights();
+    let m = Cover::of(0).lay(1, woods).lay(2, steppe * (0.86 + 0.5 * land.bare)).lay(3, desert).lay(2, 0.48 * parched * (1.0 - steppe.max(desert)).max(0.0)).lay(3, 0.18 * parched * smoothstep(0.20, 0.45, face)).lay(4, 0.7 * desert * smoothstep(0.0, 0.35, land.bare)).lay(6, 0.5 * desert * smoothstep(0.0, -0.3, land.bare)).lay(0, 0.7 * land.watered * steppe.max(desert)).lay(1, 0.55 * land.watered * steppe.max(desert)).lay(2, thin).lay(4, rock).lay(7, lava.max(dark)).lay(6, smoothstep(9.0, 3.0, h)).lay(5, icy.max(snow)).weights();
 
     let zone = if h < 0.0 {
         if river > 0.5 {

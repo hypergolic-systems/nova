@@ -53,9 +53,7 @@ namespace Nova.Client.Planet {
       public NovaTerrain.Ground Ground;
       public Material Ocean, Bed;
       public PQS Stock;
-      // The haze over the ground, given back when the eye leaves the water.
-      public float Haze, HazeHeight;
-      public Color HazeColour, Inside;
+      public Color Inside;
       public float Opacity = -1f, NearEnds;
     }
 
@@ -110,14 +108,12 @@ namespace Nova.Client.Planet {
       if (sea == null) return;
       var b = new Body {
         Ground = ground, Bed = bed, Stock = stock, Ocean = new Material(sea) { name = "Nova sea of " + body.bodyName },
-        Haze = bed.GetFloat(HazeId), HazeHeight = bed.GetFloat(HazeHeightId), HazeColour = bed.GetColor(HazeColourId), Inside = body.oceanFogColorStart,
+        Inside = body.oceanFogColorStart,
       };
       if (tiles == null) MakeTiles();
       Wear(b.Ocean);
       b.Ocean.SetFloat("_PlanetRadius", (float)ground.Info.Radius);
-      b.Ocean.SetFloat(HazeId, b.Haze);
-      b.Ocean.SetFloat(HazeHeightId, b.HazeHeight);
-      b.Ocean.SetColor(HazeColourId, b.HazeColour);
+      Air.Copy(bed, b.Ocean);
       b.Ocean.SetColor("_Below", b.Inside);
       bodies.Add(b);
     }
@@ -202,9 +198,10 @@ namespace Nova.Client.Planet {
         drawn = b;
         // Stock tints parts and sky by the same altitude (UnderwaterFog).
         b.Ocean.SetFloat(InsideId, under ? 1f : 0f);
-        b.Bed.SetFloat(HazeId, under ? 1f / 45f : b.Haze);
-        b.Bed.SetFloat(HazeHeightId, under ? 1e7f : b.HazeHeight);
-        b.Bed.SetColor(HazeColourId, under ? b.Inside : b.HazeColour);
+        // In place of the air.
+        b.Bed.SetFloat(HazeId, under ? 1f / 45f : 0f);
+        b.Bed.SetFloat(HazeHeightId, 1e7f);
+        b.Bed.SetColor(HazeColourId, b.Inside);
         foreach (Patch p in shown) Show(p);
       }
       if (b.Opacity != opacity) {

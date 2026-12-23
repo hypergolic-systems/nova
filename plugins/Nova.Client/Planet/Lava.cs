@@ -126,8 +126,7 @@ namespace Nova.Client.Planet {
         m.SetVector("_East", b.East);
         m.SetVector("_North", b.North);
         m.SetFloat("_PlanetRadius", (float)ground.Info.Radius);
-        foreach (string name in new[] { "_HazeDensity", "_HazeScaleHeight" }) m.SetFloat(name, bed.GetFloat(name));
-        m.SetColor("_HazeColour", bed.GetColor("_HazeColour"));
+        Air.Copy(bed, m);
       }
       // The trade wind, from the east.
       b.Steam.SetVector("_Wind", (b.East * -0.9f + b.North * 0.4f).normalized);

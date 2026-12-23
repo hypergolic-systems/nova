@@ -187,7 +187,6 @@ public static class LavaTests {
   // side by side all the same: on the line as on the patches.
   static void The_line_takes_over_unseen_from_low_down() {
     foreach (bool day in new[] { true, false }) foreach (float down in new[] { 6f, 12f, 30f }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
-      s.ground.SetFloat("_HazeDensity", 0);
       // A player's pixels: 60 degrees over 900 lines.
       Look(s, 0, down, 2 * Mathf.Rad2Deg * Mathf.Atan(Mathf.Tan(30 * Mathf.Deg2Rad) * W / 900));
       s.camera.transform.position -= s.camera.transform.forward * 1690;
@@ -385,7 +384,6 @@ public static class LavaTests {
   // colour that no lava has.
   static void The_lake_hides_the_ground_from_any_height() {
     foreach (float high in new[] { 1500f, 1750f, 2000f, 3000f, 6000f, 9000f, 20000f, 80000f }) using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
-      s.ground.SetFloat("_HazeDensity", 0);
       l.At(700);
       Lake(l);
       Line(l, false);

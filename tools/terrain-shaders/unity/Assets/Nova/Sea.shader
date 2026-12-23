@@ -25,7 +25,7 @@
 //               are drawn; farther off the waves are roughness.
 //   _Slant      float  the most samples of a texture along a slant.
 //   _Surf       float  0 to 1: how far the waves at the shore have come.
-//   _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight, _HazeColour
+//   _PlanetRadius, _Opacity, and the air: Air.cginc
 //               as the ground's.
 //   _Deep, _Shallow   the water's colour as seen (gamma), in full sun: over
 //               deep and shallow ground, as the globe has them
@@ -68,9 +68,9 @@ Shader "Nova/Sea" {
     _Skirts ("Skirts", Range(0,1)) = 0
     _PlanetRadius ("Planet radius", Float) = 600000
     _Opacity ("Opacity", Range(0,1)) = 1
-    _HazeDensity ("Haze density", Float) = 0
-    _HazeScaleHeight ("Haze scale height", Float) = 5000
-    _HazeColour ("Haze colour", Color) = (0.67,0.78,0.90,1)
+    _AirShape ("The air's shape (Air.cginc)", Vector) = (0,0,0,0)
+    _AirScatter ("What the air scatters", Vector) = (0,0,0,0)
+    _AirLoss ("What the air takes", Vector) = (0,0,0,0)
     _Deep ("Deep water", Color) = (0.046,0.117,0.214,1)
     _Shallow ("Shallows", Color) = (0.100,0.243,0.349,1)
     _Clear ("Clear shallows, close to", Color) = (0.16,0.50,0.52,1)

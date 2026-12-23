@@ -18,7 +18,7 @@
 // PER PLANET
 //   _East, _North  level at the lake (object), as long as 1
 //   _LakeM         the lake's radius, which is metres down the flow at its rim
-//   _Crust, _Relief, _Clock, _NearEnds, haze as LavaLook.cginc has them.
+//   _Crust, _Relief, _Clock, _NearEnds, the air as LavaLook.cginc has them.
 //
 // It is drawn twice, by two materials (LavaMeshes.Parts). First, before the
 // ground and writing depth, what is wholly lava: ground under it is then not

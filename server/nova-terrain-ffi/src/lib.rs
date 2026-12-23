@@ -37,7 +37,7 @@ use mesh::Job;
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 pub struct Handle {
     queue: Queue,

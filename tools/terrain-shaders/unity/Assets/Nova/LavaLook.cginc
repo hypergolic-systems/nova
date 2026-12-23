@@ -6,13 +6,13 @@
 
 #include "UnityCG.cginc"
 #include "Lighting.cginc"
+#include "Air.cginc"
 
 sampler2D _Crust, _Relief;
 // _Clock x: LavaTime.Flow; yz: cosine and sine of LavaTime.Lake.
 float4 _Clock;
-float4 _HazeColour;
 float3 _East, _North;
-float _Slant, _NearEnds, _PlanetRadius, _HazeDensity, _HazeScaleHeight;
+float _Slant, _NearEnds, _PlanetRadius;
 
 // A texture's width, m; LavaTime.PeriodS, LavaTime.Periods.
 #define LAVA_TILE 44.0
@@ -188,14 +188,6 @@ float3 seen (Skin s, float3 n, float3 up, float3 sun, float3 to, float night, fl
   float3 c = (rock * (max(dot(n, sun), 0) * beam + ambient) + shine * beam) * float3(1, 0.98, 0.98) * (1 - hot);
   return c + lerp(glow(s.plates, night), glow(s.heat, night), s.open) * (1 - 0.5 * c);
 }
-
-// The ground's haze (NovaTerrain.cginc) between two heights so far apart.
-float haze (float from, float to, float away) {
-  float h = max(_HazeScaleHeight, 1), a = exp(-max(from, 0) / h), b = exp(-max(to, 0) / h), climb = (to - from) / h;
-  float mean = abs(climb) < 0.01 ? 0.5 * (a + b) : (a - b) / climb;
-  return 1 - exp(-_HazeDensity * max(mean, 0) * away);
-}
-float3 haze_colour (float3 up, float3 sun) { return _HazeColour.rgb * (_LightColor0.rgb * saturate(dot(up, sun) * 2 + 0.2)); }
 
 // KSP's camera for what is near draws over the other's picture: what is seen
 // through is left to it, or it would be there twice (Sea.cginc).

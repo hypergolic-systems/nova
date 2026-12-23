@@ -4,7 +4,7 @@ using System.IO;
 using UnityEngine;
 
 // Draws the views build.sh exported: a line of views.txt is
-//   <name> <planet> <sun's height, degrees> <sun's bearing from ahead> <morph> <haze per km> <width> <height> [<field of view>]
+//   <name> <planet> <sun's height, degrees> <sun's bearing from ahead> <morph> <air: 0 or 1> <width> <height> [<field of view>]
 public static class Pictures {
   public static void All() {
     Debug.Log("NOVA drawing on " + SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
@@ -17,7 +17,7 @@ public static class Pictures {
     }
   }
 
-  static void View(string path, string planet, float high, float bearing, float morph, float haze, int w, int h, float fov) {
+  static void View(string path, string planet, float high, float bearing, float morph, float air, int w, int h, float fov) {
     using (var r = new BinaryReader(File.OpenRead(path + ".bin"))) {
       Func<Vector3> v3 = () => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
       int count = r.ReadInt32();
@@ -27,11 +27,14 @@ public static class Pictures {
       for (int i = 0; i < 8; i++) palette[i] = v3();
       using (var s = new Scene(planet == "Kerbin" ? Scene.Kerbin : planet == "Mun" ? Scene.Mun : Scene.Duna, palette)) {
         s.ground.SetFloat("_PlanetRadius", radius);
+        s.ground.SetFloat("_Patches", planet == "Kerbin" ? 1 : planet == "Duna" ? 0.7f : 0);
         var relief = File.Exists(path + ".relief") ? new BinaryReader(File.OpenRead(path + ".relief")) : null;
-        float nearest = 1e9f, farthest = 0;
+        float nearest = 1e9f, farthest = 0, high_up = 0;
         for (int k = 0; k < count; k++) {
           Vector3 at = v3(), offset = v3(), u = v3();
           var up4 = new Vector4(u.x, u.y, u.z, r.ReadSingle());
+          // The eye, from the planet's centre.
+          if (k == 0) high_up = (new Vector3(u.x, u.y, u.z) * up4.w - at).magnitude;
           int n = r.ReadInt32(), m = r.ReadInt32();
           var p = new Vector3[n]; var nm = new Vector3[n]; var mo = new System.Collections.Generic.List<Vector3>(n);
           var a = new System.Collections.Generic.List<Vector4>(n); var b = new System.Collections.Generic.List<Vector4>(n);
@@ -58,9 +61,7 @@ public static class Pictures {
         s.camera.nearClipPlane = Mathf.Max(0.3f, nearest * 0.4f);
         s.camera.farClipPlane = farthest * 1.1f;
         QualitySettings.shadowDistance = Mathf.Clamp(nearest * 60, 300, 10000);
-        s.ground.SetFloat("_HazeDensity", haze / 1000);
-        if (planet == "Duna") s.ground.SetColor("_HazeColour", new Color(0.80f, 0.62f, 0.50f));
-        if (haze > 0) s.camera.backgroundColor = s.ground.GetColor("_HazeColour");
+        if (air > 0) { s.Air(planet, radius); s.Sky(up, high_up, toSun); }
         var shot = s.Shoot(w, h, 4);
         var samples = s.Samples(w, h);
         File.WriteAllBytes(path + ".png", shot.EncodeToPNG());

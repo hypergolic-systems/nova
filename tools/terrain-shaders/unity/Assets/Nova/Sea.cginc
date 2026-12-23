@@ -4,13 +4,14 @@
 
 #include "UnityCG.cginc"
 #include "Lighting.cginc"
+#include "Air.cginc"
 
 sampler2D _Swell, _Chop, _Ripple, _Lace;
 float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
-float4 _Sun, _Reach, _Rough, _TexOffset, _Up, _HazeColour;
+float4 _Sun, _Reach, _Rough, _TexOffset, _Up;
 float3 _Deep, _Shallow, _Clear, _Sky, _Below;
-float _Slant, _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity, _HazeDensity, _HazeScaleHeight;
+float _Slant, _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity;
 
 #define PERIOD 12500.0
 
@@ -40,6 +41,8 @@ struct v2f {
   // gusts, where vertices are close enough to carry them.
   float4 low : TEXCOORD2;
   float4 top : TEXCOORD3;
+  // air_between the eye and there.
+  float4 air : TEXCOORD4;
 };
 
 float2 times (float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
@@ -113,14 +116,6 @@ float wide_gusts (float3 at) { return 0.5 + 0.60 * (wide(at, 5000) - 0.5) + 0.35
 
 // ---- Light
 
-// The share of the light on its way that the haze takes: the ground's rule
-// (NovaTerrain.cginc), from the eye to a place on the level.
-float haze (float from, float away) {
-  float h = max(_HazeScaleHeight, 1), a = exp(-max(from, 0) / h), climb = -from / h;
-  float mean = abs(climb) < 0.01 ? 0.5 * (a + 1) : (a - 1) / climb;
-  return 1 - exp(-_HazeDensity * max(mean, 0) * away);
-}
-
 // The sky a mirror to `way` shows, as light and not as seen. KSP's sky over
 // Kerbin was measured with the Sun 4 degrees down, 6, 25 and 75 up, at the
 // horizon and high; it is dark 15 degrees down. It has no red in it.
@@ -154,6 +149,7 @@ v2f vert (appdata v) {
   o.pos = UnityObjectToClipPos(float4(at + up * h, 1));
   o.bed.w = o.pos.w;
   float set = dot(toward_sun(), up);
+  o.air = air_between(_Up.xyz * _Up.w + eye, _Up.xyz * _Up.w + at, toward_sun());
   o.low = float4(at_hour(set, float3(70, 84, 84), float3(118, 150, 180), float3(140, 180, 208), float3(200, 210, 210)), altitude(eye));
   o.top = float4(at_hour(set, float3(9, 17, 26), float3(11, 23, 50), float3(14, 30, 67), float3(35, 63, 119)), wide_gusts(at));
   return o;
@@ -393,10 +389,7 @@ float4 frag (v2f i) : SV_Target {
   // Sand it has just left is darker; no line from farther off.
   solid = lerp(0.22 * smoothstep(0, 5, shore) * smoothstep(2000, 400, away), solid, edge);
 
-  [branch] if (_HazeDensity > 0) {
-    float3 glow = _HazeColour.rgb * (_LightColor0.rgb * saturate(set * 2 + 0.2));
-    c = lerp(c, glow * solid, haze(i.low.w, away));
-  }
+  c = through_air(c, i.air, solid);
 #ifdef NOVA_COUNT
   return float4(_Show > 1.5 ? p.lace : _Show > 0.5 ? p.planes : float3(samples / 32, 0, 0), 1);
 #endif

@@ -3,7 +3,7 @@
 #
 #   build.sh            textures if they are missing or old, then the three bundles
 #   build.sh test       the shader's tests, on a Linux bundle built first
-#   build.sh draw [names]  the views of views.sh, or those named, to tmp/terrain-shaders/*.png
+#   build.sh draw [name...]   the views of views.sh, to tmp/terrain-shaders/*.png, likewise
 #   build.sh textures   make the textures again
 #   build.sh sea        the sea's three bundles alone (bundles makes them too)
 #   build.sh sea-test, sea-draw    as test and draw, for the sea
@@ -33,7 +33,7 @@ unity() { # method, and the editor's own arguments
     --exclude '*.meta' --exclude '/Assets/Nova/*.asset' "$here/unity/" "$project/"
   # The client's own waves, which the sea's shaders are tested against.
   mkdir -p "$project/Assets/Client"
-  cp "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/ReliefFrame,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes}.cs "$project/Assets/Client/"
+  cp "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/ReliefFrame,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes,Planet/Air}.cs "$project/Assets/Client/"
   LD_LIBRARY_PATH="$unity_libs" DISPLAY="${DISPLAY:-:1}" /usr/bin/unity --no-banner --non-interactive run "$project" \
     --editor-version 2019.4.18f1 --timeout 1500 --log-file "$log" --no-tail -- "$@" -executeMethod "$method" || rc=$?
   grep -E '^NOVA|error CS|[Ss]hader error' "$log" | awk '!seen[$0]++' || true
@@ -49,7 +49,7 @@ fresh_textures() { # the last file it writes is older than the script, or missin
   if [ ! "$NOVA_TEXTURES/13-scrub-normal.png" -nt "$here/make_textures.py" ]; then textures; fi
 }
 
-view() { # name planet sun-height sun-bearing morph haze/km, then terrain-export's arguments
+view() { # name planet sun-height sun-bearing morph air, then terrain-export's arguments
   local name=$1 planet=$2 set="$3 $4 $5 $6"
   shift 6
   [ -z "$ONLY" ] || [[ " $ONLY " == *" $name "* ]] || return 0
@@ -63,7 +63,7 @@ sea_bundles() {
     install -D "$project/Bundles/sea-$p/nova-sea" "$out/bundles/$p/nova-sea"
   done
 }
-sea_view() { # name sun-height sun-bearing haze/km instants, then terrain-export's arguments
+sea_view() { # name sun-height sun-bearing air instants, then terrain-export's arguments
   local name=$1 set="$2 $3 0 $4 1280 720 $5"
   shift 5
   "$here/export/target/release/terrain-export" Kerbin "$@" -o "$NOVA_VIEWS/$name.bin"
