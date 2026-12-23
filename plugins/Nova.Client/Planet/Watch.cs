@@ -134,19 +134,10 @@ namespace Nova.Client.Planet {
       return answer;
     }
 
-    // Of the drawn ground there, between its vertices, m from the centre.
+    // Of the drawn ground there, m from the centre; NaN in a cave's opening.
     static double DrawnRadius(Node n, Vector3d dir) {
-      Cube.FaceOf(V(dir), out double u, out double v);
-      double cells = 32.0 * (1u << (int)n.Key.Level);
-      double x = (u + 1.0) / 2.0 * cells - 32.0 * n.Key.X, y = (v + 1.0) / 2.0 * cells - 32.0 * n.Key.Y;
-      int i = Mathf.Clamp((int)x, 0, 31), j = Mathf.Clamp((int)y, 0, 31);
-      x -= i; y -= j;
       Vector3[] all = n.Patch.Mesh.vertices;
-      // On the plane of each vertex triple a direction meets a radius that is
-      // near enough the mean of theirs; the planet's bulge is the difference.
-      Vector3d P(int a, int b) => n.Patch.Centre + (Vector3d)all[(j + b) * 33 + i + a];
-      Vector3d on = (P(0, 0) * (1 - x) + P(1, 0) * x) * (1 - y) + (P(0, 1) * (1 - x) + P(1, 1) * x) * y;
-      return Vector3d.Dot(on, dir);
+      return PatchGrid.Radius(n.Key, V(dir), n.Patch.Mesh.triangles, k => V(n.Patch.Centre + (Vector3d)all[k]));
     }
   }
 }

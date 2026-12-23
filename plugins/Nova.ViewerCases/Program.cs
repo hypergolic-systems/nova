@@ -73,6 +73,7 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: so has bed that is deep only since an edit not drawn yet", ChangeCases.DeepSoon);
       Run("Nova's ground: the lava from afar is made again with every change of the edits", ChangeCases.Renewed);
       Run("Nova's ground: what hides behind what is judged again when the ground changes under a still eye", ChangeCases.Judged);
+      Run("Nova's ground: where triangles are cut away for a cave there is none over the eye", GridCases.Cut);
       Run("Nova's ground: a cave and its opening are drawn together or not at all", ChangeCases.Cave);
       Run("Nova's ground: a change at the cave is drawn whenever the camera comes there", ChangeCases.Arrivals);
       Run("Nova's ground: no change at the cave waits for ever", ChangeCases.Jumps);
