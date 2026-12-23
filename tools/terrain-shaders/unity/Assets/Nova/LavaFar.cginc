@@ -69,7 +69,10 @@ v2f vert (appdata v) {
     p += v.right * (side * reach * metre);
   }
   float in_front = o.pos.w;
-  float4 near = UnityObjectToClipPos(float4(lerp(p, eye, 0.006), 1));
+  // The lake lies in a hollow, which coarse ground fills: farther off it is
+  // brought nearer.
+  float nearer = v.flow.w > 0.5 ? lerp(0.006, 0.015, smoothstep(2500, 6000, away)) : 0.006;
+  float4 near = UnityObjectToClipPos(float4(lerp(p, eye, nearer), 1));
   if (near.w > 0) o.pos.z = near.z / near.w * o.pos.w;
   // Nearer than any of it is seen there is none: a triangle lies wholly
   // nearer, or is clipped by the pixel.
@@ -110,14 +113,21 @@ float4 frag (v2f i) : SV_Target {
     lit = lerp(exp(-3.2 * h) * smoothstep(1, 0.5, h), 1, point_like);
   }
   float cover = saturate(0.5 - d / max(fwidth(d), 1e-3));
+#ifdef NOVA_HIDE
+  // While the patches are whole they hide it themselves, and they are hidden
+  // too: not before the line is all but whole. A stream thinner than it is
+  // drawn hides nothing: it lies over itself in every bend.
+  float whole = max(smoothstep(NEAR_MID - 100, NEAR_MID, away), _Alone) * i.flow.z;
+  return float4(0, 0, 0, cover * (lake > 0.5 ? share * left : smoothstep(0.7, 1, share)) * whole);
+#endif
   // A dim line is still a line to an eye used to the dark.
   float gain = share * lerp(1, 1 + 8 * (1 - share), night) * left;
   // The patches' (LavaOnGround.cginc).
   float pixel = pixel_on(to, up, away, qx, qy), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
   float far = lake > 0.5 ? 36 : 22;
-  float crust = lake > 0.5 ? 0.30 : i.more.x;
-  float3 c = 0, mean = far_glow(crust, night), ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
-  float3 rock = 0.18 * (1 - bare_of(crust)) * (saturate(dot(up, sun)) * _LightColor0.rgb + ambient);
+  float bare = lake > 0.5 ? LAKE_BARE : bare_of(i.more.x);
+  float3 c = 0, mean = bare_glow(bare, night), ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
+  float3 rock = 0.18 * (1 - bare) * (saturate(dot(up, sun)) * _LightColor0.rgb + ambient);
   [branch] if (cover > 0) {
     [branch] if (pixel < far) {
       float bank = 1 - smoothstep(0, 5, -d);

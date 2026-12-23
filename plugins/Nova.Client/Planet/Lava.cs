@@ -104,7 +104,7 @@ namespace Nova.Client.Planet {
       bundle.Unload(false);
       if (onGround == null || ribbon == null || steam == null) return "Nova's lava (" + File + ") is not whole.";
       // The newest of what is in it, and of what is set here.
-      if (skin[0] == null || skin[1] == null || !new Material(onGround).HasProperty(SlantId) || !new Material(ribbon).HasProperty(LeftId)) return "Nova's lava (" + File + ") is older than Nova.Client.dll beside it.";
+      if (skin[0] == null || skin[1] == null || !new Material(onGround).HasProperty(SlantId) || !new Material(ribbon).HasProperty(LeftId) || new Material(ribbon).passCount < 2) return "Nova's lava (" + File + ") is older than Nova.Client.dll beside it.";
       foreach (Shader s in new[] { onGround, ribbon, steam }) {
         if (!s.isSupported) return "Nova's lava (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
       }

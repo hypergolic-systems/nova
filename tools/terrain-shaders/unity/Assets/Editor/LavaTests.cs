@@ -29,6 +29,9 @@ public static class LavaTests {
     A_skirt_is_the_surface_over_it();
     The_line_takes_over_unseen();
     The_lake_is_taken_over_unseen();
+    The_lake_hides_the_ground_from_any_height();
+    Coarse_ground_does_not_cut_the_lake();
+    Its_seams_keep_their_light_from_any_height();
     What_is_left_of_the_lake_is_seen_from_afar();
     The_ground_under_it_is_not_drawn();
     The_ground_is_drawn_wherever_it_shows();
@@ -197,29 +200,118 @@ public static class LavaTests {
   // The lake's plates lie the same way and at the same places in both: seen
   // about its middle, half way to its rim, and at the rim.
   static void The_lake_is_taken_over_unseen() {
-    const int n = 129;
-    foreach (float off in new[] { 0f, 170f, 300f }) using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+    foreach (float off in new[] { 0f, 170f, 300f }) foreach (bool ground in new[] { false, true }) using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
       l.At(700);
-      var p = new LavaMeshes.OnGround[n * n];
-      var t = new List<int>();
-      for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
-        float x = (i / 64f - 1) * 500, z = (j / 64f - 1) * 500;
-        // As the ribbon has it: round about the way between two nodes.
-        float e = 330 - new Vector2(x, Mathf.Max(Mathf.Abs(z) - 30, 0)).magnitude;
-        p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = new Vector4(0, 0, 1, 0), Flow = new Vector4(330, x, 0.4f, 0.45f), Edge = new Vector4(e, 1, e, 1) };
-        if (i < n - 1 && j < n - 1) { int k = j * n + i; t.AddRange(new[] { k, k + n, k + 1, k + 1, k + n, k + n + 1 }); }
-      }
-      l.LakeM(330);
-      var at = new Vector3(0, 0, -5000);
-      var g = l.Over(p, t.ToArray(), at, Vector3.zero, new Vector4(0, 1, 0, (float)R), 200, 0);
+      var g = Lake(l);
+      if (ground) Behind(s, Sunlit);
       Look(s, 1699, 90, 6);
-      s.camera.transform.position += at + new Vector3(off, 0, 0.6f * off);
+      s.camera.transform.position += Middle + new Vector3(off, 0, 0.6f * off);
       s.camera.nearClipPlane = 5;
-      var near = Keep("lake-near-" + off, s.Shoot(W, W));
+      var near = Keep("lake-near-" + off + ground, s.Shoot(W, W));
       UnityEngine.Object.DestroyImmediate(g.gameObject);
       Line(l, false);
-      var d = Apart(near, Keep("lake-far-" + off, s.Shoot(W, W)));
-      Check("the line's lake is the patches' where it takes over, " + off + " m east of its middle", d[0] < 14, Said(d));
+      var d = Apart(near, Keep("lake-far-" + off + ground, s.Shoot(W, W)));
+      Check("the line's lake is the patches' where it takes over, " + off + " m east of its middle" + (ground ? ", on sunlit ground" : ""), d[0] < 14, Said(d));
+    }
+    // Both, as in the game, from where the line begins to where the patches end.
+    foreach (bool day in new[] { true, false }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
+      l.At(700);
+      Lake(l);
+      Line(l, false);
+      Behind(s, day ? Sunlit : Sunlit * 0.03f);
+      float worst = 0, at = 0, usual = 0; int steps = 0;
+      Texture2D was = null;
+      for (float high = 1150; high < 2400; high += 25) {
+        // The same ground, whatever the height.
+        Look(s, high, 90, 2 * Mathf.Rad2Deg * Mathf.Atan(200 / high));
+        s.camera.transform.position += Middle;
+        s.camera.nearClipPlane = 5;
+        var now = s.Shoot(W, W);
+        if (was != null) { float d = Apart(was, now)[0]; usual += d; steps++; if (d > worst) { worst = d; at = high; } }
+        was = now;
+      }
+      usual /= steps;
+      Check((day ? "by day" : "at night") + " there is no height at which the lake changes", worst < 2 + 2 * usual, "at most " + worst.ToString("0.00") + " of 255, at " + at + " m, and " + usual.ToString("0.00") + " as a rule, every 25 m");
+    }
+  }
+
+  static readonly Color Sunlit = new Color(0.36f, 0.40f, 0.30f);
+  // The lake's middle, as Line has it.
+  static readonly Vector3 Middle = new Vector3(0, 0, -5000);
+  // Level ground under the lava, of one colour.
+  static void Behind(Scene s, Color colour, float up = -0.5f) {
+    var under = GameObject.CreatePrimitive(PrimitiveType.Plane);
+    under.transform.SetParent(s.root.transform, false);
+    under.transform.localPosition = new Vector3(0, up, 0);
+    under.transform.localScale = Vector3.one * 4000;
+    var m = new Material(Shader.Find("Hidden/Internal-Colored")) { renderQueue = 2000, color = colour };
+    m.SetInt("_SrcBlend", (int)BlendMode.One); m.SetInt("_DstBlend", (int)BlendMode.Zero);
+    m.SetInt("_ZTest", (int)CompareFunction.LessEqual); m.SetInt("_ZWrite", 1);
+    under.GetComponent<Renderer>().sharedMaterial = m;
+  }
+  // The lake on a patch, as the ribbon has it: round about the way between
+  // two nodes.
+  static Renderer Lake(LavaScene l) {
+    const int n = 129;
+    var p = new LavaMeshes.OnGround[n * n];
+    var t = new List<int>();
+    for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+      float x = (i / 64f - 1) * 500, z = (j / 64f - 1) * 500, e = 330 - new Vector2(x, Mathf.Max(Mathf.Abs(z) - 30, 0)).magnitude;
+      p[j * n + i] = new LavaMeshes.OnGround { Position = new Vector3(x, 0, z), Normal = Vector3.up, Way = new Vector4(0, 0, 1, 0), Flow = new Vector4(330, x, 0.4f, 0.45f), Edge = new Vector4(e, 1, e, 1) };
+      if (i < n - 1 && j < n - 1) { int k = j * n + i; t.AddRange(new[] { k, k + n, k + 1, k + 1, k + n, k + n + 1 }); }
+    }
+    l.LakeM(330);
+    return l.Over(p, t.ToArray(), Middle, Vector3.zero, new Vector4(0, 1, 0, (float)R), 200, 0);
+  }
+
+  // Over the lake, so many metres each way about its middle.
+  static void Above(Scene s, float high, float metres) {
+    Look(s, high, 90, 2 * Mathf.Rad2Deg * Mathf.Atan(metres / high));
+    s.camera.transform.position += Middle;
+    s.camera.nearClipPlane = 5;
+  }
+
+  // Dark crust hides sunlit ground: none of it shows in the lake. Ground of a
+  // colour that no lava has.
+  static void The_lake_hides_the_ground_from_any_height() {
+    foreach (float high in new[] { 1500f, 1750f, 2000f, 3000f, 6000f, 9000f, 20000f, 80000f }) using (var s = Lit(true)) using (var l = new LavaScene(s, Up)) {
+      s.ground.SetFloat("_HazeDensity", 0);
+      l.At(700);
+      Lake(l);
+      Line(l, false);
+      Behind(s, new Color(0, 0, 0.6f));
+      Above(s, high, 215);
+      // As many pixels as a player's screen has there.
+      int lines = Mathf.Clamp((int)(1080 * 430 / (2 * high * Mathf.Tan(30 * Mathf.Deg2Rad))), 4, W);
+      var c = Keep("hides-" + high, s.Shoot(lines, lines)).GetPixels();
+      float most = c.Max(p => p.b - p.r);
+      Check("no ground shows through the lake from " + high + " m", most < 0.08f, "at most " + most.ToString("0.00") + " of its 0.60");
+    }
+  }
+
+  // Ground so far off is coarse, and stands some pixels over the lake.
+  static void Coarse_ground_does_not_cut_the_lake() {
+    foreach (float high in new[] { 6000f, 9000f, 20000f, 40000f }) using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Line(l, false);
+      Behind(s, Color.black, 0.01f * high);
+      Above(s, high, 215);
+      float least = s.Shoot(16, 16).GetPixels().Min(p => p.r);
+      Check("ground " + 0.01f * high + " m over the lake does not cut it from " + high + " m", least > 0.01f, "at its dimmest " + least.ToString("0.00"));
+    }
+  }
+
+  // Seams thinner than a pixel are dimmer, not gone.
+  static void Its_seams_keep_their_light_from_any_height() {
+    foreach (bool day in new[] { true, false }) using (var s = Lit(day)) using (var l = new LavaScene(s, Up)) {
+      l.At(700);
+      Line(l, true);
+      Func<float, int, Color> mean = (high, lines) => { Above(s, high, 215); return Mean(Keep("seams-" + day + high, s.Shoot(lines, lines)).GetPixels()); };
+      Color near = mean(500, 1024);
+      foreach (float high in new[] { 1700f, 3000f, 4500f, 6000f, 9000f, 14000f, 20000f, 80000f }) {
+        Color far = mean(high, Mathf.Clamp((int)(1080 * 430 / (2 * high * Mathf.Tan(30 * Mathf.Deg2Rad))), 4, 1024));
+        float off = Mathf.Max(Mathf.Abs(near.r - far.r), Mathf.Abs(near.g - far.g));
+        Check((day ? "by day" : "at night") + " the lake is as bright from " + high + " m as from beside it", off < 0.05f, far + " for " + near);
+      }
     }
   }
 

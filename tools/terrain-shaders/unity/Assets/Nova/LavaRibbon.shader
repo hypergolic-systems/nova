@@ -33,10 +33,25 @@ Shader "Nova/LavaRibbon" {
   }
   SubShader {
     Tags { "Queue"="Transparent-20" "RenderType"="Transparent" "IgnoreProjector"="True" }
+    // First what is wholly lava hides the ground, which is brighter by day than
+    // crust is. Twice over is no darker than once.
+    Pass {
+      Tags { "LightMode"="ForwardBase" }
+      Blend Zero OneMinusSrcAlpha
+      ZWrite Off
+      Cull Off
+      CGPROGRAM
+      #pragma target 3.5
+      #pragma vertex vert
+      #pragma fragment frag
+      #define NOVA_HIDE
+      #include "LavaFar.cginc"
+      ENDCG
+    }
     Pass {
       Tags { "LightMode"="ForwardBase" }
       // Nothing is added where the ribbon lies over itself, as in every bend
-      // seen from far; and its crust is the black ground's.
+      // seen from far.
       BlendOp Max
       Blend One One
       ZWrite Off

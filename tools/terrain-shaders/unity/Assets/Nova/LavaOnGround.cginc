@@ -80,9 +80,9 @@ float4 frag (v2f i) : SV_Target {
     [branch] if (in_lake < 1) s = flowing(lake, lx, ly, i.flow.z * float2(dot(i.way.xyz, _East), dot(i.way.xyz, _North)), crust, blur);
     [branch] if (in_lake > 0) {
       Skin l = standing(lake, lx, ly, edge, i.flow.w, saturate(pixel / 14 - 0.3));
-      s.heat = lerp(s.heat, l.heat, in_lake); s.slope = lerp(s.slope, l.slope, in_lake); s.grain = lerp(s.grain, l.grain, in_lake); s.height = lerp(s.height, l.height, in_lake);
+      s = over_to(s, l, in_lake);
     }
-    s.heat *= 1 - 0.9 * sea;
+    s.heat *= 1 - 0.9 * sea; s.plates *= 1 - 0.9 * sea;
     float bumps = saturate(1.4 - away / 500);
     float3 m = normalize(n - (_East * s.slope.x + _North * s.slope.y) * (2.2 * bumps));
     float3 ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(m), 1)), 0);

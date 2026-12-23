@@ -32,8 +32,9 @@ static float samples = 0;
 #endif
 
 struct Skin {
-  // 1: bare melt, 0: cold.
-  float heat;
+  // 1: bare melt, 0: cold. Where cracks are thinner than a pixel, `open` is
+  // the share of it that is so hot, and the rest is as warm as `plates`.
+  float heat, plates, open;
   // The skin's slope east and north; its height; light and dark.
   float2 slope;
   float height, grain;
@@ -47,6 +48,24 @@ float2 shift (float n, float k) {
 // is mostly dark.
 float cover_of (float crust) { float bare = 1 - saturate(crust); return 1 - 0.60 * bare * bare * bare; }
 
+// How much c.r grows in a texture's width (LavaCrust.shader's plates, 9 of them);
+// its mean, about; how a crack dims with a pixel's width (LavaTests holds the
+// light to what it is near).
+#define CRACKS (9 * 2.4)
+#define CRACK_FAR 0.5
+#define CRACK_DIM 0.3
+
+// Two skins, one going over into the other.
+Skin over_to (Skin a, Skin b, float w) {
+  a.heat = lerp(a.heat, b.heat, w);
+  a.plates = lerp(a.plates, b.plates, w);
+  a.open = lerp(a.open, b.open, w);
+  a.slope = lerp(a.slope, b.slope, w);
+  a.height = lerp(a.height, b.height, w);
+  a.grain = lerp(a.grain, b.grain, w);
+  return a;
+}
+
 // One laying of the skin. `crust`: the share of it that is under plates.
 Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
   Skin s;
@@ -56,11 +75,17 @@ Skin skin_at (float2 uv, float2 dx, float2 dy, float crust, float blur) {
   // Bare where no plate has formed yet.
   float plate = smoothstep(crust + soft, crust - soft, c.g);
   float wide = lerp(0.36, 0.13, crust);
-  float crack = smoothstep(wide * (1 + blur), wide * (0.35 - 0.35 * blur), c.r + 0.12 * (r.a - 0.5));
+  // What a pixel covers either way, as c.r counts: over so much it is a mean,
+  // that is nowhere as low as in a crack. A crack is then drawn as wide as the
+  // pixel, and as much dimmer.
+  float over = min(CRACK_FAR, max(0.5 * CRACKS * sqrt(max(dot(dx, dx), dot(dy, dy))) - 0.04, 0));
+  float crack = smoothstep(wide * (1 + blur) + over, wide * (0.35 - 0.35 * blur) + 0.1 * over, c.r + 0.12 * (r.a - 0.5));
   float fine = smoothstep(0.16, 0.03, c.b) * (1 - crust) * (1 - blur);
   float melt = 0.92 + 0.45 * (r.b - 0.5) + 0.16 * (c.a - 0.5) - 0.12 * crust;
   float cold = 0.06 + (0.40 * exp(-6 * c.r) + 0.10 * c.a + 0.30 * fine) * (1 - 0.72 * crust);
   s.heat = lerp(melt, cold, plate * (1 - crack));
+  s.plates = lerp(melt, cold, plate);
+  s.open = 0.675 * wide / (0.675 * wide + CRACK_DIM * over);
   s.slope = (r.rg - 0.5) * lerp(0.6, 1.6, plate);
   s.height = r.b;
   s.grain = (c.g - 0.5) * 0.5 + (r.b - 0.5) * 0.9;
@@ -109,12 +134,7 @@ Skin flowing (float2 q, float2 dx, float2 dy, float2 pace, float crust, float bl
   [branch] if (w < 1) b = laid(q, dx, dy, pace, crust, blur, t + 0.5, 1);
   // Plate by plate, not all through each other; but one that is laid anew is
   // not there at all.
-  w = smoothstep(0.1, 0.9, w + 1.6 * w * (1 - w) * (a.grain - b.grain));
-  a.heat = lerp(b.heat, a.heat, w);
-  a.slope = lerp(b.slope, a.slope, w);
-  a.height = lerp(b.height, a.height, w);
-  a.grain = lerp(b.grain, a.grain, w);
-  return a;
+  return over_to(b, a, smoothstep(0.1, 0.9, w + 1.6 * w * (1 - w) * (a.grain - b.grain)));
 }
 
 // The lake's, at a place about its middle: wide plates that turn as one, with
@@ -145,7 +165,10 @@ float3 glow (float heat, float night) {
 // The mean light of a skin too far to see its plates (LavaTests holds it to
 // theirs), and the share of it that is bare.
 float bare_of (float crust) { return 0.21 + 1 - cover_of(crust); }
-float3 far_glow (float crust, float night) { return lerp(glow(0.12, night), glow(0.70, night), bare_of(crust)); }
+float3 bare_glow (float bare, float night) { return lerp(glow(0.12, night), glow(0.70, night), bare); }
+float3 far_glow (float crust, float night) { return bare_glow(bare_of(crust), night); }
+// The lake's plates are wide: less of it is bare than of any flow.
+#define LAKE_BARE 0.18
 
 // The Sun's way (object). KSP puts it out at night, and there is none then.
 float3 to_sun (float3 up) {
@@ -158,12 +181,12 @@ float night_of (float3 up, float3 sun) { return 1 - smoothstep(-0.12, 0.12, dot(
 // What is seen of a skin: rock in the Sun, and what it gives off.
 float3 seen (Skin s, float3 n, float3 up, float3 sun, float3 to, float night, float3 ambient) {
   float3 beam = _LightColor0.rgb * smoothstep(-0.06, 0.04, dot(up, sun));
-  float hot = saturate(s.heat * 1.6 - 0.3);
+  float hot = lerp(saturate(s.plates * 1.6 - 0.3), saturate(s.heat * 1.6 - 0.3), s.open);
   // Fresh crust is glass: it shines like dull metal.
   float rock = 0.105 + 0.07 * s.grain;
   float shine = pow(saturate(dot(n, normalize(sun + to))), 18) * 0.20;
   float3 c = (rock * (max(dot(n, sun), 0) * beam + ambient) + shine * beam) * float3(1, 0.98, 0.98) * (1 - hot);
-  return c + glow(s.heat, night) * (1 - 0.5 * c);
+  return c + lerp(glow(s.plates, night), glow(s.heat, night), s.open) * (1 - 0.5 * c);
 }
 
 // The ground's haze (NovaTerrain.cginc) between two heights so far apart.

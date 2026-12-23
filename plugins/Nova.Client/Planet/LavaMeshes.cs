@@ -130,7 +130,7 @@ namespace Nova.Client.Planet {
       var mesh = Ground(points, 3, new ushort[] { 0, 1, 2 }, 3, new Bounds());
       RenderTexture before = RenderTexture.active, small = RenderTexture.GetTemporary(8, 8, 24);
       RenderTexture.active = small;
-      foreach (Material m in all) if (m.SetPass(0)) Graphics.DrawMeshNow(mesh, Matrix4x4.identity);
+      foreach (Material m in all) for (int pass = 0; pass < m.passCount; pass++) if (m.SetPass(pass)) Graphics.DrawMeshNow(mesh, Matrix4x4.identity);
       RenderTexture.active = before;
       RenderTexture.ReleaseTemporary(small);
       Object.DestroyImmediate(mesh);
