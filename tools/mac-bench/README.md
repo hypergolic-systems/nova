@@ -7,7 +7,7 @@ records every frame's time and a picture of each view, and quits it.
 ```
 tools/mac-bench/bench.py run stock --out tmp/mini/stock                                    # stock's ground, 8 places, twice: ~25 min
 tools/mac-bench/bench.py run stock --out tmp/mini/try --places tools/mac-bench/places/pad.txt --repeat 1 --seconds 5    # ~3 min
-tools/mac-bench/refresh-nova.sh terrain-ksp                                                # ~/ksp-bench/nova, from what is committed there
+tools/mac-bench/refresh-nova.sh main                                                       # ~/ksp-bench/nova, from what is committed there
 tools/mac-bench/bench.py run nova --out tmp/mini/nova --places tools/mac-bench/places/nova.txt      # ~40 min
 tools/mac-bench/bench.py state                                                             # what runs there now
 ```
