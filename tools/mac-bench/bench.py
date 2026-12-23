@@ -99,6 +99,9 @@ class Stock:
         v = self.d("bench_view")
         return (v.get("stock_quads"), v.get("stock_quads_drawn")), False
 
+    def count_afresh(self):
+        pass
+
     def extra(self):
         return {}
 
@@ -141,10 +144,12 @@ def measure(ksp, world, p, above, args, picture, small):
     ground = settle(world)
     d("bench_ui", on=False)  # a new window size may have brought it back
     busy = others(ksp.pid)
+    world.count_afresh()
     raw = record(ksp, args.seconds)
+    extra = world.extra()
     row = {"place": p["name"], "above": above, "ground": ground, "machine": busy, "screen": raw["screen"], "vsync": raw["vsync"],
            "target_fps": raw["target_fps"], "focused": raw["focused"], **summary(raw), "gpu_use": gpu_after(), "view": d("bench_view"), "raw": raw}
-    row.update(world.extra())
+    row.update(extra)
     if picture:
         ksp.picture(picture)
         row["picture"] = picture
@@ -235,6 +240,8 @@ def run(args):
         for n in range(1, args.repeat + 1):
             for p in todo:
                 world.bring(p)
+                if args.running:
+                    world.pause(False)
                 for above in p["heights"]:
                     name = f"{args.out}/{args.install}-{p['name']}-{above:.0f}.png"
                     row = measure(ksp, world, p, above, args, name if n == 1 else None, small=n == 1 and not args.no_small)
@@ -289,6 +296,7 @@ def main():
     r.add_argument("--repeat", type=int, default=2)
     r.add_argument("--seconds", type=float, default=15)
     r.add_argument("--no-small", action="store_true", help="leave out the small window")
+    r.add_argument("--running", action="store_true", help="leave the clock running: physics, and a craft that stands there")
     r.add_argument("--motion", action="store_true", help="also fly down onto each place, and low over it")
     for name in ("start", "info", "stop", "cmd"):
         s = sub.add_parser(name)

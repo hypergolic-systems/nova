@@ -88,5 +88,8 @@ class Nova:
     def coming(self):
         return self.hook("planet").get("waiting_for") or 0, True
 
+    def count_afresh(self):
+        self.hook("planet", reset="true")
+
     def extra(self):
         return {"nova": self.hook("planet")}
