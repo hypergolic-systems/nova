@@ -18,6 +18,10 @@ pub struct TestServer {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// `--dev`, whose ports are fixed, on free ones: a developer's server, or
+/// another test's, may hold them.
+pub const DEV_ON_FREE_PORTS: [&str; 9] = ["--dev", "--control-port", "0", "--topics-port", "0", "--debug-port", "0", "--realtime-port", "0"];
+
 impl TestServer {
     /// Start the server as the mod would (no `--dev`, random token, random
     /// ports, a pipe on stdin), with `--lockstep` (and so

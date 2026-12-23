@@ -529,16 +529,22 @@ fn the_shipped_definitions_of_the_slices_seven_parts_are_novas_design_for_them()
     assert!(slice.parts.iter().enumerate().all(|(i, p)| p.tanks.is_some() == (i == 2)));
 }
 
-#[test]
-fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
+/// A real install's GameData, where there is one.
+fn stock_gamedata() -> Option<PathBuf> {
     let dir = match std::env::var_os("KSP_GAMEDATA") {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../game/GameData"),
     };
     if !dir.is_dir() {
         eprintln!("no KSP install at {}: skipped", dir.display());
-        return;
+        return None;
     }
+    Some(dir)
+}
+
+#[test]
+fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
+    let Some(dir) = stock_gamedata() else { return };
     let began = std::time::Instant::now();
     let c = Catalog::from_dirs(Some(&dir), &[shipped_definitions(), extracted_definitions()]);
     println!("{} parts, {} resources, {} crafts in {:?}", c.parts().count(), c.resources().count(), c.crafts().count(), began.elapsed());
@@ -569,15 +575,60 @@ fn a_real_ksp_install_has_every_part_the_shipped_definitions_name() {
         let (mut real, mut fixture) = ((**c.part(name).unwrap()).clone(), (**shaped.part(name).unwrap()).clone());
         real.file.clear();
         fixture.file.clear();
-        // The shapes are assembled from the install's `.mu` models, which
+        // The shapes and colliders are assembled from the install's `.mu` models, which
         // the stock-shaped fixture (configs only) has none of; what they
         // are is `tests/meshes.rs`'s to check against the install.
         real.shapes.clear();
         fixture.shapes.clear();
+        real.colliders.clear();
+        fixture.colliders.clear();
         assert_eq!(real, fixture);
     }
     assert_eq!(c.craft("slice").unwrap(), shaped.craft("slice").unwrap());
     assert!(c.parts().all(|p| !p.title.is_empty() && !p.title.starts_with('#')), "stock's dictionary has every stock title");
+}
+
+/// THERM-2: which way stock's fixed radiators face, from their own models
+/// and attach nodes: the two flat panels outward, away from what they are
+/// mounted on, and the edge panel, which stands on its edge, to either side.
+/// What KSP itself reports is checked in KSP (`full/radiator`).
+#[test]
+fn therm_2_stocks_flat_radiators_face_outward_and_the_edge_panel_sideways() {
+    let Some(dir) = stock_gamedata() else { return };
+    let mut c = Catalog::from_dirs(Some(&dir), &[shipped_definitions()]);
+    let names = ["radPanelSm", "radPanelLg", "radPanelEdge"];
+    let v = |v: &[f64]| Some(cp::Vec3d { x: v[0], y: v[1], z: v[2] });
+    let mut outward = std::collections::BTreeMap::new();
+    let loaded: Vec<cp::LoadedPart> = names
+        .iter()
+        .map(|name| {
+            let config = std::fs::read(dir.join(format!("Squad/Parts/Thermal/RadiatorPanels/{name}.cfg"))).unwrap();
+            let parsed = ksp_cfg::parse_bytes(&config);
+            let part = parsed.root.node("PART").unwrap();
+            // Where it attaches, and which way of the part's own stock's
+            // editor turns away from the surface (EditorLogic: it turns the
+            // part by LookRotation(surface normal) * LookRotation(node)).
+            let node = ksp_cfg::numbers(part.get("node_attach").unwrap()).unwrap();
+            outward.insert(*name, [-node[3], -node[4], node[5]]);
+            let (min, max) = c.shape(name, nova_server::meshes::ShapeKey::Fixed).unwrap().bounds().unwrap();
+            cp::LoadedPart {
+                name: name.to_string(),
+                surface_node: Some(cp::AttachNode { id: "srfAttach".into(), kind: cp::NodeKind::Surface as i32, position: v(&node[..3]), orientation: v(&node[3..6]), size: 1 }),
+                bounds: Some(cp::Bounds { min: v(&min), max: v(&max) }),
+                ..Default::default()
+            }
+        })
+        .collect();
+    c.accept_report(&loaded, &[], &Default::default()).unwrap();
+    for name in names {
+        let r = c.part(name).unwrap().radiator.clone().unwrap();
+        let normal = r.normal.unwrap_or_else(|| panic!("{name} faces no way"));
+        let along: f64 = (0..3).map(|i| normal[i] * outward[name][i]).sum();
+        match r.faces {
+            nova_server::thermal::Faces::One => assert!(along > 0.99, "{name} faces {normal:?}, and outward is {:?}", outward[name]),
+            _ => assert!(along.abs() < 0.01, "{name}'s broad faces look along {normal:?}, and outward is {:?}", outward[name]),
+        }
+    }
 }
 
 // ---- Groups: where each part sits in the editor's tree -----------------------
@@ -1115,7 +1166,7 @@ fn before_ksp_reports_the_part_configs_the_server_read_say_which_parts_exist() {
     // In --dev no report is coming, so the server says it at start.
     let args = server_args(&stock_shaped_gamedata(), &dirs);
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
-    args.extend(["--dev", "--control-port", "0", "--topics-port", "0"]);
+    args.extend(common::DEV_ON_FREE_PORTS);
     let server = TestServer::start(&args);
     let mut client = server.client();
     client.new_game().unwrap();
