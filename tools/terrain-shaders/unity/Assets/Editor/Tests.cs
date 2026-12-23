@@ -6,7 +6,7 @@ using UnityEngine;
 
 // What the shader promises, on made-up ground.
 public static class Tests {
-  const int W = 256;
+  const int W = 256, LAYERS = 14;
   const double R = 600000, PERIOD = 12500;
   static readonly List<string> failures = new List<string>();
 
@@ -50,12 +50,12 @@ public static class Tests {
   // Ground is lighter and darker by the patch, and one view holds few patches:
   // its colour is its mean over places far apart.
   const int PLACES = 24;
-  static Color OverPlaces(Scene s, Mesh mesh, Vector3 up) {
+  static Color OverPlaces(Scene s, Mesh mesh, Vector3 up, int size = W, bool light = false) {
     Color sum = Color.clear;
     for (int k = 0; k < PLACES; k++) {
       float far = (float)R + k * 61717;
       var g = s.Patch(mesh, Vector3.zero, Offset(k * 1370, k * 2110), new Vector4(up.x, up.y, up.z, far), 0);
-      sum += Mean(s.Shoot(W, W));
+      sum += Mean(s.Shoot(size, size), light);
       UnityEngine.Object.DestroyImmediate(g.gameObject);
     }
     return sum / PLACES;
@@ -83,8 +83,10 @@ public static class Tests {
     }
     return new[] { (float)(sum / a.Length), worst };
   }
-  static Color Mean(Texture2D t) {
+  // `light`: of the light, as an eye far off takes it, not of its gamma.
+  static Color Mean(Texture2D t, bool light = false) {
     var p = t.GetPixels();
+    if (light) p = p.Select(c => c.linear).ToArray();
     return new Color(p.Average(c => c.r), p.Average(c => c.g), p.Average(c => c.b));
   }
   static double Spread(Texture2D t) {
@@ -123,6 +125,7 @@ public static class Tests {
     Air_adds_nothing_where_there_is_none();
     Patches_keep_the_shares();
     No_repeat_shows_at_any_distance();
+    No_distance_is_blurred();
     if (failures.Count > 0) throw new Exception(failures.Count + " failed: " + string.Join(", ", failures.ToArray()));
   }
 
@@ -164,6 +167,40 @@ public static class Tests {
     }
   }
 
+  // What differs from one pixel to the next, of the picture's own light, for
+  // each of Kerbin's grounds, in even light (its colours) and in the Sun.
+  static void No_distance_is_blurred() {
+    foreach (bool sunlit in new[] { false, true }) for (int m = 0; m < 8; m++) {
+      using (var s = Lit()) {
+        s.sun.enabled = sunlit;
+        s.sun.shadows = LightShadows.None;
+        s.Ambient(sunlit ? 0.1f : 1);
+        float least = 1, at = 0;
+        var all = new List<string>();
+        foreach (float high in new[] { 4f, 15f, 60f, 200f, 700f, 2500f, 9000f, 25000f }) {
+          Look(s, new Vector3(0, high, -high), Vector3.zero);
+          int k = m;
+          var g = s.Patch(Ground(0, 0, high * 3, (x, z) => 0, (x, z) => k), Vector3.zero, Offset(0, 0), Up, 0);
+          float fine = Fine(s.Shoot(2 * W, 2 * W));
+          UnityEngine.Object.DestroyImmediate(g.gameObject);
+          all.Add(high + " m " + fine.ToString("0.000"));
+          if (fine < least) { least = fine; at = high; }
+        }
+        // Sand and snow are smooth, but not blank.
+        float limit = m == 5 ? 0.004f : m == 3 || m == 6 ? 0.008f : 0.02f;
+        Check("material " + m + (sunlit ? " in the Sun" : "") + " is sharp from every distance", least > limit, "least " + least + " from " + at + " m: " + string.Join(", ", all.ToArray()));
+      }
+    }
+  }
+  static float Fine(Texture2D t) {
+    var p = t.GetPixels(); int w = t.width; double sum = 0, light = 0; int n = 0;
+    for (int y = w / 4; y < 3 * w / 4; y++) for (int x = w / 4; x < 3 * w / 4; x++) {
+      int i = y * w + x;
+      sum += Math.Abs(p[i].g - p[i + 1].g) + Math.Abs(p[i].g - p[i + w].g); light += p[i].g; n++;
+    }
+    return (float)(sum / (2 * light));
+  }
+
   static void Far_ground_is_the_palettes_colour() {
     using (var s = Lit()) {
       s.sun.enabled = false;
@@ -181,8 +218,9 @@ public static class Tests {
     }
   }
 
-  // Close by, the higher material shows through, so only from afar is the
-  // mean of a blend its shares' colour.
+  // The higher material shows through, in patches: over many of them the mean
+  // of a blend is its shares' colour. In a picture as fine as a screen's: a
+  // coarse one has the heights' mean in each pixel, and the larger share wins.
   static void Uneven_weights_are_shares() {
     using (var s = Lit()) {
       s.sun.enabled = false;
@@ -195,7 +233,7 @@ public static class Tests {
           mesh.SetUVs(0, Enumerable.Repeat(new Vector4(0.7f * sum, 0, 0, 0), mesh.vertexCount).ToList());
           mesh.SetUVs(1, Enumerable.Repeat(new Vector4(0, 0, 0.3f * sum, 0), mesh.vertexCount).ToList());
           Look(s, new Vector3(0, high, 0), new Vector3(0, 0, 0.001f));
-          if (sum == 0.4f) mean = OverPlaces(s, mesh, Vector3.up);
+          if (sum == 0.4f) mean = OverPlaces(s, mesh, Vector3.up, 4 * W, true).gamma;
           var g = s.Patch(mesh, Vector3.zero, Offset(0, 0), Up, 0);
           seen.Add(s.Shoot(W, W));
           UnityEngine.Object.DestroyImmediate(g.gameObject);
@@ -295,8 +333,8 @@ public static class Tests {
     var png = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
     png.LoadImage(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("NOVA_TEXTURES"), file)));
     var p = png.GetPixels32().Select(c => new Color32(c.a, c.a, c.a, c.a)).ToArray();
-    var all = new Texture2DArray(png.width, png.height, 11, TextureFormat.RGBA32, true, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
-    for (int k = 0; k < 11; k++) all.SetPixels32(p, k);
+    var all = new Texture2DArray(png.width, png.height, LAYERS, TextureFormat.RGBA32, true, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear };
+    for (int k = 0; k < LAYERS; k++) all.SetPixels32(p, k);
     all.Apply(true);
     UnityEngine.Object.DestroyImmediate(png);
     return all;

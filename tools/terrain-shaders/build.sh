@@ -46,7 +46,7 @@ unity() { # method, and the editor's own arguments
 
 textures() { uv run -q "$here/make_textures.py" "$NOVA_TEXTURES"; }
 fresh_textures() { # the last file it writes is older than the script, or missing
-  if [ ! "$NOVA_TEXTURES/10-red_dust-normal.png" -nt "$here/make_textures.py" ]; then textures; fi
+  if [ ! "$NOVA_TEXTURES/13-scrub-normal.png" -nt "$here/make_textures.py" ]; then textures; fi
 }
 
 view() { # name planet sun-height sun-bearing morph air, then terrain-export's arguments

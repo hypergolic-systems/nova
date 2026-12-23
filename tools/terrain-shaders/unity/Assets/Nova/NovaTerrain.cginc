@@ -152,12 +152,11 @@ float2 shift (float number) {
   return float2(h & 1023u, (h >> 10u) & 1023u) / 1024.0;
 }
 
-// `soft` is by how much the texture is blurred.
-Texel texel (float layer, float3 scale, float soft, float2 moved, float2 p, float2 offset, float2 dx, float2 dy) {
+Texel texel (float layer, float3 scale, float2 moved, float2 p, float2 offset, float2 dx, float2 dy) {
   float2 k = scale.xy;
   float3 uv = float3(times(k, p / PERIOD) + frac(times(k, offset / PERIOD)) + moved, layer);
-  dx = times(k, dx * (soft / PERIOD));
-  dy = times(k, dy * (soft / PERIOD));
+  dx = times(k, dx / PERIOD);
+  dy = times(k, dy / PERIOD);
   Texel t;
   t.colour = _Albedo.SampleGrad(sampler_Albedo, uv, dx, dy);
 #ifdef NOVA_PLAIN
@@ -187,27 +186,45 @@ float beds (float height, float pixel) {
   return sum;
 }
 
+// Blades of grass tens of metres long are wrong. In tiles of 20 m and more
+// what grows is drawn by its clumps, bushes and crowns: grass, forest and
+// steppe (layers 0 to 2) by the three of AFAR and after.
+#define AFAR 11
+float seen_as (float layer, int level) { return layer <= 2 && level <= 4 ? layer + AFAR : layer; }
+
+// What of each of two grounds shows, from their shares and heights: all of
+// one or the other but for an edge as wide as `soft`, and over the area
+// their shares.
+// Heights are 0 to 1, each as common as the next, so that the difference of
+// two is over `bar` for just the share of places it should be.
+float2 shares (float2 pair, float2 tall, float soft) {
+  float less = min(pair.x, pair.y), bar = 1 - sqrt(2 * less);
+  float over = pair.x > pair.y ? bar : -bar;
+  float x = saturate(0.5 + (over + tall.x - tall.y) / soft);
+  // Nothing of what has no share.
+  x = lerp(pair.x, x, saturate(less * 25));
+  return float2(x, 1 - x);
+}
+
 struct Position { float3 at, dx, dy, planes, offset; };
 
 // One layer at one scale: colour with height in alpha, and the lean of its
 // normal in object space.
 void layer_at (float layer, int level, float3 scale, float2 moved, Position p, float share, inout float4 colour, inout float3 lean) {
   Texel t;
-  // Blades of grass tens of metres long, seen from a height, are wrong:
-  // what grows is blurred into patches where its tiles are enlarged.
-  float soft = layer <= 2 ? exp2(4 * saturate((5 - level) * 0.8)) : 1;
+  layer = seen_as(layer, level);
   [branch] if (p.planes.x > 0) {
-    t = texel(layer, scale, soft, moved, p.at.yz, p.offset.yz, p.dx.yz, p.dy.yz);
+    t = texel(layer, scale, moved, p.at.yz, p.offset.yz, p.dx.yz, p.dy.yz);
     colour += t.colour * (share * p.planes.x);
     lean.yz += t.slope * (share * p.planes.x);
   }
   [branch] if (p.planes.y > 0) {
-    t = texel(layer, scale, soft, moved, p.at.zx, p.offset.zx, p.dx.zx, p.dy.zx);
+    t = texel(layer, scale, moved, p.at.zx, p.offset.zx, p.dx.zx, p.dy.zx);
     colour += t.colour * (share * p.planes.y);
     lean.zx += t.slope * (share * p.planes.y);
   }
   [branch] if (p.planes.z > 0) {
-    t = texel(layer, scale, soft, moved, p.at.xy, p.offset.xy, p.dx.xy, p.dy.xy);
+    t = texel(layer, scale, moved, p.at.xy, p.offset.xy, p.dx.xy, p.dy.xy);
     colour += t.colour * (share * p.planes.z);
     lean.xy += t.slope * (share * p.planes.z);
   }
@@ -322,25 +339,24 @@ Ground ground (v2f i) {
 #undef DRAW
   if (same) { cb = ca; lb = la; }
 
-  // The higher of the two shows through: grass between stones.
-  float2 tall = pair + 0.5 * float2(ca.a, cb.a) * (pair > 0);
-  float2 shown = max(tall - (max(tall.x, tall.y) - 0.25), 0) * (pair > 0);
-  shown /= shown.x + shown.y;
-  // Blended edges only near; far away their mean is what is seen.
-  shown = lerp(pair, shown, saturate(1.5 - x * 0.5));
+  // The higher of the two shows through: grass between stones, woods in
+  // clumps up a hill, and dust into dust with no edge.
+  // From very far the blend is the globe's.
+  float edge = min(layer_a, layer_b) <= 2 ? 0.45 : max(layer_a == 4, layer_b == 4) ? 0.6 : 1.2;
+  float2 shown = same ? pair : lerp(pair, shares(pair, float2(ca.a, cb.a), edge), smoothstep(90000, 40000, away));
+#ifdef NOVA_PLAIN
+  shown = pair;
+#endif
   tint = max(tint + (shown.x - pair.x) * both * (_Palette[a].rgb * (a == 4 ? shade : 1) - _Palette[b].rgb * (b == 4 ? shade : 1)), 0);
 
   float fades = smoothstep(200000, 30000, away);
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;
   float rocky = saturate(shown.x * (layer_a == 4) + shown.y * (layer_b == 4));
-  // Rock's grain is even, and from afar only mottles what the shape shows.
-  // What grows is one tone from a height: its blades are not to be seen, nor
-  // patches wider than a wood.
-  float grown = 1 - saturate(shown.x * (layer_a <= 2) + shown.y * (layer_b <= 2)) * smoothstep(0.8, 3.2, x) * 0.85;
-  detail = 1 + (detail * 2 - 1) * (grown * _Detail * fades * (1 - lerp(0.1, 0.16, rocky) * max(x, 0)));
+  float grown = saturate(shown.x * (layer_a <= 2) + shown.y * (layer_b <= 2));
+  detail = 1 + (detail * 2 - 1) * (_Detail * fades * (1 - 0.05 * max(x, 0)));
   // Lighter and darker by the patch, half a tile wide: one even grey has no
   // scale. In a face, by its beds.
-  detail *= exp2(grown * patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
+  detail *= exp2(patchy * lerp(0.4, lerp(1.3, 0.4, saturate(x / 3)), rocky) * _Detail * fades);
   float faced = _Beds * rocky * smoothstep(0.86, 0.6, upright);
   [branch] if (faced > 0) {
     float rise = dot(p.at, _Up.xyz);
@@ -350,7 +366,7 @@ Ground ground (v2f i) {
     detail *= exp2(0.75 * beds(height + 28 * field(0, 1, p.at, p.offset), pixel) * faced * _Detail * fades);
   }
   g.albedo = LinearToGammaSpace(tint) * max(detail, 0);
-  float3 lean = (la * shown.x + lb * shown.y) * (lerp(0.85, 1.4, rocky) * _NormalStrength * fades / (1 + lerp(0.35, 0.15, rocky) * max(x, 0)));
+  float3 lean = (la * shown.x + lb * shown.y) * (lerp(0.85, 1.4, rocky) * _NormalStrength * fades / (1 + lerp(0.35, 0.12, max(rocky, grown)) * max(x, 0)));
   // No axis' texture may tip the ground along that axis's own normal.
   lean -= n * dot(lean, n);
   g.normal = normalize(n + lean);

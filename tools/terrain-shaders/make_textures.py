@@ -379,10 +379,82 @@ def red_dust():
     return 0.020 * a * fade + 0.018 * dust + 0.0008 * grain + 0.05 * peb, light, 0.012 * dust - 0.10 * on
 
 
-LAYERS = [grass, forest, steppe, sand, rock, snow, beach, volcanic, regolith, mare, red_dust]
+# ---- What grows, seen from tens of metres to tens of kilometres
+# (Terrain.shader's `seen_as`): not blades and leaves but clumps, bushes and
+# crowns. One picture serves tiles of 20 m to 12.5 km, so each is as uneven at
+# one size as at the next. They give a fourth thing: what stands out where this
+# ground meets another, in clumps rather than bush by bush.
 
 
-def finish(height, light, hue):
+def bushes(seed, count, small, large, where=None, power=2.2):
+    """Round lumpy crowns: height 0..1 and a value for each (-1: none)."""
+    r = rng(seed)
+    h, v = np.zeros((N, N)), np.full((N, N), -1.0)
+    radii = np.minimum(small * (1 - r.random(count)) ** (-1 / power), large)
+    for rad in np.sort(radii):
+        x, y, val, turn = r.random(), r.random(), r.random(), r.random(3) * 6.3
+        # Fewer and smaller where little grows.
+        if where is not None:
+            much = where[int(y * N) % N, int(x * N) % N]
+            if r.random() > much:
+                continue
+            rad = rad * (0.6 + 0.4 * much)
+
+        def draw(dx, dy):
+            a = np.arctan2(dy, dx)
+            q = np.hypot(dx, dy) / (rad * (1 + 0.13 * np.sin(3 * a + turn[0]) + 0.10 * np.sin(5 * a + turn[1]) + 0.07 * np.sin(8 * a + turn[2])))
+            return (0.45 + 0.55 * val) * np.sqrt(np.clip(1 - q**2, 0, 1)) * (0.4 + 0.6 * rad / large) + 0.02, q < 1, val
+
+        stamp(h, v, x, y, rad, draw)
+    return h, v
+
+
+def meadow():
+    wet = noise(200, 4, 60, 0.6)
+    worn = step(0.5, 1.1, noise(202, 7, 160, 0.6))
+    tuft, tv = bushes(203, 9000, 0.0022, 0.007, 0.35 + 0.65 * step(-1.2, 0.8, noise(204, 4, 40, 0.5)))
+    bush, bv = bushes(206, 900, 0.0045, 0.014, step(0.3, 1.5, wet))
+    grain = noise(208, 60, 500, 0.4)
+    on, big = tuft > 0, bush > 0
+    light = -0.08 * wet + 0.08 * worn + 0.035 * grain + np.where(on, 0.16 * (tv - 0.55) + 0.10 * tuft, -0.03)
+    light = np.where(big, -0.46 + 0.42 * bush + 0.16 * bv, light)
+    hue = 0.035 * noise(209, 6, 60, 0.6) + 0.06 * worn - 0.02 * wet
+    hue = np.where(big, -0.02, hue)
+    height = 0.030 * tuft + 0.095 * bush + 0.020 * noise(210, 3, 60, 1.0) + 0.0015 * grain
+    return height, light, hue, 0.8 * unit(wet) + 0.45 * unit(height)
+
+
+def canopy():
+    thick = noise(220, 4, 50, 0.6)
+    crown, cv = bushes(221, 11000, 0.0060, 0.017, 0.25 + 0.75 * step(-1.6, -0.5, thick), 2.6)
+    # Leaves break up each crown.
+    leaf = noise(223, 90, 500, 0.3)
+    on = crown > 0
+    light = np.where(on, -0.30 + 0.62 * crown + 0.30 * (cv - 0.5) + 0.05 * leaf, 0.10 + 0.05 * leaf) + 0.04 * thick
+    hue = np.where(on, 0.16 * (cv - 0.5), 0.10) + 0.03 * noise(224, 3, 20, 0.8)
+    height = 0.085 * crown + 0.003 * leaf * on
+    return height, light, hue, 0.75 * unit(thick) + 0.6 * unit(height)
+
+
+def scrub():
+    dry = noise(240, 2, 40, 0.75)
+    bush, bv = bushes(241, 4200, 0.0030, 0.011, 0.15 + 0.85 * step(-0.6, 1.4, dry))
+    stone, sv = stones(243, 900, 0.0015, 0.007)
+    grain = noise(244, 40, 500, 0.6)
+    rill = np.clip(1 - np.abs(noise(245, 4, 40, 0.9)) / 0.10, 0, 1) * step(-0.2, 0.8, noise(246, 3, 12, 0.6))
+    rill = blur(rill, 1.0)
+    on = bush > 0
+    light = 0.06 * grain - 0.07 * dry - 0.13 * rill + np.where(stone > 0, 0.10 * sv, 0)
+    light = np.where(on, -0.42 + 0.40 * bush + 0.18 * bv, light)
+    hue = np.where(on, -0.10, 0.03) + 0.03 * noise(247, 3, 20, 0.8)
+    height = 0.060 * bush - 0.022 * rill + 0.010 * noise(248, 3, 80, 1.0) + 0.02 * stone + 0.002 * grain
+    return height, light, hue, 0.7 * unit(dry) + 0.5 * unit(height)
+
+
+LAYERS = [grass, forest, steppe, sand, rock, snow, beach, volcanic, regolith, mare, red_dust, meadow, canopy, scrub]
+
+
+def finish(height, light, hue, cover=None):
     """Albedo with height in alpha, and the normal map, as bytes."""
     # Take out what would show the tile when it repeats side by side.
     light = light - 0.7 * blur(light, N / 5)
@@ -400,7 +472,9 @@ def finish(height, light, hue):
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     # The mean lean is the ground's own, not the texture's.
     n[..., :2] -= n[..., :2].mean((0, 1))
-    alpha = 0.5 * rank(height) + 0.5 * np.clip(0.5 + unit(height) / 5, 0, 1)
+    # Where grounds meet, the higher shows: each value as common as the next,
+    # so that a ground's share of the area is its share (`shares`).
+    alpha = rank(height if cover is None else cover)
     albedo = np.concatenate([rgb, alpha[..., None]], -1)
     byte = lambda f: (np.clip(f, 0, 1) * 255 + 0.5).astype(np.uint8)
     return byte(albedo), byte(n * 0.5 + 0.5)
@@ -411,7 +485,7 @@ def save(path, pixels):
 
 
 SHOWN = [(.13, .22, .06), (.05, .12, .04), (.36, .31, .14), (.55, .38, .20), (.22, .20, .18), (.85, .88, .92),
-         (.50, .44, .30), (.08, .07, .07), (.34, .33, .32), (.12, .12, .125), (.42, .17, .075)]
+         (.50, .44, .30), (.08, .07, .07), (.34, .33, .32), (.12, .12, .125), (.42, .17, .075), (.13, .22, .06), (.05, .12, .04), (.36, .31, .14)]
 
 
 def main():

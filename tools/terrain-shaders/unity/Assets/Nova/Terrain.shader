@@ -39,6 +39,8 @@
 //   _LayerOf    float[8] (SetFloatArray)  the texture layer of each material:
 //                 0 grass  1 forest  2 steppe  3 sand  4 rock  5 snow
 //                 6 beach  7 volcanic  8 regolith  9 mare  10 red dust
+//               Three more are 0 to 2 seen from tens of metres and farther,
+//               which the shader takes by itself: 11 meadow  12 canopy  13 scrub
 //               Kerbin 0 1 2 3 4 5 6 7;  the Mun 8 9 8 9 4 8 8 8;
 //               Duna 10 9 3 10 4 5 4 7.
 //   _PlanetRadius  float, metres: altitude 0, for the haze and

@@ -33,9 +33,10 @@ float cover_noise (float3 at, float3 centre, float cell) {
 }
 
 // Whether a pixel is of a kind that has `share` of the ground, the pixel's
-// own number `u`, any from 0 to 1 as likely as another.
+// own number `u`, any from 0 to 1 as likely as another.  Between the two is
+// a wide belt of some of each, which the shader then draws as clumps.
 float cover_has (float share, float u) {
-  float t = saturate((share - u) * 2.5 + 0.5);
+  float t = saturate((share - u) * 1.6 + 0.5);
   return lerp(1, t * saturate(share * 16), saturate((1 - share) * 16));
 }
 
