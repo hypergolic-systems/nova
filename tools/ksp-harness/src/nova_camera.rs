@@ -51,6 +51,11 @@ const DEEP_M: f64 = 2.0;
 /// long (GroundLook.HalfLife), s; and is there after this long.
 const HALF_LIFE_S: f64 = 0.06;
 const BACK_WITHIN_S: f64 = 0.4;
+/// A craft drawn this near where the server has it is drawn where it is, m.
+const NEAR_M: f64 = 10.0;
+/// In as many frames in a row the camera may still be held with nothing to
+/// hold it: what is read is of the end of the frame.
+const LATE_FRAMES: usize = 3;
 /// More than this and a craft is off the middle of the picture, degrees.
 const OFF_CENTRE_DEG: f64 = 15.0;
 
@@ -113,22 +118,40 @@ fn judge_above(ctx: &mut Ctx, what: &str, all: &[Value]) {
     ctx.report.judge(!all.is_empty() && under == 0, format!("{what}: the camera is out of the ground in every frame ({under} of {} under it)", all.len()));
 }
 
+/// How deep in the ground a craft is drawn, m, the plain's surface being all
+/// the ground there is; below zero over it.
+fn in_the_plain(x: &Value) -> f64 {
+    -x["vessel_above"].as_f64().unwrap_or(f64::NAN)
+}
+
 /// The frame a craft that crashes is drawn deep in the ground from, or gone,
 /// for good. At a touch the server may put it back over the ground; one that
 /// is out of it far ahead of the server has come there through it, and is not
 /// back.
-fn deep_for_good(all: &[Value]) -> Option<usize> {
-    const BACK_M: f64 = 10.0;
-    // Heights are the plain's: how deep it is in a cave's floor only the hold
-    // says.
-    let deep = |x: &Value| x["alive"] == false || if x["pivot_in_cave"] == true { x["held"] == true } else { f(&x["vessel_above"]) < -DEEP_M };
-    let back = all.iter().rposition(|x| !deep(x) && f(&x["ahead_m"]) < BACK_M).map_or(0, |i| i + 1);
+fn deep_for_good(all: &[Value], depth: &dyn Fn(&Value) -> f64) -> Option<usize> {
+    let deep = |x: &Value| x["alive"] == false || depth(x) > DEEP_M;
+    let back = all.iter().rposition(|x| !deep(x) && f(&x["ahead_m"]) < NEAR_M).map_or(0, |i| i + 1);
     all[back..].iter().position(deep).map(|i| back + i).filter(|i| *i > 0)
 }
 
+/// The most frames in a row the camera is held in with nothing to hold it: the
+/// craft drawn less than DEEP_M in the ground, near the server's place. Of a
+/// craft that lives the server always has a place: not to know it is no reason
+/// to hold either.
+fn held_for_nothing(all: &[Value]) -> usize {
+    let (mut run, mut most) = (0, 0);
+    for x in all {
+        let far = x["ahead_m"].as_f64().is_some_and(|m| m >= NEAR_M);
+        run = if x["held"] == true && in_the_plain(x) < DEEP_M - EXACT_M && !far { run + 1 } else { 0 };
+        most = most.max(run);
+    }
+    most
+}
+
 /// Watch a craft that is about to crash until the flight has ended. The camera
-/// has to stand still from when it is deep in the ground for good.
-fn crash(ctx: &mut Ctx, what: &str) -> Result<()> {
+/// has to stand still from when it is deep in the ground for good, `depth`
+/// deep. What the crash did not come to is added to `missed`.
+fn crash(ctx: &mut Ctx, missed: &mut Vec<String>, what: &str, depth: &dyn Fn(&Value) -> f64) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(40);
     while status(ctx)?["scene"] == "FLIGHT" {
         ctx.ksp.check_alive()?;
@@ -138,8 +161,12 @@ fn crash(ctx: &mut Ctx, what: &str) -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let all = frames(ctx, what, false)?;
-    let hit = deep_for_good(&all);
-    ctx.metric(&format!("{what}_drawn_in_the_ground"), hit.is_some());
+    let hit = deep_for_good(&all, depth);
+    let deepest = all[hit.unwrap_or(all.len())..].iter().filter(|x| x["alive"] == true).map(depth).fold(f64::NEG_INFINITY, f64::max);
+    ctx.metric(&format!("{what}_drawn_in_the_ground"), deepest > DEEP_M);
+    if !(deepest > DEEP_M) {
+        missed.push(format!("{what}: the craft was never drawn deep in the ground"));
+    }
     let Some(hit) = hit else {
         // A loaded machine draws behind the server.
         ctx.step(format!("{what}: word that the craft was gone came before it was drawn at the ground: no more to judge"));
@@ -151,8 +178,12 @@ fn crash(ctx: &mut Ctx, what: &str) -> Result<()> {
     for i in shown.iter().copied().filter(|i| *i < hit + 6 || *i + 3 > all.len() || (i - hit) % 8 == 0) {
         ctx.step(line(&all[i], at));
     }
-    let deepest = all[hit..].iter().filter_map(|x| x["vessel_above"].as_f64()).fold(f64::INFINITY, f64::min);
-    ctx.metric(&format!("{what}_craft_drawn_lowest_m"), format!("{deepest:.2}"));
+    ctx.metric(&format!("{what}_craft_drawn_deepest_m"), format!("{deepest:.2}"));
+    // What these two are for: out of the ground again, and not back.
+    let out = |x: &Value| x["alive"] == true && (f(&x["vessel_above"]) > 0.0 || x["vessel_in_cave"] == true);
+    if deepest > DEEP_M && matches!(what, "ridge" | "roof") && !all[hit..].iter().any(out) {
+        missed.push(format!("{what}: the craft was never drawn out on the other side"));
+    }
     ctx.metric(&format!("{what}_watched_after_s"), format!("{:.2}", f(&all[all.len() - 1]["real"]) - at));
     judge_above(ctx, what, &all);
 
@@ -216,6 +247,9 @@ fn judge_follows(ctx: &mut Ctx, what: &str, all: &[Value]) {
 /// step the camera makes that the craft does not. One is allowed on the way
 /// back after a hold, a share of the way that is left.
 fn judge_stays(ctx: &mut Ctx, what: &str, all: &[Value]) {
+    let late = held_for_nothing(all);
+    ctx.metric(&format!("{what}_frames_held_for_nothing"), late);
+    ctx.report.judge(late <= LATE_FRAMES, format!("{what}: the camera lets go once the craft is out of the ground, where the server has it (held {late} frames in a row after that)"));
     let craft = |x: &Value| vec3(&x["craft"]);
     let angle = |x: &Value| degrees(vec3(&x["ahead"]), [0, 1, 2].map(|k| craft(x)[k] - vec3(&x["camera"])[k]));
     let (mut holds, mut since): (Vec<[f64; 4]>, Option<usize>) = (Vec::new(), None);
@@ -272,7 +306,7 @@ fn judge_stays(ctx: &mut Ctx, what: &str, all: &[Value]) {
 /// A landing too hard for all but the root, sideways, which goes on along the
 /// ground, now drawn in it and now over it. Whether the root lives turns on
 /// how it tumbles; the rule itself is tried by `just viewer-cases`.
-fn survivor(ctx: &mut Ctx, id: u32, day_s: f64) -> Result<()> {
+fn survivor(ctx: &mut Ctx, missed: &mut Vec<String>, id: u32, day_s: f64) -> Result<()> {
     ctx.step("survivor: 100 m/s along and 9 m/s down onto its engine, from 1 m");
     let at = motion(ctx, id)?;
     let r = at.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -286,12 +320,17 @@ fn survivor(ctx: &mut Ctx, id: u32, day_s: f64) -> Result<()> {
     ctx.metric("survivor_lived", lived.len() + 1 == all.len());
     if lived.len() + 1 == all.len() {
         judge_stays(ctx, "survivor", &lived);
+        if !lived.iter().any(|x| x["held"] == true) {
+            missed.push("survivor: the camera was never held, so never let go".into());
+        }
+    } else {
+        missed.push("survivor: the root did not live".into());
     }
     if status(ctx)?["scene"] == "FLIGHT" { enter(ctx, "TRACKSTATION") } else { arrive(ctx, "TRACKSTATION") }
 }
 
 /// The flown craft crashes with another standing by, which is flown next.
-fn switched(ctx: &mut Ctx, height_m: f64) -> Result<u32> {
+fn switched(ctx: &mut Ctx, missed: &mut Vec<String>, height_m: f64) -> Result<u32> {
     let place = command_ok(ctx, "dev_place", "dev_place", json!({"craft": "slice", "name": "Bystander", "body": 1, "lat": PLAIN.0 - 0.03, "lon": PLAIN.1, "alt": height_m}))?;
     let bystander = f(&place["vessel"]) as u32;
     let id = fly_at(ctx, 1, PLAIN, height_m)?;
@@ -305,9 +344,15 @@ fn switched(ctx: &mut Ctx, height_m: f64) -> Result<u32> {
     judge_above(ctx, "switched", &all);
     // It may break up without ever being drawn deep.
     let doomed: Vec<Value> = all[..next].iter().filter(|x| x["alive"] == true).cloned().collect();
-    match deep_for_good(&doomed) {
+    match deep_for_good(&doomed, &in_the_plain) {
         Some(hit) => judge_steady(ctx, "switched", &doomed, hit),
-        None => judge_stays(ctx, "switched", &doomed),
+        None => {
+            missed.push("switched: the craft was never drawn deep in the ground".into());
+            // Until word that it is gone: from then on a hold stands.
+            let had = doomed.iter().rposition(|x| x["ahead_m"].is_number()).map_or(0, |i| i + 1);
+            ctx.check(had > 0, "the server had the craft that crashes")?;
+            judge_stays(ctx, "switched", &doomed[..had]);
+        }
     }
     judge_follows(ctx, "switched", &all);
     Ok(bystander)
@@ -362,9 +407,9 @@ const KERBIN_DAY_S: f64 = 21_549.425;
 const MUN_DAY_S: f64 = 138_984.38;
 
 /// Dive a craft standing on Kerbin into the ground.
-fn dive(ctx: &mut Ctx, id: u32, c: (&str, f64, f64, f64)) -> Result<()> {
+fn dive(ctx: &mut Ctx, missed: &mut Vec<String>, id: u32, c: (&str, f64, f64, f64)) -> Result<()> {
     start_dive(ctx, id, c.0, c)?;
-    crash(ctx, c.0)
+    crash(ctx, missed, c.0, &in_the_plain)
 }
 
 fn start_dive(ctx: &mut Ctx, id: u32, what: &str, (_, height, along, down): (&str, f64, f64, f64)) -> Result<()> {
@@ -390,9 +435,16 @@ fn look_round(ctx: &mut Ctx, what: &str, steps: u32) -> Result<Vec<Value>> {
     frames(ctx, what, false)
 }
 
+/// Among the run's metrics, whatever it is: a scenario may pass without its
+/// crashes having come to what they are for.
+fn say_missed(ctx: &mut Ctx, missed: &[String]) {
+    ctx.metric("not_exercised", if missed.is_empty() { "nothing".into() } else { missed.join("; ") });
+}
+
 fn on_novas(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
+    let mut missed = Vec::new();
     new_game(ctx)?;
 
     let id = fly_at(ctx, 1, PLAIN, 0.0)?;
@@ -402,21 +454,23 @@ fn on_novas(ctx: &mut Ctx) -> Result<()> {
     let all = look_round(ctx, "slope", 32)?;
     judge_above(ctx, "slope", &all);
     // Into the mound: KSP draws it through and out of the far side.
-    dive(ctx, id, ("ridge", 6.0, 200.0, 0.0))?;
+    dive(ctx, &mut missed, id, ("ridge", 6.0, 200.0, 0.0))?;
     for c in CRASHES {
         let id = fly_at(ctx, 1, PLAIN, 0.0)?;
-        dive(ctx, id, c)?;
+        dive(ctx, &mut missed, id, c)?;
     }
-    others(ctx, 0.0)?;
+    others(ctx, &mut missed, 0.0)?;
     let id = fly_at(ctx, 1, (PLAIN.0 + 0.06, PLAIN.1), 0.0)?;
-    survivor(ctx, id, KERBIN_DAY_S)?;
-    in_the_cave(ctx)?;
+    survivor(ctx, &mut missed, id, KERBIN_DAY_S)?;
+    in_the_cave(ctx, &mut missed)?;
+    say_missed(ctx, &missed);
     finish(ctx, log_from, warnings)
 }
 
 fn on_stocks(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
+    let mut missed = Vec::new();
     new_game(ctx)?;
     let ground = |ctx: &mut Ctx| -> Result<f64> {
         let n = eval_numbers(ctx, &format!("var home = FlightGlobals.GetHomeBody(); new double[] {{ home.pqsController.GetSurfaceHeight(home.GetRelSurfaceNVector({}, {})) - home.Radius }};", PLAIN.0, PLAIN.1))?;
@@ -431,22 +485,23 @@ fn on_stocks(ctx: &mut Ctx) -> Result<()> {
             let all = look_round(ctx, "level", 32)?;
             ctx.metric("level_camera_lowest_m", format!("{:.2}", lowest(&all)));
         }
-        dive(ctx, id, c)?;
+        dive(ctx, &mut missed, id, c)?;
     }
-    others(ctx, height)?;
+    others(ctx, &mut missed, height)?;
+    say_missed(ctx, &missed);
     finish(ctx, log_from, warnings)
 }
 
 /// What becomes of the camera when the craft in the ground is not the end of
 /// the flight, and with the map open.
-fn others(ctx: &mut Ctx, height_m: f64) -> Result<()> {
-    let bystander = switched(ctx, height_m)?;
+fn others(ctx: &mut Ctx, missed: &mut Vec<String>, height_m: f64) -> Result<()> {
+    let bystander = switched(ctx, missed, height_m)?;
     quickloaded(ctx, bystander)?;
     from_the_map(ctx, bystander)
 }
 
 /// A craft set down in the Mun's cave, looked round, and dropped on its floor.
-fn in_the_cave(ctx: &mut Ctx) -> Result<()> {
+fn in_the_cave(ctx: &mut Ctx, missed: &mut Vec<String>) -> Result<()> {
     let mun = Terrain::new(recipe::by_name("Mun").ok_or_else(|| anyhow!("Nova has no Mun"))?, Vec::new());
     let radius = mun.planet().radius_m;
     let (sky, plain) = ((nova_terrain::MUN_CAVE_LATITUDE, nova_terrain::MUN_CAVE_LONGITUDE), 0.012);
@@ -482,7 +537,17 @@ fn in_the_cave(ctx: &mut Ctx) -> Result<()> {
     point(ctx, 0.2, 0.0, 20.0)?;
     frames(ctx, "cave", true)?;
     set_moving(ctx, id, place, MUN_DAY_S, 0.0, 40.0)?;
-    crash(ctx, "cave")?;
+    // From the shape of the cave itself: up from the craft to its air.
+    let in_the_floor = |x: &Value| {
+        let c = vec3(&x["craft"]);
+        // The game's axes about a body have north second.
+        let at = [c[0], c[2], c[1]];
+        let r = at.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let top = radius + mun.height(at.map(|x| x / r));
+        let up = (0..).map(|i| 0.1 * i as f64).find(|up| r + up >= top || mun.is_in_volume(at.map(|x| x * (r + up) / r), 0.0));
+        up.unwrap_or(f64::NAN)
+    };
+    crash(ctx, missed, "cave", &in_the_floor)?;
 
     let id = fly_at(ctx, 2, (sky.0 + plain * 5.0, sky.1), 0.0)?;
     let at = motion(ctx, id)?;
@@ -492,5 +557,39 @@ fn in_the_cave(ctx: &mut Ctx) -> Result<()> {
     point(ctx, 0.2, 0.0, 20.0)?;
     frames(ctx, "roof", true)?;
     set_moving(ctx, id, place, MUN_DAY_S, 0.0, 600.0)?;
-    crash(ctx, "roof")
+    crash(ctx, missed, "roof", &in_the_plain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(held: bool, above: f64, ahead: Option<f64>) -> Value {
+        json!({"alive": true, "held": held, "vessel_above": above, "ahead_m": ahead})
+    }
+
+    #[test]
+    fn a_hold_is_for_nothing_once_the_craft_is_out_where_the_server_has_it() {
+        let holds = |x: Value| held_for_nothing(&vec![x; 20]) > LATE_FRAMES;
+        assert!(holds(frame(true, 1.0, Some(3.0))));
+        assert!(holds(frame(true, -1.0, Some(3.0))), "a little in the ground is not deep");
+        assert!(holds(frame(true, 1.0, None)), "the server has a craft that lives");
+        assert!(!holds(frame(true, -3.0, Some(3.0))), "it is deep");
+        assert!(!holds(frame(true, 1.0, Some(40.0))), "it came out through the ground");
+        assert!(!holds(frame(false, 1.0, Some(3.0))));
+    }
+
+    #[test]
+    fn a_hold_let_go_of_at_once_is_none_for_nothing() {
+        let touch = [frame(false, 1.0, Some(3.0)), frame(true, -3.0, Some(3.0)), frame(true, -2.5, Some(3.0)), frame(false, -1.0, Some(3.0))];
+        assert_eq!(held_for_nothing(&vec![touch; 10].concat()), 0);
+    }
+
+    #[test]
+    fn how_deep_a_craft_is_does_not_turn_on_the_hold() {
+        for held in [false, true] {
+            let all = [frame(held, 5.0, Some(1.0)), frame(held, -1.0, Some(1.0)), frame(held, -3.0, Some(3.0)), frame(held, 4.0, Some(40.0))];
+            assert_eq!(deep_for_good(&all, &in_the_plain), Some(2));
+        }
+    }
 }
