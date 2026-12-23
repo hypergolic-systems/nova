@@ -43,7 +43,7 @@ Anti-goals:
 - the coolant is one store of cold on the bus, much as batteries are of charge: capacity litres × 113 kJ/L, full when the coolant is cold, empty when it is all warm;
 - producers are curtailed in this order: solar panels and RTGs, fuel cells, radiators, evaporators. A radiator so re-cools the coolant with what it has spare, and an evaporator does only what the radiators leave.
 
-This direction matters. With heat on the bus and radiators as loads, as now, the solver serves loads first and would run a fuel cell, ahead of the sun, only to give the radiators something to reject (against POW-41). As producers ranked after the cells they cannot cause that. The first thing to build is a test of this arrangement on the solver alone, with a panel, a cell, a cooler, a radiator, an evaporator and coolant; if it fails, stop and return to this section.
+This direction matters. With heat on the bus and radiators as loads, as now, the solver serves loads first and would run a fuel cell, ahead of the sun, only to give the radiators something to reject (against POW-41). As producers ranked after the cells they cannot cause that. A throwaway test of this arrangement (a panel, a cell, a cooler, a radiator, an evaporator, coolant) gave the wanted answers on both solvers; the first thing to build is that test, kept.
 
 The coolant is one store, not two resources, cold and warm ammonia. The ammonia itself is an ordinary tank resource. The percentage is saved with the vessel.
 
@@ -77,7 +77,7 @@ A small part of Nova's own that boils ammonia overboard.
 
 Dumping warm liquid is useless: it removes heat and capacity in proportion. Evaporating is not, because the heat of evaporation comes from what stays: from fully warm, boiling 13.6 % of the coolant brings the rest to cold (0.864 × 113 = 0.136 × 720, the boiled part carrying its own warmth away).
 
-**In the simulation** it is the last producer of cold (§3). The loop's capacity is held constant between steps. A step is 1 % of the vessel's ammonia tank capacity evaporated (or the last of it): at a step the spent coolant comes off the capacity and the level together, so the percentage does not jump. Tank contents and mass are reported as continuous ramps. The solver's core does not change.
+**In the simulation** it is the last producer of cold (§3). The loop's capacity is held constant between steps. A step is 1 % of the vessel's ammonia tank capacity evaporated (or the last of it): at a step the spent coolant comes off the capacity and the level together, so the percentage does not jump. The evaporator draws ammonia from the tanks as any process does, so tank contents and mass are exact, continuous ramps. The solver's core does not change.
 
 Its part has a stand-in model, a stock model borrowed as the Payload's `PART` config does, until one is made.
 
