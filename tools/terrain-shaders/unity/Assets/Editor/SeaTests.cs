@@ -45,7 +45,8 @@ public static class SeaTests {
 
   static double X0, Y0, Z0;
   static Vector3 UpHere;
-  // Where it is on the planet decides how many planes the waves are laid on.
+  // Where it is on the planet decides how many planes the waves are laid on:
+  // one, two, and in the band where two of them change places.
   static void Stand(int planes = 1) { Stand((planes == 1 ? 2 : planes == 2 ? 34 : 28) * PERIOD, (planes == 3 ? 28 : 3) * PERIOD); }
   static void Stand(double x, double z) {
     X0 = x;
@@ -291,6 +292,15 @@ public static class SeaTests {
           Check("the waves' " + of + " are the client's" + where, off < 0.03f, "shares to " + off.ToString("0.000"));
           Check("nothing of the " + of + " jumps where planes change places" + where, step < 0.06f, "at most " + step.ToString("0.000") + " from pixel to pixel");
         }
+        // Foam and noise are of one plane, or two that sum to it.
+        var lace = sea.Shown(W, W, 4);
+        float jump = 0, sum = 0;
+        for (int k = 0; k < lace.Length; k++) {
+          if (k % W > 0) jump = Mathf.Max(jump, Apart(lace[k], lace[k - 1]));
+          if (k >= W) jump = Mathf.Max(jump, Apart(lace[k], lace[k - W]));
+          sum = Mathf.Max(sum, Mathf.Abs(lace[k].r + lace[k].g + lace[k].b - 1));
+        }
+        Check("nothing of the foam jumps where planes change places (" + line.name + ") from " + high + " m", jump < 0.3f && sum < 0.02f, "at most " + jump.ToString("0.000") + " from pixel to pixel, sums to " + sum.ToString("0.000") + " of 1");
       }
     }
     Stand();
@@ -605,7 +615,7 @@ public static class SeaTests {
   static void Samples_are_as_many_as_said() {
     for (int planes = 1; planes <= 3; planes++) {
       Stand(planes);
-      float most = 0, allowed = planes == 1 ? 10 : 18; string all = "";
+      float most = 0, allowed = planes == 1 ? 10 : planes == 2 ? 13 : 18; string all = "";
       foreach (bool shore in new[] { false, true }) foreach (float high in new[] { 2f, 300f, 3000f, 20000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
         if (shore) { Patch(s, sea, 0, 0, high * 6, (x, z) => -high / 30 - x / 12); Look(s, high, 35); }
         else Open(s, sea, high);
@@ -613,7 +623,7 @@ public static class SeaTests {
         most = Mathf.Max(most, n[1]);
         all += (shore ? "a shore from " : "open sea from ") + high + " m: mean " + n[0].ToString("0.0") + ", most " + n[1] + "; ";
       }
-      Check("at most " + allowed + " texture samples a pixel where up is near " + planes + " of the axes' planes", most > 0 && most < allowed + 0.5f, all);
+      Check("at most " + allowed + " texture samples a pixel " + (planes == 1 ? "on one plane" : planes == 2 ? "on two planes" : "where two planes change places"), most > 0 && most < allowed + 0.5f, all);
     }
     Stand();
   }
