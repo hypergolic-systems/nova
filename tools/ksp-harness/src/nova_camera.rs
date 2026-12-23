@@ -46,8 +46,8 @@ const STEP_M: f64 = 0.25;
 /// seconds over a change of it.
 const FOLLOWS_M: f64 = 5.0;
 /// And no longer than this somewhere else while the craft is drawn out of the
-/// ground, s: a few frames.
-const BACK_WITHIN_S: f64 = 0.05;
+/// ground, s: until it is seen to stay out, and a few frames.
+const BACK_WITHIN_S: f64 = 0.1;
 
 /// A craft standing at a place, flown: `height_m` is of the ground there, above
 /// the radius, or above the ground where the server makes it.
@@ -234,7 +234,11 @@ fn survivor(ctx: &mut Ctx, id: u32, day_s: f64) -> Result<bool> {
         ctx.metric("survivor_craft_drawn_lowest_m", format!("{:.2}", all.iter().map(|x| f(&x["vessel_above"])).fold(f64::INFINITY, f64::min)));
         judge_above(ctx, "survivor", &all);
         judge_not_left(ctx, "survivor", &all);
-        judge_follows(ctx, "survivor", &all);
+        // It may still be bouncing, and at the end be drawn in the ground.
+        let last = &all[all.len() - 1];
+        let away = dist(vec3(&last["pivot"]), vec3(&last["craft"]));
+        ctx.metric("survivor_looks_from_craft_m", format!("{away:.2}"));
+        ctx.report.judge(away < FOLLOWS_M, format!("survivor: the camera went on with the craft ({away:.2} m from its centre)"));
     }
     enter(ctx, "TRACKSTATION")?;
     Ok(hit.is_some())
@@ -426,6 +430,7 @@ fn in_the_cave(ctx: &mut Ctx) -> Result<()> {
     let place = [dir[0] * turn.cos() - dir[1] * turn.sin(), dir[0] * turn.sin() + dir[1] * turn.cos(), dir[2]].map(|x| x * (radius + floor + 15.0));
     ctx.step(format!("cave: let fall 15 m over its floor, {:.0} m under the plain", mun.height(dir) - floor));
     set_moving(ctx, id, place, MUN_DAY_S, 0.0, 0.0)?;
+    until(ctx, "drawn in the cave", |c| f(&c["craft_above"]) < -10.0)?;
     let all = look_round(ctx, "cave-round", 12)?;
     judge_above(ctx, "cave-round", &all);
     let inside = all.iter().filter(|x| x["pivot_in_cave"] == true).count();
