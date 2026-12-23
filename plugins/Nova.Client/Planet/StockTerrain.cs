@@ -117,8 +117,11 @@ namespace Nova.Client.Planet {
       }
       static void Finalizer(GameObject __state) {
         if (__state == null) return;
-        Object.DestroyImmediate(__state.GetComponent<MeshCollider>().sharedMesh);
-        Object.DestroyImmediate(__state);
+        Remove(__state, __state.GetComponent<MeshCollider>().sharedMesh);
+      }
+      static void Remove(GameObject ground, Mesh mesh) {
+        Object.DestroyImmediate(ground);
+        if (mesh != null) Object.DestroyImmediate(mesh);
       }
 
       static GameObject Ground(PQSCity2 city) {
@@ -144,11 +147,18 @@ namespace Nova.Client.Planet {
         Vector3 up = body.GetSurfaceNVector(city.lat, city.lon);
         if (Vector3.Dot(Vector3.Cross(vertices[side] - vertices[0], vertices[1] - vertices[0]), up) < 0) triangles.Reverse();
         var ground = new GameObject("Nova ground under " + city.objectName) { layer = Layer };
-        ground.transform.position = middle;
-        var mesh = new Mesh { vertices = vertices, triangles = triangles.ToArray() };
-        ground.AddComponent<MeshCollider>().sharedMesh = mesh;
-        Physics.SyncTransforms();
-        return ground;
+        Mesh mesh = null;
+        try {
+          ground.transform.position = middle;
+          mesh = new Mesh { vertices = vertices, triangles = triangles.ToArray() };
+          ground.AddComponent<MeshCollider>().sharedMesh = mesh;
+          Physics.SyncTransforms();
+          return ground;
+        } catch {
+          // The finalizer never hears of it, and it must not stay.
+          Remove(ground, mesh);
+          throw;
+        }
       }
     }
   }
