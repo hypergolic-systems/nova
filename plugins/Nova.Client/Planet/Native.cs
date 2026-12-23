@@ -12,7 +12,7 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 10;
+    public const uint Version = 11;
     // nova_terrain_ffi::VOLUME: the face of a key that is a cave's.
     public const uint CaveFace = 6;
 
@@ -83,6 +83,7 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] public static extern uint nt_volumes(IntPtr h, out Volume first, uint room);
     [DllImport(Lib)] static extern uint nt_openings(IntPtr h, [Out] PatchKey[] keys, uint room);
     [DllImport(Lib)] static extern double nt_open_way(IntPtr h, double* from, double* to, double margin);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] static extern bool nt_in_cave(IntPtr h, double* at);
     [DllImport(Lib)] static extern double nt_height(IntPtr h, double* dir);
     [DllImport(Lib)] static extern uint nt_hidden(IntPtr h, double* eye, double about, double known, float top, IntPtr[] outlines, uint count, byte[] hidden);
 
@@ -120,6 +121,13 @@ namespace Nova.Client.Planet {
       p[0] = from.x; p[1] = from.z; p[2] = from.y;
       p[3] = to.x; p[4] = to.z; p[5] = to.y;
       return nt_open_way(h, p, p + 3, margin);
+    }
+
+    // Whether a place (the PQS's axes, m) is in a cave's air.
+    public static bool InCave(IntPtr h, Vector3d at) {
+      double* p = stackalloc double[3];
+      p[0] = at.x; p[1] = at.z; p[2] = at.y;
+      return nt_in_cave(h, p);
     }
 
     // The finest ground above the radius along a body-fixed direction (+Z

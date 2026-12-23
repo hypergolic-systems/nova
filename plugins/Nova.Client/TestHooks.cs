@@ -77,6 +77,12 @@ namespace Nova.Client {
         case "planet_look":
           return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),
             Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "free", "false") == "true", Text(args, "on", "true") == "true", Text(args, "far", "false") == "true");
+        // Points the player's own flight camera: `pitch` and `heading`, radians,
+        // and `distance`, m. `camera_frames` records where it is above the
+        // ground in every frame from `on=true` until `on=false`, and gives
+        // what it has.
+        case "camera": return GroundCamera.Point(Number(args, "pitch", double.NaN), Number(args, "heading", double.NaN), Number(args, "distance", double.NaN));
+        case "camera_frames": return GroundCamera.Record(Text(args, "on", "true") == "true");
         // Asks the server for a change to the ground of `body` at `latitude`,
         // `longitude` (degrees): `shape` crater, mound or flatten, `radius`
         // and `height` (a crater's depth), m.

@@ -147,7 +147,6 @@ namespace Nova.Client.Planet {
         at = camera != null && FlightGlobals.fetch != null ? NovaTerrain.Of(FlightGlobals.currentMainBody) : null;
         Prepare();
         if (at != null) {
-          if (at == ground) KeepInCave(globe);
           Vector3d from = InBody(at.Body, camera.transform.position);
           double d = from.magnitude, r = at.Info.Radius;
           opacity = OpacityAt(globes.Find(g => g.Ground == at), d - r);
@@ -217,8 +216,8 @@ namespace Nova.Client.Planet {
 
     // A world position about the body's centre in its turning axes, as the
     // PQS has them (+Y north), m.
-    static Vector3d InBody(CelestialBody body, Vector3d world) => body.BodyFrame.WorldToLocal((world - body.position).xzy).xzy;
-    static Vector3d InWorld(CelestialBody body, Vector3d local) => body.BodyFrame.LocalToWorld(local.xzy).xzy + body.position;
+    internal static Vector3d InBody(CelestialBody body, Vector3d world) => body.BodyFrame.WorldToLocal((world - body.position).xzy).xzy;
+    internal static Vector3d InWorld(CelestialBody body, Vector3d local) => body.BodyFrame.LocalToWorld(local.xzy).xzy + body.position;
 
     static Vec3 V(Vector3d v) => new Vec3(v.x, v.y, v.z);
     static Vector3d V(Vec3 v) => new Vector3d(v.X, v.Y, v.Z);

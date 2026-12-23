@@ -36,7 +36,7 @@ use mesh::Job;
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 pub struct Handle {
     queue: Queue,
@@ -399,6 +399,19 @@ pub unsafe extern "C" fn nt_open_way(h: *const Handle, from: *const f64, to: *co
     with(h, 1.0, |h| {
         let (from, to) = (*from.cast::<[f64; 3]>().as_ref()?, *to.cast::<[f64; 3]>().as_ref()?);
         Some(h.queue.terrain().open_way(from, to, margin_m))
+    })
+}
+
+/// Whether a place (body-fixed, m) is in a cave's air: under where the ground
+/// would be if there were no cave, and not in the rock.
+///
+/// # Safety
+/// `h` as from `nt_open`; `at` null or three doubles.
+#[no_mangle]
+pub unsafe extern "C" fn nt_in_cave(h: *const Handle, at: *const f64) -> bool {
+    with(h, false, |h| {
+        let at = *at.cast::<[f64; 3]>().as_ref()?;
+        Some(h.queue.terrain().is_in_volume(at, 0.0))
     })
 }
 
