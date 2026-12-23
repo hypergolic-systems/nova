@@ -345,6 +345,11 @@ tools/                  # Rust, development tools (Cargo workspace members)
   save-cli/             # nova-save-cli: inspector for .nvs / .nvc (prints a subset of part state)
   stock-census/         # writes its analysis into its README.md (`just stock-census`): stock's parts and modules,
                         #   which parts have a Nova design, delta-v against stock
+  terrain-shaders/      # the ground's, sea's and lava's shaders and textures (unity/, make_textures.py) and what builds,
+                        #   tests and draws them (build.sh; built.sh: whether the bundles are there and new enough)
+  mac-bench/            # KSP on the bench Mac, driven from this box: frame times and pictures of the same views (bench.py;
+                        #   README.md)
+  terrain-bench.sh      # frame times over the ground in whatever KSP a server is attached to, Nova's terrain or stock's
 legacy/                 # the OLD design, kept for porting only. Do not extend
   Nova.Core/            # old C# engine, no KSP references
   Nova/                 # old KSP integration: KSPAddons, Harmony patches, PartModules, telemetry topics
