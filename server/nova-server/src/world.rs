@@ -1690,6 +1690,16 @@ pub struct KeptApart {
 }
 
 impl World {
+    /// The world of a new game: its kerbals (CREW-1) and nothing flying.
+    /// The one place that says what a new game starts with, whether the
+    /// player asks for one or enters a game with no save to resume. What
+    /// comes from the server's configuration (the rules, whose ground, a
+    /// kerbal's mass) is the core's to set, as for a world it loads.
+    pub fn new_game(title: &str) -> Self {
+        World { roster: starting_roster(), ..World::new(title) }
+    }
+
+    /// A world with nothing in it, not even a kerbal.
     pub fn new(title: &str) -> Self {
         World {
             title: title.to_string(),
