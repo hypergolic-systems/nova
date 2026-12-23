@@ -148,6 +148,9 @@ export interface CraftDoc {
   /** The craft's power budget from rated figures (POW-28), the server's
    *  sums; undefined until it has one. */
   powerBudget?: { generation: number; consumption: number; storage: number };
+  /** Its thermal budget from rated figures (THERM-9), watts and joules,
+   *  the server's; undefined until it has one. */
+  thermalBudget?: { made: number; rejectedVacuum: number; rejectedSunlit: number; coolantJ: number; evaporators: number };
   /** Why the stages have no preview; '' otherwise. */
   previewProblem: string;
 }

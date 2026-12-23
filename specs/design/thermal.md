@@ -63,4 +63,19 @@ Open: does an RTG at its limit take damage?
 
 ## 6. What there is to know
 
-**THERM-6.** For each RTG: the heat it makes now, what it sheds by itself, what it passes to the radiators, its temperature against its limit, and how long until it reaches its limit when it is warming. For each radiator: what it rejects against its rating where the vessel is, in sunlight or shadow and in the air about it, its pump's draw, and, for a folding one, whether it is out, folded or moving. For each evaporator: whether it is on, the heat it takes against its rating, and the ammonia it spends. For each cryocooler: its heat, against the heat it would give at the stage it is set to. For the vessel: the heat made and the heat rejected, against what the radiators that are out could reject.
+**THERM-6.** For each RTG: the heat it makes now, what it sheds by itself, what it passes to the radiators, its temperature against its limit, and how long until it reaches its limit when it is warming. For each radiator: what it rejects against its rating where the vessel is, in sunlight or shadow and in the air about it, its best rating anywhere, its pump's draw, and, for a folding one, whether it is out, folded or moving. For each fuel cell: its heat (POW-14). For the coolant: how many litres, how warm it is, whether it is warming or cooling, and how long until it is all warm or cold at the present rates. For each evaporator: whether it is on, the heat it takes against its rating, and the ammonia it spends. For each cryocooler: its heat, against the heat it would give at the stage it is set to. For the vessel: the heat made and the heat rejected, against what the radiators that are out could reject.
+
+These totals are the heat bus's, and they balance: heat made is heat rejected, plus what the evaporators take, plus what the coolant takes in.
+- Heat *made* is what goes on the bus: fuel cells' and coolers' heat, an ion engine's, and what RTGs pass on. What an RTG sheds by itself, warms its own mass with or loses at its limit is not in it.
+- Heat *rejected* is what the radiators take. What the evaporators take is counted by itself.
+- Heat the coolant takes in is neither made nor rejected; nor is what it gives back made again, so cooling coolant shows as more rejected than made.
+
+**THERM-9.** In the editor the craft has a thermal budget from rated figures, everything at full and everything that unfolds out, in vacuum:
+- the heat made: each fuel cell's at its rating, each cryocooler's at its highest stage, each ion engine's at full throttle, and what each RTG when new has beyond what it can shed by itself;
+- what the radiators reject, by the rules of THERM-2 with the craft's own mountings: in shadow, and in sunlight at Kerbin's distance;
+- the coolant's capacity, from the ammonia the craft is launched with, and the evaporators' ratings;
+- how far the heat made goes beyond the radiators in sunlight, or how much they have to spare; and, where it goes beyond them, how long the coolant alone takes the difference, from cold, with no evaporator on.
+
+A fuel cell is counted at its full rating here as in the power budget (POW-28), so a craft whose cells never run at full is better off than its budget. The budget states figures and gives no advice.
+
+A craft with 1667 W of heat, 1 kW of radiators in sunlight and 100 L of ammonia is 667 W beyond its radiators, and its coolant takes that for 16 900 s, 4.7 hours.

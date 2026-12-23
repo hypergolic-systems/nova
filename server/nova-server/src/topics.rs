@@ -498,7 +498,16 @@ fn bus(v: &Vessel) -> Option<pb::BusCharge> {
     v.parts.iter().any(|p| p.battery.is_some()).then(|| pb::BusCharge { capacity, gauge: gauge(v.bus_gauge) })
 }
 
-pub(crate) fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::PartPower {
+/// What each of a vessel's panels that is making power could give now, as a
+/// share of its rating (POW-10, POW-11). It depends on the whole vessel:
+/// worked out once for all the parts of a payload.
+pub(crate) fn panel_share(v: &Vessel) -> f64 {
+    let panels = v.sunlit && v.parts.iter().any(|p| p.def().is_some_and(|d| d.solar.is_some()));
+    if panels { crate::thermal::layout(v, v.sunlight).solar * v.sunlight } else { 0.0 }
+}
+
+/// A part on the bus; `sun` is its vessel's [`panel_share`].
+pub(crate) fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64, sun: f64) -> pb::PartPower {
     use pb::PowerDeviceKind as Kind;
     let device = |kind: Kind, rated: f64, activity: f64, sign: f64, on: bool| pb::PowerDevice {
         kind: kind as i32,
@@ -544,7 +553,7 @@ pub(crate) fn part_power(v: &Vessel, p: &crate::world::Part, ut: f64) -> pb::Par
         }
         if let Some(solar) = &d.solar {
             let making = p.deploy.as_ref().is_none_or(|x| x.generating());
-            let available = if running && v.sunlit && making { solar.watts * crate::thermal::layout(v, v.sunlight).solar * v.sunlight } else { 0.0 };
+            let available = if running && v.sunlit && making { solar.watts * sun } else { 0.0 };
             devices.push(pb::PowerDevice {
                 available_power: available,
                 deploy: solar.deploy.as_ref().map(|dd| {
@@ -753,9 +762,12 @@ fn propulsion_payload(v: &Vessel, roster: &[crate::world::Kerbal], ut: f64) -> P
     })
 }
 
-/// A vessel's heat: its RTGs, radiators and cryocoolers (thermal.md).
+/// A vessel's heat: what makes it, what takes it away and its coolant
+/// (thermal.md THERM-6).
 fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
     let mut out = pb::VesselThermal { vessel: v.id, ..Default::default() };
+    let coolant = crate::thermal::coolant_def(&v.parts);
+    out.coolant = v.coolant.map(|c| pb::CoolantStatus { litres: c.litres, capacity: c.capacity_j, cold: Some(ramp(&c.cold, c.capacity_j)) });
     let shares = crate::thermal::layout(v, v.sunlight);
     for p in &v.parts {
         let Some(d) = p.def() else { continue };
@@ -778,7 +790,23 @@ fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
                 max_passive: crate::thermal::rating_w(h.vacuum_rejection_w, h.atm_rejection_w, 1.0, v.ambient_atm),
                 max_outlet: h.max_heat_out_w,
             });
-            out.made += made;
+            // Only what it passes on reaches the bus the totals are of.
+            out.made += outlet;
+        }
+        if let Some(cell) = d.fuel_cell.as_ref().filter(|c| c.waste_heat_w > 0.0) {
+            let heat = cell.waste_heat_w * p.devices.fuel_cell;
+            out.fuel_cells.push(pb::FuelCellHeat { part: p.id, heat });
+            out.made += heat;
+        }
+        if let Some(e) = &d.evaporator {
+            let cooling = e.cooling_w * p.devices.evaporator;
+            out.evaporators.push(pb::EvaporatorStatus {
+                part: p.id,
+                on: p.evaporator_on,
+                cooling,
+                rated: e.cooling_w,
+                litres_per_s: coolant.map_or(0.0, |c| cooling / c.evaporation_j_per_l),
+            });
         }
         if let Some(r) = &d.radiator {
             let rejecting = r.vacuum_w * p.devices.radiator;
@@ -791,6 +819,7 @@ fn thermal_payload(v: &Vessel, ut: f64) -> Payload {
                 capacity: rating,
                 pump: rejecting * r.pump_w_per_w,
                 out: p.radiator_out(),
+                rated: r.vacuum_w.max(r.atm_w),
                 deploy: r.deploy.as_ref().map(|dd| deploy_proto(p.deploy.unwrap_or(crate::world::Deploy::extended(0.0)), dd.retractable)),
             });
             out.rejecting += rejecting;
@@ -1021,7 +1050,10 @@ pub fn snapshot(view: &View, clock: &ClockFrame, sub: u32, kind: TopicKind, id: 
                 sub,
                 false,
                 Payload::Power(pb::VesselPower {
-                    parts: v.parts.iter().filter(|p| has_power(p)).map(|p| part_power(v, p, world.ut)).collect(),
+                    parts: {
+                        let sun = panel_share(v);
+                        v.parts.iter().filter(|p| has_power(p)).map(|p| part_power(v, p, world.ut, sun)).collect()
+                    },
                     removed: vec![],
                     bus: bus(v),
                 }),
@@ -1226,6 +1258,13 @@ pub fn editor_payload(doc: &CraftDoc, history: (usize, usize), unsaved: bool, sa
         unsaved,
         saved_file: saved_file.to_string(),
         power_budget: preview.map(|x| pb::PowerBudget { generation: x.generation, consumption: x.consumption, storage: x.storage }),
+        thermal_budget: preview.map(|x| pb::ThermalBudget {
+            made: x.thermal.made,
+            rejected_vacuum: x.thermal.rejected_vacuum,
+            rejected_sunlit: x.thermal.rejected_sunlit,
+            coolant_j: x.thermal.coolant_j,
+            evaporators: x.thermal.evaporators,
+        }),
         preview_problem: preview.and_then(|x| x.problem.clone()).unwrap_or_default(),
     })
 }
@@ -1450,11 +1489,12 @@ pub fn frames(view: &View, clock: &ClockFrame, conn: &TopicConn, pending: &Pendi
                     let (Some((parts, removed)), Some(v)) = (pending.power.get(&id), world.vessels.get(&id)) else {
                         continue;
                     };
+                    let sun = panel_share(v);
                     let entries: Vec<pb::PartPower> = v
                         .parts
                         .iter()
                         .filter(|p| parts.contains(&p.id) && has_power(p))
-                        .map(|p| part_power(v, p, world.ut))
+                        .map(|p| part_power(v, p, world.ut, sun))
                         .collect();
                     let removed: Vec<u32> = removed.iter().copied().filter(|p| v.part(*p).is_none()).collect();
                     if !entries.is_empty() || !removed.is_empty() {

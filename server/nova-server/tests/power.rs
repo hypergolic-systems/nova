@@ -964,3 +964,134 @@ fn therm_6_a_radiators_rating_is_told_as_the_sun_comes_and_goes() {
     }
     assert_eq!(seen, (true, true));
 }
+
+/// The last VESSEL_THERMAL frame sent.
+fn heat_told(rig: &Rig) -> tp::VesselThermal {
+    rig.messages
+        .iter()
+        .flat_map(|m| &m.events)
+        .filter_map(|e| match &e.kind {
+            Some(Ev::Data(d)) => match &d.payload {
+                Some(Payload::Thermal(t)) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .next_back()
+        .expect("the thermal topic")
+}
+
+/// THERM-6: the last frame sent is true now, however long ago it was sent.
+/// Its coolant is the server's own at the server's UT, and its totals
+/// balance: heat made is rejected, evaporated or taken in by the coolant.
+#[track_caller]
+fn assert_heat_told(rig: &Rig, v: u32) -> tp::VesselThermal {
+    let told = heat_told(rig);
+    let ut = rig.core.ut();
+    let own = rig.core.world().vessels[&v].coolant;
+    let mut taken_in = 0.0;
+    match (&told.coolant, own) {
+        (Some(c), Some(own)) => {
+            let cold = c.cold.as_ref().unwrap();
+            assert_eq!((c.litres, c.capacity), (own.litres, own.capacity_j), "at {ut}");
+            assert!((sample(cold, ut) - own.cold.at(ut, own.capacity_j)).abs() < 1e-6 * own.capacity_j, "at {ut}: {told:?}, not {own:?}");
+            taken_in = -cold.rate;
+        }
+        (None, None) => {}
+        other => panic!("at {ut}: {other:?}"),
+    }
+    let evaporated: f64 = told.evaporators.iter().map(|e| e.cooling).sum();
+    assert!((told.made - (told.rejecting + evaporated + taken_in)).abs() < 1e-6 * told.made.max(evaporated).max(1.0), "at {ut}: {told:?}");
+    let sources: f64 = told.fuel_cells.iter().map(|c| c.heat).chain(told.rtgs.iter().map(|r| r.outlet)).chain(told.coolers.iter().map(|c| c.heat)).sum();
+    assert!((told.made - sources).abs() < 1e-9, "at {ut}: {told:?}");
+    told
+}
+
+/// `craft` alone in a low orbit, its heat watched.
+fn hot_craft(name: &str, catalog: Option<nova_server::catalog::Catalog>, craft: &str) -> (Rig, u32) {
+    let mut rig = Rig::with(name, catalog);
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let place = cp::DevPlace { craft: craft.into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(orbit)), activate: true };
+    let v = rig.command(cp::command::Op::DevPlace(place));
+    rig.frame(1.0);
+    rig.subscribe(9, TopicKind::VesselThermal, v);
+    (rig, v)
+}
+
+#[test]
+fn therm_6_the_coolant_as_it_was_told_is_the_servers_own_while_it_warms_and_as_ammonia_boils() {
+    let (mut rig, v) = hot_craft("coolant-told", None, "hot-sat");
+    let first = assert_heat_told(&rig, v);
+    let evaporator = first.evaporators[0];
+    assert!(!evaporator.on && evaporator.cooling == 0.0 && evaporator.litres_per_s == 0.0 && evaporator.rated > 0.0, "{evaporator:?}");
+    // The RTGs' heat warms it at one rate: nothing more to tell.
+    let frames = rig.messages.len();
+    for k in 1..=10 {
+        rig.frame(1.0 + 5000.0 * k as f64);
+        assert_heat_told(&rig, v);
+    }
+    assert!(rig.messages.len() - frames <= 2, "a constant rate needs no frames");
+    let warm = |t: &tp::VesselThermal, ut: f64| 1.0 - sample(t.coolant.as_ref().unwrap().cold.as_ref().unwrap(), ut) / t.coolant.as_ref().unwrap().capacity;
+    let hot = warm(&heat_told(&rig), rig.core.ut());
+    assert!(hot > 0.5, "{hot}");
+
+    // Boiling cools it, and each step of the capacity is told with a ramp
+    // of its own, as warm as the last one left it.
+    rig.ui_command(tp::command::Op::SetEvaporator(tp::SetEvaporator { parts: vec![evaporator.part], on: true }));
+    let start = rig.core.ut();
+    let mut last = assert_heat_told(&rig, v);
+    assert!(last.evaporators[0].on && last.evaporators[0].cooling == evaporator.rated);
+    let evaporation = nova_server::catalog::Catalog::builtin().resource("Ammonia").unwrap().coolant.unwrap().evaporation_j_per_l;
+    assert!((last.evaporators[0].litres_per_s * evaporation - evaporator.rated).abs() < 1e-6);
+    let mut steps = 0;
+    for k in 1..=100 {
+        rig.frame(start + 2.0 * k as f64);
+        let told = assert_heat_told(&rig, v);
+        let (a, b) = (last.coolant.as_ref().unwrap(), told.coolant.as_ref().unwrap());
+        if a.capacity != b.capacity {
+            steps += 1;
+            let at = b.cold.as_ref().unwrap().ut;
+            assert!(b.capacity < a.capacity && (warm(&last, at) - warm(&told, at)).abs() < 1e-6, "no jump at a step: {a:?}, {b:?}");
+        }
+        last = told;
+    }
+    assert!(steps >= 3, "{steps} steps");
+    assert!(warm(&last, rig.core.ut()) < hot - 0.2);
+}
+
+#[test]
+fn therm_6_heat_made_counts_the_fuel_cells() {
+    use nova_server::catalog::{Catalog, CraftPart, TankDef, TIER_MLI};
+    // The relay with no panel and no radiator but its cryogenic tank's, so
+    // that its cell runs and makes more heat than is rejected, and ammonia.
+    let mut c = Catalog::builtin().clone();
+    let mut craft = nova_server::catalog::CraftDef::clone(c.craft("power-sat").unwrap());
+    craft.name = "cell-sat".into();
+    craft.parts.retain(|p| p.part != "solarPanel" && p.part != "radiator");
+    for p in &mut craft.parts {
+        p.parent = match p.part.as_str() {
+            "probeCore" => None,
+            "fuelCell" => Some(1),
+            _ => Some(0),
+        };
+    }
+    craft.parts.push(CraftPart {
+        part: "serviceTank".into(),
+        parent: Some(0),
+        tanks: Some(vec![TankDef::full("Ammonia".to_string(), 100.0, TIER_MLI)]),
+        ..craft.parts[1].clone()
+    });
+    c.insert_craft_for_test(craft);
+    let (mut rig, v) = hot_craft("cell-heat", Some(c), "cell-sat");
+    assert!(assert_heat_told(&rig, v).fuel_cells[0].heat == 0.0, "it launches with its batteries full");
+    let mut running = 0;
+    for k in 1..=60 {
+        rig.frame(1.0 + 1000.0 * k as f64);
+        let told = assert_heat_told(&rig, v);
+        if told.fuel_cells[0].heat > 0.0 {
+            running += 1;
+            assert!(told.made > told.rejecting && told.coolant.unwrap().cold.unwrap().rate < 0.0, "the rest warms the coolant");
+        }
+    }
+    assert!(running > 0, "the cell never ran");
+}

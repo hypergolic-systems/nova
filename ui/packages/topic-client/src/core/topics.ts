@@ -132,8 +132,9 @@ export const VesselPropulsionTopic: TopicDef<VesselPropulsion, 'propulsion'> =
   plain(TopicKind.VESSEL_PROPULSION, 'vessel', 'propulsion');
 
 /**
- * A vessel's heat: its RTGs, radiators and cryocoolers
- * (specs/design/thermal.md THERM-6). Never a delta.
+ * A vessel's heat: its RTGs, fuel cells and cryocoolers, its radiators and
+ * evaporators, and its coolant (specs/design/thermal.md THERM-6). Never a
+ * delta.
  */
 export const VesselThermalTopic: TopicDef<VesselThermal, 'thermal'> =
   plain(TopicKind.VESSEL_THERMAL, 'vessel', 'thermal');

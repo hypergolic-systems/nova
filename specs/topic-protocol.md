@@ -254,7 +254,7 @@ What a UI can rely on:
 
 Dragging one part out of a stage that holds only it into a new stage is one command (`new_stage_at`); the emptied stage goes in the same step, and `new_stage_at` is counted before it goes.
 
-**Previews.** The server burns the document stage by stage on its own simulation and puts each stage's delta-v and thrust-to-weight on it (`CraftStage.preview`), for the conditions the player chose (`design/staging.md` STAGE-62: vacuum, the launch site, or a body's sea level; set by a command, not part of the document or its file, and named on the frame), and each part's rated electrical figures (`CraftPart.rated_power`, `battery_capacity`) and their sums (`EditorCraft.power_budget`) on the frame; `preview_problem` says why there is no burn. Rated figures use the device kinds of `VESSEL_POWER` and also `REACTION_WHEEL`, `ION_ENGINE`, `RADIATOR_PUMP` and `LANDING_LEG`, which appear in rated figures only. Previews are recomputed when the document changes (its revision), not per frame (`design/staging.md` STAGE-29, STAGE-62, `design/power.md` POW-28).
+**Previews.** The server burns the document stage by stage on its own simulation and puts each stage's delta-v and thrust-to-weight on it (`CraftStage.preview`), for the conditions the player chose (`design/staging.md` STAGE-62: vacuum, the launch site, or a body's sea level; set by a command, not part of the document or its file, and named on the frame), and each part's rated electrical figures (`CraftPart.rated_power`, `battery_capacity`) and their sums (`EditorCraft.power_budget`) on the frame; `preview_problem` says why there is no burn. `EditorCraft.thermal_budget { made, rejected_vacuum, rejected_sunlit, coolant_j, evaporators }` is the craft's rated heat against its cooling, in watts and joules (`design/thermal.md` THERM-9); how long the coolant lasts is `coolant_j` over what `made` has beyond `rejected_sunlit`. Rated figures use the device kinds of `VESSEL_POWER` and also `REACTION_WHEEL`, `ION_ENGINE`, `RADIATOR_PUMP` and `LANDING_LEG`, which appear in rated figures only. Previews are recomputed when the document changes (its revision), not per frame (`design/staging.md` STAGE-29, STAGE-62, `design/power.md` POW-28).
 
 The craft's poses are not on the topic: KSP draws the craft, and a UI that highlights a part uses Dragonglass with the same part id. Decoupler options (`design/staging.md` STAGE-12) are not designed on the wire (§12, Q4).
 
@@ -361,20 +361,26 @@ VesselPropulsion {
 
 ### 5.9 A vessel's heat: `VESSEL_THERMAL`
 
-`TopicRef { kind: VESSEL_THERMAL, id: vessel }`. What makes heat on the vessel, what its radiators reject, and how hot its RTGs are (`design/thermal.md` THERM-6). Never a delta: resent whole when any of it changes.
+`TopicRef { kind: VESSEL_THERMAL, id: vessel }`. What makes heat on the vessel, where it goes, how warm its coolant is and how hot its RTGs are (`design/thermal.md` THERM-6). Never a delta: resent whole when any of it changes.
 
 ```
 VesselThermal {
   vessel
   rtgs: [RtgThermal { part, heat, passive, outlet, held: Ramp, thermal_mass, max_temp_c, max_passive, max_outlet }]
-  radiators: [RadiatorStatus { part, rejecting, capacity, pump, out, deploy? }]
+  radiators: [RadiatorStatus { part, rejecting, capacity, pump, out, deploy?, rated }]
   coolers: [CoolerHeat { part, tank, heat, wanted }]
-  made, rejecting, capacity          // the vessel's totals
+  made, rejecting, capacity          // the heat bus's totals
+  coolant?: CoolantStatus { litres, capacity, cold: Ramp }
+  evaporators: [EvaporatorStatus { part, on, cooling, rated, litres_per_s }]
+  fuel_cells: [FuelCellHeat { part, heat }]
 }
 ```
 
 - Watts, joules and °C. An RTG's temperature is `held` (joules, a ramp the client evaluates at the clock's UT) over `thermal_mass`.
-- A radiator's `capacity` is its rating where the vessel is: in sunlight or shadow, and in the air about it (THERM-2). `max_passive` is likewise what the RTG can shed in that air. The vessel's `capacity` is what the radiators that are out could reject; `made` is the RTGs' waste heat and the coolers' heat now.
+- A radiator's `capacity` is its rating where the vessel is: in sunlight or shadow, and in the air about it (THERM-2); `rated` is its best, the greater of its vacuum and one-atmosphere figures. `max_passive` is likewise what the RTG can shed in that air. The vessel's `capacity` is what the radiators that are out could reject.
+- **The totals balance**: `made` = `rejecting` + the sum of the evaporators' `cooling` + what the coolant takes in, which is the rate at which `coolant.cold` falls (negative while the coolant is cooled; nothing with no coolant). `made` is what goes on the bus now: every fuel cell's `heat`, every cooler's `heat`, every RTG's `outlet`. An RTG's `heat` is all its waste heat, and what it sheds by itself (`passive`), warms itself with or loses at its limit is not in `made`. `rejecting` is the radiators' alone.
+- `coolant` is absent with no ammonia aboard. `capacity` is the joules it takes from cold to warm (THERM-7), and `cold` the joules of room left, a ramp from `capacity` (cold) to nothing (all warm): how warm it is, is 1 − `cold` / `capacity`. The ramp's rate is constant between frames, and a frame is sent when it changes.
+- While an evaporator runs, the capacity goes down in steps of 1 % of what the tanks can hold (THERM-8), and each step sends a frame with the new `litres`, `capacity` and `cold`, all three of one moment. So `litres` is up to a step more than the tanks hold; the amount in the tanks is `VESSEL_TANKS`'.
 - A cooler giving less than `wanted` is held back by too little radiator capacity or power (TANK-14).
 - **`SetRadiatorDeployed { parts, extended }`** extends or retracts folding radiators (THERM-3). `UNKNOWN_TARGET`: not a folding radiator. `REFUSED`: retracting one that cannot be retracted. One already where asked, or moving, is left as it is.
 - **`SetEvaporator { parts, on }`** switches evaporators on or off, on vessels in flight (THERM-8). `UNKNOWN_TARGET`: not an evaporator. One already as asked is left as it is. Every part named is checked before any is changed.

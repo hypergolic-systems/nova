@@ -184,6 +184,12 @@ export class MockSession {
         : out.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
         : CommandStatus.INVALID_ARGUMENT;
       message = out.status === 'ok' ? '' : out.message;
+    } else if (cmd.op.case === 'setEvaporator') {
+      const out = this.world.setEvaporator(cmd.op.value.parts, cmd.op.value.on);
+      status = out.status === 'ok' ? CommandStatus.OK
+        : out.status === 'unknown-target' ? CommandStatus.UNKNOWN_TARGET
+        : CommandStatus.INVALID_ARGUMENT;
+      message = out.status === 'ok' ? '' : out.message;
     } else if (cmd.op.case === 'setSas' || cmd.op.case === 'setRcs') {
       // The flight HUD's SAS and RCS lamps (CTL-11).
       const op = cmd.op;
@@ -379,7 +385,7 @@ export class MockSession {
         if (
           topic.kind === TopicKind.VESSEL_STRUCTURE || topic.kind === TopicKind.VESSEL_TANKS ||
           topic.kind === TopicKind.VESSEL_POWER || topic.kind === TopicKind.VESSEL_STAGING ||
-          topic.kind === TopicKind.VESSEL_CONTROL
+          topic.kind === TopicKind.VESSEL_CONTROL || topic.kind === TopicKind.VESSEL_THERMAL
         ) {
           if (change.upserted.includes(topic.id)) return this.snapshot(sub, topic);
           if (change.removed.includes(topic.id)) return absent(sub, AbsentReason.DESTROYED);
@@ -410,6 +416,10 @@ export class MockSession {
           : undefined;
       case 'staging':
         return topic.kind === TopicKind.VESSEL_STAGING && topic.id === change.vessel
+          ? this.snapshot(sub, topic)
+          : undefined;
+      case 'thermal':
+        return topic.kind === TopicKind.VESSEL_THERMAL && topic.id === change.vessel
           ? this.snapshot(sub, topic)
           : undefined;
       case 'control':
@@ -497,6 +507,10 @@ export class MockSession {
             })
           : absent(sub);
       }
+      case TopicKind.VESSEL_THERMAL:
+        return w.thermal && topic.id === 1 && w.vessels.has(1)
+          ? data(sub, false, { case: 'thermal', value: w.thermal.payload(1) })
+          : absent(sub);
       case TopicKind.VESSEL_POWER: {
         const power = w.powerPayload(topic.id);
         return power ? data(sub, false, { case: 'power', value: power }) : absent(sub);

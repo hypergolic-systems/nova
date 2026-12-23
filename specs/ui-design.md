@@ -31,7 +31,7 @@ Nova adopts Dragonglass's tokens and re-declares some of them in `theme/nova-ove
 - **Grain.** `.nova-surface` lays a 1.8 % SVG noise over a panel, painted once.
 - **Flow.** A rate is green (`--accent`, ▲) while it charges, fills or supplies, sky blue (`--flow-out`, `#62adff`, ▼) while it drains or draws; a rate of zero is muted.
 - **Severity.** A gauge (`SegmentGauge`) is a neutral cool white (`--gauge`, `#c3cfdf`), amber below 30 % and red, slowly pulsing, below 10 %. Severity colours the gauge and the figure in trouble, never a name.
-- **Resources.** Code tiles: EC mint, RP1 and LF copper, LOX and OX pale cyan, LH2 ice blue, CH4 teal, N2H4 magenta, Xe violet; codes are at most four characters, in plain letters (LH2, N2H4).
+- **Resources.** Code tiles: EC mint, RP1 and LF copper, LOX and OX pale cyan, LH2 ice blue, CH4 teal, N2H4 magenta, Xe violet, NH3 periwinkle; codes are at most four characters, in plain letters (LH2, N2H4).
 - **The chip** (`common/Chip`) is the one control: an action, a latch (pressed or not) or a stepper (cycles through values), with an intent (idle, ok, warn, alert) shown by a lit stripe on its left edge, in three sizes. While its command is on its way it is dashed and takes no click.
 - **The section** (`common/AccordionSection`) has an upper-case title and a summary at its right edge that shows open or closed; a section with nothing to show for the vessel is not drawn. Inside it, `Subheading` and `Subsection` group rows.
 - **The gauge** (`SegmentGauge`) is ten cells with the last one partly lit.
@@ -83,7 +83,7 @@ At its top, always shown, is the vessel's name. Under it the sections, any numbe
 | System | Authority: where it comes from (a pilot, the store, a core without limit) or that there is none. Stored commands per probe core: the store's level and what comes in, is spent and decays, with the net. With a manned Remote Console: what it generates, what goes into the vessel's own store, and the broadcast offered and delivered (CMD-8). Communications: the link's lamp and signal, signal-to-noise, rate and the slowest hop; under it each antenna with its deploy state and EXT / RET, its RELAY switch, and its power or tripped state (COMM-16, COMM-17). |
 | Crew | One group per crewed part, by title, with how many of its seats are filled ("2/3"); a row per seat in seat order: its console's mark (◉ Flight Controls, ⚙ Engineering Console, ⇄ Remote Console, · none), its title (Passenger when untitled), and the kerbal with a trait letter (P, E, S, T) and ★ for a veteran, or "— empty —" dimmed (CREW-7). |
 | Power | §5.2. |
-| Thermal | Heat producers (RTGs, ion engines) with temperature against limit and rate; radiators with what they reject and EXT / RET where they deploy; cryocoolers with their stage and heat. |
+| Thermal | §5.3. |
 | Propulsion | Engines with a state badge (BURN, IDLE, FLAME, OFF), thrust, and STOP or START to shut a staged engine down and start it again (ENG-11, ENG-20); nuclear engines as cards with the reactor's state, temperature and throttle; ion drives as cards with their heat, power and xenon, and a trip with RESET. |
 | Landing legs | EXT or RET for all of the vessel's legs, as the gear key: EXT unless every leg was asked out (LEG-1). A row per leg: its title, what it is doing (folded, extending or retracting with how far, stalled in amber, on the ground), its own EXT / RET, a gauge of what it bears with the load in newtons (amber past 70 % of its strength, red past 90 %), and how much of its travel is used (LEG-17). Pointing at a row lights the leg up. |
 | Tanks | §5.1. |
@@ -123,6 +123,15 @@ Rates are unsigned in rows; colour says whether power comes or goes: green for w
 **POW-7.** While the low-charge alarm is raised, the storage gauge is a caution and "Battery charge low" is written under it. The player sets the alarm's level from the storage group.
 
 - A refused command is shown under the section in the server's words, with DISMISS.
+
+### 5.3 Thermal in flight
+
+**THERM-6.** Three subheadings; one with nothing under it is not drawn.
+- *HEAT*: in its summary, the heat made and the heat rejected. The coolant as one row, tagged NH3: its litres, a gauge of the cold left in it, how warm it is (amber above 70 %, red above 90 %), and whether it is warming or cooling with the time until it is full or cold; full, it says that it takes no more heat. With no ammonia aboard there is no coolant row. Then a row per evaporator: an ON / OFF latch, the heat it takes over its rating, and, while on, the ammonia it spends in litres per hour.
+- *HEAT SOURCES*: each RTG with its heat, a gauge of the headroom to its temperature limit, what it sheds and passes on, and the time to its limit; each fuel cell with its heat; ion engines with theirs; each cryocooler with its heat, and "held back" when it gets less than its stage asks.
+- *RADIATORS*: in the summary, what they reject over what those that are out could. Each with what it rejects over its rating where the vessel is, EXT or RET where it folds, and, when sunlight or air make that rating less than its best, both figures.
+
+The ammonia is a resource in Tanks like any other; how warm it is belongs here. Pointing at a row lights its part up. A refused command is shown under the section in the server's words, with DISMISS.
 
 ## 6. The staging stack
 
@@ -272,7 +281,7 @@ Kerbal X        in editor       19       4    34.9 t   OPEN
 
 ### 7.4 The editor's rack
 
-`EditorVesselPanel`: the craft's name, then three sections, STAGING (the staging stack, §6), TANKS (the tank loadout editor, §8) and POWER (§7.5). Everything in it is the craft document, its previews and the catalogue (`EDITOR_CRAFT`, `CATALOG`); it reads no topic of the KSP mod. The UI works out no figure that needs the solver.
+`EditorVesselPanel`: the craft's name, then its sections, among them STAGING (the staging stack, §6), TANKS (the tank loadout editor, §8), POWER (§7.5) and THERMAL (§7.9). Everything in it is the craft document, its previews and the catalogue (`EDITOR_CRAFT`, `CATALOG`); it reads no topic of the KSP mod. The UI works out no figure that needs the solver.
 
 **ENG-27.** The rack shows the craft's dry mass and its mass at launch, and the engines on it with their rated thrust and specific impulse, engines of one definition as one row with a count, a solid motor said to be one.
 
@@ -381,6 +390,10 @@ Mass              [ 2000   ] kg     10–200000
 
 - LAUNCH is lit when the server would launch the mission; otherwise the reason is beside it in the server's words ("Payload 2 has no craft", PAY-13). The dialog closes when the server has launched it, and shows the refusal in its place otherwise.
 - With no connection to nova-server it says so and LAUNCH stays dim.
+
+### 7.9 The editor's thermal section
+
+**THERM-9.** Drawn for a craft that makes heat or can take it. *HEAT MADE* with its total; *COOLING* with a row each for the radiators in Kerbin's sunlight, the radiators in shadow, the evaporators and the coolant (tagged NH3, in joules), the last two only where the craft has them. Under them, how far the heat goes beyond the radiators in sunlight, or what they have to spare; and, where it goes beyond them, how long the coolant alone takes it, in the Kerbin calendar, or "no coolant". No gauges or controls, as in the power section.
 
 ## 8. The tank loadout editor
 

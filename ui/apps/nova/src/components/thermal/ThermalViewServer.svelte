@@ -1,10 +1,12 @@
 <script lang="ts">
   // NEW DATA PATH. The flight Thermal section from nova-server's
   // VESSEL_THERMAL (specs/design/thermal.md THERM-6), titled from
-  // VESSEL_STRUCTURE: RTGs with their temperature and headroom, radiators
-  // with what they reject and EXT / RET where they fold, cryocoolers'
-  // heat. EXT / RET send SetRadiatorDeployed; a chip waits, dashed, until
-  // the server answers, and a refusal is shown in the server's words.
+  // VESSEL_STRUCTURE: heat made against heat rejected, the coolant and the
+  // evaporators that spend it; RTGs with their temperature and headroom,
+  // fuel cells' and cryocoolers' heat; radiators with what they reject and
+  // EXT / RET where they fold. EXT / RET send SetRadiatorDeployed, an
+  // evaporator's switch SetEvaporator; a chip waits, dashed, until the
+  // server answers, and a refusal is shown in the server's words.
 
   import { SessionTopic, VesselStructureTopic, VesselThermalTopic, describeFailure } from '@nova/topic-client/core';
   import { useCommands, useSimClock, useTopic } from '@nova/topic-client/svelte';
@@ -15,7 +17,9 @@
   import ComponentIcon from '../ComponentIcon.svelte';
   import SegmentGauge from '../SegmentGauge.svelte';
   import { siPrefix, fmtMag } from '../../util/units';
-  import { thermalFromServer } from './thermal-model';
+  import { fmtEta } from '../../util/format';
+  import { resourceMeta } from '../resource/resource-codes';
+  import { hasThermal, thermalFromServer, type CoolantRow, type EvaporatorRow } from './thermal-model';
 
   interface Props {
     hasContent?: boolean;
@@ -33,13 +37,17 @@
   );
 
   $effect(() => {
-    hasContent = model.rtgs.length + model.radiators.length + model.coolers.length > 0;
+    hasContent = hasThermal(model);
   });
 
   const commands = useCommands();
   const key = (part: number) => `radiator:${part}`;
   function setDeployed(part: number, extended: boolean): void {
     void commands.run(key(part), { case: 'setRadiatorDeployed', value: { parts: [part], extended } });
+  }
+  const switchKey = (part: number) => `evaporator:${part}`;
+  function setEvaporator(e: EvaporatorRow): void {
+    void commands.run(switchKey(e.part), { case: 'setEvaporator', value: e.control });
   }
   const refusal = $derived(commands.failure ? describeFailure(commands.failure) : null);
 
@@ -52,12 +60,11 @@
     const p = siPrefix(Math.abs(v));
     return { mag: fmtMag(Math.abs(v) / p.div), unit: p.letter + 'W' };
   }
-  function eta(s: number): string {
-    const t = Math.round(s);
-    if (t < 60) return `${t}s`;
-    if (t < 3600) return `${Math.floor(t / 60)}m ${String(t % 60).padStart(2, '0')}s`;
-    if (t < 86400) return `${Math.floor(t / 3600)}h ${String(Math.floor((t % 3600) / 60)).padStart(2, '0')}m`;
-    return `${Math.floor(t / 86400)}d ${Math.floor((t % 86400) / 3600)}h`;
+  const NH3 = resourceMeta('Ammonia');
+  function coolantText(c: CoolantRow): string {
+    if (c.eta !== undefined) return `${c.state}, ${c.state === 'warming' ? 'full' : 'cold'} in ${fmtEta(c.eta)}`;
+    if (c.warm >= 1) return 'full: it takes no more heat';
+    return c.warm <= 0 ? 'cold' : 'steady';
   }
 </script>
 
@@ -66,10 +73,66 @@
   <span class="thm__w {cls}" class:thm__w--zero={Math.abs(v) < 0.005}>{x.mag}<em>{x.unit}</em></span>
 {/snippet}
 
+<!-- What something does over what it can, on one prefix. -->
+{#snippet pair(now: number, most: number)}
+  {@const p = siPrefix(Math.max(Math.abs(now), Math.abs(most)))}
+  <span class="thm__w">{fmtMag(now / p.div)}<em>/{fmtMag(most / p.div)} {p.letter}W</em></span>
+{/snippet}
+
 <section class="thm" class:thm--stale={thermal.stale}>
-  {#if model.rtgs.length + model.coolers.length > 0}
+  {#if hasThermal(model)}
+    <Subheading title="Heat">
+      {#snippet summary()}
+        <span class="thm__total">{@render watts(model.made)} made · {@render watts(model.rejecting)} rejected</span>
+      {/snippet}
+      {#if model.coolant || model.evaporators.length > 0}
+        <ul class="thm__rows">
+          {#if model.coolant}
+            {@const c = model.coolant}
+            <li class="thm__row thm__row--stack">
+              <div class="thm__line">
+                <span class="thm__icon"><ComponentIcon kind="tank" /></span>
+                <span class="thm__name">Coolant<em style:color={NH3.color}>{' · '}{NH3.code}</em></span>
+                <span class="thm__w">{fmtMag(c.litres)}<em>L</em></span>
+              </div>
+              <div class="thm__line thm__line--gauge" title="Cold left in the coolant: the room it has for heat">
+                <SegmentGauge fraction={1 - c.warm} />
+                <span class="thm__temp" class:thm__temp--warn={c.warm > 0.7} class:thm__temp--alert={c.warm > 0.9}>
+                  {(c.warm * 100).toFixed(0)}<em>% warm</em>
+                </span>
+              </div>
+              <div class="thm__detail">{coolantText(c)}</div>
+            </li>
+          {/if}
+          {#each model.evaporators as e (e.part)}
+            <li class="thm__row thm__row--stack" onmouseenter={() => highlightOn(e.part)} onmouseleave={highlightOff}>
+              <div class="thm__line">
+                <span class="thm__icon"><ComponentIcon kind="radiator" /></span>
+                <span class="thm__name">{e.title}</span>
+                <Chip
+                  kind="latch"
+                  intent={e.on ? 'ok' : 'idle'}
+                  pressed={e.on}
+                  pending={commands.isPending(switchKey(e.part))}
+                  label={e.on ? 'ON' : 'OFF'}
+                  aria-label={e.on ? 'Switch the evaporator off' : 'Switch the evaporator on'}
+                  title={e.on ? 'Switch off' : 'Switch on: boils ammonia overboard to take the heat the radiators leave'}
+                  onclick={(ev) => { ev.stopPropagation(); setEvaporator(e); }}
+                />
+                {@render pair(e.cooling, e.rated)}
+              </div>
+              {#if e.on}
+                <div class="thm__detail">spends {fmtMag(e.litresPerHour)} L/h of {NH3.code}</div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </Subheading>
+  {/if}
+
+  {#if model.rtgs.length + model.cells.length + model.coolers.length > 0}
     <Subheading title="Heat sources">
-      {#snippet summary()}{@render watts(model.made)}{/snippet}
       <ul class="thm__rows">
         {#each model.rtgs as r (r.part)}
           <li class="thm__row thm__row--stack" onmouseenter={() => highlightOn(r.part)} onmouseleave={highlightOff}>
@@ -86,8 +149,15 @@
             </div>
             <div class="thm__detail">
               sheds {w(r.passive).mag} {w(r.passive).unit}, passes {w(r.outlet).mag} {w(r.outlet).unit}
-              {#if r.toLimit !== undefined} · at its limit in {eta(r.toLimit)}{:else if r.headroom <= 0} · at its limit{/if}
+              {#if r.toLimit !== undefined} · at its limit in {fmtEta(r.toLimit)}{:else if r.headroom <= 0} · at its limit{/if}
             </div>
+          </li>
+        {/each}
+        {#each model.cells as c (c.part)}
+          <li class="thm__row" onmouseenter={() => highlightOn(c.part)} onmouseleave={highlightOff}>
+            <span class="thm__icon"><ComponentIcon kind="fuelCell" /></span>
+            <span class="thm__name">{c.title}</span>
+            {@render watts(c.heat)}
           </li>
         {/each}
         {#each model.coolers as c (`${c.part}/${c.tank}`)}
@@ -104,28 +174,31 @@
 
   {#if model.radiators.length > 0}
     <Subheading title="Radiators">
-      {#snippet summary()}
-        <span class="thm__w">{w(model.rejecting).mag}<em>/{w(model.capacity).mag} {w(model.capacity).unit}</em></span>
-      {/snippet}
+      {#snippet summary()}{@render pair(model.rejecting, model.capacity)}{/snippet}
       <ul class="thm__rows">
         {#each model.radiators as r (r.part)}
-          <li class="thm__row" class:thm__row--in={!r.out} onmouseenter={() => highlightOn(r.part)} onmouseleave={highlightOff}>
-            <span class="thm__icon"><ComponentIcon kind="radiator" /></span>
-            <span class="thm__name">{r.title}</span>
-            {#if r.state && r.state !== 'extended'}<span class="thm__note">{r.state}</span>{/if}
-            {#if r.control}
-              {@const ctl = r.control}
-              <Chip
-                kind="action"
-                intent={ctl.extend ? 'ok' : 'idle'}
-                pending={commands.isPending(key(r.part))}
-                label={ctl.label}
-                aria-label={ctl.extend ? 'Extend radiator' : 'Retract radiator'}
-                title={ctl.extend ? 'Extend radiator' : 'Retract radiator'}
-                onclick={(e) => { e.stopPropagation(); setDeployed(r.part, ctl.extend); }}
-              />
+          <li class="thm__row thm__row--stack" class:thm__row--in={!r.out} onmouseenter={() => highlightOn(r.part)} onmouseleave={highlightOff}>
+            <div class="thm__line">
+              <span class="thm__icon"><ComponentIcon kind="radiator" /></span>
+              <span class="thm__name">{r.title}</span>
+              {#if r.state && r.state !== 'extended'}<span class="thm__note">{r.state}</span>{/if}
+              {#if r.control}
+                {@const ctl = r.control}
+                <Chip
+                  kind="action"
+                  intent={ctl.extend ? 'ok' : 'idle'}
+                  pending={commands.isPending(key(r.part))}
+                  label={ctl.label}
+                  aria-label={ctl.extend ? 'Extend radiator' : 'Retract radiator'}
+                  title={ctl.extend ? 'Extend radiator' : 'Retract radiator'}
+                  onclick={(e) => { e.stopPropagation(); setDeployed(r.part, ctl.extend); }}
+                />
+              {/if}
+              {@render pair(r.rejecting, r.capacity)}
+            </div>
+            {#if r.out && r.best !== undefined}
+              <div class="thm__detail" title="Sunlight on its face and the air about it change its rating">at most {w(r.capacity).mag} {w(r.capacity).unit} here, {w(r.best).mag} {w(r.best).unit} at its best</div>
             {/if}
-            <span class="thm__w">{w(r.rejecting).mag}<em>/{w(r.capacity).mag} {w(r.capacity).unit}</em></span>
           </li>
         {/each}
       </ul>
@@ -177,6 +250,8 @@
     color: var(--fg);
     white-space: nowrap;
   }
+  /* The heading's figures keep the rows' case and spacing. */
+  .thm__total { text-transform: none; letter-spacing: 0; color: var(--fg-dim); }
   .thm__w--zero { color: var(--fg-dim); }
   .thm__w em, .thm__temp em {
     font-style: normal;

@@ -9,9 +9,10 @@
   // Wired sections, all from nova-server's craft document (EDITOR_CRAFT):
   // STAGING (the staging stack, wide, STAGE-63: the editor's place for
   // setting staging up, first because the tanks' feed marks are read in
-  // its terms), TANKS (per-tank loadout editing) and POWER (the flight
+  // its terms), TANKS (per-tank loadout editing), POWER (the flight
   // PowerView in editor mode, on the server's preview of the craft's rated
-  // figures). The rack runs to the bottom of the screen: the editor has no
+  // figures) and THERMAL (what makes heat against what takes it, from the
+  // same preview, THERM-9). The rack runs to the bottom of the screen: the editor has no
   // stager dock under it.
   //
   // Two layout deltas from the flight rack:
@@ -28,6 +29,7 @@
   import AccordionSection from '../common/AccordionSection.svelte';
   import TanksView from './TanksView.svelte';
   import PowerViewEditor from '../power/PowerViewEditor.svelte';
+  import ThermalViewEditor from '../thermal/ThermalViewEditor.svelte';
   import CommsViewEditor from './CommsViewEditor.svelte';
   import StagingStack from '../staging/StagingStack.svelte';
   import { stackShown } from '../../staging/model';
@@ -47,7 +49,7 @@
   // And stops above the tools bar across the bottom (EditorToolsBar, 48 px).
   const EDITOR_RACK_BOTTOM = 48;
 
-  type SectionId = 'staging' | 'tanks' | 'power' | 'comms';
+  type SectionId = 'staging' | 'tanks' | 'power' | 'thermal' | 'comms';
 
   const STORAGE_KEY = 'nova.editor.rack.sections';
 
@@ -56,6 +58,7 @@
     staging: true,
     tanks: true,
     power: true,
+    thermal: true,
     comms: true,
   };
 
@@ -67,6 +70,7 @@
   let has = $state<Record<Exclude<SectionId, 'staging'>, boolean>>({
     tanks: true,
     power: true,
+    thermal: true,
     comms: true,
   });
 
@@ -88,6 +92,7 @@
       staging: open.staging,
       tanks: open.tanks,
       power: open.power,
+      thermal: open.thermal,
       comms: open.comms,
     };
     try {
@@ -141,6 +146,16 @@
       vacant={!has.power}
     >
       <PowerViewEditor {craft} bind:hasContent={has.power} />
+    </AccordionSection>
+
+    <!-- THERMAL — heat made against what takes it. Vacant while the craft
+         has neither. -->
+    <AccordionSection
+      id="thermal" title="Thermal"
+      bind:open={open.thermal}
+      vacant={!has.thermal}
+    >
+      <ThermalViewEditor {craft} bind:hasContent={has.thermal} />
     </AccordionSection>
 
     <!-- COMMS — antennas and launch relay-mode toggles (COMM-18). -->

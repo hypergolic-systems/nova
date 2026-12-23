@@ -257,7 +257,8 @@ pub struct Changes {
     /// An antenna deployed, retracted, tripped or recovered (COMM-3, COMM-7).
     pub comms: bool,
     /// Heat: an RTG's temperature, a radiator's or an RTG's flows, a
-    /// cooler held back by heat (thermal.md).
+    /// cooler held back by heat, a fuel cell's, the coolant's, an
+    /// evaporator's (thermal.md).
     pub thermal: BTreeSet<PartId>,
 }
 
@@ -2110,6 +2111,10 @@ impl GroupSim {
                     if p.devices != devices || cell_changed {
                         p.devices = devices;
                         changes.power.insert(part);
+                        if matches!(key, ProcessKey::FuelCell(_)) {
+                            // What it gives off goes with its output (POW-14).
+                            changes.thermal.insert(part);
+                        }
                     }
                 }
             }
@@ -2246,6 +2251,7 @@ fn freeze(vessel: &mut Vessel, ut: f64, reason: String, changes: &mut Changes) {
         }
         part.thrust_fraction = 0.0;
         part.devices = Default::default();
+        changes.thermal.insert(part.id);
         changes.tanks.insert(part.id);
         changes.power.insert(part.id);
         changes.output.insert(part.id);

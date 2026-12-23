@@ -20,6 +20,7 @@ import {
   MockBus, battery, coolerWatts, deploy, fuelCell, hasCooler, noOutput, rtgFactor,
   type CommandOutcome, type MockPower,
 } from './power';
+import { MockThermal, THERMAL_FIXTURES, THERMAL_PARTS } from './thermal';
 
 export const SCRIPT_START_UT = 1000;
 const SCRIPT_LENGTH = 90;
@@ -76,6 +77,7 @@ export type Change =
   | { kind: 'staging'; vessel: number }
   | { kind: 'control'; vessel: number }
   | { kind: 'tanks'; vessel: number; parts: number[]; removed: number[] }
+  | { kind: 'thermal'; vessel: number }
   | { kind: 'power'; vessel: number; parts: number[]; removed: number[] };
 
 /** What a mission is launched from (LaunchDraft). */
@@ -373,6 +375,9 @@ export class MockWorld {
    *  script plays (the default fixture) or the vessel is left alone. */
   powerFixture = 'default';
   scripted = true;
+  /** Vessel 1's heat, with a thermal fixture chosen (./thermal.ts). */
+  thermalFixture: string | undefined;
+  thermal: MockThermal | undefined;
   /** UT at which the sun last rose for every vessel (see SUN_PERIOD). */
   sunEpoch = SCRIPT_START_UT;
   /** Each vessel's SAS and RCS switches (VESSEL_CONTROL); both start off. */
@@ -407,10 +412,13 @@ export class MockWorld {
       const script = this.scripted && this.step < SCRIPT.length ? SCRIPT_START_UT + SCRIPT[this.step].at : Infinity;
       const dry = this.nextDryUt();
       const power = this.nextPowerUt();
-      const next = Math.min(script, dry, power);
+      const heat = this.thermal?.nextEvent() ?? Infinity;
+      const next = Math.min(script, dry, power, heat);
       if (next > target) break;
       this.ut = next;
-      if (dry <= script && dry <= power) {
+      if (heat <= next) {
+        this.settleThermal();
+      } else if (dry <= script && dry <= power) {
         this.settleDry();
       } else if (power <= script) {
         this.settlePower();
@@ -462,6 +470,49 @@ export class MockWorld {
     this.powerFixture = POWER_FIXTURES[name] ? name : 'default';
     this.scripted = this.powerFixture === 'default';
     this.revert();
+  }
+
+  /** Launch vessel 1 again with a loop to look at, or without (a dev
+   *  control; any name that is not a fixture). */
+  setThermalFixture(name: string): void {
+    this.thermalFixture = THERMAL_FIXTURES[name] ? name : undefined;
+    this.scripted = !this.thermalFixture && this.powerFixture === 'default';
+    this.revert();
+  }
+
+  /** The parts of a thermal fixture, and its loop, on vessel 1. */
+  private loadThermal(): void {
+    const setup = this.thermalFixture ? THERMAL_FIXTURES[this.thermalFixture] : undefined;
+    this.thermal = setup && new MockThermal(setup, this.ut);
+    if (!setup) return;
+    const { radiator, shaded, tank: ammonia, evaporator } = THERMAL_PARTS;
+    const on = (id: number, name: string, title: string, tanks: MockTank[] = []): MockPart => ({ id, parent: 2, name, title, stage: 2, tanks });
+    this.vessels.get(1)!.parts.push(
+      on(radiator, 'radPanelLg', 'Radiator Panel (large)'),
+      on(shaded, 'radPanelLg', 'Radiator Panel (large)'),
+      on(ammonia, 'serviceTank', 'FL-T100 Fuel Tank', setup.litres > 0 ? [tank(0, 'Ammonia', setup.litres, 0)] : []),
+      on(evaporator, 'NovaEvaporator', 'Coolant Evaporator'),
+    );
+  }
+
+  /** Bring the loop to now and note it for its topic and its tank's. */
+  private settleThermal(): void {
+    if (!this.thermal) return;
+    this.thermal.settle(this.ut);
+    this.changes.push({ kind: 'thermal', vessel: 1 });
+    const tank = this.vessels.get(1)?.parts.find((p) => p.id === THERMAL_PARTS.tank);
+    if (!tank?.tanks[0]) return;
+    Object.assign(tank.tanks[0], this.thermal.tank());
+    this.changes.push({ kind: 'tanks', vessel: 1, parts: [tank.id], removed: [] });
+  }
+
+  /** The player's SetEvaporator (THERM-8). */
+  setEvaporator(parts: readonly number[], on: boolean): CommandOutcome {
+    if (!this.thermal) return { status: 'unknown-target', message: 'that part is not an evaporator' };
+    this.thermal.settle(this.ut);
+    const out = this.thermal.setEvaporator(parts, on);
+    this.settleThermal();
+    return out;
   }
 
   /** Is a vessel in sunlight at `ut` (one schedule for every vessel). */
@@ -1003,6 +1054,7 @@ export class MockWorld {
     this.buses.clear();
     this.sentPower.clear();
     this.sentGauge.clear();
+    this.loadThermal();
     // Settle the bus at launch; what it is now goes out with the snapshot.
     const before = this.changes;
     this.changes = [];

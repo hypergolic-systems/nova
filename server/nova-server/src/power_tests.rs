@@ -566,7 +566,7 @@ fn inverse_square(elements: &OrbitalElements, ut: f64) -> f64 {
 
 /// The panel as the UI is told of it.
 fn served_panel(w: &World, v: VesselId) -> nova_proto::topics::PowerDevice {
-    let panel = crate::topics::part_power(&w.vessels[&v], one(w, v, "solarPanels5"), w.ut);
+    let panel = crate::topics::part_power(&w.vessels[&v], one(w, v, "solarPanels5"), w.ut, crate::topics::panel_share(&w.vessels[&v]));
     panel.devices.into_iter().find(|d| d.kind == nova_proto::topics::PowerDeviceKind::SolarPanel as i32).unwrap()
 }
 

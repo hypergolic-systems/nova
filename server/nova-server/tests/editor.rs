@@ -2223,6 +2223,72 @@ fn pow28_the_editor_budget_is_every_parts_rated_figures_and_it_is_on_the_frame()
 }
 
 #[test]
+fn therm9_the_editor_budget_is_the_rated_heat_against_what_can_take_it() {
+    let mut s = Session::new("thermal-budget", common::shipped_catalog());
+    subscribe_craft(&mut s);
+    let ids = build(&mut s, "Kettle", &[("probeCoreOcto.v2", None), ("FuelCell", Some(0)), ("radPanelLg", Some(0)), ("fuelTank", Some(0))]);
+    // The tank is empty until something loads it: no coolant.
+    let budget = last_craft(&s).thermal_budget.expect("a budget");
+    assert_eq!(budget, tp::ThermalBudget { made: 1667.0, rejected_vacuum: 1000.0, rejected_sunlit: 1000.0, coolant_j: 0.0, evaporators: 0.0 });
+    s.ui(loadout(vec![ids[3]], vec![loadout_tank("Ammonia", 100.0, 0, 100.0)]));
+    let budget = last_craft(&s).thermal_budget.expect("a budget");
+    assert!((budget.coolant_j - 11_280_000.0).abs() < 1e-3, "{budget:?}");
+    assert_eq!((budget.made, budget.rejected_vacuum), (1667.0, 1000.0));
+    // Only what it is launched with counts.
+    s.ui(loadout(vec![ids[3]], vec![loadout_tank("Ammonia", 100.0, 0, 25.0)]));
+    assert!((last_craft(&s).thermal_budget.unwrap().coolant_j - 11_280_000.0 / 4.0).abs() < 1e-3);
+}
+
+#[test]
+fn therm9_the_budgets_radiators_are_those_of_a_flight() {
+    use nova_server::thermal;
+    // A panel and a flat radiator on one face, a folding radiator and an
+    // evaporator, with KSP's word on which way the first two look.
+    let mut c = common::shipped_catalog();
+    assert!(c.set_solar_geometry("solarPanels5", [1.0, 0.0, 0.0], 0.0));
+    let mut flat = nova_server::catalog::PartDef::clone(c.part("radPanelLg").unwrap());
+    flat.radiator.as_mut().unwrap().normal = Some([1.0, 0.0, 0.0]);
+    c.insert_part_for_test(std::sync::Arc::new(flat));
+    let mut s = Session::new("thermal-budget-sun", c.clone());
+    subscribe_craft(&mut s);
+    build(&mut s, "Radiant", &[("probeCoreOcto.v2", None), ("solarPanels5", Some(0)), ("radPanelLg", Some(0)), ("foldingRadSmall", Some(0)), ("NovaEvaporator", Some(0)), ("rtg", Some(0))]);
+    let budget = last_craft(&s).thermal_budget.expect("a budget");
+
+    // The same craft in flight, everything out, in Kerbin's sunlight.
+    let mut w = nova_server::world::World::new("budget");
+    let kinematics = nova_server::world::Kinematics {
+        body: 1,
+        position: [700_000.0, 0.0, 0.0],
+        velocity: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        angular_velocity: [0.0; 3],
+        situation: nova_server::world::Situation::Orbiting,
+    };
+    let craft = s.doc().to_craft(&c).unwrap();
+    let v = w.launch_craft(&c, &craft, kinematics).unwrap();
+    let vessel = w.vessels.get_mut(&v).unwrap();
+    for p in vessel.parts.iter_mut().filter(|p| p.deploy.is_some()) {
+        p.deploy = Some(nova_server::world::Deploy::extended(0.0));
+    }
+    let shares = thermal::layout(vessel, 1.0);
+    let (mut lit, mut dark, mut boiled) = (0.0, 0.0, 0.0);
+    for p in &vessel.parts {
+        let d = p.def().unwrap();
+        if let Some(r) = &d.radiator {
+            let x = thermal::radiator_ratings(r, shares.radiator(p.id), 0.0);
+            (lit, dark) = (lit + x.0, dark + x.1);
+        }
+        boiled += d.evaporator.map_or(0.0, |e| e.cooling_w);
+    }
+    assert!(lit < dark - 100.0, "the sun costs the flat one something: {lit} of {dark}");
+    assert_eq!((budget.rejected_sunlit, budget.rejected_vacuum, budget.evaporators), (lit, dark, boiled));
+    // An RTG puts on the bus what it cannot shed by itself.
+    let rtg = c.part("rtg").unwrap();
+    let h = rtg.rtg_heat.as_ref().unwrap();
+    assert!((budget.made - (h.waste_w(rtg.generator_watts) - h.vacuum_rejection_w)).abs() < 1e-9 && budget.made > 0.0, "{budget:?}");
+}
+
+#[test]
 fn stage29_what_a_preview_of_a_large_craft_costs() {
     // Thirty stages of decoupler, tank and engine under a probe core: 91
     // parts and 60 stages, recomputed once per change of the document.

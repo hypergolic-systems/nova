@@ -127,7 +127,7 @@ describe('what the Tanks section shows', () => {
     tanks.open(CRYO);
     // Not electric charge, and not a solid motor's grain: neither is a fluid.
     expect(tanks.menuItems(CRYO, 'FREE')).toEqual(['Add resource… ▸', 'Balance for… ▸']);
-    expect(tanks.menuItems(CRYO, 'FREE', 'Add resource… ▸')).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon']);
+    expect(tanks.menuItems(CRYO, 'FREE', 'Add resource… ▸')).toEqual(['Methane', 'RP-1', 'Hydrazine', 'Xenon', 'Ammonia']);
   });
 
   it('TANK-29: offers a tank whose contents are fixed neither another resource nor an engine', async () => {
@@ -287,7 +287,7 @@ describe('changing a loadout', () => {
 
     // Hydrogen's tank to methane: the same litres, and the same cooler,
     // since methane boils off too.
-    expect(tanks.menuItems(CRYO, 'LH2', 'Change to… ▸')).toEqual(['Methane', 'Hydrazine', 'Xenon']);
+    expect(tanks.menuItems(CRYO, 'LH2', 'Change to… ▸')).toEqual(['Methane', 'Hydrazine', 'Xenon', 'Ammonia']);
     tanks.menu(CRYO, 'LH2', 'Change to… ▸', 'Methane');
     await settled(o, CRYO, 'the change', () => cryo()[0] === 'Methane 1800 2');
     expect(tanks.loadout(CRYO)[0]).toBe('CH4 1800 BAC');

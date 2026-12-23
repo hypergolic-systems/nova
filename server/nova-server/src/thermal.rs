@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use nova_sim::Ephemeris;
 
-use crate::catalog::{AttachNode, CoolantDef, RadiatorDef};
+use crate::catalog::{AttachNode, CoolantDef, PartDef, Placement, RadiatorDef};
 use crate::trajectory;
 use crate::world::{quat_rotate, quat_unit, Deploy, Level, Part, PartId, Tank, Vessel};
 
@@ -181,27 +181,47 @@ pub struct Mounting {
     radiators: Vec<Radiator>,
 }
 
+/// A part as [`Mounting`] looks at it.
+struct Mounted<'a> {
+    id: PartId,
+    def: &'a PartDef,
+    placement: &'a Placement,
+    /// A panel: it is making power. A radiator: it is out.
+    making: bool,
+    out: bool,
+}
+
 impl Mounting {
+    /// A vessel's, as it is now.
     pub fn of(v: &Vessel) -> Mounting {
+        Mounting::from(v.parts.iter().filter_map(|p| {
+            let making = p.deploy.as_ref().is_none_or(Deploy::generating);
+            Some(Mounted { id: p.id, def: p.def()?, placement: &p.placement, making, out: p.radiator_out() })
+        }))
+    }
+
+    /// A craft's in the editor, with everything that unfolds out (THERM-9).
+    pub fn designed<'a>(parts: impl Iterator<Item = (PartId, &'a PartDef, &'a Placement)>) -> Mounting {
+        Mounting::from(parts.map(|(id, def, placement)| Mounted { id, def, placement, making: true, out: true }))
+    }
+
+    fn from<'a>(parts: impl Iterator<Item = Mounted<'a>>) -> Mounting {
         let mut panels = Some(Vec::new());
         let mut radiators = Vec::new();
-        for p in &v.parts {
-            let Some(d) = p.def() else { continue };
-            if let Some(solar) = d.solar.as_ref().filter(|s| s.watts > 0.0) {
-                if p.deploy.as_ref().is_none_or(Deploy::generating) {
-                    match solar.axis {
-                        Some(axis) => {
-                            if let Some(known) = panels.as_mut() {
-                                known.push(Panel { axis: turned(p, axis), watts: solar.watts, tracking: solar.tracking });
-                            }
+        for Mounted { id, def, placement, making, out } in parts {
+            if let Some(solar) = def.solar.as_ref().filter(|s| making && s.watts > 0.0) {
+                match solar.axis {
+                    Some(axis) => {
+                        if let Some(known) = panels.as_mut() {
+                            known.push(Panel { axis: turned(placement, axis), watts: solar.watts, tracking: solar.tracking });
                         }
-                        None => panels = None,
                     }
+                    None => panels = None,
                 }
             }
-            if let Some(r) = d.radiator.as_ref().filter(|r| r.vacuum_w > 0.0 && p.radiator_out()) {
-                let normal = r.normal.filter(|_| r.faces != Faces::EdgeOn).map(|n| turned(p, n));
-                radiators.push(Radiator { part: p.id, faces: r.faces, normal, watts: r.vacuum_w });
+            if let Some(r) = def.radiator.as_ref().filter(|r| out && r.vacuum_w > 0.0) {
+                let normal = r.normal.filter(|_| r.faces != Faces::EdgeOn).map(|n| turned(placement, n));
+                radiators.push(Radiator { part: id, faces: r.faces, normal, watts: r.vacuum_w });
             }
         }
         Mounting { panels, radiators }
@@ -272,8 +292,8 @@ impl Mounting {
 }
 
 /// A direction in a part's axes in its vessel's, by the part's rest pose.
-fn turned(p: &Part, axis: [f64; 3]) -> [f64; 3] {
-    let rot = p.placement.org_rot.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
+fn turned(placement: &Placement, axis: [f64; 3]) -> [f64; 3] {
+    let rot = placement.org_rot.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |q| [q.x as f64, q.y as f64, q.z as f64, q.w as f64]);
     quat_rotate(quat_unit(rot), axis)
 }
 
