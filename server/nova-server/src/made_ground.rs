@@ -664,7 +664,17 @@ impl MadeGround {
 
 /// [`meshes`] as the physics takes them.
 fn ground_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Option<GroundMesh>> {
-    pool.map(&mut meshes(terrain, quads, pool), |(vertices, triangles)| GroundMesh::terrain(vertices, triangles))
+    let mut made: Vec<(QuadKey, Mesh)> = quads.iter().copied().zip(meshes(terrain, quads, pool)).collect();
+    pool.map(&mut made, |(k, (vertices, triangles))| {
+        let under = terrain.volumes_under(patch_key(*k));
+        if under.is_empty() {
+            return GroundMesh::terrain(vertices, triangles);
+        }
+        let deepest = under.iter().map(|i| 2.0 * terrain.volumes()[*i].half_m).fold(0.0, f64::max);
+        let radius = terrain.planet().radius_m;
+        let rock: Vec<f64> = vertices.iter().map(|v| terrain.roof_m(v.normalize_or_zero().to_array(), v.length() - radius, deepest)).collect();
+        GroundMesh::terrain_over_air(vertices, triangles, &rock)
+    })
 }
 
 /// [`MadeGround::meshes`], of `terrain`.

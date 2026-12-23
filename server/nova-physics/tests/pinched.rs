@@ -107,3 +107,39 @@ fn a_craft_with_no_room_is_not_thrown() {
         }
     }
 }
+
+/// A roof of 5 m over a cave whose air goes far down: what is in that air is
+/// not in the ground over it, also where it is so large and slanted that its
+/// bounds reach the roof's top; what stands on the roof stands.
+#[test]
+fn what_is_under_a_roof_is_not_in_the_ground_over_it() {
+    const ROOF_M: f64 = 5.0;
+    let slopes = [0.5, 0.3];
+    let hull = || vec![PartSpec { id: 1, parent: None, pose: (V3::ZERO, Q::IDENTITY), hulls: vec![prism(12, -8.0, 8.0, 2.0)], mass_kg: 1000.0, joint: None, crash_tolerance_m_s: f64::INFINITY }];
+    let start = |x: f64| RigidState { position: V3::X * (R + x), velocity: V3::ZERO, rotation: Q::from_scaled_axis(V3::Z * -0.5), angular_velocity: V3::ZERO };
+    let after = |rock_m: f64, x: f64, steps: usize| {
+        let mut w = World::new(params());
+        let (v, t) = slab(0.0, slopes);
+        let rock = vec![rock_m; v.len()];
+        w.add_ground(1, &GroundMesh::terrain_over_air(&v, &t, &rock).unwrap());
+        let (v, mut t) = slab(-ROOF_M, slopes);
+        t.iter_mut().for_each(|t| t.swap(1, 2));
+        w.add_scenery(2, v, t);
+        let v = w.add_vessel(hull(), start(x), false);
+        for _ in 0..steps {
+            w.step(&[VesselInput { handle: v, loads: vec![], gravity: V3::X * -G }]);
+        }
+        w.state(v)
+    };
+    // As far under the rock as it can be and have the roof's top in its
+    // bounds.
+    let under = -ROOF_M - 8.5;
+    let fallen = after(ROOF_M, under, 100);
+    assert!((fallen.position.x - (R + under - 0.5 * G * 4.0)).abs() < 0.1, "it fell {} m", R + under - fallen.position.x);
+    assert!(fallen.angular_velocity.length() < 1e-9, "and touched nothing");
+    assert!(after(f64::INFINITY, under, 100).position.x > fallen.position.x + 1.0, "ground with no cave under it lifts it");
+    // Also at the very edge of an opening, where the rock comes to nothing.
+    for rock_m in [ROOF_M, 0.0] {
+        assert_eq!(after(rock_m, 9.0, 200).position, after(f64::INFINITY, 9.0, 200).position, "on the roof it is ground like any other");
+    }
+}
