@@ -416,9 +416,11 @@ def meadow():
     bush, bv = bushes(206, 900, 0.0045, 0.014, step(0.3, 1.5, wet))
     grain = noise(208, 60, 500, 0.4)
     on, big = tuft > 0, bush > 0
-    light = -0.08 * wet + 0.08 * worn + 0.035 * grain + np.where(on, 0.16 * (tv - 0.55) + 0.10 * tuft, -0.03)
-    light = np.where(big, -0.46 + 0.42 * bush + 0.16 * bv, light)
-    hue = 0.035 * noise(209, 6, 60, 0.6) + 0.06 * worn - 0.02 * wet
+    # What is wide in it is quiet: seen from above, a field's blotches are the
+    # first thing to look painted.
+    light = -0.035 * wet + 0.03 * worn + 0.045 * grain + np.where(on, 0.16 * (tv - 0.55) + 0.10 * tuft, -0.03)
+    light = np.where(big, -0.34 + 0.32 * bush + 0.14 * bv, light)
+    hue = 0.014 * noise(209, 6, 60, 0.6) + 0.022 * worn - 0.008 * wet
     hue = np.where(big, -0.02, hue)
     height = 0.030 * tuft + 0.095 * bush + 0.020 * noise(210, 3, 60, 1.0) + 0.0015 * grain
     return height, light, hue, 0.8 * unit(wet) + 0.45 * unit(height)
