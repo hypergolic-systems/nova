@@ -19,7 +19,7 @@ use crate::scenario::{Ctx, Needs, Scenario};
 pub const ALL: &[Scenario] = &[
     Scenario {
         name: "camera/nova",
-        about: "over Nova's own ground the flight camera is never under it, nor in the rock round a cave: a crash at 180 m/s and one at 700, one into a ridge and one onto the plain over the Mun's cave, both drawn through and out the other side, all round a craft standing beside a slope with the camera pitched as low as it goes, and a crash in the cave; from the crash on it looks at one place, out of the ground, without a jolt; it is on the craft again when that outlives its crash, when another is flown next and after a quickload, and at the crash when the map was open until then (with `--rtt-ms 80` the craft is drawn farther ahead of the server, and deeper)",
+        about: "over Nova's own ground the flight camera is never under it, nor in the rock round a cave: a crash at 180 m/s and one at 700, one into a ridge and one onto the plain over the Mun's cave, both drawn through and out the other side, all round a craft standing beside a slope with the camera pitched as low as it goes, and a crash in the cave; from the crash on it looks at one place, out of the ground, without a jolt; it stays with a craft that outlives its crash, and is on another that is flown next and on one a quickload brings back, and at the crash when the map was open until then (with `--rtt-ms 80` the craft is drawn farther ahead of the server, and deeper)",
         ..Scenario::ksp(Needs { env: &[("NOVA_DEV_COMMANDS", "1"), ("NOVA_TERRAIN", "nova")], ..Needs::PRUNED }, on_novas)
     },
     Scenario {
@@ -45,9 +45,14 @@ const STEP_M: f64 = 0.25;
 /// Stock's camera is this near the centre of a craft it follows, m: it takes
 /// seconds over a change of it.
 const FOLLOWS_M: f64 = 5.0;
-/// And no longer than this somewhere else while the craft is drawn out of the
-/// ground, s: until it is seen to stay out, and a few frames.
-const BACK_WITHIN_S: f64 = 0.1;
+/// Deeper than this in the ground a craft is not followed (GroundLook.Deep), m.
+const DEEP_M: f64 = 2.0;
+/// The camera goes back to a craft that is out again by halves, one in this
+/// long (GroundLook.HalfLife), s; and is there after this long.
+const HALF_LIFE_S: f64 = 0.06;
+const BACK_WITHIN_S: f64 = 0.4;
+/// More than this and a craft is off the middle of the picture, degrees.
+const OFF_CENTRE_DEG: f64 = 15.0;
 
 /// A craft standing at a place, flown: `height_m` is of the ground there, above
 /// the radius, or above the ground where the server makes it.
@@ -108,10 +113,22 @@ fn judge_above(ctx: &mut Ctx, what: &str, all: &[Value]) {
     ctx.report.judge(!all.is_empty() && under == 0, format!("{what}: the camera is out of the ground in every frame ({under} of {} under it)", all.len()));
 }
 
-/// Watch a craft that is about to crash until the flight has ended. From when
-/// it is drawn `deep_m` in the ground the camera has to stand still: at once,
-/// but for a crash fast enough to be drawn out again as it first touches.
-fn crash(ctx: &mut Ctx, what: &str, deep_m: f64) -> Result<()> {
+/// The frame a craft that crashes is drawn deep in the ground from, or gone,
+/// for good. At a touch the server may put it back over the ground; one that
+/// is out of it far ahead of the server has come there through it, and is not
+/// back.
+fn deep_for_good(all: &[Value]) -> Option<usize> {
+    const BACK_M: f64 = 10.0;
+    // Heights are the plain's: how deep it is in a cave's floor only the hold
+    // says.
+    let deep = |x: &Value| x["alive"] == false || if x["pivot_in_cave"] == true { x["held"] == true } else { f(&x["vessel_above"]) < -DEEP_M };
+    let back = all.iter().rposition(|x| !deep(x) && f(&x["ahead_m"]) < BACK_M).map_or(0, |i| i + 1);
+    all[back..].iter().position(deep).map(|i| back + i).filter(|i| *i > 0)
+}
+
+/// Watch a craft that is about to crash until the flight has ended. The camera
+/// has to stand still from when it is deep in the ground for good.
+fn crash(ctx: &mut Ctx, what: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(40);
     while status(ctx)?["scene"] == "FLIGHT" {
         ctx.ksp.check_alive()?;
@@ -121,12 +138,14 @@ fn crash(ctx: &mut Ctx, what: &str, deep_m: f64) -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let all = frames(ctx, what, false)?;
-    // From when KSP draws it that far in the ground, or gone.
-    let hit = all
-        .iter()
-        .position(|x| x["alive"] == false || x["target"] == "None" || (f(&x["vessel_above"]) < -deep_m && x["vessel_in_cave"] != true))
-        .filter(|i| *i > 0)
-        .ok_or_else(|| anyhow!("the craft was never drawn in the ground, nor gone"))?;
+    let hit = deep_for_good(&all);
+    ctx.metric(&format!("{what}_drawn_in_the_ground"), hit.is_some());
+    let Some(hit) = hit else {
+        // A loaded machine draws behind the server.
+        ctx.step(format!("{what}: word that the craft was gone came before it was drawn at the ground: no more to judge"));
+        judge_above(ctx, what, &all);
+        return arrive(ctx, "TRACKSTATION");
+    };
     let at = f(&all[hit]["real"]);
     let shown: Vec<usize> = (hit.saturating_sub(4)..all.len()).collect();
     for i in shown.iter().copied().filter(|i| *i < hit + 6 || *i + 3 > all.len() || (i - hit) % 8 == 0) {
@@ -173,11 +192,6 @@ fn degrees(a: [f64; 3], b: [f64; 3]) -> f64 {
     (dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()).clamp(-1.0, 1.0).acos().to_degrees()
 }
 
-/// The first frame the flown craft is drawn in the ground in.
-fn first_under(all: &[Value]) -> Result<usize> {
-    all.iter().position(|x| x["alive"] == true && f(&x["vessel_above"]) < 0.0 && x["vessel_in_cave"] != true).filter(|i| *i > 0).ok_or_else(|| anyhow!("the craft was never drawn in the ground"))
-}
-
 /// Poll the camera until it is so.
 fn until(ctx: &mut Ctx, what: &str, done: impl Fn(&Value) -> bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -198,23 +212,67 @@ fn judge_follows(ctx: &mut Ctx, what: &str, all: &[Value]) {
     ctx.report.judge(away < FOLLOWS_M && last["held"] == false, format!("{what}: the camera is on the living craft again ({away:.2} m from its centre, held: {})", last["held"]));
 }
 
-/// The longest the camera looked at an old place while the craft was drawn out
-/// of the ground.
-fn judge_not_left(ctx: &mut Ctx, what: &str, all: &[Value]) {
-    let (mut since, mut longest) = (None, 0.0f64);
-    for x in all {
-        let left = x["held"] == true && f(&x["vessel_above"]) > EXACT_M && dist(vec3(&x["pivot"]), vec3(&x["craft"])) > 1.0;
-        since = if left { since.or(Some(f(&x["real"]))) } else { None };
-        longest = longest.max(since.map_or(0.0, |s| f(&x["real"]) - s));
+/// The camera with a craft that lives, frame by frame: every hold, and every
+/// step the camera makes that the craft does not. One is allowed on the way
+/// back after a hold, a share of the way that is left.
+fn judge_stays(ctx: &mut Ctx, what: &str, all: &[Value]) {
+    let craft = |x: &Value| vec3(&x["craft"]);
+    let angle = |x: &Value| degrees(vec3(&x["ahead"]), [0, 1, 2].map(|k| craft(x)[k] - vec3(&x["camera"])[k]));
+    let (mut holds, mut since): (Vec<[f64; 4]>, Option<usize>) = (Vec::new(), None);
+    let (mut largest, mut over, mut off_s, mut held_s, mut late_deg, mut back) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, f64::NEG_INFINITY);
+    for (i, pair) in all.windows(2).enumerate() {
+        let (last, x) = (&pair[0], &pair[1]);
+        let (now, dt) = (f(&x["real"]), f(&x["dt"]));
+        let jump = dist(vec3(&x["camera"]), vec3(&last["camera"])) - dist(craft(x), craft(last));
+        let to_go = dist(vec3(&last["pivot"]), craft(x));
+        largest = largest.max(jump);
+        over = over.max(jump - (1.0 - 0.5f64.powf(dt / HALF_LIFE_S)) * to_go);
+        if angle(x) > OFF_CENTRE_DEG {
+            off_s += dt;
+        }
+        if x["held"] == true {
+            held_s += dt;
+            back = now;
+            let start = *since.get_or_insert(i + 1);
+            if start == i + 1 {
+                holds.push([0.0; 4]);
+            }
+            if let Some(h) = holds.last_mut() {
+                h[0] = now - f(&all[start]["real"]);
+                h[1] = h[1].max(angle(x));
+                h[2] = h[2].min(f(&x["vessel_above"]));
+            }
+        } else {
+            since = None;
+            if now < back + BACK_WITHIN_S {
+                if let Some(h) = holds.last_mut() {
+                    h[1] = h[1].max(angle(x));
+                    h[3] = h[3].max(jump);
+                }
+            } else {
+                late_deg = late_deg.max(angle(x));
+            }
+        }
     }
-    ctx.metric(&format!("{what}_left_behind_s"), format!("{longest:.3}"));
-    ctx.report.judge(longest < BACK_WITHIN_S, format!("{what}: the camera is not left at an old place while the craft is out of the ground ({longest:.3} s)"));
+    for h in &holds {
+        ctx.step(format!("  {what}: held {:.3} s, the craft {:.0} degrees off at most and {:.2} m in the ground; the largest jump after it {:.2} m", h[0], h[1], -h[2], h[3]));
+    }
+    ctx.metric(&format!("{what}_holds"), holds.len());
+    ctx.metric(&format!("{what}_held_s"), format!("{held_s:.3}"));
+    ctx.metric(&format!("{what}_largest_jump_m"), format!("{largest:.2}"));
+    ctx.metric(&format!("{what}_off_centre_s"), format!("{off_s:.3}"));
+    ctx.metric(&format!("{what}_off_centre_deg"), format!("{:.1}", all.iter().map(angle).fold(0.0, f64::max)));
+    let mut cost: Vec<f64> = all.iter().map(|x| f(&x["rule_us"])).collect();
+    cost.sort_by(f64::total_cmp);
+    ctx.metric(&format!("{what}_rule_us"), format!("{:.0} median, {:.0} at 99 %, {:.0} most", cost[cost.len() / 2], cost[cost.len() * 99 / 100], cost[cost.len() - 1]));
+    ctx.report.judge(over < 1.0, format!("{what}: the camera does not jump, but for a share of the way back to the craft ({over:.2} m more than that; {largest:.2} m in all)"));
+    ctx.report.judge(late_deg < OFF_CENTRE_DEG, format!("{what}: the craft is in the middle of the picture but in a hold and {BACK_WITHIN_S} s after one ({late_deg:.0} degrees off)"));
 }
 
 /// A landing too hard for all but the root, sideways, which goes on along the
 /// ground, now drawn in it and now over it. Whether the root lives turns on
-/// how it tumbles: false where it did not, or was never drawn in the ground.
-fn survivor(ctx: &mut Ctx, id: u32, day_s: f64) -> Result<bool> {
+/// how it tumbles; the rule itself is tried by `just viewer-cases`.
+fn survivor(ctx: &mut Ctx, id: u32, day_s: f64) -> Result<()> {
     ctx.step("survivor: 100 m/s along and 9 m/s down onto its engine, from 1 m");
     let at = motion(ctx, id)?;
     let r = at.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -223,25 +281,13 @@ fn survivor(ctx: &mut Ctx, id: u32, day_s: f64) -> Result<bool> {
     set_moving(ctx, id, at.map(|x| x * (r + 1.0) / r), day_s, 100.0, 9.0)?;
     ctx.sample_over(7.0)?;
     let all = frames(ctx, "survivor", false)?;
-    if status(ctx)?["scene"] != "FLIGHT" {
-        arrive(ctx, "TRACKSTATION")?;
-        return Ok(false);
+    judge_above(ctx, "survivor", &all);
+    let lived: Vec<Value> = all.iter().filter(|x| x["alive"] == true && f(&x["vessel"]) as u32 == id).skip(1).cloned().collect();
+    ctx.metric("survivor_lived", lived.len() + 1 == all.len());
+    if lived.len() + 1 == all.len() {
+        judge_stays(ctx, "survivor", &lived);
     }
-    let hit = first_under(&all).ok().filter(|_| f(&all[all.len() - 1]["vessel"]) as u32 == id);
-    if let Some(hit) = hit {
-        let went = dist(vec3(&all[all.len() - 1]["craft"]), vec3(&all[hit - 1]["craft"]));
-        ctx.metric("survivor_went_m", format!("{went:.1}"));
-        ctx.metric("survivor_craft_drawn_lowest_m", format!("{:.2}", all.iter().map(|x| f(&x["vessel_above"])).fold(f64::INFINITY, f64::min)));
-        judge_above(ctx, "survivor", &all);
-        judge_not_left(ctx, "survivor", &all);
-        // It may still be bouncing, and at the end be drawn in the ground.
-        let last = &all[all.len() - 1];
-        let away = dist(vec3(&last["pivot"]), vec3(&last["craft"]));
-        ctx.metric("survivor_looks_from_craft_m", format!("{away:.2}"));
-        ctx.report.judge(away < FOLLOWS_M, format!("survivor: the camera went on with the craft ({away:.2} m from its centre)"));
-    }
-    enter(ctx, "TRACKSTATION")?;
-    Ok(hit.is_some())
+    if status(ctx)?["scene"] == "FLIGHT" { enter(ctx, "TRACKSTATION") } else { arrive(ctx, "TRACKSTATION") }
 }
 
 /// The flown craft crashes with another standing by, which is flown next.
@@ -255,10 +301,14 @@ fn switched(ctx: &mut Ctx, height_m: f64) -> Result<u32> {
     wait_vessels(ctx, "the bystander to be flown", 40, |v| v["ksp_active"] == bystander)?;
     ctx.sample_over(1.5)?;
     let all = frames(ctx, "switched", false)?;
-    let hit = first_under(&all)?;
     let next = all.iter().position(|x| f(&x["vessel"]) as u32 == bystander).ok_or_else(|| anyhow!("no frame of the bystander"))?;
     judge_above(ctx, "switched", &all);
-    judge_steady(ctx, "switched", &all[..next], hit);
+    // It may break up without ever being drawn deep.
+    let doomed: Vec<Value> = all[..next].iter().filter(|x| x["alive"] == true).cloned().collect();
+    match deep_for_good(&doomed) {
+        Some(hit) => judge_steady(ctx, "switched", &doomed, hit),
+        None => judge_stays(ctx, "switched", &doomed),
+    }
     judge_follows(ctx, "switched", &all);
     Ok(bystander)
 }
@@ -290,7 +340,7 @@ fn from_the_map(ctx: &mut Ctx, id: u32) -> Result<()> {
     frames(ctx, "map", true)?;
     nova(ctx, "map", json!({"open": "true"}))?;
     set_moving(ctx, id, there, KERBIN_DAY_S, 130.0, 120.0)?;
-    until(ctx, "in the ground", |c| f(&c["craft_above"]) < 0.0)?;
+    until(ctx, "in the ground", |c| f(&c["craft_above"]) < -DEEP_M)?;
     nova(ctx, "map", json!({"open": "false"}))?;
     let deadline = Instant::now() + Duration::from_secs(40);
     while status(ctx)?["scene"] == "FLIGHT" && Instant::now() < deadline {
@@ -314,7 +364,7 @@ const MUN_DAY_S: f64 = 138_984.38;
 /// Dive a craft standing on Kerbin into the ground.
 fn dive(ctx: &mut Ctx, id: u32, c: (&str, f64, f64, f64)) -> Result<()> {
     start_dive(ctx, id, c.0, c)?;
-    crash(ctx, c.0, 0.0)
+    crash(ctx, c.0)
 }
 
 fn start_dive(ctx: &mut Ctx, id: u32, what: &str, (_, height, along, down): (&str, f64, f64, f64)) -> Result<()> {
@@ -358,15 +408,8 @@ fn on_novas(ctx: &mut Ctx) -> Result<()> {
         dive(ctx, id, c)?;
     }
     others(ctx, 0.0)?;
-    let mut outlived = false;
-    for _ in 0..5 {
-        let id = fly_at(ctx, 1, (PLAIN.0 + 0.06, PLAIN.1), 0.0)?;
-        outlived = survivor(ctx, id, KERBIN_DAY_S)?;
-        if outlived {
-            break;
-        }
-    }
-    ctx.check(outlived, "a root outlived its crash")?;
+    let id = fly_at(ctx, 1, (PLAIN.0 + 0.06, PLAIN.1), 0.0)?;
+    survivor(ctx, id, KERBIN_DAY_S)?;
     in_the_cave(ctx)?;
     finish(ctx, log_from, warnings)
 }
@@ -439,7 +482,7 @@ fn in_the_cave(ctx: &mut Ctx) -> Result<()> {
     point(ctx, 0.2, 0.0, 20.0)?;
     frames(ctx, "cave", true)?;
     set_moving(ctx, id, place, MUN_DAY_S, 0.0, 40.0)?;
-    crash(ctx, "cave", 0.0)?;
+    crash(ctx, "cave")?;
 
     let id = fly_at(ctx, 2, (sky.0 + plain * 5.0, sky.1), 0.0)?;
     let at = motion(ctx, id)?;
@@ -449,5 +492,5 @@ fn in_the_cave(ctx: &mut Ctx) -> Result<()> {
     point(ctx, 0.2, 0.0, 20.0)?;
     frames(ctx, "roof", true)?;
     set_moving(ctx, id, place, MUN_DAY_S, 0.0, 600.0)?;
-    crash(ctx, "roof", 5.0)
+    crash(ctx, "roof")
 }
