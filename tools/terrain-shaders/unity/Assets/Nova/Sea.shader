@@ -47,7 +47,7 @@
 // client draws it before the ground instead, whose bed it then hides, so that
 // only the globe shows through. It writes depth. It takes no shadow and
 // no light but the Sun's and the ambient. Texture samples a pixel: at most
-// 10 where the waves are laid on one plane, 20 on two, which is the most
+// 10 where the waves are laid on one plane, 18 on two, which is the most
 // (SeaTests counts them): 53 % and 47 % of the sphere (Sea.cginc, planes_of).
 // Half as many from 3 km up, hardly any from 20.
 Shader "Nova/Sea" {

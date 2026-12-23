@@ -88,7 +88,7 @@ public class SeaScene : IDisposable {
     return new[] { sum / n.Count, most };
   }
   // What CountSea.shader draws, over blue: the samples, or with `what` 1 the
-  // waves' shares on the planes.
+  // waves' shares on the planes, 2 and 3 those of the first and second lays.
   public Color[] Shown(int w, int h, int what = 0) {
     var real = ocean.shader;
     var behind = scene.camera.backgroundColor;

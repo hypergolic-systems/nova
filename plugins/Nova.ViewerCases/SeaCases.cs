@@ -116,6 +116,16 @@ namespace Nova.ViewerCases {
         SeaWaves.Planes(p.X / r, p.Y / r, p.Z / r, out double x, out double y, out double z);
         if (!(Math.Abs(x * x + y * y + z * z - 1) < 1e-9)) return "the planes' shares are not one sea at " + p;
         if (x > 0 && y > 0 && z > 0) return "waves on three planes at " + p;
+        double[] first = new double[3], second = new double[3];
+        SeaWaves.Lays(new[] { x, y, z }, first, second);
+        double square = 0;
+        int lays = 0;
+        for (int k = 0; k < 3; k++) {
+          square += first[k] * first[k] + second[k] * second[k];
+          lays += (first[k] > 0 ? 1 : 0) + (second[k] > 0 ? 1 : 0);
+        }
+        if (!(Math.Abs(square - 1) < 1e-4)) return "the lays' shares are not one sea at " + p;
+        if (lays > 3) return "a tile laid " + lays + " times at " + p;
       }
       double c = Math.Sqrt(1.0 / 3.0);
       SeaWaves.Planes(c, c, c, out double a, out double b, out double d);

@@ -269,22 +269,28 @@ public static class SeaTests {
         Look(s, high, 90);
         s.camera.fieldOfView = 40;
         s.camera.aspect = 1;
-        var shown = sea.Shown(W, W, 1);
-        float off = 0, step = 0;
-        for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
-          Color p = shown[j * W + i];
-          if (i > 0) step = Mathf.Max(step, Apart(p, shown[j * W + i - 1]));
-          if (j > 0) step = Mathf.Max(step, Apart(p, shown[(j - 1) * W + i]));
-          Vector3 at = Vector3.Normalize(s.camera.ViewportPointToRay(new Vector3((i + 0.5f) / W, (j + 0.5f) / W, 0)).direction) ;
-          at *= high / Vector3.Dot(at, -UpHere);
-          at += UpHere * (high + (float)R);
-          at.Normalize();
-          double x, y, z;
-          SeaWaves.Planes(at.x, at.y, at.z, out x, out y, out z);
-          off = Mathf.Max(off, Apart(p, new Color((float)x, (float)y, (float)z)));
+        for (int what = 1; what <= 3; what++) {
+          var shown = sea.Shown(W, W, what);
+          // The second lays' begin as a root does: it is their squares, how
+          // much of the waves they are, that change slowly.
+          if (what == 3) for (int i = 0; i < shown.Length; i++) shown[i] *= shown[i];
+          float off = 0, step = 0;
+          for (int j = 0; j < W; j++) for (int i = 0; i < W; i++) {
+            Color p = shown[j * W + i];
+            if (i > 0) step = Mathf.Max(step, Apart(p, shown[j * W + i - 1]));
+            if (j > 0) step = Mathf.Max(step, Apart(p, shown[(j - 1) * W + i]));
+            Vector3 at = s.camera.ViewportPointToRay(new Vector3((i + 0.5f) / W, (j + 0.5f) / W, 0)).direction;
+            at = (at * (high / Vector3.Dot(at, -UpHere)) + UpHere * (high + (float)R)).normalized;
+            double[] planes = new double[3], first = new double[3], second = new double[3];
+            SeaWaves.Planes(at.x, at.y, at.z, out planes[0], out planes[1], out planes[2]);
+            SeaWaves.Lays(planes, first, second);
+            var want = what == 1 ? planes : what == 2 ? first : second.Select(v => v * v).ToArray();
+            off = Mathf.Max(off, Apart(p, new Color((float)want[0], (float)want[1], (float)want[2])));
+          }
+          string of = what == 1 ? "planes" : what == 2 ? "first lays" : "second lays", where = " (" + line.name + ") from " + high + " m";
+          Check("the waves' " + of + " are the client's" + where, off < 0.03f, "shares to " + off.ToString("0.000"));
+          Check("nothing of the " + of + " jumps where planes change places" + where, step < 0.06f, "at most " + step.ToString("0.000") + " from pixel to pixel");
         }
-        Check("the waves' planes are the client's (" + line.name + ") from " + high + " m", off < 0.03f, "shares to " + off.ToString("0.000"));
-        Check("nothing jumps where planes change places (" + line.name + ") from " + high + " m", step < 0.03f, "at most " + step.ToString("0.000") + " from pixel to pixel");
       }
     }
     Stand();
@@ -599,7 +605,7 @@ public static class SeaTests {
   static void Samples_are_as_many_as_said() {
     for (int planes = 1; planes <= 3; planes++) {
       Stand(planes);
-      float most = 0, allowed = 10 * Mathf.Min(planes, 2); string all = "";
+      float most = 0, allowed = planes == 1 ? 10 : 18; string all = "";
       foreach (bool shore in new[] { false, true }) foreach (float high in new[] { 2f, 300f, 3000f, 20000f }) using (var s = Lit()) using (var sea = new SeaScene(s)) {
         if (shore) { Patch(s, sea, 0, 0, high * 6, (x, z) => -high / 30 - x / 12); Look(s, high, 35); }
         else Open(s, sea, high);

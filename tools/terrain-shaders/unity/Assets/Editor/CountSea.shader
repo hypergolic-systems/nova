@@ -1,5 +1,5 @@
 // The sea, drawing how many texture samples it took (red, of 32), or with
-// _Show 1 the waves' shares on the planes.
+// _Show 1 the waves' shares on the planes, 2 and 3 those of the two lays.
 Shader "Hidden/Nova/CountSea" {
   Properties {
     _Swell ("Swell", 2D) = "black" {}
