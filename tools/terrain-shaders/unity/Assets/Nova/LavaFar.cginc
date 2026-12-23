@@ -65,7 +65,11 @@ v2f vert (appdata v) {
     p += v.right * o.across.x + v.way * o.across.y;
     o.pos = UnityObjectToClipPos(float4(p, 1));
   } else {
-    o.pos.xy += n * (sign(dot(s, n)) * side * reach) * 2 / _ScreenParams.xy * c.w;
+    // Straight across on the screen, whatever its width; but where it is wide
+    // enough to be seen as it is, its sides are where the lava's are: a bend
+    // seen from low down has them far along it.
+    float2 across = n * dot(s, n), out_px = (across + (s - across) * smoothstep(2, 4, pixels)) / max(abs(dot(s, n)), 1e-3);
+    o.pos.xy += out_px * (side * reach) * 2 / _ScreenParams.xy * c.w;
     p += v.right * (side * reach * metre);
   }
   float in_front = o.pos.w;
@@ -84,7 +88,8 @@ v2f vert (appdata v) {
   float shown = smoothstep(seen_to, 0.985 * seen_to, away);
   o.flow = float4(v.flow.xy, shown, v.flow.w);
   o.at = float4(p, in_front);
-  o.pace = v.flow.y * float2(dot(v.way, _East), dot(v.way, _North));
+  float2 level = float2(dot(v.way, _East), dot(v.way, _North));
+  o.pace = v.flow.y * level / max(length(level), 0.1);
   // It goes black at the sea.
   o.more = float2(lerp(v.side.w, 1.25, smoothstep(9, 1, v.flow.z)), halo * metre);
   return o;
@@ -124,19 +129,21 @@ float4 frag (v2f i) : SV_Target {
   float gain = share * lerp(1, 1 + 8 * (1 - share), night) * left;
   // The patches' (LavaOnGround.cginc).
   float pixel = pixel_on(to, up, away, qx, qy), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
-  float far = lake > 0.5 ? 36 : 22;
+  // A pixel so long that there is a mean of plates in it, on what is far: from
+  // low down pixels are as long on the patches, which have plates there.
+  float far = lake > 0.5 ? 36 : 22, plain = saturate((pixel - 1) / (far - 1)) * smoothstep(NEAR_MID, 2 * NEAR_MID, away);
   float bare = lake > 0.5 ? LAKE_BARE : bare_of(i.more.x);
   float3 c = 0, mean = bare_glow(bare, night), ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
   float3 rock = 0.18 * (1 - bare) * (saturate(dot(up, sun)) * _LightColor0.rgb + ambient);
   [branch] if (cover > 0) {
-    [branch] if (pixel < far) {
+    [branch] if (plain < 1) {
       float bank = 1 - smoothstep(0, 5, -d);
       Skin s;
       if (lake > 0.5) s = standing(q, qx, qy, -d, i.more.x, blur);
       else s = flowing(q, qx, qy, i.pace, saturate(cover_of(i.more.x) + 0.3 * bank), blur);
       c = seen(s, up, up, sun, to, night, ambient);
     }
-    c = lerp(c, mean + rock, saturate((pixel - 1) / (far - 1)));
+    c = lerp(c, mean + rock, plain);
   }
   float solid = cover * share * left;
   c *= cover * gain;
