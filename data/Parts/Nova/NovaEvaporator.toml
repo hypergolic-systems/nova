@@ -1,0 +1,20 @@
+# Coolant Evaporator: boils ammonia overboard to cool the vessel's coolant
+# (specs/design/thermal.md THERM-8). Nova's own part. The format:
+# server/nova-server/src/defs.rs.
+#
+# 25 kW is more than any radiator rejects, for as long as there is ammonia:
+# at its rating it spends 0.035 L/s, 125 L (75 kg) an hour. It draws no
+# power.
+part = "NovaEvaporator"
+group = "power.heat"
+dry_mass_kg = 25
+
+[evaporator]
+cooling_w = 25000
+
+# Its PART config's crashTolerance (parts/), KSP's default breakingForce
+# and breakingTorque.
+[structure]
+breaking_force_kn = 22
+breaking_torque_knm = 22
+crash_tolerance_m_s = 10

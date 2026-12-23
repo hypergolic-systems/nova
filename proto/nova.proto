@@ -420,6 +420,8 @@ message PartState {
   repeated string     seat_titles     = 22;
   // nova-server: a parachute's deployment (aero.md AERO-16).
   ParachuteState      parachute       = 23;
+  // nova-server: an evaporator (thermal.md THERM-8).
+  EvaporatorState     evaporator      = 24;
 }
 
 // nova-server: where a parachute is in its deployment.
@@ -520,6 +522,11 @@ message RadiatorState {
   bool is_deployed = 1;
   // nova-server: how far it is unfolded, as SolarPanelState.position.
   StoreSegment position = 2;
+}
+
+// nova-server: whether the player has an evaporator on (thermal.md THERM-8).
+message EvaporatorState {
+  bool on = 1;
 }
 
 // Solar-panel deploy state. Fixed panels ignore this; deployable

@@ -13,7 +13,7 @@ These specs say what the game does: what the player sees and can do, and what th
 | Control: SAS, RCS, the control point, sharing attitude work among gimbals, wheels and RCS | [`control.md`](control.md) | `CTL-` |
 | Crew: the roster, seats and their consoles, who sits where | [`crew.md`](crew.md) | `CREW-` |
 | Science: instruments, files, storage, the archive | [`science.md`](science.md) | `SCI-` |
-| Heat: the heat bus, radiators, coolant, RTG heat | [`thermal.md`](thermal.md) | `THERM-` |
+| Heat: the heat bus, radiators, coolant, evaporators, RTG heat | [`thermal.md`](thermal.md) | `THERM-` |
 | Aerodynamics: drag, lift, stability, parachutes, aerodynamic loads | [`aero.md`](aero.md) | `AERO-` |
 | The editor's craft | [`editor.md`](editor.md) | `EDIT-` |
 | Payloads: launchers, payload crafts, composition at launch | [`payloads.md`](payloads.md) | `PAY-` |

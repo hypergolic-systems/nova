@@ -22,6 +22,10 @@
 //! cryogenic tank for it: the battery cycles with day and night, and the
 //! fuel cell carries it through the night.
 //!
+//! `hot-sat`: a probe core with two RTGs hotter than they can shed by
+//! themselves, no radiator, a tank of ammonia and an evaporator for their
+//! heat (specs/design/thermal.md THERM-8). Nothing in any stage.
+//!
 //! `drop-tanks`: a kerolox core with two radial drop tanks marked as
 //! feeding the core. Firing order: engine; both decouplers.
 //!
@@ -297,6 +301,17 @@ pub fn add_known(catalog: &mut Catalog) {
                 placed("solarPanel", Some(0), None, [0.45, 0.0, 0.0]),
                 placed("cryoTank", Some(0), None, [0.0, -1.3, 0.0]),
                 placed("fuelCell", Some(2), None, [0.0, -2.55, 0.0]),
+            ],
+        ),
+        (
+            "hot-sat",
+            "Nova Kettle",
+            vec![
+                placed("probeCore", None, None, [0.0, 0.0, 0.0]),
+                placed("hotRtg", Some(0), None, [0.0, 0.5, 0.0]),
+                placed("hotRtg", Some(1), None, [0.0, 1.1, 0.0]),
+                CraftPart { tanks: Some(vec![TankDef::full("Ammonia".to_string(), 100.0, TIER_MLI)]), ..placed("serviceTank", Some(0), None, [0.0, -0.4, 0.0]) },
+                placed("evaporator", Some(3), None, [0.0, -0.4, 0.725]),
             ],
         ),
         (

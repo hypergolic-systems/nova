@@ -12,7 +12,7 @@ The definitions are Nova's old design for stock's and ReStock Plus's parts, carr
 
 ReStock Plus's definitions are kept apart from stock's (`data/Parts/Restock`, beside `data/Parts/Stock`). They apply only on an install that has ReStock Plus.
 
-**Nova's own parts.** Parts that are Nova's, not stock's or another mod's, have their KSP `PART` configs and models in `parts/` (installed as `GameData/Nova/Parts`) and their definitions in `data/Parts/Nova`. Their `PART` configs carry what KSP needs and nothing of Nova's design, as for any other part (D20). The first are the Payload part and the Payload Adapter (`design/payloads.md`), both procedural (§9.1, `[shape]`).
+**Nova's own parts.** Parts that are Nova's, not stock's or another mod's, have their KSP `PART` configs and models in `parts/` (installed as `GameData/Nova/Parts`) and their definitions in `data/Parts/Nova`. Their `PART` configs carry what KSP needs and nothing of Nova's design, as for any other part (D20). They are the Payload part and the Payload Adapter (`design/payloads.md`), both procedural (§9.1, `[shape]`), and the Coolant Evaporator (`design/thermal.md` THERM-8).
 
 **A definition states everything designed about a part.** Every key is read and checked strictly and kept as written. The format is documented in the head of `server/nova-server/src/defs.rs` (§9).
 

@@ -6447,6 +6447,7 @@ impl Core {
             Op::SetSolarDeployed(c) => self.op_set_solar_deployed(&c),
             Op::SetEngineRunning(c) => self.op_set_engine_running(&c),
             Op::SetRadiatorDeployed(c) => self.op_set_radiator_deployed(&c),
+            Op::SetEvaporator(c) => self.op_set_evaporator(&c),
             Op::SetSas(c) => self.op_set_sas(c.vessel, c.on),
             Op::SetRcs(c) => self.op_set_rcs(c.vessel, c.on),
             Op::SetLegs(c) => self.op_set_legs(c.vessel, c.extended, &c.parts),
@@ -6731,6 +6732,32 @@ impl Core {
             self.pending.thermal.insert(vessel);
             self.pending.power_changed(vessel, [part]);
             self.out_parts.entry(vessel).or_default().insert(part);
+        }
+        Outcome::ok()
+    }
+
+    /// Switch evaporators on or off (thermal.md THERM-8).
+    fn op_set_evaporator(&mut self, c: &tp::SetEvaporator) -> Outcome {
+        if c.parts.is_empty() {
+            return Outcome::new(cp::Status::InvalidArgument, "no evaporator named");
+        }
+        // Check everything before changing anything.
+        let mut found: Vec<(VesselId, PartId)> = Vec::new();
+        for &part in &c.parts {
+            let Some((v, p)) = self.world.find_part(part).and_then(|id| self.world.vessels.get(&id)).and_then(|v| Some((v, v.part(part)?))) else {
+                return Outcome::new(cp::Status::UnknownTarget, format!("no part {part}"));
+            };
+            if p.def().is_none_or(|d| d.evaporator.is_none()) {
+                return Outcome::new(cp::Status::UnknownTarget, format!("{} is not an evaporator", p.title()));
+            }
+            found.push((v.id, part));
+        }
+        for (vessel, part) in found {
+            let Some(v) = self.world.vessels.get_mut(&vessel) else { continue };
+            let Some(p) = v.part_mut(part).filter(|p| p.evaporator_on != c.on) else { continue };
+            p.evaporator_on = c.on;
+            v.dirty = true;
+            self.pending.thermal.insert(vessel);
         }
         Outcome::ok()
     }

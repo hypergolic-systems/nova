@@ -25,7 +25,7 @@
 //! editor exists.
 //!
 //! With no directories the server runs on [`Catalog::builtin`]: the fixture
-//! compiled into it (`fixtures/GameData`: twenty-one parts of its own) and two
+//! compiled into it (`fixtures/GameData`: twenty-two parts of its own) and two
 //! launch sites on the fixture Kerbin. That is what `--dev` and most tests
 //! use.
 //!
@@ -488,6 +488,8 @@ pub struct PartDef {
     pub rtg_heat: Option<RtgHeatDef>,
     /// A radiator (thermal.md THERM-2, THERM-3).
     pub radiator: Option<RadiatorDef>,
+    /// An evaporator (thermal.md THERM-8).
+    pub evaporator: Option<EvaporatorDef>,
     /// A probe core's store of commands (command.md CMD-1).
     pub probe: Option<ProbeDef>,
     /// RCS nozzles (control.md).
@@ -694,6 +696,13 @@ impl RadiatorDef {
     pub fn pump_w(&self) -> f64 {
         self.pump_w_per_w * self.vacuum_w.max(self.atm_w)
     }
+}
+
+/// A part that boils coolant overboard (thermal.md THERM-8).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct EvaporatorDef {
+    /// The most heat it takes off the heat bus, watts.
+    pub cooling_w: f64,
 }
 
 /// A communications antenna as its definition and KSP describe it (COMM-2).
@@ -1427,7 +1436,7 @@ impl Catalog {
     }
 
     /// The catalogue of the fixture compiled into the server
-    /// (`fixtures/GameData`): twenty-one parts of its own, the crafts built from
+    /// (`fixtures/GameData`): twenty-two parts of its own, the crafts built from
     /// them ([`crate::crafts`]), and two launch sites on the fixture Kerbin.
     pub fn builtin() -> &'static Catalog {
         static BUILTIN: OnceLock<Catalog> = OnceLock::new();
@@ -1988,7 +1997,7 @@ fn node_set_from_proto(part: &cp::LoadedPart) -> Result<NodeSet, String> {
     Ok(set)
 }
 
-/// The fixture's KSP side, compiled in: the `PART` configs of its twenty-one
+/// The fixture's KSP side, compiled in: the `PART` configs of its twenty-two
 /// parts. A test checks both lists against the directory.
 pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/boosterEngine.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/boosterEngine.cfg")),
@@ -1996,6 +2005,7 @@ pub const FIXTURE_CONFIGS: &[(&str, &str)] = &[
     ("NovaFixture/Parts/crewPod.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/crewPod.cfg")),
     ("NovaFixture/Parts/cryoTank.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/cryoTank.cfg")),
     ("NovaFixture/Parts/decoupler.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/decoupler.cfg")),
+    ("NovaFixture/Parts/evaporator.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/evaporator.cfg")),
     ("NovaFixture/Parts/fixtureChute.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureChute.cfg")),
     ("NovaFixture/Parts/fixtureFin.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureFin.cfg")),
     ("NovaFixture/Parts/fixtureNoseCone.cfg", include_str!("../fixtures/GameData/NovaFixture/Parts/fixtureNoseCone.cfg")),
@@ -2023,6 +2033,7 @@ pub const FIXTURE_MODELS: &[(&str, &[u8])] = &[
     ("NovaFixture/Models/crewPod.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/crewPod.mu")),
     ("NovaFixture/Models/cryoTank.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/cryoTank.mu")),
     ("NovaFixture/Models/decoupler.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/decoupler.mu")),
+    ("NovaFixture/Models/evaporator.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/evaporator.mu")),
     ("NovaFixture/Models/fixtureChute.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureChute.mu")),
     ("NovaFixture/Models/fixtureFin.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureFin.mu")),
     ("NovaFixture/Models/fixtureNoseCone.mu", include_bytes!("../fixtures/GameData/NovaFixture/Models/fixtureNoseCone.mu")),
@@ -2051,6 +2062,7 @@ pub const FIXTURE_DEFINITIONS: &[(&str, &str)] = &[
     ("Nova/Data/Parts/crewPod.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/crewPod.toml")),
     ("Nova/Data/Parts/cryoTank.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/cryoTank.toml")),
     ("Nova/Data/Parts/decoupler.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/decoupler.toml")),
+    ("Nova/Data/Parts/evaporator.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/evaporator.toml")),
     ("Nova/Data/Parts/fixtureChute.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureChute.toml")),
     ("Nova/Data/Parts/fixtureFin.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureFin.toml")),
     ("Nova/Data/Parts/fixtureNoseCone.toml", include_str!("../fixtures/GameData/Nova/Data/Parts/fixtureNoseCone.toml")),

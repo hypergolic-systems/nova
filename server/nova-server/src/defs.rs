@@ -254,6 +254,9 @@
 //! # faces = 1                    # 1: a flat panel, rejecting from its outward
 //!                                # face; 2: a fin with two broad faces
 //!
+//! [evaporator]               # boils coolant overboard to cool the loop
+//! cooling_w = 25000          # (thermal.md THERM-8); no power
+//!
 //! [probe]                    # a store of commands (command.md); sas_level unused;
 //!                            # only on a probe core: `command = true`, no seats (CMD-1)
 //! sas_level = 2
@@ -606,6 +609,7 @@ struct PartDoc {
     mystery_goo: Option<Spanned<MysteryGooDoc>>,
     landing_leg: Option<Spanned<LandingLegDoc>>,
     radiator: Option<Spanned<RadiatorDoc>>,
+    evaporator: Option<Spanned<EvaporatorDoc>>,
     effects: Option<Spanned<EffectsDoc>>,
     shape: Option<Spanned<ShapeDoc>>,
     wing: Option<WingDoc>,
@@ -1019,6 +1023,12 @@ struct RadiatorDoc {
     deploy_animation: Option<String>,
     /// How many of a fixed radiator's sides reject heat.
     faces: Option<Spanned<i64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvaporatorDoc {
+    cooling_w: Spanned<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1629,6 +1639,10 @@ fn part(
             faces,
             normal: None,
         });
+    }
+    if let Some(evaporator) = &doc.evaporator {
+        let _ = declared("evaporator", evaporator.span())?;
+        def.evaporator = Some(crate::catalog::EvaporatorDef { cooling_w: place.positive(&evaporator.get_ref().cooling_w, "cooling_w")? });
     }
     if let Some(rcs) = &doc.rcs {
         let _ = declared("rcs", rcs.span())?;
@@ -2605,6 +2619,8 @@ vacuum_cooling_w = 5000
 atm_cooling_w = 7000
 power_per_cooling_w = 2.5e-6
 deploy_animation = "Deploy"
+[evaporator]
+cooling_w = 25000
 [effects]
 waterfall_template = "waterfall-kerolox-sustainer-1"
 waterfall_module_id = "novaSkipperFX"
@@ -2675,6 +2691,11 @@ max_force_n = 200000"#;
         for (faces, read) in [(1, Faces::One), (2, Faces::Two)] {
             let d = part_with(&format!("[radiator]\nvacuum_cooling_w = 1\natm_cooling_w = 1\npower_per_cooling_w = 0\nfaces = {faces}"));
             assert_eq!(d.parts[0].radiator.as_ref().map(|r| r.faces), Some(read), "{:?}", d.problems);
+        }
+        assert_eq!(p.evaporator, Some(crate::catalog::EvaporatorDef { cooling_w: 25_000.0 }));
+        for bad in ["0", "-1", "inf", "nan"] {
+            let d = part_with(&format!("[evaporator]\ncooling_w = {bad}"));
+            assert!(d.problems.len() == 1 && d.problems[0].contains("cooling_w"), "{bad}: {:?}", d.problems);
         }
         assert_eq!(p.inert["mystery_goo"]["initial_samples"].as_array().map(Vec::len), Some(3));
         // Every attribute the format lists as unused is here too.

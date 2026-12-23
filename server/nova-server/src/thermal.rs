@@ -326,17 +326,17 @@ impl Coolant {
         Coolant::of(coolant_litres(parts, ut), &coolant_def(parts)?, |capacity| Level::constant(ut, capacity))
     }
 
-    /// What `parts` take of it at `ut`, when its vessel, whose tanks held
-    /// `total` litres, comes apart: litres in proportion to what their own
-    /// tanks hold, as warm as the rest. A piece with every litre has it as
-    /// it was, on the segment it was on.
-    pub fn piece(&self, parts: &[Part], total: f64, ut: f64) -> Option<Coolant> {
-        let share = coolant_litres(parts, ut) / total;
-        if share == 1.0 {
+    /// The coolant of `parts`, all of its vessel or a piece of it, at `ut`:
+    /// what their own tanks hold then, as warm as it is. Where that is what
+    /// the capacity was worked out from it stays as it was, on the segment
+    /// it was on. `None` where they hold none.
+    pub fn piece(&self, parts: &[Part], ut: f64) -> Option<Coolant> {
+        let litres = coolant_litres(parts, ut);
+        if litres == self.litres {
             return Some(*self);
         }
         let left = self.cold.at(ut, self.capacity_j) / self.capacity_j;
-        Coolant::of(self.litres * share, &coolant_def(parts)?, |capacity| Level::constant(ut, left * capacity))
+        Coolant::of(litres, &coolant_def(parts)?, |capacity| Level::constant(ut, left * capacity))
     }
 }
 

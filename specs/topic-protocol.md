@@ -377,6 +377,7 @@ VesselThermal {
 - A radiator's `capacity` is its rating where the vessel is: in sunlight or shadow, and in the air about it (THERM-2). `max_passive` is likewise what the RTG can shed in that air. The vessel's `capacity` is what the radiators that are out could reject; `made` is the RTGs' waste heat and the coolers' heat now.
 - A cooler giving less than `wanted` is held back by too little radiator capacity or power (TANK-14).
 - **`SetRadiatorDeployed { parts, extended }`** extends or retracts folding radiators (THERM-3). `UNKNOWN_TARGET`: not a folding radiator. `REFUSED`: retracting one that cannot be retracted. One already where asked, or moving, is left as it is.
+- **`SetEvaporator { parts, on }`** switches evaporators on or off, on vessels in flight (THERM-8). `UNKNOWN_TARGET`: not an evaporator. One already as asked is left as it is. Every part named is checked before any is changed.
 
 ### 5.10 A vessel's crew: `VESSEL_CREW`
 

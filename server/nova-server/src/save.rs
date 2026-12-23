@@ -270,6 +270,7 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                     is_deployed: d.generating(),
                     position: segment(&d.position),
                 }),
+                evaporator: p.def().is_some_and(|d| d.evaporator.is_some()).then_some(pb::EvaporatorState { on: p.evaporator_on }),
                 antenna: p.has_antenna().then(|| pb::AntennaState {
                     is_deployed: p.antenna_deployed(),
                     position: p.antenna_deploy.as_ref().and_then(|d| segment(&d.position)),
@@ -712,6 +713,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         };
         let has_antenna = def.as_deref().is_some_and(|d| d.antenna.is_some());
         let saved_ant = st.and_then(|s| s.antenna.as_ref());
+        let evaporator_on = def.as_deref().is_some_and(|d| d.evaporator.is_some()) && st.and_then(|s| s.evaporator.as_ref()).is_some_and(|e| e.on);
         parts.push(Part {
             id: ps.id,
             parent,
@@ -746,6 +748,7 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             antenna_tripped: has_antenna && saved_ant.is_some_and(|a| a.tripped),
             antenna_originating: false,
             // Never saved: off at every load (POW-21).
+            evaporator_on,
             test_load: false,
             thrust_fraction: 0.0,
             devices: Devices::default(),

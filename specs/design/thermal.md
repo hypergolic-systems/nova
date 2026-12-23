@@ -1,14 +1,14 @@
 # Thermal
 
-Heat on a vessel: what makes it, where it goes, radiators, coolant, and how hot an RTG grows. How rules are written and kept: [`README.md`](README.md). Where a cryocooler's heat comes from is in [`tanks.md`](tanks.md) (TANK-13, TANK-14, TANK-52); an RTG's heat in [`power.md`](power.md) (POW-67); an ion engine's in [`engines.md`](engines.md) (ENG-18). Which tank volumes can hold coolant is in [`tanks.md`](tanks.md) (TANK-3).
+Heat on a vessel: what makes it, where it goes, radiators, coolant, evaporators, and how hot an RTG grows. How rules are written and kept: [`README.md`](README.md). Where a cryocooler's heat comes from is in [`tanks.md`](tanks.md) (TANK-13, TANK-14, TANK-52); an RTG's heat in [`power.md`](power.md) (POW-67); an ion engine's in [`engines.md`](engines.md) (ENG-18). Which tank volumes can hold coolant is in [`tanks.md`](tanks.md) (TANK-3).
 
 Units: heat flows are watts (W), heat held is joules (J), temperatures are degrees Celsius (°C), thermal mass is joules per kelvin (J/K).
 
-This spec names no part. Each radiator's and RTG's figures are in its part definition, and the coolant's in its resource definition (`specs/part-data.md`). Examples use hypothetical parts.
+This spec names no part. Each radiator's, evaporator's and RTG's figures are in its part definition, and the coolant's in its resource definition (`specs/part-data.md`). Examples use hypothetical parts.
 
 ## 1. The heat bus
 
-**THERM-1.** Each vessel has one heat bus, its coolant loop, at about 290 K. The parts that make heat put it on the bus; the vessel's radiators take it off. Both come with their lines filled, so a radiator needs no coolant aboard to work. With none aboard the bus holds nothing: what goes on it is, at every moment, what the radiators take, so a heat source runs only as far as there is radiator capacity for its heat. Coolant aboard gives the bus a heat capacity (THERM-7). What the bus has to share out is room for heat, which is called *cold* here: heat sources use it, radiators provide it, and coolant stores it. Radiators provide it only as heat sources ask for it or as warm coolant has room for it, and no power source runs only to give a radiator something to reject.
+**THERM-1.** Each vessel has one heat bus, its coolant loop, at about 290 K. The parts that make heat put it on the bus; the vessel's radiators, and its evaporators (THERM-8), take it off. Both the parts that make heat and radiators come with their lines filled, so a radiator needs no coolant aboard to work. With none aboard the bus holds nothing: what goes on it is, at every moment, what the radiators take, so a heat source runs only as far as there is radiator capacity for its heat. Coolant aboard gives the bus a heat capacity (THERM-7). What the bus has to share out is room for heat, which is called *cold* here: heat sources use it, radiators provide it, and coolant stores it. Radiators provide it only as heat sources ask for it or as warm coolant has room for it, and no power source runs only to give a radiator something to reject.
 
 **THERM-7.** Ammonia is the coolant, and all of it aboard a vessel is coolant, whichever tanks it is in and whatever stage they belong to; nothing burns it. It gives the bus a heat capacity: litres held × density × specific heat × the swing from cold to warm, which for ammonia (0.6 kg/L, 4700 J/kg·K, 40 K) is 113 kJ/L. All of it is at one temperature, so a vessel's coolant has one figure, from 0 % (cold) to 100 % (warm).
 - A craft launches with its coolant cold. The capacity follows what its tanks are launched with, not their size; a tank of ammonia launched empty gives none.
@@ -37,17 +37,30 @@ A flat radiator of 1 kW with the sun full on it rejects 623 W at Kerbin, nothing
 
 **THERM-3.** A fixed radiator is always out. A folding one starts a flight folded and rejects nothing until it is extended; the player extends and retracts it in flight, and it keeps rejecting until it has folded. Extending and retracting take the length of its animation.
 
-## 3. RTG heat
+## 3. Evaporators
+
+**THERM-8.** An evaporator boils ammonia overboard and so takes heat off the bus, up to its rating. It draws no power, gives no thrust and works at any ambient pressure.
+- The player switches it on and off in flight. It launches off and never switches itself on.
+- While it is on it takes what the radiators leave, up to its rating, including the heat already in the coolant. With the coolant cold and the radiators coping it spends nothing.
+- It spends the heat it takes ÷ (density × heat of evaporation) of ammonia, which at 1.2 MJ/kg is 720 kJ/L, from all the vessel's tanks of it in proportion to what they hold, whatever stage they belong to.
+- What has boiled is gone, with its mass, its heat capacity and the warmth it had. The coolant's percentage (THERM-7) changes only as heat goes in or out of what is left: it does not jump. The capacity is handed to the simulation in steps of 1 % of what the vessel's ammonia tanks can hold, or the last of it; when nothing evaporates any more it is that of what the tanks hold.
+- With no ammonia left it does nothing, the vessel has no coolant, and heat sources are held to the radiators as with none (THERM-1).
+
+Venting warm coolant without boiling it would do nothing: it takes heat and capacity in proportion. Boiling cools what stays. With nothing else going on, coolant that is all warm is cold again when about a seventh of it has boiled: 100 L with an evaporator of 10 kW, in 17 minutes, with 85 L left.
+
+An evaporator of 10 kW on a vessel with 1.5 kW of heat, 500 W of radiators and cold coolant takes 1 kW and spends 5 L an hour.
+
+## 4. RTG heat
 
 **THERM-4.** An RTG's decay heat, less what becomes electricity, warms its own mass; its temperature is the heat its mass holds over its thermal mass. It sheds heat by itself in proportion to how hot it is, up to its rejection figure at its temperature limit (between its vacuum and one-atmosphere figures by pressure, as THERM-2), and passes up to its outlet limit to the vessel's heat bus. At its limit the rest of its heat is lost, and nothing worse happens.
 
 An RTG making 1875 W of waste heat that can shed 1800 W by itself, with no radiator, warms until it sheds the 1800 W; if 1800 W is all it can shed at its limit, it reaches its limit and holds there. With a radiator that takes its last 75 W, it stays cool.
 Open: does an RTG at its limit take damage?
 
-## 4. Who is served first
+## 5. Who is served first
 
 **THERM-5.** An RTG sheds what it can by itself before it puts anything on the bus. On the bus, an RTG's heat and an ion engine's (ENG-18) take the radiators' capacity before anything else; cryocoolers get what is left, and one that gets less than its heat runs that much less (TANK-14). Cryocoolers also come after the avionics: they are in the second power class (POW-18), so a shortage of power never takes it from the avionics to keep a cooler running.
 
-## 5. What there is to know
+## 6. What there is to know
 
-**THERM-6.** For each RTG: the heat it makes now, what it sheds by itself, what it passes to the radiators, its temperature against its limit, and how long until it reaches its limit when it is warming. For each radiator: what it rejects against its rating where the vessel is, in sunlight or shadow and in the air about it, its pump's draw, and, for a folding one, whether it is out, folded or moving. For each cryocooler: its heat, against the heat it would give at the stage it is set to. For the vessel: the heat made and the heat rejected, against what the radiators that are out could reject.
+**THERM-6.** For each RTG: the heat it makes now, what it sheds by itself, what it passes to the radiators, its temperature against its limit, and how long until it reaches its limit when it is warming. For each radiator: what it rejects against its rating where the vessel is, in sunlight or shadow and in the air about it, its pump's draw, and, for a folding one, whether it is out, folded or moving. For each evaporator: whether it is on, the heat it takes against its rating, and the ammonia it spends. For each cryocooler: its heat, against the heat it would give at the stage it is set to. For the vessel: the heat made and the heat rejected, against what the radiators that are out could reject.

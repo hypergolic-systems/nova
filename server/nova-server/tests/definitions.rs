@@ -369,6 +369,7 @@ fn everything_nova_ships_reads_strictly_and_every_reference_in_it_resolves() {
             ("engine", p.engine.is_some()),
             ("tank_volume", !p.tanks.is_empty()),
             ("battery", p.battery.is_some()),
+            ("evaporator", p.evaporator.is_some()),
             ("command", p.command),
             ("decoupler", p.decoupler.is_some()),
             ("fuel_cell", p.fuel_cell.is_some()),

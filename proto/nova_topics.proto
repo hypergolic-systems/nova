@@ -18,7 +18,7 @@ package nova.topics;
 // two ends require equality; there is no negotiation and no compatibility.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 35;
+  PROTOCOL_VERSION_CURRENT = 36;
 }
 
 // ---------------------------------------------------------------------------
@@ -1393,6 +1393,7 @@ message Command {
     SetLegs set_legs = 21;
     // The editor's open craft document (EDIT-38).
     SetLegsAtLaunch set_legs_at_launch = 22;
+    SetEvaporator set_evaporator = 23;
     // Game-level operations (architecture §4, §5.3).
     Quicksave quicksave = 30;
     Quickload quickload = 31;
@@ -1820,6 +1821,14 @@ message SetReferenceFrame {
 message SetRadiatorDeployed {
   repeated uint32 parts = 1;
   bool extended = 2;
+}
+
+// Switch evaporators on or off (specs/design/thermal.md THERM-8), on vessels
+// in flight. Each named part must be an evaporator (UNKNOWN_TARGET), or
+// nothing changes. One already as asked is left as it is.
+message SetEvaporator {
+  repeated uint32 parts = 1;
+  bool on = 2;
 }
 
 // Shut an ignited engine down, or start it again (specs/design/engines.md

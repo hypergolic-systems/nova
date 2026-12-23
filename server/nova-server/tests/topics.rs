@@ -654,3 +654,44 @@ mod stress {
         }
     }
 }
+
+#[test]
+fn therm_8_the_player_switches_an_evaporator_and_a_quickload_brings_the_switch_back() {
+    let server = TestServer::start(&[]);
+    let mut c = server.client();
+    c.new_game().unwrap();
+    let orbit = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = c.place_in_orbit("hot-sat", "Kettle", orbit, true).unwrap();
+    assert_eq!(c.request_scene(cp::Scene::Flight).unwrap().status, cp::Status::Ok as i32);
+    c.run_for(0.5).unwrap();
+    let (evaporator, core, tank) = (part_named(&c, v, "evaporator"), part_named(&c, v, "probeCore"), part_named(&c, v, "serviceTank"));
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::VesselTanks, v).unwrap();
+    // Its RTGs' heat has nowhere else to go, so while it is on it spends
+    // ammonia, and off it spends none.
+    let spending = |ui: &nova_scripted_client::topics::TopicProbe| ui.tank(v, tank, 0).unwrap().amount.unwrap().rate < 0.0;
+    let set = |parts: Vec<u32>, on: bool| tp::command::Op::SetEvaporator(tp::SetEvaporator { parts, on });
+    assert!(!spending(&ui), "launched off");
+
+    // A part that is not one, or is not there, refuses all of it.
+    for other in [core, 999_999] {
+        let (r, _) = ui.command(set(vec![evaporator, other], true)).unwrap();
+        assert_eq!(r.status, tp::CommandStatus::UnknownTarget as i32, "{}", r.message);
+        assert!(!r.message.is_empty() && !spending(&ui));
+    }
+    // On, and on again.
+    for _ in 0..2 {
+        let (r, _) = ui.command(set(vec![evaporator], true)).unwrap();
+        assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+        assert!(spending(&ui));
+    }
+
+    let (r, _) = ui.command(tp::command::Op::Quicksave(tp::Quicksave {})).unwrap();
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    let (r, _) = ui.command(set(vec![evaporator], false)).unwrap();
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32);
+    assert!(!spending(&ui));
+    let (r, _) = ui.command(tp::command::Op::Quickload(tp::Quickload {})).unwrap();
+    assert_eq!(r.status, tp::CommandStatus::Ok as i32, "{}", r.message);
+    assert!(spending(&ui), "on again, as saved");
+}

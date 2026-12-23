@@ -17,7 +17,7 @@ use crate::catalog::{self, Catalog, CraftDef, ExplosiveNode, LaunchSite, PartDef
 use crate::craft::CraftDoc;
 use crate::rules::Rules;
 pub use crate::staging::{Stage, StageId};
-use crate::thermal::{coolant_litres, Coolant};
+use crate::thermal::Coolant;
 use crate::trajectory::{self, Trajectory};
 
 pub type VesselId = u32;
@@ -278,6 +278,8 @@ pub struct Devices {
     /// A radiator: what it is rejecting, as a share of its vacuum figure;
     /// above 1 where air lets it reject more (THERM-2).
     pub radiator: f64,
+    /// An evaporator: the share of its rating it is cooling at (THERM-8).
+    pub evaporator: f64,
     /// An RTG: the share of its passive rejection it is shedding, and of
     /// its outlet it is passing to the radiators (THERM-4).
     pub rtg_passive: f64,
@@ -438,6 +440,8 @@ pub struct Part {
     pub antenna_tripped: bool,
     /// Antenna actively originating outgoing traffic (COMM-6), set by comms.
     pub antenna_originating: bool,
+    /// Evaporators: switched on (thermal.md THERM-8); off at launch.
+    pub evaporator_on: bool,
     /// Command parts: the test load is switched on. Never saved.
     pub test_load: bool,
     /// Engines: fraction of maximum thrust being delivered, from the solver.
@@ -562,6 +566,11 @@ impl Part {
     /// fully extended (THERM-3).
     pub fn radiator_out(&self) -> bool {
         self.def().is_some_and(|d| d.radiator.is_some()) && self.deploy.as_ref().is_none_or(|d| d.generating())
+    }
+
+    /// An evaporator that is switched on (THERM-8).
+    pub fn evaporating(&self) -> bool {
+        self.evaporator_on && self.def().is_some_and(|d| d.evaporator.is_some())
     }
 
     pub fn has_antenna(&self) -> bool {
@@ -1807,6 +1816,7 @@ impl World {
                 antenna_relay: pd.antenna.is_some() && cp.antenna_relay,
                 antenna_tripped: false,
                 antenna_originating: false,
+                evaporator_on: false,
                 test_load: false,
                 thrust_fraction: 0.0,
                 devices: Devices::default(),
@@ -1909,7 +1919,7 @@ impl World {
         // Each piece takes its share of the coolant, as warm as it is now
         // (thermal.md THERM-7).
         let ut = self.ut;
-        let (coolant, litres) = (v.coolant, coolant_litres(&v.parts, ut));
+        let coolant = v.coolant;
 
         let mut new_ids = Vec::new();
         for (set, kin) in sets {
@@ -1931,7 +1941,7 @@ impl World {
             let next_stage_id = v.next_stage_id;
             let mut new = Vessel {
                 bus_gauge: Default::default(),
-                coolant: coolant.and_then(|c| c.piece(&gone, litres, ut)),
+                coolant: coolant.and_then(|c| c.piece(&gone, ut)),
                 id,
                 name: format!("{} Debris", v.name),
                 revision: 1,
@@ -1974,7 +1984,7 @@ impl World {
             self.vessels.insert(id, new);
         }
         if let Some(v) = self.vessels.get_mut(&vessel) {
-            v.coolant = coolant.and_then(|c| c.piece(&v.parts, litres, ut));
+            v.coolant = coolant.and_then(|c| c.piece(&v.parts, ut));
             v.revision += 1;
             v.stood = None;
             v.dirty = true;
@@ -2024,9 +2034,8 @@ impl World {
         let ut = self.ut;
         let v = self.vessels.get_mut(&vessel).ok_or(WorldError::UnknownVessel(vessel))?;
         // A destroyed tank's share of the coolant is lost with it (THERM-7).
-        let litres = coolant_litres(&v.parts, ut);
         v.parts.retain(|p| !gone.contains(&p.id));
-        v.coolant = v.coolant.and_then(|c| c.piece(&v.parts, litres, ut));
+        v.coolant = v.coolant.and_then(|c| c.piece(&v.parts, ut));
         v.stood = None;
         let sets: Vec<(Vec<PartId>, Option<Kinematics>)> = heads.into_iter().map(|(head, k)| (subtree(v, head), k)).collect();
         v.revision += 1;
