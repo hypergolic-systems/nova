@@ -48,6 +48,11 @@ namespace Nova.Client {
     // camera looks at, on what it hangs on.
     static bool held;
     static Vector3 stocks;
+    // Since when it has been out again, s: one that breaks up as it touches
+    // is out of the ground and in it from frame to frame, and the hold ends
+    // only once it stays out.
+    const float StaysOut = 0.05f;
+    static float outSince = float.PositiveInfinity;
 
     [HarmonyPatch(typeof(FlightCamera), "UpdateCameraTransform")]
     static class Placed {
@@ -107,6 +112,7 @@ namespace Nova.Client {
       if (gone && held) return;
       Vector3d centre = PlanetView.InBody(body, gone ? pivot.position : on.TransformPoint(Centre(camera)));
       if (Under(body, centre, out double surface)) {
+        outSince = float.PositiveInfinity;
         if (held) return;
         if (!known) {
           // Never seen out of it: onto the ground.
@@ -115,9 +121,16 @@ namespace Nova.Client {
         }
         stocks = pivot.localPosition;
         held = true;
-      } else if (held && !Through(body, camera.vesselTarget, centre)) {
+      } else if (held) {
+        if (Through(body, camera.vesselTarget, centre)) { outSince = float.PositiveInfinity; return; }
+        outSince = Math.Min(outSince, Time.unscaledTime);
+        if (Time.unscaledTime < outSince + StaysOut) return;
+        // Stock's place for it, or the vessel's centre if that is in the
+        // ground.
         pivot.localPosition = stocks;
+        if (Under(body, PlanetView.InBody(body, pivot.position), out _)) pivot.position = PlanetView.InWorld(body, centre);
         held = false;
+        outSince = float.PositiveInfinity;
       }
     }
 
