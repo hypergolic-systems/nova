@@ -12,6 +12,7 @@ A gap is marked **[TO FILL]** where a timing of the merged build is still due.
 |---|---|---|
 | Generator | `server/nova-terrain` | Pure and deterministic, f64, `libm` only. A planet is a Rust function over noise and landforms (`recipe.rs`, `landform.rs`), not data. Gives height, materials, zone, and `omitted_m`: what the chosen spacing leaves out |
 | Patches | `mesh.rs` | A quadtree on a cube sphere; 32 x 32 cells a patch, finest cells 1.2 to 1.9 m |
+| Reliefs | `relief.rs` | For drawing only: a patch's slopes and ground types at 3.75 times its mesh's fineness, two textures of 128 x 128 (43.7 KB a patch), laid over it by `Relief.cginc` |
 | Cave | `volume.rs` | One, on the Mun at 5.25 N, 31.5 E: a skylight and a tube, one mesh of 149,000 triangles |
 | Edits | `edit.rs` | Crater, mound, flatten; a list on top of the recipe |
 | Lava | `lava/` | A flow on an island volcano, Kerbin 16.996 S, 18.253 W. Solid ground with a moving surface drawn on it; it does not spread or do damage |
@@ -116,6 +117,21 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   it.
 - A recipe change moves the server's ground. Run the server's ground tests too.
 
+**Hills from afar**
+
+- They looked blurred because their triangles are: a patch's cell is 10 to 22 pixels wide where it is
+  drawn whole. The gullies, fans and ledges were in the ground all along. Near the space centre its
+  slopes at 50 to 3200 m are 3 to 15 times stock's; only inland plains are smoother than stock's (a
+  half to a quarter). Look at the ground worked out finely before adding to a recipe.
+- Twice the mesh's fineness hardly helps, four times shows nearly all, eight only when zoomed in.
+- A relief costs 3 to 5 times its patch's mesh, on the same threads and after every mesh that waits.
+  What is as wide as a hill is worked out at every fourth place (`Planet::surfaces`); without that
+  it costs 10 times.
+- A share that goes slowly from one ground to another is drawn as a wash of colour. `Frayed` gives
+  it an edge. That moves no height, but it does bake the globes again.
+- Colour that is finer than the corners' shares must bring its shares with it (`relief_pair`), or
+  what works from both counts the difference twice.
+
 **Drawing in KSP**
 
 - Off Direct3D 11, KSP draws with two cameras that join at about 400 m. What is transparent is drawn
@@ -180,6 +196,8 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
 - **Memory.** An earlier build used about 1 GB more than stock at the main menu.
 - **First start.** Baking the globes took about 2 min 45 s on the bench machine; after that they are
   read from disk. The main menu's planets stay stock's.
+- **Reliefs.** Outlines against the sky are still the mesh's. Only Kerbin's grounds meet at frayed
+  edges.
 - **Windows.** The library is not built; `client-install` says so.
 - **Tests.** No harness scenario runs with the terrain on.
 - **Other bodies** keep KSP's ground.

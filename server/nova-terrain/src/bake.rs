@@ -65,7 +65,11 @@ impl Planet {
     /// The ground's own colour, linear, from its materials' shares and the
     /// cosine of its slope. The ground's shader mixes the same.
     pub fn colour(&self, material: &[f32; MATERIALS], upright: f64) -> [f32; 3] {
-        let rock = smoothstep(ROCK_SLOPE[0], ROCK_SLOPE[1], upright) as f32;
+        self.colour_by(material, upright, smoothstep(ROCK_SLOPE[0], ROCK_SLOPE[1], upright))
+    }
+    /// The same where `steep` of it is bare rock for its slope alone.
+    pub(crate) fn colour_by(&self, material: &[f32; MATERIALS], upright: f64, steep: f64) -> [f32; 3] {
+        let rock = steep as f32;
         let rock = if self.dark_rock { rock * (1.0 - material[DARK_ROCK]) } else { rock };
         let shade = lerp(1.0, ROCK_SHADE[2], smoothstep(ROCK_SHADE[0], ROCK_SHADE[1], upright)) as f32;
         std::array::from_fn(|c| {

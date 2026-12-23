@@ -20,6 +20,7 @@ mod hidden;
 mod lava;
 mod mesh;
 mod queue;
+pub mod relief;
 
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -36,7 +37,7 @@ use mesh::Job;
 use queue::Queue;
 
 /// Changes with every change to this interface or to what it generates.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 pub struct Handle {
     queue: Queue,
@@ -109,6 +110,21 @@ pub struct MeshView {
     pub build_ms: f32,
 }
 
+/// A patch's relief: two textures and their mipmaps (`relief.rs`). Null, if
+/// it could not be made.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ReliefView {
+    /// To give back with [`nt_release`].
+    pub id: u64,
+    pub key: NtKey,
+    pub colour: *const u8,
+    pub lean: *const u8,
+    /// Of each of the two.
+    pub bytes: u32,
+    pub build_ms: f32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NtStats {
@@ -132,7 +148,7 @@ impl From<PatchKey> for NtKey {
 impl From<Job> for NtKey {
     fn from(job: Job) -> NtKey {
         match job {
-            Job::Patch(k) => k.into(),
+            Job::Patch(k) | Job::Relief(k) => k.into(),
             Job::Volume(i) => NtKey { face: VOLUME, level: 0, x: i, y: 0 },
         }
     }
@@ -161,6 +177,13 @@ fn job(queue: &Queue, k: NtKey) -> Option<Job> {
     }
     let key = PatchKey { face: u8::try_from(k.face).ok()?, level: u8::try_from(k.level).ok()?, x: k.x, y: k.y };
     (key.is_valid() && key.level <= terrain.planet().max_level).then_some(Job::Patch(key))
+}
+
+fn relief_job(queue: &Queue, k: NtKey) -> Option<Job> {
+    match job(queue, k)? {
+        Job::Patch(key) if queue.terrain().has_relief(key.level) => Some(Job::Relief(key)),
+        _ => None,
+    }
 }
 
 #[no_mangle]
@@ -241,7 +264,46 @@ pub unsafe extern "C" fn nt_poll(h: *const Handle, out: *mut MeshView) -> bool {
     })
 }
 
-/// Free a mesh. False: there is none of that id.
+/// Ask for a patch's relief, as [`nt_request`] asks for its mesh; what is
+/// asked for of meshes is built first. False: the patch is none that has one
+/// ([`nova_terrain::Terrain::has_relief`]).
+///
+/// # Safety
+/// `h` as from `nt_open`.
+#[no_mangle]
+pub unsafe extern "C" fn nt_request_relief(h: *const Handle, key: NtKey, priority: f32) -> bool {
+    with(h, false, |h| {
+        if priority.is_nan() {
+            return None;
+        }
+        h.queue.request(relief_job(&h.queue, key)?, priority);
+        Some(true)
+    })
+}
+
+/// As [`nt_cancel`], for a relief.
+///
+/// # Safety
+/// `h` as from `nt_open`.
+#[no_mangle]
+pub unsafe extern "C" fn nt_cancel_relief(h: *const Handle, key: NtKey) -> bool {
+    with(h, false, |h| Some(h.queue.cancel(relief_job(&h.queue, key)?)))
+}
+
+/// Collect a relief that is made, if there is one.
+///
+/// # Safety
+/// `h` as from `nt_open`; `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn nt_poll_relief(h: *const Handle, out: *mut ReliefView) -> bool {
+    with(h, false, |h| {
+        let out = out.as_mut()?;
+        *out = h.queue.poll_relief()?;
+        Some(true)
+    })
+}
+
+/// Free a mesh or a relief. False: there is none of that id.
 ///
 /// # Safety
 /// `h` as from `nt_open`; the mesh's memory is not used again.
@@ -349,8 +411,8 @@ pub unsafe extern "C" fn nt_touches(h: *const Handle, edit: *const u8, key: NtKe
         let terrain = h.queue.terrain();
         Some(match job(&h.queue, key)? {
             Job::Volume(i) => 2 * terrain.edit_touches_volume(&edit, i as usize) as u32,
-            Job::Patch(k) if terrain.edit_redraws(&edit, k) => 2,
-            Job::Patch(k) => terrain.edit_is_under(&edit, k) as u32,
+            Job::Patch(k) | Job::Relief(k) if terrain.edit_redraws(&edit, k) => 2,
+            Job::Patch(k) | Job::Relief(k) => terrain.edit_is_under(&edit, k) as u32,
         })
     })
 }

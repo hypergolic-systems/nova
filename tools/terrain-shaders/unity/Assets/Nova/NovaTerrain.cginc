@@ -5,6 +5,7 @@
 #include "UnityCG.cginc"
 #include "Lighting.cginc"
 #include "AutoLight.cginc"
+#include "Relief.cginc"
 
 UNITY_DECLARE_TEX2DARRAY(_Albedo);
 UNITY_DECLARE_TEX2DARRAY(_Normal);
@@ -233,6 +234,10 @@ Ground ground (v2f i) {
   float4 w0 = i.w0 * (1 - rock), w1 = i.w1 * (1 - rock);
   w1.x += rock;
   float3 tint = i.tint.rgb * (1 - rock) + _Palette[4].rgb * (shade * w1.x);
+  if (relief(i.at.xyz, n, w0, w1, tint)) {
+    upright = dot(n, g.up);
+    shade = lerp(1, _RockShade.z, smoothstep(_RockShade.x, _RockShade.y, upright));
+  }
 
   // The two that count most are textured, less the third's share, so that
   // nothing jumps where one takes another's place.
@@ -249,6 +254,9 @@ Ground ground (v2f i) {
   pair = max(pair + float2(apart, -apart), 0);
   float both = pair.x + pair.y;
   pair /= both;
+  float3 tint_a = _Palette[a].rgb * (a == 4 ? shade : 1), tint_b = _Palette[b].rgb * (b == 4 ? shade : 1);
+  float2 from;
+  pair = relief_pair(pair, tint, tint_a, tint_b, from);
 #ifdef NOVA_PLAIN
   // The blend stays in the colour.
   pair = float2(1, 0);
@@ -327,8 +335,9 @@ Ground ground (v2f i) {
   float2 shown = same ? pair : lerp(pair, shares(pair, float2(ca.a, cb.a), edge), smoothstep(90000, 40000, away));
 #ifdef NOVA_PLAIN
   shown = pair;
+  from.y = 0;
 #endif
-  tint = max(tint + (shown.x - pair.x) * both * (_Palette[a].rgb * (a == 4 ? shade : 1) - _Palette[b].rgb * (b == 4 ? shade : 1)), 0);
+  tint = max(tint + (shown.x - from.x) * from.y * both * (tint_a - tint_b), 0);
 
   float fades = smoothstep(200000, 30000, away);
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;

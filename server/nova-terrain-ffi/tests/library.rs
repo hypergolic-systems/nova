@@ -598,3 +598,105 @@ fn a_cave_closes_with_the_patches_round_its_opening() {
     }
     unsafe { nt_close(h) };
 }
+
+fn poll_relief(h: *mut Handle) -> Option<ReliefView> {
+    let mut out = MaybeUninit::uninit();
+    unsafe { nt_poll_relief(h, out.as_mut_ptr()).then(|| out.assume_init()) }
+}
+fn wait_relief(h: *mut Handle) -> ReliefView {
+    let start = Instant::now();
+    loop {
+        if let Some(r) = poll_relief(h) {
+            return r;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "no answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+fn textures(r: &ReliefView) -> [Vec<u8>; 2] {
+    [r.colour, r.lean].map(|p| unsafe { std::slice::from_raw_parts(p, r.bytes as usize) }.to_vec())
+}
+
+/// A patch's mesh and its relief are asked for apart, and neither poll takes
+/// the other's.
+#[test]
+fn reliefs_and_meshes_are_answered_each_by_its_own_poll() {
+    let h = open("Kerbin", 2);
+    let keys: Vec<NtKey> = (0..4).map(|i| key(i, 6, 20 + i, 30)).collect();
+    for k in &keys {
+        for _ in 0..3 {
+            assert!(unsafe { nt_request_relief(h, *k, 1.0) });
+        }
+        assert!(unsafe { nt_request(h, *k, 0.0) });
+    }
+    let all: HashSet<_> = keys.iter().map(|k| (k.face, k.x)).collect();
+    let meshes: HashSet<_> = keys.iter().map(|_| wait(h)).map(|m| (m.key.face, m.key.x)).collect();
+    let mut reliefs = HashSet::new();
+    for _ in &keys {
+        let r = wait_relief(h);
+        assert_eq!(r.bytes as usize, nova_terrain_ffi::relief::BYTES);
+        assert!(reliefs.insert((r.key.face, r.key.x)), "answered twice");
+        assert!(unsafe { nt_release(h, r.id) });
+        assert!(!unsafe { nt_release(h, r.id) }, "released twice");
+    }
+    assert_eq!((&meshes, &reliefs), (&all, &all));
+    assert!(poll(h).is_none() && poll_relief(h).is_none());
+    unsafe { nt_close(h) };
+}
+
+#[test]
+fn meshes_that_wait_are_made_before_reliefs() {
+    let h = open("Mun", 1);
+    // The one thread is kept busy while the rest is asked for.
+    assert!(unsafe { nt_request(h, key(0, 2, 0, 0), 9.0) });
+    for i in 0..3 {
+        assert!(unsafe { nt_request_relief(h, key(1, 5, i, 0), 100.0) });
+    }
+    for i in 0..3 {
+        assert!(unsafe { nt_request(h, key(2, 5, i, 0), 0.0) });
+    }
+    // One relief may have been begun before the meshes were asked for.
+    let r = wait_relief(h);
+    let second = wait_relief(h);
+    let made = std::iter::from_fn(|| poll(h)).count();
+    assert_eq!(made, 4, "a mesh waited behind reliefs");
+    for id in [r.id, second.id] {
+        unsafe { nt_release(h, id) };
+    }
+    unsafe { nt_close(h) };
+}
+
+#[test]
+fn a_relief_nobody_has_is_refused() {
+    let h = open("Kerbin", 1);
+    let finest = recipe::by_name("Kerbin").unwrap().max_level as u32;
+    for k in [key(0, finest, 0, 0), key(0, finest - 1, 0, 0), key(6, 3, 0, 0), key(0, 3, 8, 0)] {
+        assert!(!unsafe { nt_request_relief(h, k, 0.0) }, "{k:?}");
+    }
+    unsafe { nt_close(h) };
+}
+
+/// The relief of ground that has an edit in it is the edited ground's, also
+/// when it was asked for before the edit.
+#[test]
+fn a_relief_is_of_the_ground_as_it_is_now() {
+    let mun = recipe::by_name("Mun").unwrap();
+    let k = PatchKey { face: 1, level: 7, x: 40, y: 50 };
+    let e = crater(1, k.centre(), 2_000.0);
+    let nk = key(k.face as u32, k.level as u32, k.x, k.y);
+    let after = nova_terrain_ffi::relief::relief(&Terrain::new(mun, vec![e]), k);
+    let h = open("Mun", 1);
+    assert!(unsafe { nt_request_relief(h, nk, 0.0) });
+    let before = wait_relief(h);
+    let old = textures(&before);
+    unsafe { nt_release(h, before.id) };
+    assert!(unsafe { nt_request_relief(h, nk, 0.0) });
+    edit(h, &[e]);
+    assert!(unsafe { nt_request_relief(h, nk, 0.0) });
+    let now = wait_relief(h);
+    let new = textures(&now);
+    assert_ne!(old, new);
+    assert!(new == [after.colour, after.lean], "a relief of ground that is no more");
+    unsafe { nt_release(h, now.id) };
+    unsafe { nt_close(h) };
+}

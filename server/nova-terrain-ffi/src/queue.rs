@@ -9,7 +9,7 @@ use std::time::Instant;
 use nova_terrain::{Edit, Terrain};
 
 use crate::mesh::{build, Built, Job};
-use crate::{LavaView, MeshView, NtStats};
+use crate::{LavaView, MeshView, NtStats, ReliefView};
 
 struct State {
     /// The ground with the edits of `made`; `wanted` counts the lists given.
@@ -126,7 +126,8 @@ impl Queue {
     }
     pub fn poll(&self) -> Option<MeshView> {
         let mut s = self.shared.state();
-        let b = s.ready.pop_front()?;
+        let next = s.ready.iter().position(|b| !matches!(b.job, Job::Relief(_)))?;
+        let b = s.ready.remove(next)?;
         s.last_id += 1;
         let view = MeshView {
             mesh_id: s.last_id,
@@ -145,6 +146,16 @@ impl Queue {
         };
         // Moving the vectors and the box into the map leaves their buffers in place.
         s.held.insert(view.mesh_id, b);
+        Some(view)
+    }
+    pub fn poll_relief(&self) -> Option<ReliefView> {
+        let mut s = self.shared.state();
+        let next = s.ready.iter().position(|b| matches!(b.job, Job::Relief(_)))?;
+        let b = s.ready.remove(next)?;
+        s.last_id += 1;
+        let (colour, lean) = b.relief.as_ref().map_or((std::ptr::null(), std::ptr::null()), |r| (r.colour.as_ptr(), r.lean.as_ptr()));
+        let view = ReliefView { id: s.last_id, key: b.job.into(), colour, lean, bytes: b.relief.as_ref().map_or(0, |r| r.colour.len() as u32), build_ms: b.build_ms };
+        s.held.insert(view.id, b);
         Some(view)
     }
     /// The lava on a mesh that is held.
@@ -183,7 +194,7 @@ const AGAIN: f32 = 1e8;
 /// Whether an edit changes anything of a mesh.
 fn under(terrain: &Terrain, e: &Edit, job: Job) -> bool {
     match job {
-        Job::Patch(key) => terrain.edit_is_under(e, key),
+        Job::Patch(key) | Job::Relief(key) => terrain.edit_is_under(e, key),
         Job::Volume(i) => terrain.edit_touches_volume(e, i as usize),
     }
 }
@@ -231,7 +242,9 @@ fn work(shared: &Shared) {
                     continue;
                 }
                 // At most some hundreds wait: a scan is nothing beside a build.
-                let next = s.waiting.iter().max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(k, _)| *k);
+                // The shape of the ground comes before what is laid over it.
+                let shape = |j: &Job| !matches!(j, Job::Relief(_));
+                let next = s.waiting.iter().max_by(|a, b| shape(a.0).cmp(&shape(b.0)).then_with(|| a.1.total_cmp(b.1)).then_with(|| b.0.cmp(a.0))).map(|(k, _)| *k);
                 if let Some(key) = next {
                     s.waiting.remove(&key);
                     s.building.insert(key);

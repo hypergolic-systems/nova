@@ -67,6 +67,17 @@ impl PatchKey {
         let at = |k: u32, c: i64| -1.0 + 2.0 * ((k as i64 * CELLS as i64 + c) as f64 / n);
         normalize(on_face(self.face, at(self.x, i), at(self.y, j)))
     }
+    /// The direction of a place between the vertices, `x` and `y` cells from
+    /// the patch's corner; beyond the patch too.
+    pub fn between(&self, x: f64, y: f64) -> V {
+        let n = ((CELLS as u64) << self.level) as f64;
+        let at = |k: u32, c: f64| -1.0 + 2.0 * (((k as i64 * CELLS as i64) as f64 + c) / n);
+        normalize(on_face(self.face, at(self.x, x), at(self.y, y)))
+    }
+    /// The way its face's x runs.
+    pub(crate) fn along_x(&self) -> V {
+        FACES[self.face as usize % 6][1]
+    }
     pub fn centre(&self) -> V {
         self.direction(CELLS as i64 / 2, CELLS as i64 / 2)
     }

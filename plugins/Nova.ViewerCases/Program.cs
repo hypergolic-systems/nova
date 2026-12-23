@@ -85,6 +85,7 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);
       Run("Nova's ground: a patch and its children have one shape where they are swapped", PatchCases.Unseen);
       Run("Nova's ground: textures meet across patches", PatchCases.Wrap);
+      Run("Nova's ground: a relief lies on the ground it was made of", ReliefCases.Lies);
       Run("Nova's ground: a patch with no triangle is built and is no mesh", PatchCases.Empty);
       Run("Nova's ground: a change is drawn at its tick, everywhere in one frame, with no hole", ChangeCases.Changes);
       Run("Nova's ground: a change of the tick alone is taken; what is undone goes at once", ChangeCases.Ticks);

@@ -12,7 +12,7 @@ namespace Nova.Client.Planet {
   static unsafe class Native {
     const string Lib = "NovaTerrain";
     // nova_terrain_ffi::VERSION.
-    public const uint Version = 10;
+    public const uint Version = 11;
     // nova_terrain_ffi::VOLUME: the face of a key that is a cave's.
     public const uint CaveFace = 6;
 
@@ -42,6 +42,17 @@ namespace Nova.Client.Planet {
       public uint VertexCount, IndexCount, IndexBytes;
       public UnityEngine.Vector3 BoundsMin, BoundsMax;
       public float ErrorM, BuildMs;
+    }
+
+    // nova_terrain_ffi::ReliefView: ReliefFrame.Bytes of BC3 and of BC5, or
+    // null.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ReliefView {
+      public ulong Id;
+      public PatchKey Key;
+      public IntPtr Colour, Lean;
+      public uint Bytes;
+      public float BuildMs;
     }
 
     // nova_terrain_ffi::Vertex; PatchPool.Layout is the same to Unity.
@@ -75,6 +86,9 @@ namespace Nova.Client.Planet {
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_request(IntPtr h, PatchKey key, float priority);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_cancel(IntPtr h, PatchKey key);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_poll(IntPtr h, out MeshView mesh);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_request_relief(IntPtr h, PatchKey key, float priority);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_cancel_relief(IntPtr h, PatchKey key);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_poll_relief(IntPtr h, out ReliefView relief);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_release(IntPtr h, ulong mesh);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool nt_stats(IntPtr h, out Stats stats);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] static extern bool nt_edit(IntPtr h, byte[] edits, UIntPtr length);
