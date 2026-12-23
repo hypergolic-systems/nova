@@ -611,11 +611,14 @@ namespace Nova.Client.Planet {
       return sorted[Math.Min(n - 1, (int)(share * n))];
     }
 
-    internal static object Hook(bool reset, double rough) {
+    internal static object Hook(bool reset, double rough, double shaped) {
       PlanetView v = instance;
       if (v == null) return null;
       // How far off rough ground is split, sides: to measure by.
       if (rough > 0) foreach (Globe g in v.globes) g.Tree.Finest = rough;
+      // Within which share of its reach ground has its own shape; 1: as it
+      // would be without PatchTree.ShapedWithinShare, and drawn by all cells.
+      if (shaped > 0) { PatchPool.NeverCoarse = shaped >= 1; foreach (Globe g in v.globes) g.Tree.ShapedWithin = shaped; foreach (Patch p in v.shown) p.Morph = -1f; }
       if (v.ground == null) return new Dictionary<string, object> { ["body"] = null };
       Figures f = v.figures;
       Native.nt_stats(v.ground.Handle, out Native.Stats s);

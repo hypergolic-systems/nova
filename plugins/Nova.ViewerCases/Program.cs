@@ -80,6 +80,7 @@ namespace Nova.ViewerCases {
       Run("stock's triangulation of a quad", TerrainCases.Triangles);
       Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
       Run("Nova's ground: a patch is split by its side and by what it leaves out", PatchCases.Reach);
+      Run("Nova's ground: a patch in its parent's shape is the same by every other corner", PatchCases.Coarse);
       Run("Nova's ground: at most two levels between neighbours, building or not", PatchCases.Neighbours);
       Run("Nova's ground: all that can be seen is drawn, from built patches", PatchCases.Whole);
       Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);

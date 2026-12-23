@@ -9,6 +9,37 @@ namespace Nova.Client.Planet {
   public static class PatchGrid {
     public const int Cells = 32;
 
+    // What a whole patch's mesh has: its cells' triangles, row by row, then
+    // its four skirts', cell by cell (nova-terrain-ffi's mesh.rs).
+    public const int Triangles = 2 * Cells * Cells + 4 * 2 * Cells;
+    public const int CoarseTriangles = 2 * (Cells / 2) * (Cells / 2) + 4 * 2 * (Cells / 2);
+
+    // The indices of the same patch by every other vertex, a quarter of its
+    // cells: once it is drawn wholly in its parent's shape, whose cells these
+    // are, no corner left out was anywhere but on the lines between those kept.
+    public static ushort[] Coarse(Func<int, ushort> whole) {
+      const int N = Cells + 1;
+      var coarse = new ushort[3 * CoarseTriangles];
+      int n = 0;
+      for (int j = 0; j < Cells; j += 2)
+        for (int i = 0; i < Cells; i += 2) {
+          int first = j * N + i, cell = 6 * (j * Cells + i);
+          for (int k = 0; k < 6; k++) {
+            int off = whole(cell + k) - first;
+            coarse[n++] = (ushort)(first + 2 * (off / N) * N + 2 * (off % N));
+          }
+        }
+      // A skirt's cell is two triangles, a b c and b d c: a and b on the
+      // patch's side, c and d beneath them. Of two cells side by side, the
+      // first's a and c and the second's b and d.
+      for (int at = 6 * Cells * Cells; at < 3 * Triangles; at += 12) {
+        ushort a = whole(at), b = whole(at + 7), c = whole(at + 2), d = whole(at + 10);
+        coarse[n++] = a; coarse[n++] = b; coarse[n++] = c;
+        coarse[n++] = b; coarse[n++] = d; coarse[n++] = c;
+      }
+      return coarse;
+    }
+
     // How far from the planet's centre the drawn ground is in a direction the
     // patch covers, m; NaN where none is drawn, its triangles taken out for a
     // cave's opening. `corner` gives a vertex about the planet's centre.
@@ -16,14 +47,20 @@ namespace Nova.Client.Planet {
       Cube.FaceOf(dir, out double u, out double v);
       double cells = Cells * (double)(1u << (int)key.Level);
       double x = (u + 1.0) / 2.0 * cells - (double)Cells * key.X, y = (v + 1.0) / 2.0 * cells - (double)Cells * key.Y;
-      int i = Math.Max(0, Math.Min(Cells - 1, (int)Math.Floor(x))), j = Math.Max(0, Math.Min(Cells - 1, (int)Math.Floor(y)));
-      x -= i; y -= j;
+      double at = Radius(x, y, 1, dir, triangles, corner);
+      // Or of its coarser cells, if it is drawn by them.
+      return double.IsNaN(at) ? Radius(x, y, 2, dir, triangles, corner) : at;
+    }
+
+    static double Radius(double x, double y, int step, Vec3 dir, int[] triangles, Func<int, Vec3> corner) {
+      int i = Math.Max(0, Math.Min(Cells / step - 1, (int)Math.Floor(x / step))) * step, j = Math.Max(0, Math.Min(Cells / step - 1, (int)Math.Floor(y / step))) * step;
+      x = (x - i) / step; y = (y - j) / step;
       // The triangle met among the cell's: those with all their corners in it.
       int first = j * (Cells + 1) + i;
       bool In(int k, out double cx, out double cy) {
-        int a = k - first, b = a > Cells ? 1 : 0;
-        cx = a - b * (Cells + 1); cy = b;
-        return a >= 0 && cx >= 0 && cx <= 1;
+        int a = k - first, b = a / (Cells + 1);
+        cx = (a - b * (Cells + 1)) / (double)step; cy = b / (double)step;
+        return a >= 0 && (cx == 0 || cx == 1) && (cy == 0 || cy == 1);
       }
       for (int t = 0; t + 2 < triangles.Length; t += 3) {
         int p = triangles[t], q = triangles[t + 1], r = triangles[t + 2];

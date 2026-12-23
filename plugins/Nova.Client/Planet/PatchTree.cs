@@ -147,6 +147,12 @@ namespace Nova.Client.Planet {
     const double JoinMore = 1.09;
     // From this share of its reach outward a patch's children take its shape.
     const double MorphFrom = 0.8;
+    // Ground needs its own shape less far off than its own relief and
+    // textures: beyond this share of the distance it appears at, a patch has
+    // its parent's shape, and is drawn by a quarter of its cells
+    // (PatchGrid.Coarse). It takes that shape over the last tenth of the way.
+    public const double ShapedWithinShare = 0.7;
+    const double ShapeFrom = 0.9;
     // A patch's reach is no more than this share of its parent's: it is then
     // drawn in its own shape before it is split, and the swap is unseen.
     public const double UnderParentAt = 0.6;
@@ -161,6 +167,11 @@ namespace Nova.Client.Planet {
       if (level < Curved) return least;
       return Math.Max(least, Math.Min(Math.Min(side * roughAt, errorM / Rough), mostM));
     }
+    // The share of its parent's shape a patch has at a distance, m, whose own
+    // children take over within `reach` m, and which took over from its
+    // parent within `parents` m. It is in its own shape before it is split.
+    public static float ShapeOf(double distance, double reach, double parents, double share) =>
+      (float)Math.Max(0.0, Math.Min(1.0, (distance / Math.Max(reach * JoinMore / ShapeFrom, parents * share) - ShapeFrom) / (1.0 - ShapeFrom)));
     public static float MorphOf(double distance, double reach) => (float)Math.Max(0.0, Math.Min(1.0, (distance / reach - MorphFrom) / (1.0 - MorphFrom)));
     // Where a coordinate is on the repeating textures: in [0, period).
     public static float Wrap(double x) {
@@ -173,8 +184,8 @@ namespace Nova.Client.Planet {
     public readonly PatchNode[] Roots = new PatchNode[6];
     public static PatchMesh Handed(uint vertices, uint indices) => vertices == 0 ? PatchMesh.Failed : indices == 0 ? PatchMesh.Empty : PatchMesh.Triangles;
 
-    // The two of them that its tests set.
-    public double Finest = RoughAt, UnderParent = UnderParentAt;
+    // Those of them that its tests set.
+    public double Finest = RoughAt, UnderParent = UnderParentAt, ShapedWithin = ShapedWithinShare;
     readonly Func<PatchNode> make;
     readonly Dictionary<PatchKey, PatchNode> all = new Dictionary<PatchKey, PatchNode>();
 
@@ -344,10 +355,12 @@ namespace Nova.Client.Planet {
     // Whether `n` was wanted by the last Select.
     public bool IsWanted(PatchNode n) => n.AskedIn == frame;
 
+    double ReachOf(PatchNode n, PatchNode parent) => ReachOf(n.Side, n.Key.Level, n.ErrorM, parent != null ? parent.Reach * UnderParent : double.MaxValue, Finest);
+
     void Visit(PatchNode n) {
       double d = (eye - n.Middle).Length;
       n.WantedAt = now;
-      n.Reach = ReachOf(n.Side, n.Key.Level, n.ErrorM, n.Parent != null ? n.Parent.Reach * UnderParent : double.MaxValue, Finest);
+      n.Reach = ReachOf(n, n.Parent);
       if (n.Key.Level + 1 == MaxLevel && holed.Contains(n.Key)) { mouths.Add(n); return; }
       bool split = n.Key.Level < MaxLevel
         && (n.Key.Level < 2 || (near && way.Contains(n.Key)) || n.ForcedIn >= frame - 1 || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
@@ -363,6 +376,10 @@ namespace Nova.Client.Planet {
         c.ReachedIn = frame;
         if (c.HiddenIn == frame) { Leave(c); continue; }
         c.Morph = morph;
+        if (n.Key.Level >= Curved && morph < 1f) {
+          double own = c.Key.Level < MaxLevel ? ReachOf(c, n) : 0.0;
+          c.Morph = Math.Max(morph, ShapeOf((eye - c.Middle).Length, own, n.Reach, ShapedWithin));
+        }
         next.Add(c);
       }
     }

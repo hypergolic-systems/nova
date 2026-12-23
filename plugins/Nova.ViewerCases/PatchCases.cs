@@ -174,6 +174,54 @@ namespace Nova.ViewerCases {
       }
     }
 
+    // By every other corner a patch is the same surface, once each corner left
+    // out lies between those kept, as in its parent's shape; and its skirt
+    // hangs from the same sides.
+    public static string Coarse() {
+      const int C = PatchGrid.Cells, N = C + 1;
+      // As nova-terrain-ffi has a whole patch.
+      var whole = new List<ushort>();
+      for (int j = 0; j < C; j++)
+        for (int i = 0; i < C; i++) { int v = j * N + i; foreach (int k in new[] { v, v + 1, v + N, v + 1, v + N + 1, v + N }) whole.Add((ushort)k); }
+      var sides = new Func<int, int>[] { k => k * N, k => N * (N - 1) + k, k => (N - 1 - k) * N + N - 1, k => N - 1 - k };
+      for (int side = 0; side < 4; side++)
+        for (int k = 0; k < C; k++) {
+          int a = sides[side](k), b = sides[side](k + 1), c = N * N + side * N + k, d = c + 1;
+          foreach (int x in new[] { a, b, c, b, d, c }) whole.Add((ushort)x);
+        }
+      Check(whole.Count == 3 * PatchGrid.Triangles, "not a whole patch");
+      int[] few = PatchGrid.Coarse(k => whole[k]).Select(k => (int)k).ToArray();
+      Check(few.Length == 3 * PatchGrid.CoarseTriangles, few.Length + " indices");
+      int[] all = whole.Select(k => (int)k).ToArray();
+      // Any heights at the corners kept, those left out between them.
+      var random = new Random(3);
+      var up = new double[N, N];
+      for (int j = 0; j < N; j += 2) for (int i = 0; i < N; i += 2) up[i, j] = random.NextDouble() * 1000;
+      for (int j = 0; j < N; j++)
+        for (int i = 0; i < N; i++) {
+          if (i % 2 == 0 && j % 2 == 0) continue;
+          up[i, j] = i % 2 == 0 ? (up[i, j - 1] + up[i, j + 1]) / 2 : j % 2 == 0 ? (up[i - 1, j] + up[i + 1, j]) / 2 : (up[i + 1, j - 1] + up[i - 1, j + 1]) / 2;
+        }
+      var key = new PatchKey(2, 9, 200, 300);
+      double cells = (double)C * (1 << 9);
+      Vec3 dir(double x, double y) => Cube.Direction(key.Face, 2 * (C * key.X + x) / cells - 1, 2 * (C * key.Y + y) / cells - 1);
+      Vec3 corner(int k) => dir(k % N, k / N) * (Radius + up[k % N, k / N]);
+      double worst = 0;
+      for (int n = 0; n < 2000; n++) {
+        Vec3 at = dir(random.NextDouble() * C, random.NextDouble() * C);
+        worst = Math.Max(worst, Math.Abs(PatchGrid.Radius(key, at, all, corner) - PatchGrid.Radius(key, at, few, corner)));
+      }
+      Check(worst < 0.5, "another surface: " + worst + " m off");
+      for (int side = 0; side < 4; side++) {
+        var top = new HashSet<int>(Enumerable.Range(0, N).Select(sides[side]));
+        int first = 6 * (C / 2) * (C / 2) + side * 3 * C;
+        int[] skirt = few.Skip(first).Take(3 * C).ToArray();
+        for (int k = 0; k <= C; k += 2) Check(skirt.Contains(sides[side](k)) && skirt.Contains(N * N + side * N + k), "a skirt has a gap at " + k);
+        Check(skirt.All(k => k >= N * N || top.Contains(k)), "a skirt hangs from elsewhere");
+      }
+      return Say("the same within " + (worst * 1000).ToString("F0") + " mm of 1000 m");
+    }
+
     // A patch all of which is in a cave's opening has vertices and no
     // triangle: it is built, and no mesh of Unity's.
     public static string Empty() {
