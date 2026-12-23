@@ -30,6 +30,7 @@ public static class LavaTests {
     The_line_takes_over_unseen();
     The_line_takes_over_unseen_from_low_down();
     The_line_is_as_wide_as_the_lava_that_falls();
+    A_thin_line_keeps_to_its_stream();
     The_lake_is_taken_over_unseen();
     The_lake_hides_the_ground_from_any_height();
     Coarse_ground_does_not_cut_the_lake();
@@ -240,6 +241,51 @@ public static class LavaTests {
       int both = 0, either = 0, all = lava.Count(x => x);
       for (int i = 0; i < lava.Length; i++) { if (lava[i] && drawn[i]) both++; if (lava[i] || drawn[i]) either++; }
       Check("a stream that falls " + falls + " degrees is drawn where it is from " + down + " degrees up", all > 300 && both > 0.75f * either, both + " pixels of both, " + either + " of either, " + all + " of lava");
+    }
+  }
+
+  // Kilometres off and from low down, down a slope that is now steeper than
+  // the eye is high over it and now less: a line without a gap, and nothing
+  // drawn off it.
+  static void A_thin_line_keeps_to_its_stream() {
+    foreach (float turn in new[] { 0f, 40f, 80f }) foreach (float away in new[] { 4000f, 7000f }) using (var s = Lit(false)) using (var l = new LavaScene(s, Up)) {
+      Quaternion q = Quaternion.Euler(0, turn, 0);
+      Func<float, Vector3> middle = z => q * new Vector3(90 * Mathf.Sin(z / 110), z * 0.09f + 8 * Mathf.Sin(z / 45), z);
+      var nodes = new List<NtLavaNode> { Node(-9030, 330, 0, 330), Node(-8970, 330, 0, 331) };
+      for (float z = 600; z >= -600; z -= 30) {
+        Vector3 m = middle(z);
+        double r = Math.Sqrt((R + m.y) * (R + m.y) + (double)m.x * m.x + (double)m.z * m.z);
+        nodes.Add(new NtLavaNode { DirectionX = m.x / r, DirectionY = m.z / r, DirectionZ = (R + m.y) / r, LevelM = r - Sea, HalfWidthM = 28, SpeedMS = 3, Crust = 0.45f, AlongM = 5000 - z, Stream = 1 });
+      }
+      var shape = LavaRibbon.Of(nodes.ToArray(), Sea);
+      l.At(700);
+      l.Far(shape, new Vector3((float)shape.Middle.X, (float)(shape.Middle.Y - R), (float)shape.Middle.Z), false);
+      // A player's pixels.
+      Look(s, 0, 5, 2 * Mathf.Rad2Deg * Mathf.Atan(Mathf.Tan(30 * Mathf.Deg2Rad) * 512 / 900));
+      s.camera.transform.position -= s.camera.transform.forward * away;
+      s.camera.nearClipPlane = 5;
+      s.camera.aspect = 1;
+      var drawn = Keep("thin-" + turn + "-" + away, s.Shoot(512, 512)).GetPixels();
+      // Where the lava is on the screen, and how wide. A line has a width of
+      // its own, and in a hairpin a corner.
+      var line = new List<Vector3>();
+      for (float z = 595; z >= -595; z -= 2) {
+        Vector3 m = middle(z), way = middle(z - 1) - middle(z + 1), right = Vector3.Cross(Vector3.up, way).normalized;
+        Vector3 c = s.camera.WorldToViewportPoint(m), e = s.camera.WorldToViewportPoint(m + right * 28);
+        line.Add(new Vector3(c.x * 512, c.y * 512, (new Vector2(e.x - c.x, e.y - c.y) * 512).magnitude));
+      }
+      int gaps = 0, off = 0;
+      foreach (Vector3 c in line) {
+        float best = 0;
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) best = Mathf.Max(best, drawn[((int)c.y + y) * 512 + (int)c.x + x].r);
+        if (best < 0.12f) gaps++;
+      }
+      for (int i = 0; i < drawn.Length; i++) {
+        if (drawn[i].r < 0.25f) continue;
+        var at = new Vector2(i % 512 + 0.5f, i / 512 + 0.5f);
+        if (line.Min(c => ((Vector2)c - at).magnitude - c.z) > 4) off++;
+      }
+      Check("turned " + turn + " degrees, " + away / 1000 + " km off, a thin line is whole and keeps to its stream", gaps <= 0.02f * line.Count && off == 0, gaps + " gaps in " + line.Count + ", " + off + " pixels off it");
     }
   }
 
