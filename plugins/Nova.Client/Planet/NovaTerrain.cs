@@ -8,9 +8,10 @@ namespace Nova.Client.Planet {
   // and the ground's height. Off, nothing here runs and no library is
   // loaded.
   static class NovaTerrain {
-    // Whether the server's planets are Nova's.
-    // TODO(terrain): Welcome's word for it, once the server gives one.
-    static readonly bool wanted = Environment.GetEnvironmentVariable("NOVA_TERRAIN") == "nova";
+    // Whether the planets are to be Nova's. The server must be of the same
+    // mind (GroundSetting.Mismatch, asked at its Welcome).
+    public static readonly string Setting = Environment.GetEnvironmentVariable(GroundSetting.Env);
+    static readonly bool wanted = GroundSetting.Nova(Setting);
     // Why they cannot be drawn though they are wanted, or null: Nova then
     // refuses to run (NovaClient.ReportInstall), and nothing here is on.
     public static readonly string Problem = wanted ? Native.Problem() ?? GroundMaterial.Problem() ?? Sea.Problem() ?? Lava.Problem() : null;

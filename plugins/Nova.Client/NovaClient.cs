@@ -271,6 +271,11 @@ namespace Nova.Client {
           State = Link.Up;
           Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
             (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
+          Planet.GroundSetting.Refusal other = Planet.GroundSetting.Mismatch(Planet.NovaTerrain.Setting, welcome.MadeGrounds, attach != null ? attach.Control : "127.0.0.1");
+          if (other != null) {
+            Refuse(other.Why, other.Fix);
+            break;
+          }
           UiHandoff.Publish(welcome);
           OpenRealtime(welcome);
           TerrainConnected();
