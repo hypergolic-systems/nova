@@ -153,7 +153,7 @@ namespace Nova.Client.Planet {
     // textures: beyond this share of the distance it appears at, a patch has
     // its parent's shape, and is drawn by a quarter of its cells
     // (PatchGrid.Coarse). It takes that shape over the last tenth of the way.
-    public const double ShapedWithinShare = 0.7;
+    public const double ShapedWithinShare = 0.6;
     const double ShapeFrom = 0.9;
     // A patch's reach is no more than this share of its parent's: it is then
     // drawn in its own shape before it is split, and the swap is unseen.
