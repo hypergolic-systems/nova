@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using HarmonyLib;
+using UnityEngine;
 
 namespace Nova.Client.Planet {
 
@@ -19,6 +20,11 @@ namespace Nova.Client.Planet {
   //  T4. ScaledSpaceFader.Update: the globe in scaled space (Globe.cs) is
   //      hidden while Nova's surface covers all of the body that can be seen,
   //      and is whole behind it once it begins to fade.
+  //  T5. PQSCity2.Orientate sets a Making History site's launch pad on the
+  //      ground, and its legs down to it (PositionMobileLaunchPad), by
+  //      casting rays at stock's terrain colliders. Nova's surface has none,
+  //      and the pad would hang metres up with its legs folded: so for the
+  //      length of that call the ground round it has one.
   //
   // With Nova's planets off, none of these is made. The sea is a PQS of its own and is left alone.
   static class StockTerrain {
@@ -88,6 +94,62 @@ namespace Nova.Client.Planet {
     static class Fader {
       static bool Prepare() => NovaTerrain.On;
       static void Postfix(ScaledSpaceFader __instance) => Globes.Fade(__instance);
+    }
+
+    [HarmonyPatch(typeof(PQSCity2), nameof(PQSCity2.Orientate))]
+    static class SitePad {
+      // The layer of stock's terrain colliders, and the ground asked for:
+      // beyond the end of a pad's ramps, which are cast for too.
+      const int Layer = 15;
+      const int Steps = 40;
+      const double StepM = 5;
+      // From farther than this from the origin stock casts none.
+      const float NearM = 7000;
+
+      static bool Prepare() => NovaTerrain.On;
+      static void Prefix(PQSCity2 __instance, bool ___raycastCompleted, out GameObject __state) {
+        __state = null;
+        PQSCity2 city = __instance;
+        if (!city.snapToSurface || !city.raycastSurface || ___raycastCompleted) return;
+        if (city.sphere == null || city.celestialBody == null || !Ours(city.sphere)) return;
+        if (((Vector3)city.celestialBody.GetWorldSurfacePosition(city.lat, city.lon, city.alt)).magnitude > NearM) return;
+        __state = Ground(city);
+      }
+      static void Finalizer(GameObject __state) {
+        if (__state == null) return;
+        Object.DestroyImmediate(__state.GetComponent<MeshCollider>().sharedMesh);
+        Object.DestroyImmediate(__state);
+      }
+
+      static GameObject Ground(PQSCity2 city) {
+        CelestialBody body = city.celestialBody;
+        double degrees = StepM / body.Radius * 180 / System.Math.PI;
+        double shrinks = System.Math.Cos(city.lat * System.Math.PI / 180);
+        Vector3d middle = body.GetWorldSurfacePosition(city.lat, city.lon, city.alt);
+        const int side = Steps + 1;
+        var vertices = new Vector3[side * side];
+        for (int i = 0; i < vertices.Length; i++) {
+          double lat = city.lat + (i / side - Steps / 2) * degrees, lon = city.lon + (i % side - Steps / 2) * degrees / shrinks;
+          double height = city.sphere.GetSurfaceHeight(body.GetRelSurfaceNVector(lat, lon)) - body.Radius;
+          vertices[i] = body.GetWorldSurfacePosition(lat, lon, height) - middle;
+        }
+        var triangles = new List<int>();
+        for (int y = 0; y < Steps; y++) {
+          for (int x = 0; x < Steps; x++) {
+            int a = y * side + x;
+            triangles.AddRange(new[] { a, a + side, a + 1, a + 1, a + side, a + side + 1 });
+          }
+        }
+        // A ray goes through a triangle from behind: they must face up.
+        Vector3 up = body.GetSurfaceNVector(city.lat, city.lon);
+        if (Vector3.Dot(Vector3.Cross(vertices[side] - vertices[0], vertices[1] - vertices[0]), up) < 0) triangles.Reverse();
+        var ground = new GameObject("Nova ground under " + city.objectName) { layer = Layer };
+        ground.transform.position = middle;
+        var mesh = new Mesh { vertices = vertices, triangles = triangles.ToArray() };
+        ground.AddComponent<MeshCollider>().sharedMesh = mesh;
+        Physics.SyncTransforms();
+        return ground;
+      }
     }
   }
 }
