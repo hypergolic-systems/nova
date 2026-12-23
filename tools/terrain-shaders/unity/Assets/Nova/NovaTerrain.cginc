@@ -254,6 +254,8 @@ Ground ground (v2f i) {
   pair = max(pair + float2(apart, -apart), 0);
   float both = pair.x + pair.y;
   pair /= both;
+  float3 tint_a = _Palette[a].rgb * (a == 4 ? shade : 1), tint_b = _Palette[b].rgb * (b == 4 ? shade : 1);
+  pair = relief_pair(pair, tint, tint_a, tint_b);
 #ifdef NOVA_PLAIN
   // The blend stays in the colour.
   pair = float2(1, 0);
@@ -333,7 +335,7 @@ Ground ground (v2f i) {
 #ifdef NOVA_PLAIN
   shown = pair;
 #endif
-  tint = max(tint + (shown.x - pair.x) * both * (_Palette[a].rgb * (a == 4 ? shade : 1) - _Palette[b].rgb * (b == 4 ? shade : 1)), 0);
+  tint = max(tint + (shown.x - pair.x) * both * (tint_a - tint_b), 0);
 
   float fades = smoothstep(200000, 30000, away);
   float3 detail = ca.rgb * shown.x + cb.rgb * shown.y;

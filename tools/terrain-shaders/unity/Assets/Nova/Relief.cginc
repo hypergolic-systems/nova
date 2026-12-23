@@ -1,7 +1,7 @@
 // A patch's relief: the ground's slopes and colour finer than its triangles,
 // made by nova-terrain from its own heights (relief.rs) and laid over it.
 // Nova/Terrain calls relief() once, before anything else that wants the
-// normal or the shares. Two samples a pixel; none where a patch has none.
+// normal or the shares, and relief_pair() once it has its two grounds. Two samples a pixel; none where a patch has none.
 //
 // PER PATCH (MaterialPropertyBlock; ReliefFrame.cs works out the vectors)
 //   _ReliefColour  Texture2D BC3, _ReliefLean  Texture2D BC5, clamped.
@@ -47,5 +47,18 @@ bool relief (float3 at, inout float3 n, inout float4 w0, inout float4 w1, inout 
   // Where the patch's own corners know of nothing but rock.
   w0.x += (1 - rock) * (soft < 1e-3);
   return true;
+}
+
+// The shares of the two grounds that are drawn, whose colours are `a` and
+// `b`, as the relief's colour has them: the corners' are a cell wide, and what
+// is worked out from both would count the difference twice. A ground with no
+// share by the corners gets none, so that nothing jumps where another takes
+// its place.
+float2 relief_pair (float2 pair, float3 tint, float3 a, float3 b) {
+  float3 way = a - b;
+  float apart = dot(way, way);
+  float x = saturate(dot(tint - b, way) / max(apart, 1e-6));
+  x = lerp(pair.x, x, _ReliefX.w * saturate(pair.y * 8) * saturate(apart * 4000));
+  return float2(x, 1 - x);
 }
 #endif
