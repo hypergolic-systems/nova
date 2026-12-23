@@ -227,12 +227,19 @@ fn radiator(ctx: &mut Ctx) -> Result<()> {
             deploy_state(&r) == Some(moving) && length > 0.0 && (takes - length).abs() < 1e-3 * length,
             format!("{what}: {:?}, and takes {takes:.3} s, the animation's {length:.3} s", deploy_state(&r)),
         )?;
-        wait_ut(ctx, ramp.ut + 0.5 * length, 60)?;
+        // Looked at with the clock stopped (SetPaused): the whole move is
+        // about a second, less than the looks may take on a busy machine.
+        wait_ut(ctx, ramp.ut + 0.25 * length, 60)?;
+        ctx.call("pause", json!({"on": true}))?;
         let mid = posed(ctx, id)?.get(&folding).copied().unwrap_or(-1.0);
-        ctx.check(mid > 0.05 && mid < 0.95, format!("half way through KSP has it part way ({mid:.2})"))?;
+        ctx.check(mid > 0.05 && mid < 0.95, format!("paused on the way, KSP has it part way ({mid:.2})"))?;
         // Rejecting only once it is out, and until it has folded.
-        let t = thermal(ctx, id)?;
-        ctx.check(radiator_of(&t, folding)?.out == !extended, format!("while it moves it {}", if extended { "rejects nothing" } else { "goes on rejecting" }))?;
+        let r = radiator_of(&thermal(ctx, id)?, folding)?;
+        ctx.check(
+            deploy_state(&r) == Some(moving) && r.out == !extended,
+            format!("while it moves ({:?}) it {}", deploy_state(&r), if extended { "rejects nothing" } else { "goes on rejecting" }),
+        )?;
+        ctx.call("pause", json!({"on": false}))?;
         wait_ut(ctx, ramp.ut + length + 0.5, 60)?;
         let t = thermal(ctx, id)?;
         let r = radiator_of(&t, folding)?;
