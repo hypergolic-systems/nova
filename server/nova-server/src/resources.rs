@@ -78,9 +78,9 @@
 //!   solver-spec §3.5). No fuel lines.
 //! - Drain rank is the staging order: a store discarded earlier is drawn
 //!   first and refilled last, wherever a consumer reaches both.
-//! - Loads are served by class (power.md POW-18): avionics and boil-off in
-//!   [`CLASS_HIGH`]; cryocoolers and landing legs' motors in
-//!   [`CLASS_SECOND`]; engines in
+//! - Loads are served by class (power.md POW-18): avionics and the boil-off
+//!   nothing prevents in [`CLASS_HIGH`]; cryocoolers, the boil-off they can
+//!   prevent, and landing legs' motors in [`CLASS_SECOND`]; engines in
 //!   [`CLASS_ENGINE`], whose demand is the throttle; the test load, lights
 //!   and the refilling of a fuel cell's manifold in [`CLASS_LOW`] (the old
 //!   `Priority.Low`, the default). Boil-off sits on a private node of its
@@ -459,7 +459,10 @@ impl Layout {
                         let boiled = b.node_named(vapour, &format!("vapour {}/{ti}/{stage}", part.id));
                         b.vent(boiled);
                         stores.push(StoreKey::Vent(part.id, ti, stage));
-                        b.process(Process::load(CLASS_HIGH).named("boiloff").input(own, kept).output(boiled, kept));
+                        // In the cooler's class, not the avionics': in an
+                        // empty tank it has only what the cooler returns,
+                        // and would pull the cooler up to its own class.
+                        b.process(Process::load(CLASS_SECOND).named("boiloff").input(own, kept).output(boiled, kept));
                         processes.push((ProcessKey::Leak(part.id, ti, stage), kept));
                         let demand = if stage <= tank.cooling_stage { 1.0 } else { 0.0 };
                         // It uses cold for the heat it gives off, and runs
@@ -3419,18 +3422,59 @@ mod tests {
         // A flat battery and a generator that makes less than the two of
         // them ask: the avionics have theirs in full, whatever is short.
         for short in [0.25, 0.5, 0.9] {
-            let (mut w, v) = launched("two-stage");
-            part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
-            let rtg = part_mut(&mut w, v, "rtg");
-            let mut weaker = (**rtg.def.as_ref().unwrap()).clone();
-            weaker.generator_watts = 30.0 + cooler_watts() * (1.0 - short);
-            rtg.def = Some(std::sync::Arc::new(weaker));
+            let (mut w, v) = short_of_power(1.0 - short);
             let mut sims = Sims::new();
             sims.sync(&mut w, &bodies());
             let avionics = part(&w, v, "probeCore").devices.load;
             assert_eq!(avionics, 1.0, "the avionics keep their power");
             let cooler = part(&w, v, "cryoTank").tanks[0].cooler_stages[0].activity;
             assert!((cooler - (1.0 - short)).abs() < 1e-9, "the cooler bears the whole shortage: {cooler}");
+        }
+    }
+
+    /// `two-stage` with a flat battery and a generator that makes the
+    /// avionics' 30 W and `share` of what the cooler asks.
+    fn short_of_power(share: f64) -> (World, VesselId) {
+        let (mut w, v) = launched("two-stage");
+        part_mut(&mut w, v, "probeCore").battery.as_mut().unwrap().level = Level::constant(0.0, 0.0);
+        let rtg = part_mut(&mut w, v, "rtg");
+        let mut weaker = (**rtg.def.as_ref().unwrap()).clone();
+        weaker.generator_watts = 30.0 + cooler_watts() * share;
+        rtg.def = Some(std::sync::Arc::new(weaker));
+        (w, v)
+    }
+
+    #[test]
+    fn pow_18_the_cooler_of_an_empty_tank_takes_no_power_from_the_avionics() {
+        // With no liquid the only thing left to boil off is what the cooler
+        // returns; that must not lift the cooler into the avionics' class.
+        let (mut w, v) = short_of_power(0.5);
+        part_mut(&mut w, v, "cryoTank").tanks[0].level = Level::constant(0.0, 0.0);
+        let mut sims = Sims::new();
+        sims.sync(&mut w, &bodies());
+        assert_eq!(part(&w, v, "probeCore").devices.load, 1.0, "the avionics keep their power");
+        let tank = &part(&w, v, "cryoTank").tanks[0];
+        assert!(tank.cooler_stages[0].activity < 1.0, "the cooler bears the shortage: {}", tank.cooler_stages[0].activity);
+        assert!(tank.boiloff_rate.abs() < 1e-12, "an empty tank loses nothing: {}", tank.boiloff_rate);
+    }
+
+    #[test]
+    fn tank_14_an_engine_on_the_same_tank_does_not_change_what_boils_off() {
+        // Whatever the cooler gets, the loss lies that far between the
+        // tier's two shares, with the engine burning or not.
+        for share in [0.0, 0.5, 1.0] {
+            let (mut w, v) = short_of_power(share);
+            let mut sims = Sims::new();
+            sims.sync(&mut w, &bodies());
+            let loss = lh2_boiloff(0.10) - (lh2_boiloff(0.10) - lh2_boiloff(0.01)) * share;
+            let idle = part(&w, v, "cryoTank").tanks[0].clone();
+            assert!((idle.boiloff_rate - loss).abs() < 1e-12, "{} against {loss}", idle.boiloff_rate);
+            ignite(&mut w, v, "vacEngine", 1.0);
+            sims.sync(&mut w, &bodies());
+            assert_eq!(part(&w, v, "vacEngine").thrust_fraction, 1.0);
+            let burning = part(&w, v, "cryoTank").tanks[0].clone();
+            assert!(burning.level.rate < idle.level.rate, "the engine draws on this tank");
+            assert!((burning.boiloff_rate - loss).abs() < 1e-12, "{} against {loss}", burning.boiloff_rate);
         }
     }
 
