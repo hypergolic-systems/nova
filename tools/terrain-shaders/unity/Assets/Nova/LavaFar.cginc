@@ -12,6 +12,8 @@ sampler2D _Cut;
 // Half the least width; the least the halo reaches, pixels.
 #define LEAST 1.0
 #define HALO 7.0
+// The side of its way a stream's right is on, seen from above.
+#define HAND -1
 
 struct appdata {
   float4 vertex : POSITION;
@@ -46,26 +48,37 @@ v2f vert (appdata v) {
   // How far in front, in metres whatever the object's scale.
   float scale = length(unity_ObjectToWorld._m00_m10_m20);
   bool beside = min(c.w, min(a.w, b.w)) < 0.2 * away * scale;
-  // How wide it is on the screen, straight across it.
+  // How wide it is on the screen, straight across it. Never as thin as its
+  // edge: some of what is rough on it is always seen. Its right side is on
+  // one side of its way on the screen for every node, also where the slope
+  // turns from the eye: a line that changed sides would have a gap there.
+  float hand = sign(UNITY_MATRIX_P._m11 * determinant((float3x3)unity_ObjectToWorld)) * HAND;
   float2 s = 0, n = float2(1, 0);
   float pixels = 1;
   if (!beside) {
     float2 t = on_screen(b) - on_screen(c);
-    n = normalize(float2(-t.y, t.x) + 1e-6);
+    n = hand * normalize(float2(-t.y, t.x) + 1e-6);
     s = on_screen(a) - on_screen(c);
-    pixels = v.flow.w > 0.5 ? min(length(s), length(t)) : abs(dot(s, n));
+    pixels = v.flow.w > 0.5 ? min(length(s), length(t)) : max(abs(dot(s, n)), 0.08 * max(length(s), length(t)));
     pixels = max(pixels * (half_m / max(half_m, 1)), 1e-3);
   }
-  float drawn = max(pixels, LEAST), halo = max(1.1 * drawn, HALO), metre = max(half_m, 0.01) / pixels;
+  float drawn = max(pixels, LEAST), halo = max(1.1 * drawn, HALO);
+  // Of the lake the metres a pixel has; of a stream thinner than it is drawn
+  // those it would have at that width, or two nodes' would not go together.
+  float metre = max(half_m, 0.01) / (v.flow.w > 0.5 ? pixels : max(pixels, LEAST));
   float reach = drawn + halo;
   if (beside) { drawn = halo = 1; metre = half_m; reach = 2; }
-  o.across = float4(side * reach * metre, v.side.y * reach * metre, drawn * metre, half_m);
+  o.across = float4(side * reach * metre, v.side.y * reach * metre, drawn * metre, pixels * metre);
   o.pos = c;
   [flatten] if (beside || v.flow.w > 0.5) {
     p += v.right * o.across.x + v.way * o.across.y;
     o.pos = UnityObjectToClipPos(float4(p, 1));
   } else {
-    o.pos.xy += n * (sign(dot(s, n)) * side * reach) * 2 / _ScreenParams.xy * c.w;
+    // Straight across on the screen; but where it is so wide that the halo is
+    // no wider for being seen, its sides are where the lava's are: a bend seen
+    // from low down has them far along it.
+    float2 lean = (s - n * dot(s, n)) / pixels * smoothstep(0.5, 1, 1.1 * pixels / HALO);
+    o.pos.xy += (n + lean) * (side * reach) * 2 / _ScreenParams.xy * c.w;
     p += v.right * (side * reach * metre);
   }
   float in_front = o.pos.w;
@@ -84,7 +97,8 @@ v2f vert (appdata v) {
   float shown = smoothstep(seen_to, 0.985 * seen_to, away);
   o.flow = float4(v.flow.xy, shown, v.flow.w);
   o.at = float4(p, in_front);
-  o.pace = v.flow.y * float2(dot(v.way, _East), dot(v.way, _North));
+  float2 level = float2(dot(v.way, _East), dot(v.way, _North));
+  o.pace = v.flow.y * level / max(length(level), 0.1);
   // It goes black at the sea.
   o.more = float2(lerp(v.side.w, 1.25, smoothstep(9, 1, v.flow.z)), halo * metre);
   return o;
@@ -124,19 +138,21 @@ float4 frag (v2f i) : SV_Target {
   float gain = share * lerp(1, 1 + 8 * (1 - share), night) * left;
   // The patches' (LavaOnGround.cginc).
   float pixel = pixel_on(to, up, away, qx, qy), coarse = lake > 0.5 ? 4.5 : 1, blur = saturate(pixel / (3 * coarse) - 0.3);
-  float far = lake > 0.5 ? 36 : 22;
+  // A pixel so long that there is a mean of plates in it, on what is far: from
+  // low down pixels are as long on the patches, which have plates there.
+  float far = lake > 0.5 ? 36 : 22, plain = saturate((pixel - 1) / (far - 1)) * smoothstep(NEAR_MID, 2 * NEAR_MID, away);
   float bare = lake > 0.5 ? LAKE_BARE : bare_of(i.more.x);
   float3 c = 0, mean = bare_glow(bare, night), ambient = max(ShadeSH9(float4(UnityObjectToWorldNormal(up), 1)), 0);
   float3 rock = 0.18 * (1 - bare) * (saturate(dot(up, sun)) * _LightColor0.rgb + ambient);
   [branch] if (cover > 0) {
-    [branch] if (pixel < far) {
+    [branch] if (plain < 1) {
       float bank = 1 - smoothstep(0, 5, -d);
       Skin s;
       if (lake > 0.5) s = standing(q, qx, qy, -d, i.more.x, blur);
       else s = flowing(q, qx, qy, i.pace, saturate(cover_of(i.more.x) + 0.3 * bank), blur);
       c = seen(s, up, up, sun, to, night, ambient);
     }
-    c = lerp(c, mean + rock, saturate((pixel - 1) / (far - 1)));
+    c = lerp(c, mean + rock, plain);
   }
   float solid = cover * share * left;
   c *= cover * gain;

@@ -8,7 +8,7 @@
 //   POSITION       a node; NORMAL xyz: to the right of the flow, level
 //   TEXCOORD0      side (-1, 1); past the end (-1, 0, 1); half width, m; crust
 //   TEXCOORD1      metres down the flow; m/s; metres above the sea; 1: lake
-//   TEXCOORD2 xyz  the way of the flow
+//   TEXCOORD2 xyz  the way of the flow, down with it
 // The object may be scaled (scaled space). _Up: up at the lake's middle, and
 // its distance from the planet's centre, m. The rest is LavaLook.cginc's.
 // _LakeM: the lake's radius, m, within which only the lake is drawn.

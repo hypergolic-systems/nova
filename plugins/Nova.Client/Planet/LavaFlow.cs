@@ -49,7 +49,7 @@ namespace Nova.Client.Planet {
       // half its width, m; crust.
       public float Side, Beyond, HalfM, Crust;
       public float AlongM, SpeedMS, LevelM, InLake;
-      // The way of the flow.
+      // The way of the flow, down with it.
       public float WayX, WayY, WayZ;
     }
 
@@ -128,9 +128,11 @@ namespace Nova.Client.Planet {
       for (int i = 0; i <= last; i++) {
         Vec3 way = at[Math.Min(i + 1, last)] - at[Math.Max(i - 1, 0)], up = Middle + at[i];
         up *= 1.0 / up.Length;
-        way -= up * way.Dot(up);
+        // Down with the flow, not level: from an eye hardly higher than the
+        // flow is steep, which way it goes on the screen hangs on that.
         way *= 1.0 / way.Length;
         Vec3 right = up.Cross(way);
+        right *= 1.0 / right.Length;
         if (lake && i == 0) Two(at[0], way, right, -1f, line[0], true);
         Two(at[i], way, right, 0f, line[i], lake);
         if (lake && i == last) Two(at[i], way, right, 1f, line[i], true);
