@@ -446,6 +446,8 @@ A save is the server's state, the kinematic state of every vessel in its physics
 
 The persistence schema stays `proto/nova.proto`. The no-backwards-compatibility rule stays.
 
+**A world is of the ground it was made on**, KSP's or Nova's own (D33), and is not opened over the other: what stands on the one would be under the other, or in the air above it. The server refuses it by every way in (a load, a quickload, a revert, the game resumed from the main menu, a journal's replay), whatever is in it, naming the setting that opens it; the game being played goes on, and the save is left as it is.
+
 **Simulation state.** A save holds the resource simulation's state as the world mirrors it: every store's segment (anchor UT, value, rate), not only its level; which controllers are switched on (a fuel cell); which alarms are raised. Loading builds each vessel's simulation again from that and puts every store back on its saved segment, so a loaded world produces the same events at the same instants as the saved one would have. Watches, sunlight schedules and demands are derived from the vessel and are not saved.
 
 Stock persistence that Nova must cover because the stock path is disabled: maneuver nodes, targets, action groups, SAS mode, crew assignments and kerbal type, part temperatures where they matter, and career state.

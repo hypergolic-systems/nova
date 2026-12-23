@@ -377,8 +377,9 @@ namespace Nova.Client {
       return id;
     }
 
+    // A sentence or two stay up long enough to be read.
     static void Tell(string text) {
-      if (HighLogic.LoadedSceneIsGame) ScreenMessages.PostScreenMessage(text, 3f, ScreenMessageStyle.UPPER_CENTER);
+      if (HighLogic.LoadedSceneIsGame) ScreenMessages.PostScreenMessage(text, Mathf.Clamp(text.Length / 15f, 3f, 20f), ScreenMessageStyle.UPPER_CENTER);
     }
 
     // ---- Player operations (reached through the patches and the hooks) ----
@@ -459,7 +460,9 @@ namespace Nova.Client {
           else if (PauseMenu.exists && PauseMenu.isOpen) PauseMenu.Close();
         });
 
-    public void RevertToEditor() => Send("revert_to_editor", new P.Command { RevertToEditor = new P.RevertToEditor() });
+    public void RevertToEditor() =>
+      Send("revert_to_editor", new P.Command { RevertToEditor = new P.RevertToEditor() },
+        r => { if (r.Status != P.Status.StatusOk) Tell("Cannot revert: " + r.Message); });
 
     // The player asked to fly another vessel. KSP does not switch: the
     // server answers with SetActiveVessel, or refuses.

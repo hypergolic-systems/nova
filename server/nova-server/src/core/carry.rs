@@ -220,7 +220,7 @@ impl Core {
         self.lockstep = c.lockstep;
         self.terrain_revision = c.terrain_revision;
         if let Some(bytes) = &c.world {
-            let mut world = save::decode_with(&self.catalog, bytes).map_err(|e| format!("the world carried: {e}"))?;
+            let mut world = save::decode_on(&self.catalog, bytes, self.cfg.nova_terrain).map_err(|e| format!("the world carried: {e}"))?;
             world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
             world.play_by(self.cfg.rules);
             self.world = world;

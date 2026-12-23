@@ -97,6 +97,10 @@ message SaveFile {
   // nova-server: the changes made to the ground the server makes, by body,
   // then in id order.
   repeated TerrainEdit terrain_edits = 15;
+  // nova-server: the world was made on the ground of Nova's own planets
+  // (nova-server --terrain nova), not KSP's. It opens over the ground it was
+  // made on only.
+  bool nova_terrain = 16;
 }
 
 // A change to a body's ground (nova-terrain's `Edit`), as the 49 bytes

@@ -31,6 +31,8 @@ pub enum SaveError {
     Io(std::io::Error),
     Decode(prost::DecodeError),
     Invalid(String),
+    /// A world on Nova's own ground (`nova`) or KSP's, opened over the other.
+    OtherGround { nova: bool },
 }
 
 impl std::fmt::Display for SaveError {
@@ -39,6 +41,14 @@ impl std::fmt::Display for SaveError {
             SaveError::Io(e) => write!(f, "{e}"),
             SaveError::Decode(e) => write!(f, "not a Nova save: {e}"),
             SaveError::Invalid(m) => write!(f, "invalid save: {m}"),
+            SaveError::OtherGround { nova } => {
+                let (made, running, setting) = if *nova { ("Nova's", "KSP's", "nova") } else { ("KSP's", "Nova's", "ksp") };
+                write!(
+                    f,
+                    "This game was made on {made} terrain and Nova is running with {running}, where its craft would not stand on the ground. \
+                     To open it, set NOVA_TERRAIN={setting} for KSP and nova-server, and restart both."
+                )
+            }
         }
     }
 }
@@ -372,6 +382,7 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
             .iter()
             .flat_map(|(body, edits)| edits.iter().map(|e| pb::TerrainEdit { body: *body, edit: e.to_bytes().to_vec() }))
             .collect(),
+        nova_terrain: world.nova_terrain,
         kept_apart: world
             .kept_apart
             .iter()
@@ -934,6 +945,7 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
     world.ut = ut;
     world.clock_anchor = (finite(file.clock_anchor_ut, "clock anchor")?, file.clock_anchor_ticks);
     world.scene = scene_from_i32(game.scene);
+    world.nova_terrain = file.nova_terrain;
     // The ground kept: each quad a mesh (whether it is of its body's
     // lattice the physics' checks do not ask again: it was checked when
     // KSP sent it).
@@ -1059,6 +1071,17 @@ pub fn decode(bytes: &[u8]) -> Result<World, SaveError> {
 
 pub fn decode_with(catalog: &Catalog, bytes: &[u8]) -> Result<World, SaveError> {
     from_proto_with(catalog, &pb::SaveFile::decode(bytes).map_err(SaveError::Decode)?)
+}
+
+/// [`decode_with`], for a core on Nova's own ground (`nova_terrain`) or on
+/// KSP's: every way into a game goes through here, and a world of the other
+/// ground is refused, whatever is in it.
+pub fn decode_on(catalog: &Catalog, bytes: &[u8], nova_terrain: bool) -> Result<World, SaveError> {
+    let file = pb::SaveFile::decode(bytes).map_err(SaveError::Decode)?;
+    if file.nova_terrain != nova_terrain {
+        return Err(SaveError::OtherGround { nova: file.nova_terrain });
+    }
+    from_proto_with(catalog, &file)
 }
 
 /// Save names become file names: keep them to something safe on every

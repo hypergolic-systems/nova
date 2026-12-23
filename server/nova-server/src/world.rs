@@ -1642,6 +1642,10 @@ pub struct World {
     /// (`crate::ground_edits`). Kept, and without effect, by a server that
     /// makes no ground.
     pub terrain_edits: BTreeMap<u32, Vec<nova_terrain::Edit>>,
+    /// It is a world on the ground of Nova's own planets, not KSP's
+    /// (`Config::nova_terrain` of the core it is in): what stands on the
+    /// one would be under the other, or in the air above it.
+    pub nova_terrain: bool,
 }
 
 /// A collider pair of two vessels kept apart after a split (design §5.5;
@@ -1675,6 +1679,7 @@ impl World {
             terrain: BTreeMap::new(),
             kept_apart: Vec::new(),
             terrain_edits: BTreeMap::new(),
+            nova_terrain: false,
         }
     }
 

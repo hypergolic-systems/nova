@@ -984,6 +984,7 @@ impl Core {
         world.scene = Scene::MainMenu;
         world.kerbal_mass_kg = catalog.kerbal_mass_kg();
         world.play_by(cfg.rules);
+        world.nova_terrain = cfg.nova_terrain;
         // The fixture's bodies until KSP reports its own, with Nova's air; a
         // body file naming none of them is simply unused until then.
         let mut bodies = nova_sim::fixtures::kerbol_bodies();
@@ -2577,6 +2578,7 @@ impl Core {
         self.physics.prune_terrain(&mut self.world, &self.bodies);
         self.world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
         self.world.play_by(self.cfg.rules);
+        self.world.nova_terrain = self.cfg.nova_terrain;
         self.in_game = true;
         self.history.clear();
         self.set_saved(None);
@@ -2706,7 +2708,7 @@ impl Core {
             return Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _");
         }
         let path = self.save_path(name);
-        match self.read_save(&path).and_then(|bytes| Ok((save::decode_with(&self.catalog, &bytes)?, bytes))) {
+        match self.read_save(&path).and_then(|bytes| Ok((save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain)?, bytes))) {
             Ok((world, bytes)) => {
                 log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
                 let kind = if name == QUICKSAVE { crate::journal::pj::LoadKind::Quickload } else { crate::journal::pj::LoadKind::Load };
@@ -2719,6 +2721,10 @@ impl Core {
             }
             Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 Outcome::new(cp::Status::Unavailable, format!("there is no save named {name:?}"))
+            }
+            Err(e @ save::SaveError::OtherGround { .. }) => {
+                log::warn!(target: "save", "{} is refused: {e}", path.display());
+                Outcome::new(cp::Status::Refused, e.to_string())
             }
             Err(e) => {
                 log::error!(target: "save", "loading {} failed: {e}", path.display());
@@ -2744,7 +2750,7 @@ impl Core {
         let Some(bytes) = snapshot else {
             return Outcome::new(cp::Status::Unavailable, format!("there is no {what} to revert to"));
         };
-        match save::decode_with(&self.catalog, &bytes) {
+        match save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain) {
             Ok(mut world) => {
                 self.begin_journal(kind, bytes, false);
                 if let Some(scene) = scene {
@@ -2757,6 +2763,7 @@ impl Core {
                 self.save_persistent();
                 Outcome::ok()
             }
+            Err(e @ save::SaveError::OtherGround { .. }) => Outcome::new(cp::Status::Refused, e.to_string()),
             Err(e) => Outcome::new(cp::Status::Internal, format!("could not revert: {e}")),
         }
     }
@@ -2807,7 +2814,7 @@ impl Core {
                 return Outcome::new(cp::Status::Refused, why);
             }
             let path = self.save_path(PERSISTENT);
-            let read = self.read_save(&path).map(|bytes| (save::decode_with(&self.catalog, &bytes), bytes));
+            let read = self.read_save(&path).map(|bytes| (save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain), bytes));
             match read {
                 Ok((Ok(mut world), bytes)) => {
                     if scene == Scene::Flight && !world.vessels.contains_key(&world.active_vessel) {
@@ -2835,6 +2842,12 @@ impl Core {
                     corrupt_persistent = true;
                     // Nothing read: a replay finds it unreadable too.
                     fresh_start = Some((crate::journal::pj::LoadKind::Resume, Vec::new()));
+                }
+                // Not lost, as one that cannot be read is: no fresh game
+                // takes its place.
+                Ok((Err(e @ save::SaveError::OtherGround { .. }), _)) => {
+                    log::warn!(target: "save", "{} is refused: {e}", path.display());
+                    return Outcome::new(cp::Status::Refused, format!("{e}\n\nTo start a new game instead, move the file {} away.", path.display()));
                 }
                 Ok((Err(e), bytes)) => {
                     log::error!(target: "save", "could not load {}: {e}; starting a fresh game", path.display());
