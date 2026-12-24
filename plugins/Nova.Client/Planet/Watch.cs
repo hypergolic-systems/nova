@@ -136,8 +136,18 @@ namespace Nova.Client.Planet {
 
     // Of the drawn ground there, m from the centre; NaN in a cave's opening.
     static double DrawnRadius(Node n, Vector3d dir) {
-      Vector3[] all = n.Patch.Mesh.vertices;
+      Vector3[] all = Corners(n.Patch);
       return PatchGrid.Radius(n.Key, V(dir), n.Patch.Mesh.triangles, k => V(n.Patch.Centre + (Vector3d)all[k]));
+    }
+
+    // Where a patch's vertices are drawn, about its centre: as the shaders
+    // have them, on the way to its parent's shape.
+    static readonly List<Vector3> toParents = new List<Vector3>();
+    static Vector3[] Corners(Patch p) {
+      Vector3[] all = p.Mesh.vertices;
+      p.Mesh.GetUVs(2, toParents);
+      for (int i = 0; i < toParents.Count; i++) all[i] += toParents[i] * p.Morph;
+      return all;
     }
   }
 }
