@@ -125,7 +125,8 @@ static CHAINS: LazyLock<Vec<(V, V, usize, f64)>> = LazyLock::new(|| {
         .collect()
 });
 /// Stock's arch of rock stands here.
-static ARCH: LazyLock<V> = LazyLock::new(|| direction(40.312, 173.668));
+static ARCH: LazyLock<V> = LazyLock::new(|| direction(40.204, 173.998));
+const ARCH_M: f64 = 3_665.0;
 const TYLO_LAW: CraterLaw = CraterLaw { complex_m: 9_000.0, wear: 0.88 };
 const KEPT: (f64, f64) = (0.14, 0.72);
 /// Its craters but for the smallest: some made before the plains, some since.
@@ -306,7 +307,9 @@ fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
             }
         }
     }
-    let arch = away_from(p, *ARCH, r).step(3_500.0, 900.0).v;
+    let arch = away_from(p, *ARCH, r).step(4_500.0, 900.0);
+    shape = shape.towards(Field::flat(ARCH_M), arch);
+    let arch = arch.v;
     let broad = mask(s + 17, p, 230_000.0, 5);
     let mottled = mask(s + 18, p, 38_000.0, 5);
     TyloLand { shape, bend, arc: arc.v, rings, plain, blocks: blocks.v, great, floor, dark, mara, fresh, floors, rayed, broad, mottled, arch }
@@ -334,7 +337,7 @@ fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) ->
     let (small, small_fresh) = craters(s + 11, dir, r, TYLO_LAW, 1_250.0, 10.0, detail, |_, _| 0.42);
     h += small * (1.0 - arch);
     fresh = fresh.max(0.5 * small_fresh);
-    h += (1.0 - 0.5 * level) * detail.fbm(s + 12, p, 800.0, 7.5, 9, 0.5);
+    h += (1.0 - 0.5 * level) * (1.0 - 0.96 * arch) * detail.fbm(s + 12, p, 800.0, 7.5, 9, 0.5);
 
     // Pale on the heights, brown dust in the low places, soot by the vents.
     let edge = Frayed::at(s + 50, p, 13_000.0, detail);

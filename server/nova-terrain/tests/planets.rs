@@ -353,6 +353,20 @@ fn in_zone(name: &str, zone: &str, most: usize) -> Vec<(V, f64, f64, usize)> {
     spread(60_000).filter(|d| t.sample(*d, 500.0).zone == zone).step_by(3).take(most).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect()
 }
 
+/// Stock sets one model down at each: a ring of stones, and a rock with a
+/// cave in it. Neither may hang over a slope.
+#[test]
+fn vallhenge_and_tylos_cave_have_level_ground() {
+    for (name, lat, lon) in [("Vall", -60.089, 83.780), ("Tylo", 40.204, 173.998)] {
+        let t = terrain(name);
+        let middle = t.height(direction(lat, lon));
+        for (east, north) in (-6..=6).flat_map(|e| (-6..=6).map(move |n| (e as f64 * 50.0, n as f64 * 50.0))) {
+            let off = t.height(beside(&t, lat, lon, east, north)) - middle;
+            assert!(off.abs() < 1.0, "{name}: {off:.2} m at {east}, {north}");
+        }
+    }
+}
+
 /// The Babbage Patch froze level: whatever stands on it is adrift there, and
 /// between its cells a craft can land.
 #[test]
@@ -596,8 +610,8 @@ fn middles_of_other_round_things_are_not_torn() {
     let over = |at: &[(f64, f64)]| at.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>();
     no_tears("Kerbin", &over(&[(11.0, -92.0), (24.0, 31.0), (-33.0, 118.0), (47.0, -20.0), (recipe::KSC_LATITUDE, recipe::KSC_LONGITUDE)]));
     no_tears("Mun", &over(&[(12.0, -14.0), (14.0, -57.0), (34.0, -17.0), (17.0, 60.0), (-54.0, 172.0), (5.0, -140.0)]));
-    no_tears("Vall", &over(&[(-60.381, 84.224), (90.0, 0.0), (-90.0, 0.0)]));
-    no_tears("Tylo", &over(&[(-20.0, -28.0), (-36.0, 166.0), (-17.4, -116.9), (27.0, 0.0), (77.0, 150.0), (-43.2, -24.5), (3.0, -20.0), (40.312, 173.668), (-3.0, -70.0)]));
+    no_tears("Vall", &over(&[(-60.089, 83.780), (90.0, 0.0), (-90.0, 0.0)]));
+    no_tears("Tylo", &over(&[(-20.0, -28.0), (-36.0, 166.0), (-17.4, -116.9), (27.0, 0.0), (77.0, 150.0), (-43.2, -24.5), (3.0, -20.0), (40.204, 173.998), (-3.0, -70.0)]));
     no_tears("Eeloo", &over(&[(-7.5, 1.3), (23.8, -52.3), (-42.0, -15.0), (-33.0, 6.0), (4.0, 86.0), (22.0, 25.0), (-52.0, 54.0), (31.0, 61.5)]));
     no_tears("Duna", &over(&[(3.0, -112.0), (19.0, -134.0), (11.0, -104.0), (1.0, -113.0), (-9.0, -121.0), (25.0, 147.0), (90.0, 0.0), (-90.0, 0.0)]));
 }

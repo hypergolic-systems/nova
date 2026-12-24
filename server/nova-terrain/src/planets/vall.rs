@@ -145,7 +145,8 @@ static PLATES: LazyLock<Vec<Plate>> = LazyLock::new(|| {
     ALL.iter().map(|&(lat, lon, level_m, fate, basin)| Plate { centre: direction(lat, lon), level_m, fate, basin }).collect()
 });
 /// Where stock's ring of standing stones is: level ground.
-static STONES: LazyLock<V> = LazyLock::new(|| direction(-60.381, 84.224));
+static STONES: LazyLock<V> = LazyLock::new(|| direction(-60.089, 83.780));
+const STONES_M: f64 = 1_150.0;
 const VALL_LAW: CraterLaw = CraterLaw { complex_m: 6_000.0, wear: 0.9 };
 /// Its craters but for the smallest: few, for its ice is young.
 fn vall_craters(planet: &Planet) -> Craters {
@@ -464,7 +465,8 @@ fn vall_land(planet: &Planet, dir: V, detail: &mut Detail) -> VallLand {
         bend += 1e-3 * frozen;
     }
     let broke = smoothstep(0.34, 0.74, broke * (0.66 + 1.6 * mask(s + 8, p, 70_000.0, 5))) * (1.0 - smoothstep(0.02, 0.3, range.v)) * (1.0 - joins.grooved) * (1.0 - frozen);
-    let stones = away_from(p, *STONES, r).step(2_600.0, 700.0);
+    let stones = away_from(p, *STONES, r).step(3_200.0, 700.0);
+    shape = shape.towards(Field::flat(STONES_M), stones);
     let broad = mask(s + 9, p, 80_000.0, 5);
     let fine = mask(s + 10, p, 14_000.0, 4);
     let (line_m, line) = lines(at, r);
