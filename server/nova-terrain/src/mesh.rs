@@ -249,7 +249,7 @@ impl Terrain {
     /// Where a coarse patch shows a deep volume's opening as a pit, or a
     /// normal is made across the pit's edge: about how far inside rock the
     /// ground is, below zero in the opening.
-    fn mouth(&self, dir: V, spacing: f64) -> Option<f64> {
+    pub(crate) fn mouth(&self, dir: V, spacing: f64) -> Option<f64> {
         let shown = Detail::new(spacing);
         let at = |v: &&Volume| v.is_deep() && v.near(scale(dir, self.planet().radius_m)) && shown.shown(v.opening_m) > 0.0;
         let v = self.volumes().iter().find(at)?;
@@ -260,7 +260,7 @@ impl Terrain {
     /// A normal for light. The ground takes no shadow, so a pit's wall would
     /// stand in the full light of a low Sun where the cave it stands for is
     /// dark: it leans a quarter as much, about what KSP's shadows let through.
-    fn shaded(&self, n: V, dir: V, spacing: f64) -> V {
+    pub(crate) fn shaded(&self, n: V, dir: V, spacing: f64) -> V {
         if self.mouth(dir, spacing).is_none() {
             return n;
         }

@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use nova_terrain::math::{add, cross, dot, length, normalize, scale, sub, V};
-use nova_terrain::{recipe, Edit, EditShape, PatchKey, PatchMesh, Terrain, CELLS};
+use nova_terrain::{recipe, Edit, EditShape, PatchKey, PatchMesh, Terrain, BORDER, CELLS, INNER, TEXELS};
 
 const N: usize = CELLS + 1;
 
@@ -410,7 +410,7 @@ fn from_afar_a_deep_caves_opening_is_in_shadow() {
     let t = moho(vec![]);
     let v = &t.volumes()[0];
     let near = |p: V| length(sub(normalize(p), v.opening)) * t.planet().radius_m;
-    let mut seen = 0;
+    let (mut seen, mut reliefs) = (0, 0);
     for level in (1..t.planet().max_level).rev().take_while(|l| t.spacing(*l) < v.opening_m / 2.0) {
         let k = PatchKey::containing(v.opening, level);
         for x in [k.x - 1, k.x] {
@@ -427,6 +427,19 @@ fn from_afar_a_deep_caves_opening_is_in_shadow() {
                         seen += 1;
                     }
                 }
+                // What is drawn from afar is the relief, laid over it.
+                if t.has_relief(k.level) {
+                    let step = CELLS as f64 / INNER as f64;
+                    for (i, r) in t.relief(k).iter().enumerate() {
+                        let cell = |i: usize| (i as f64 + 0.5 - BORDER as f64) * step;
+                        if near(k.between(cell(i % TEXELS), cell(i / TEXELS))) < 0.6 * v.opening_m {
+                            let lean = r.lean[0].hypot(r.lean[1]);
+                            assert!(lean <= 0.26, "{k:?}: a low sun lights {lean} of the relief's wall");
+                            assert!(r.rock > 0.99, "{k:?}: a hole is not dusty");
+                            reliefs += 1;
+                        }
+                    }
+                }
                 // And it turns into its parent's with no jump in the light.
                 let (ox, oy) = ((k.x % 2) as usize * CELLS / 2, (k.y % 2) as usize * CELLS / 2);
                 for (j, i) in (0..N).step_by(2).flat_map(|j| (0..N).step_by(2).map(move |i| (j, i))) {
@@ -436,7 +449,7 @@ fn from_afar_a_deep_caves_opening_is_in_shadow() {
             }
         }
     }
-    assert!(seen > 0);
+    assert!(seen > 0 && reliefs > 0);
 }
 #[test]
 fn digging_into_the_cave_opens_it() {
