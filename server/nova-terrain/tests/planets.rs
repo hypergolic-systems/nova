@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
 use nova_terrain::math::{add, cross, direction, length, lerp, normalize, scale, unit, Detail, V};
-use nova_terrain::planets::moho;
+use nova_terrain::planets::{ike, moho};
 use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
 
 mod common;
@@ -594,6 +594,14 @@ fn mohos_scarps_and_plains_are_not_torn() {
     walks.extend(across_the_edge("Moho", "Lowlands", 300));
     no_tears("Moho", &walks);
 }
+#[test]
+fn ikes_mountains_and_hollows_are_not_torn() {
+    let mut walks = across(&[(25.26, 178.29), (24.86, -83.73), (-13.0, 24.5), (1.0, 164.0), (-9.0, -73.0)], 50_000.0);
+    for zone in ["Mountains", "Lowlands", "Landslide", "Grooved Ground"] {
+        walks.extend(across_the_edge("Ike", zone, 200));
+    }
+    no_tears("Ike", &walks);
+}
 /// Crater middles, and the middles of other places laid out round a point.
 fn middles_too(craters: Vec<V>, others: &[(f64, f64)]) -> Vec<(V, f64, f64, usize)> {
     craters.into_iter().chain(others.iter().map(|a| direction(a.0, a.1))).flat_map(over_the_middle).collect()
@@ -604,6 +612,12 @@ fn middles_of_mohos_round_things_are_not_torn() {
     let mut middles = crater_middles(&moho::moho_since(&moho), moho.radius_m, 300);
     middles.extend(crater_middles(&moho::moho_before(&moho), moho.radius_m, 0));
     no_tears("Moho", &middles_too(middles, &[(90.0, 0.0), (76.6, -88.8), (0.5, -53.0), (-37.0, 104.0), (46.0, -37.0), (24.7, 25.2)]));
+}
+#[test]
+fn middles_of_ikes_round_things_are_not_torn() {
+    let ike = ike::ike();
+    let middles = crater_middles(&ike::ike_craters(&ike), ike.radius_m, 300);
+    no_tears("Ike", &middles_too(middles, &[(25.26, 178.29), (24.86, -83.73), (-13.0, 24.5), (1.0, 164.0), (-9.0, -73.0)]));
 }
 /// Every kind of round thing, by itself: its slope comes to nothing at its
 /// middle, where "away from it" has no direction.

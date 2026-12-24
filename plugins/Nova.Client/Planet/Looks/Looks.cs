@@ -10,7 +10,7 @@ namespace Nova.Client.Planet {
       Mun(),
       Duna(),
       Moho(),
-     
+      Ike(),
      
     };
 

@@ -20,6 +20,7 @@ planets! {
     mun,
     duna,
     moho,
+    ike,
 }
 
 pub fn by_name(name: &str) -> Option<Planet> {
