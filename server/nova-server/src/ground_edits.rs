@@ -11,7 +11,7 @@
 use nova_physics::{DEEPEST_M, V3};
 use nova_terrain::{Edit, EditError, EditShape, Terrain};
 
-use crate::made_ground::{surface_height, Prepared, CAVE_MARGIN_M, DELIVERY_TICKS};
+use crate::made_ground::{surface_height, Prepared, DELIVERY_TICKS};
 use crate::pool::Started;
 
 /// The steepest a change may make ground that was level: 63 degrees.
@@ -29,7 +29,7 @@ pub const MAX_CHANGES: usize = 1000;
 /// ground's, which pushes it up: half of it is as much as the first comes to
 /// straight up behind an underside as steep as 60 degrees, and as much as the
 /// mesh may be off the rock it stands for. Nothing is then ever in both.
-pub const LEAST_ROOF_M: f64 = 2.0 * (CAVE_MARGIN_M + 2.0 * DEEPEST_M);
+pub const LEAST_ROOF_M: f64 = 2.0 * (nova_terrain::Volume::MARGIN_M + 2.0 * DEEPEST_M);
 /// The most that may be waiting for their ground.
 pub const MAX_PENDING: usize = 8;
 /// Ticks a change takes for each patch of ground it makes again.

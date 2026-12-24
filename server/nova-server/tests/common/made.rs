@@ -40,6 +40,14 @@ impl Rig {
         rig
     }
 
+    /// [`Rig::open`] in a system with Moho.
+    pub fn with_moho(data_dir: PathBuf, workers: usize) -> Rig {
+        let mut rig = Rig::bare(data_dir, workers, true, true);
+        rig.command(cp::command::Op::ReportInstall(install_with_moho(Catalog::builtin())));
+        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        rig
+    }
+
     /// A server and its client in the main menu, with no game.
     pub fn bare(data_dir: PathBuf, workers: usize, dev: bool, nova_terrain: bool) -> Rig {
         Rig::of(data_dir, workers, dev, nova_terrain, Catalog::builtin().clone())
@@ -272,6 +280,67 @@ pub fn in_cave(t: &Terrain, x: f64, off: f64) -> InCave {
         floor_m -= 0.02;
     }
     InCave { dir, plain_m, floor_m, along }
+}
+
+/// The fixture's bodies and Moho, as stock has it.
+pub fn bodies_with_moho() -> nova_sim::Ephemeris {
+    let mut bodies = nova_sim::fixtures::kerbol_bodies();
+    let mut moho = bodies.iter().find(|b| b.name == "Mun").unwrap().clone();
+    moho.id = nova_sim::BodyId(bodies.len() as u32);
+    moho.name = "Moho".into();
+    moho.parent = Some(nova_sim::fixtures::ids::SUN);
+    (moho.mu, moho.radius, moho.soi_radius) = (1.6860938e11, 250_000.0, 9_646_663.0);
+    moho.rotation = nova_sim::BodyRotation { rotates: true, period_seconds: 1_210_000.0, ..Default::default() };
+    moho.orbit = Some(nova_sim::OrbitalElements::circular(5_263_138_304.0));
+    bodies.push(moho);
+    nova_sim::Ephemeris::new(bodies)
+}
+
+/// What KSP reports where it has `catalog`'s parts and those bodies.
+pub fn install_with_moho(catalog: &Catalog) -> cp::ReportInstall {
+    use nova_server::catalog::{AttachNode, NodeKind};
+    let v = |p: [f64; 3]| Some(cp::Vec3d { x: p[0], y: p[1], z: p[2] });
+    let node = |n: &AttachNode| cp::AttachNode {
+        id: n.id.clone(),
+        kind: match n.kind {
+            NodeKind::Stack => cp::NodeKind::Stack,
+            NodeKind::Dock => cp::NodeKind::Dock,
+            NodeKind::Surface => cp::NodeKind::Surface,
+        } as i32,
+        position: v(n.position),
+        orientation: v(n.orientation),
+        size: n.size,
+    };
+    cp::ReportInstall {
+        parts: catalog
+            .parts()
+            .map(|p| cp::LoadedPart {
+                name: p.name.clone(),
+                attach_nodes: p.attach_nodes.iter().map(node).collect(),
+                surface_node: p.surface_node.as_ref().map(node),
+                ..Default::default()
+            })
+            .collect(),
+        bodies: nova_scripted_client::ground::body_table(&bodies_with_moho()),
+        launch_sites: vec![cp::LaunchSite { name: "LaunchPad".into(), body: 1, latitude: -0.0017, longitude: -1.3013, altitude: 70.0 }],
+    }
+}
+
+/// A place in the Mohole, `x` and `y` metres from its axis (the x of
+/// `nova_terrain`'s `planets::mohole`, and its y): the floor is what is first
+/// met from `from_m` under the mouth, and `plain_m` the ground by the mouth.
+pub fn in_mohole(t: &Terrain, x: f64, y: f64, from_m: f64) -> InCave {
+    let r = t.planet().radius_m;
+    let at = |x: f64, y: f64| V3::new(-x / r, -y / r, 1.0).normalize();
+    let dir = at(x, y);
+    let plain_m = t.height(at(0.0, 1.3 * t.volumes()[0].opening_m).to_array());
+    let open = |h: f64| t.is_open((dir * (r + h)).to_array(), 0.0);
+    let mut floor_m = plain_m - from_m;
+    assert!(open(floor_m), "it is open {from_m} m under the mouth at {x}, {y}");
+    while open(floor_m) {
+        floor_m -= 0.02;
+    }
+    InCave { dir, plain_m, floor_m, along: -V3::X }
 }
 
 impl Rig {
