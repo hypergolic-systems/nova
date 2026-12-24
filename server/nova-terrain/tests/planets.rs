@@ -1008,7 +1008,7 @@ fn eves_landforms_are_not_torn() {
 /// Laythe's rings, its volcanoes and banks, and the edge of its ice.
 #[test]
 fn laythes_landforms_are_not_torn() {
-    for zone in ["Banks", "Volcanoes", "Peaks", "Shores", "Dunes"] {
+    for zone in ["Banks", "Shallows", "Volcanoes", "Peaks", "Shores", "Dunes"] {
         no_tears("Laythe", &in_zone("Laythe", zone, 300));
         no_tears("Laythe", &across_the_edge("Laythe", zone, 100));
     }

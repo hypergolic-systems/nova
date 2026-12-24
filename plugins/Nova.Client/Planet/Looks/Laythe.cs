@@ -4,7 +4,7 @@ namespace Nova.Client.Planet {
   public static partial class Looks {
     static PlanetLook Laythe() => new PlanetLook {
       Planet = "Laythe",
-      Layers = new[] { GroundLayer.Sand, GroundLayer.Volcanic, GroundLayer.RedDust, GroundLayer.Regolith, GroundLayer.Rock, GroundLayer.Snow, GroundLayer.Beach, GroundLayer.Volcanic },
+      Layers = new[] { GroundLayer.Sand, GroundLayer.Volcanic, GroundLayer.RedDust, GroundLayer.Regolith, GroundLayer.Rock, GroundLayer.Snow, GroundLayer.Sand, GroundLayer.Volcanic },
       // Flow over flow of lava.
       Beds = 0.6f,
       Patches = 0.6f,

@@ -17,7 +17,7 @@
 use std::sync::LazyLock;
 
 use crate::landform::{away_from, scattered, Volcano};
-use crate::math::{direction, dot, length, lerp, mask, mask_field, normalize, ranges, scale, smoothstep, unit, warp, warp_field, Detail, Field, Highest, V};
+use crate::math::{cross, direction, dot, length, lerp, mask, mask_field, normalize, ranges, scale, smoothstep, sub, unit, warp, warp_field, Detail, Field, Highest, V};
 use crate::recipe::{broken_where_steep, dunes, land, surfaces, Cover, Frayed, DUNE_WIND};
 use crate::sample::{Air, Planet, Sea, Surface};
 use crate::strokes::{Belt, Strokes};
@@ -276,6 +276,7 @@ fn laythe_land(planet: &Planet, dir: V, _: &mut Detail) -> LaytheLand {
         let room = inland.step(-3_000.0, -16_000.0);
         let mut cones = Highest::default();
         let mut flat = Highest::default();
+        let shoals = std::cell::OnceCell::new();
         scattered(s + 32, dir, r, 46_000.0, |centre, k| {
             let swarm = smoothstep(0.76, 0.68, dot(centre, *DEGRASSE)) * smoothstep(0.02, 0.20, mask(s + 33, scale(centre, r), 420_000.0, 2));
             if unit(k, 2) > 0.62 * swarm {
@@ -287,18 +288,29 @@ fn laythe_land(planet: &Planet, dir: V, _: &mut Detail) -> LaytheLand {
                 let v = Volcano { centre, radius_m, height_m, caldera_m: radius_m * (0.09 + 0.10 * unit(k, 6)), caldera_depth_m: 90.0 + 260.0 * unit(k, 7), hollow: 1.25 + 0.5 * unit(k, 8), seed: k >> 8 };
                 let (up, rock) = v.field(dir, r);
                 cones.add(up);
-                lava = lava.max(rock * smoothstep(400.0, 1_400.0, up.v));
+                lava = lava.max(rock * smoothstep(400.0, 1_400.0, up.v) * room.v);
             } else {
-                // A bank: level a few metres down, its rim a little higher,
-                // sand on that where the waves let it lie.
-                let radius_m = 6_500.0 + 10_500.0 * unit(k, 4);
-                let x = away_from(p, centre, r) * (1.0 / radius_m) + mask_field(k, p, 1.7 * radius_m, 5, 0.56) * 0.80;
-                if x.v < 1.32 && away_from(p, centre, r).v < 21_500.0 {
-                    let here = x.step(1.32, 0.98);
-                    let sand = (x + -0.84).abs().step(0.10, 0.015) * mask_field(k + 1, p, 0.9 * radius_m, 4, 0.55).step(-0.02, 0.16);
-                    let edge = away_from(p, centre, r).step(21_500.0, 18_500.0);
-                    flat.add(edge * here * (Field::flat(-BED_M + 200.0 - 9.0) + x.step(0.80, 0.55) * (-14.0 - 26.0 * unit(k, 5)) + sand * 17.0));
-                    bank = bank.max(smoothstep(1.25, 1.0, x.v) * edge.v * room.v);
+                // A bank: level a few metres down. No two alike: most are
+                // small, some long, some worn through, and few have sand on
+                // their rim, on the side the waves leave it.
+                let radius_m = 3_500.0 + 12_500.0 * unit(k, 4) * unit(k, 9);
+                let shoals = shoals.get_or_init(|| warp_field(s + 34, p, 17_000.0, 6_000.0, 2));
+                let off = sub(shoals.at, scale(centre, r));
+                let side = normalize(cross(centre, [unit(k, 10) - 0.5, unit(k, 11) - 0.5, 0.31]));
+                let long = 1.0 - 0.62 * unit(k, 12);
+                let across = dot(off, side);
+                // (Rounded over its middle.)
+                let d = (dot(off, off) - (1.0 - long * long) * across * across + 300.0 * 300.0).sqrt();
+                let away = shoals.back(Field { v: d, g: scale(sub(off, scale(side, (1.0 - long * long) * across)), 1.0 / d) });
+                let x = away * (1.0 / radius_m) + mask_field(k, p, 1.7 * radius_m, 5, 0.56) * 0.9;
+                let edge = away_from(p, centre, r).step(21_500.0, 16_500.0);
+                if x.v < 1.32 && edge.v > 0.0 {
+                    let worn = mask_field(k + 2, p, 1.1 * radius_m, 3, 0.55) + (0.45 - 0.75 * unit(k, 13));
+                    let here = x.step(1.32, 0.90) * worn.step(-0.10, 0.06);
+                    let rim = if unit(k, 14) < 0.45 { 1.0 } else { 0.0 };
+                    let sand = (x + -0.84).abs().step(0.12, 0.015) * mask_field(k + 1, p, 1.5 * radius_m, 4, 0.55).step(0.0, 0.18) * rim;
+                    flat.add(edge * here * (Field::flat(-BED_M + 200.0 - 10.0 - 22.0 * unit(k, 15)) + x.step(0.80, 0.55) * (-8.0 - 26.0 * unit(k, 5)) + sand * (18.0 + 22.0 * unit(k, 15))));
+                    bank = bank.max(smoothstep(0.55, 0.95, here.v) * edge.v * room.v);
                 }
             }
         });
