@@ -106,10 +106,16 @@ namespace Nova.Client.Planet {
     public GroundChange Change;
     public bool Fresh;
     public float WantedAt = float.MinValue;
-    // The share of its parent's shape it is drawn with.
-    public float Morph;
+    // The share of its parent's shape it is drawn with, and how near it is to
+    // giving way to its parent, 0 to 1: its relief is its parent's by then,
+    // and its own shape is gone before.
+    public float Morph, Leaving;
+    // Drawn only until its children are there.
+    public bool Passing;
     // The distance it is split within, m.
     internal double Reach;
+    // And from the nearest craft's footprint, m.
+    internal double Under;
     internal int ReachedIn = -2, HiddenIn = -2, SplitIn = -2, ForcedIn = -2, AskedIn = -2, BesideIn = -2;
     internal bool Beside;
   }
@@ -147,9 +153,27 @@ namespace Nova.Client.Planet {
     const double JoinMore = 1.09;
     // From this share of its reach outward a patch's children take its shape.
     const double MorphFrom = 0.8;
+    // Ground needs its own shape less far off than its own relief and
+    // textures: beyond this share of the distance it appears at, a patch has
+    // its parent's shape, and is drawn by a quarter of its cells
+    // (PatchGrid.Coarse). It takes that shape over the last tenth of the way.
+    public const double ShapedWithinShare = 0.6;
+    const double ShapeFrom = 0.9;
     // A patch's reach is no more than this share of its parent's: it is then
     // drawn in its own shape before it is split, and the swap is unseen.
     public const double UnderParentAt = 0.6;
+    // Under a craft the ground is to be the server's, which is the finest
+    // patches in their own shape, however far off the camera is. That goes for
+    // the patches its footprint is on and no others. As a craft comes near,
+    // it is a level finer for every StandStep m: a patch comes to its own
+    // shape on the way, and only then gives way to its children, which begin
+    // in that shape. With the camera beyond StandFrom the craft counts as
+    // farther off, StandLess m for each m more: by 3.4 km it no longer
+    // counts. It is a few pixels there, and what is under it less.
+    public const double StandStep = 5.0, StandFrom = 2000.0;
+    const double StandLess = 0.05;
+    // Ground that leaves out no more than this, m, need not be finer there.
+    const double StandWithin = 0.01;
     // A cave is one, and not a pit, within this distance of its opening, m.
     // (The Mun's is 70 m across: 2 degrees.)
     public const double CaveAt = 2000.0;
@@ -161,6 +185,14 @@ namespace Nova.Client.Planet {
       if (level < Curved) return least;
       return Math.Max(least, Math.Min(Math.Min(side * roughAt, errorM / Rough), mostM));
     }
+    // The share of its parent's shape a patch has at a distance, m, whose own
+    // children take over within `reach` m, and which took over from its
+    // parent within `parents` m. It is in its own shape before it is split.
+    public static float ShapeOf(double distance, double reach, double parents, double share) =>
+      (float)Math.Max(0.0, Math.Min(1.0, (distance / Math.Max(reach * JoinMore / ShapeFrom, parents * share) - ShapeFrom) / (1.0 - ShapeFrom)));
+    // Whether a patch in this share of its parent's shape is drawn by
+    // PatchGrid.Coarse: only once there is nothing left of its own.
+    public static bool Few(float morph) => morph >= 1f;
     public static float MorphOf(double distance, double reach) => (float)Math.Max(0.0, Math.Min(1.0, (distance / reach - MorphFrom) / (1.0 - MorphFrom)));
     // Where a coordinate is on the repeating textures: in [0, period).
     public static float Wrap(double x) {
@@ -173,10 +205,20 @@ namespace Nova.Client.Planet {
     public readonly PatchNode[] Roots = new PatchNode[6];
     public static PatchMesh Handed(uint vertices, uint indices) => vertices == 0 ? PatchMesh.Failed : indices == 0 ? PatchMesh.Empty : PatchMesh.Triangles;
 
-    // The two of them that its tests set.
-    public double Finest = RoughAt, UnderParent = UnderParentAt;
+    // Those of them that its tests set.
+    public double Finest = RoughAt, UnderParent = UnderParentAt, ShapedWithin = ShapedWithinShare;
     readonly Func<PatchNode> make;
     readonly Dictionary<PatchKey, PatchNode> all = new Dictionary<PatchKey, PatchNode>();
+
+    // What craft stand on or are near: a circle on the ground, its middle
+    // about the planet's centre, m, and how much farther than that the craft
+    // still is. Set before a Select.
+    public struct Footprint {
+      public Vec3 Middle;
+      public double Radius, Off;
+    }
+    public readonly List<Footprint> Standing = new List<Footprint>();
+    readonly List<Footprint> stands = new List<Footprint>();
 
     // Told of each place added to the tree and taken out of it.
     public Action<PatchNode> Added, Removed;
@@ -269,14 +311,20 @@ namespace Nova.Client.Planet {
       Wanted.Clear();
       Whole = Settled = true;
       Known = Math.PI;
+      stands.Clear();
+      foreach (Footprint f in Standing) {
+        double off = f.Off + StandLess * Math.Max(0.0, (eye - f.Middle).Length - StandFrom);
+        if (off < StandStep * MaxLevel) stands.Add(new Footprint { Middle = f.Middle, Radius = f.Radius, Off = off });
+      }
       double d = eye.Length, lowest = Radius - MaxRelief, highest = Radius + MaxRelief;
       horizon = Math.Sqrt(Math.Max(0.0, d * d - lowest * lowest)) + Math.Sqrt(highest * highest - lowest * lowest);
       next.Clear();
       foreach (PatchNode n in Roots) {
         n.WantedAt = now;
         n.ReachedIn = frame;
+        n.Under = Under(n);
         if (Hidden(n)) Leave(n);
-        else if (n.Built) { n.Morph = 0f; next.Add(n); }
+        else if (n.Built) { n.Morph = n.Leaving = 0f; next.Add(n); }
         else { Whole = Settled = false; if (!n.Failed && !n.Fresh) Want(n, 1e9f); }
       }
       Opened = false;
@@ -319,7 +367,7 @@ namespace Nova.Client.Planet {
     // The patches the opening is in, all of them split or none.
     void Open() {
       bool all = near && Cave.Built && mouths.Count == holed.Count;
-      if (near) foreach (PatchNode n in mouths) all &= Prepared(n, (eye - n.Middle).Length) & Besides(n);
+      if (near) foreach (PatchNode n in mouths) all &= Prepared(n) & Besides(n);
       foreach (PatchNode n in mouths) if (all) Split(n, (eye - n.Middle).Length); else Drawn.Add(n);
       Opened = all;
     }
@@ -344,14 +392,45 @@ namespace Nova.Client.Planet {
     // Whether `n` was wanted by the last Select.
     public bool IsWanted(PatchNode n) => n.AskedIn == frame;
 
+    // A patch this near a footprint is split, m.
+    double Within(PatchNode n) => StandStep * (MaxLevel - n.Key.Level);
+
+    // How far a patch is from the nearest craft's footprint, m; 0 where one is
+    // on it.
+    double Under(PatchNode n) {
+      double least = double.MaxValue, half = 1.0 / (1u << (int)n.Key.Level), x = (2.0 * n.Key.X + 1.0) * half - 1.0, y = (2.0 * n.Key.Y + 1.0) * half - 1.0;
+      foreach (Footprint f in stands) {
+        double from = f.Middle.Length, ahead = f.Middle.Dot(Cube.Centre[n.Key.Face]);
+        // Such a face is far from it, and its plane does not show it.
+        if (ahead < 0.3 * from) continue;
+        double u = f.Middle.Dot(Cube.X[n.Key.Face]) / ahead, v = f.Middle.Dot(Cube.Y[n.Key.Face]) / ahead;
+        // From it to the patch in u and v, whose axes lean on each other
+        // toward a cube's corner.
+        double du = Math.Max(x - half, Math.Min(x + half, u)) - u, dv = Math.Max(y - half, Math.Min(y + half, v)) - v;
+        if (du != 0.0 || dv != 0.0) {
+          double E = 1.0 + v * v, F = -u * v, G = 1.0 + u * u;
+          double su = Math.Max(x - half - u, Math.Min(x + half - u, -F * dv / E)), sv = Math.Max(y - half - v, Math.Min(y + half - v, -F * du / G));
+          double Square(double p, double q) => E * p * p + 2.0 * F * p * q + G * q * q;
+          if (dv == 0.0 || (du != 0.0 && Square(du, sv) < Square(su, dv))) dv = sv; else du = su;
+        }
+        Vec3 nearest = Cube.Direction(n.Key.Face, u + du, v + dv);
+        least = Math.Min(least, Math.Max(0.0, (nearest * from - f.Middle).Length - f.Radius) + f.Off);
+      }
+      return least;
+    }
+
+    double ReachOf(PatchNode n, PatchNode parent) => ReachOf(n.Side, n.Key.Level, n.ErrorM, parent != null ? parent.Reach * UnderParent : double.MaxValue, Finest);
+
     void Visit(PatchNode n) {
       double d = (eye - n.Middle).Length;
       n.WantedAt = now;
-      n.Reach = ReachOf(n.Side, n.Key.Level, n.ErrorM, n.Parent != null ? n.Parent.Reach * UnderParent : double.MaxValue, Finest);
+      n.Reach = ReachOf(n, n.Parent);
+      n.Passing = false;
       if (n.Key.Level + 1 == MaxLevel && holed.Contains(n.Key)) { mouths.Add(n); return; }
       bool split = n.Key.Level < MaxLevel
-        && (n.Key.Level < 2 || (near && way.Contains(n.Key)) || n.ForcedIn >= frame - 1 || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
-      if (!split || !Prepared(n, d) | !Besides(n)) Drawn.Add(n);
+        && (n.Key.Level < 2 || (near && way.Contains(n.Key)) || n.ForcedIn >= frame - 1 || (n.Under < Within(n) && n.ErrorM > StandWithin) || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
+      n.Passing = split && !Prepared(n) | !Besides(n);
+      if (!split || n.Passing) Drawn.Add(n);
       else Split(n, d);
     }
 
@@ -362,7 +441,18 @@ namespace Nova.Client.Planet {
       foreach (PatchNode c in n.Children) {
         c.ReachedIn = frame;
         if (c.HiddenIn == frame) { Leave(c); continue; }
-        c.Morph = morph;
+        c.Morph = c.Leaving = morph;
+        if (n.Key.Level >= Curved && morph < 1f) {
+          double own = c.Key.Level < MaxLevel ? ReachOf(c, n) : 0.0;
+          c.Morph = Math.Max(morph, ShapeOf((eye - c.Middle).Length, own, n.Reach, ShapedWithin));
+        }
+        // What a craft is on is on its parent too.
+        c.Under = n.Under < Within(n) ? Under(c) : double.MaxValue;
+        if (c.Under < Within(n)) {
+          float share = (float)Math.Max(0.0, (c.Under - Within(c)) / StandStep);
+          c.Morph = Math.Min(c.Morph, share);
+          c.Leaving = Math.Min(c.Leaving, share);
+        }
         next.Add(c);
       }
     }
@@ -374,7 +464,7 @@ namespace Nova.Client.Planet {
     }
 
     // The largest on the screen first, those behind the camera last.
-    float Urgency(PatchNode n) {
+    public float Urgency(PatchNode n) {
       Vec3 v = n.Middle - eye;
       double away = v.Length;
       float p = (float)(n.Side / Math.Max(away, n.Side * 0.1));
@@ -382,7 +472,7 @@ namespace Nova.Client.Planet {
     }
 
     // Whether all four children can be drawn; those that cannot are wanted.
-    bool Prepared(PatchNode n, double d) {
+    bool Prepared(PatchNode n) {
       Divide(n);
       bool all = true;
       foreach (PatchNode c in n.Children) {

@@ -78,7 +78,7 @@
 //               do not blend from one material to the next; colours do.
 //
 // Texture samples a pixel in the base pass, _Noise and the relief among them:
-// 28 at most in the views of views.sh and 4 to 12 in the mean (build.sh draw
+// 28 at most in the views of views.sh and 4 to 11 in the mean (build.sh draw
 // counts them).
 Shader "Nova/Terrain" {
   Properties {

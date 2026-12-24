@@ -99,6 +99,8 @@ namespace Nova.Client.Planet {
       public int Frames, Uploads, Built, Released, Failed;
       public int Judged;
       public double HideMs, WorstHideMs;
+      // The sea's, of the last frame.
+      public double SeaMs;
       public double Ms, WorstMs, UploadMs, WorstUploadMs, SelectMs, BuildMs, WorstBuildMs;
       public long Garbage;
       // What each piece of the cave's mesh took, ms.
@@ -173,6 +175,7 @@ namespace Nova.Client.Planet {
       }
       listMs = 0.0;
       watch?.Frame(this, camera, at);
+      trace?.Frame(this);
     }
 
     double HideTo(NovaTerrain.Ground at) => globes.Find(g => g.Ground == at)?.HideTo ?? 0.0;
@@ -192,7 +195,9 @@ namespace Nova.Client.Planet {
       double beforeSelect = clock.Elapsed.TotalMilliseconds;
       Select(camera);
       LayReliefs(globe);
+      double beforeSea = clock.Elapsed.TotalMilliseconds;
       Sea.Draw(ground, eye, camera, opacity, shown);
+      figures.SeaMs = clock.Elapsed.TotalMilliseconds - beforeSea;
       // And what a new list took earlier in the frame (Change).
       double ms = clock.Elapsed.TotalMilliseconds + listMs;
       figures.SelectMs += clock.Elapsed.TotalMilliseconds - beforeSelect;
@@ -421,12 +426,78 @@ namespace Nova.Client.Planet {
       return true;
     }
 
+    // Ground is got ready under craft lower than this, m: before they are on it.
+    const double StandM = 40.0;
+    // Round a craft's box, m: legs, which reach out of it, and its motion
+    // until its box is next looked at.
+    const float StandRoundM = 3f;
+    // For the test hooks.
+    internal static bool NoneStand;
+    // The box round each craft's parts, in the axes of its root.
+    sealed class Box { public int Parts; public float At; public Bounds Of; }
+    readonly Dictionary<Vessel, Box> boxes = new Dictionary<Vessel, Box>();
+    readonly List<Vessel> gone = new List<Vessel>();
+    static readonly Dictionary<string, Bounds> partBoxes = new Dictionary<string, Bounds>();
+
+    static Bounds PartBox(Part part) {
+      if (part.partInfo == null || part.partInfo.partPrefab == null) return new Bounds(Vector3.zero, Vector3.one);
+      if (!partBoxes.TryGetValue(part.partInfo.name, out Bounds b)) partBoxes[part.partInfo.name] = b = Nova.Client.Install.BoxOf(part.partInfo.partPrefab);
+      return b;
+    }
+
+    static Vector3 Corner(Bounds b, int i) => b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
+
+    Bounds BoxOf(Vessel vessel) {
+      if (!boxes.TryGetValue(vessel, out Box box)) boxes[vessel] = box = new Box { Parts = -1 };
+      if (box.Parts == vessel.parts.Count && now - box.At < 1f && now >= box.At) return box.Of;
+      Matrix4x4 to = vessel.transform.worldToLocalMatrix;
+      var of = new Bounds(Vector3.zero, Vector3.zero);
+      foreach (Part part in vessel.parts) {
+        if (part == null) continue;
+        Bounds own = PartBox(part);
+        Matrix4x4 m = to * part.transform.localToWorldMatrix;
+        for (int i = 0; i < 8; i++) of.Encapsulate(m.MultiplyPoint3x4(Corner(own, i)));
+      }
+      box.Parts = vessel.parts.Count; box.At = now; box.Of = of;
+      return of;
+    }
+
+    // Where craft stand, for the tree: the circle on the ground round the box
+    // of each.
+    void Stand(PatchTree tree) {
+      tree.Standing.Clear();
+      if (!HighLogic.LoadedSceneIsFlight || NoneStand) { boxes.Clear(); return; }
+      List<Vessel> loaded = FlightGlobals.VesselsLoaded;
+      foreach (Vessel known in boxes.Keys) if (known == null || !loaded.Contains(known)) gone.Add(known);
+      foreach (Vessel v in gone) boxes.Remove(v);
+      gone.Clear();
+      foreach (Vessel vessel in loaded) {
+        if (vessel.mainBody != ground.Body) continue;
+        Vector3d root = InBody(ground.Body, vessel.transform.position), up = root.normalized;
+        // Far up its box does not matter.
+        if (root.magnitude - ground.Info.Radius > ground.Info.MaxRelief + 1000.0) continue;
+        Bounds box = BoxOf(vessel);
+        Vector3d middle = InBody(ground.Body, vessel.transform.TransformPoint(box.center));
+        up = middle.normalized;
+        double round = 0.0, low = 0.0;
+        for (int i = 0; i < 8; i++) {
+          Vector3d c = InBody(ground.Body, vessel.transform.TransformPoint(Corner(box, i))) - middle;
+          double high = Vector3d.Dot(c, up);
+          low = Math.Min(low, high);
+          round = Math.Max(round, (c - up * high).magnitude);
+        }
+        double surface = ground.Radius(up), above = middle.magnitude + low - surface;
+        tree.Standing.Add(new PatchTree.Footprint { Middle = V(up * surface), Radius = round + StandRoundM, Off = Math.Max(0.0, above - StandM) });
+      }
+    }
+
     void Select(Camera camera) {
       List<Patch> last = before;
       before = shown;
       shown = last;
       shown.Clear();
       PatchTree tree = globe.Tree;
+      Stand(tree);
       tree.Select(V(eye), V((Vector3d)(Quaternion.Inverse(ground.Body.bodyTransform.rotation) * camera.transform.forward)), now);
       Judge(tree);
       Material[] drawn = opacity > 0f ? globe.Drawing : globe.Hiding;
@@ -435,8 +506,9 @@ namespace Nova.Client.Planet {
         PatchNode n = tree.Drawn[i];
         if (hidden[i] != 0) continue;
         Patch p = ((Node)n).Patch;
-        PatchPool.SetMorph(p, n.Morph);
+        PatchPool.SetMorph(p, n.Morph, n.Leaving);
         PatchPool.Draw(p, drawn);
+        if (!p.Shown) p.ShownIn = frame;
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);
@@ -537,7 +609,8 @@ namespace Nova.Client.Planet {
     // as the GPU takes it) are above the finest ground there, along the
     // vertical; the same of the vertices themselves; and how far a puppet
     // would be placed from there (Puppet.PlaceAt's frame rule).
-    internal static object HookCheck(int places, double within) {
+    // `craft`: about the active vessel, and not beneath the camera.
+    internal static object HookCheck(int places, double within, bool craft) {
       PlanetView v = instance;
       if (v == null || v.ground == null) return null;
       if (!PatchPool.Readable) throw new InvalidOperationException("the meshes cannot be read back: start KSP with NOVA_TERRAIN_READABLE=1");
@@ -545,7 +618,7 @@ namespace Nova.Client.Planet {
       // The hook runs in Update, after stock moved the body and before this
       // frame's LateUpdate, which is what is drawn.
       v.Place();
-      Vector3d under = v.eye.normalized, east = Vector3d.Cross(under, Vector3d.up).normalized, north = Vector3d.Cross(east, under);
+      Vector3d under = (craft ? InBody(body, FlightGlobals.ActiveVessel.transform.position) : v.eye).normalized, east = Vector3d.Cross(under, Vector3d.up).normalized, north = Vector3d.Cross(east, under);
       var random = new System.Random(1);
       double sum = 0, worst = 0, worstVertex = 0, worstPuppet = 0;
       int found = 0, finest = 0;
@@ -560,7 +633,7 @@ namespace Nova.Client.Planet {
         worstPuppet = Math.Max(worstPuppet, (puppet - InWorld(body, dir * ground)).magnitude);
         foreach (Patch p in v.shown) {
           if (p.Mesh == null || (p.Centre - dir * ground).magnitude > p.Mesh.bounds.size.magnitude) continue;
-          Vector3[] vertices = p.Mesh.vertices;
+          Vector3[] vertices = Corners(p);
           int[] t = p.Mesh.triangles;
           Matrix4x4 m = p.Transform.localToWorldMatrix;
           for (int k = 0; k < t.Length; k += 3) {
@@ -604,11 +677,14 @@ namespace Nova.Client.Planet {
       return sorted[Math.Min(n - 1, (int)(share * n))];
     }
 
-    internal static object Hook(bool reset, double rough) {
+    internal static object Hook(bool reset, double rough, double shaped) {
       PlanetView v = instance;
       if (v == null) return null;
       // How far off rough ground is split, sides: to measure by.
       if (rough > 0) foreach (Globe g in v.globes) g.Tree.Finest = rough;
+      // Within which share of its reach ground has its own shape; 1: as it
+      // would be without PatchTree.ShapedWithinShare, and drawn by all cells.
+      if (shaped > 0) { PatchPool.NeverCoarse = shaped >= 1; foreach (Globe g in v.globes) g.Tree.ShapedWithin = shaped; foreach (Patch p in v.shown) p.Morph = -1f; }
       if (v.ground == null) return new Dictionary<string, object> { ["body"] = null };
       Figures f = v.figures;
       Native.nt_stats(v.ground.Handle, out Native.Stats s);
@@ -628,7 +704,7 @@ namespace Nova.Client.Planet {
       kept = held - kept;
       double frames = Math.Max(1, f.Frames), seconds = Math.Max(1e-3, Time.realtimeSinceStartup - f.Since);
       var answer = new Dictionary<string, object> {
-        ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["waiting_for"] = v.waitingFor,
+        ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["coarse"] = v.shown.FindAll(p => p.Coarse).Count, ["never_coarse"] = v.shown.FindAll(p => !p.HasCoarse && p.Mesh != null).Count, ["waiting_for"] = v.waitingFor + v.reliefsDue, ["meshes_waiting"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
         ["drawn"] = v.shown.Count, ["hidden"] = v.hiddenCount, ["judged"] = f.Judged, ["hide_ms"] = f.HideMs / Math.Max(1, f.Judged), ["hide_ms_a_frame"] = f.HideMs / Math.Max(1, f.Frames), ["worst_hide_ms"] = f.WorstHideMs, ["held"] = held - kept, ["empty"] = empty, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
         ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,

@@ -127,7 +127,10 @@ struct Texel { float4 colour; float2 slope; };
 
 // A tile laid side by side would show, so each place takes the tile moved by
 // one of several shifts, chosen by a smooth field in cells of half a tile:
-// two shifts are blended where the field passes from one to the next.
+// two shifts are blended where the field passes from one to the next. BLEND is
+// where that begins, and where one scale gives way to the next: a pixel there
+// costs twice as much.
+#define BLEND 0.41
 uint hash (uint3 v) {
   v = v * 1664525u + 1013904223u;
   v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
@@ -302,13 +305,16 @@ Ground ground (v2f i) {
   p.planes = max(abs(n) - 0.5, 0);
   p.planes *= p.planes;
   p.planes /= p.planes.x + p.planes.y + p.planes.z;
+  // A share this small cannot be seen.
+  p.planes = max(p.planes - 0.06, 0);
+  p.planes /= p.planes.x + p.planes.y + p.planes.z;
 
   // Tiles grow with distance: from an eighth to a half as wide as they are far.
   float away = distance(_WorldSpaceCameraPos, i.world);
   float x = clamp(log2(max(away, 0.1) / 8) / log2(5.0), -1, 5);
   float fine = FINEST - 1 - x;
   int level = min((int)floor(fine), FINEST);
-  float finer = smoothstep(0.38, 0.62, fine - level);
+  float finer = smoothstep(BLEND, 1 - BLEND, fine - level);
   float3 coarse = scale(level), close = scale(level + 1);
   // Four candidates, two scales with two shifts each: the share of each, the
   // number of its shift, and which scale. The two that count most are drawn,
@@ -320,13 +326,13 @@ Ground ground (v2f i) {
   else if (tap.x > next.x) { rest = next.x; next = tap; } \
   else rest = max(rest, tap.x);
   [branch] if (finer < 1) {
-    float v = field(level, coarse.z, p.at, p.offset), low = floor(v), high = smoothstep(0.38, 0.62, v - low);
+    float v = field(level, coarse.z, p.at, p.offset), low = floor(v), high = smoothstep(BLEND, 1 - BLEND, v - low);
     patchy += (1 - finer) * (v / 9 - 0.5);
     float3 one = float3((1 - finer) * (1 - high), low, 0), two = float3((1 - finer) * high, low + 1, 0);
     TAP(one) TAP(two)
   }
   [branch] if (finer > 0) {
-    float v = field(level + 1, close.z, p.at, p.offset), low = floor(v), high = smoothstep(0.38, 0.62, v - low);
+    float v = field(level + 1, close.z, p.at, p.offset), low = floor(v), high = smoothstep(BLEND, 1 - BLEND, v - low);
     patchy += finer * (v / 9 - 0.5);
     float3 one = float3(finer * (1 - high), low, 1), two = float3(finer * high, low + 1, 1);
     TAP(one) TAP(two)
@@ -389,7 +395,7 @@ Ground ground (v2f i) {
     detail *= exp2(0.75 * beds(height + 28 * field(0, 1, p.at, p.offset), pixel) * faced * _Detail * fades);
   }
   // Last, for a relief has the ground's own colours.
-  tint *= lerp(1, lawn(_Up.xyz * _Up.w + i.at.xyz), w0.x);
+  [branch] if (_LawnAt.w > 0 && w0.x > 0) tint *= lerp(1, lawn(_Up.xyz * _Up.w + i.at.xyz), w0.x);
   g.albedo = LinearToGammaSpace(tint) * max(detail, 0);
   float3 lean = (la * shown.x + lb * shown.y) * (lerp(0.85, 1.4, rocky) * _NormalStrength * fades / (1 + lerp(0.35, 0.12, max(rocky, grown)) * max(x, 0)));
   // No axis' texture may tip the ground along that axis's own normal.
@@ -403,8 +409,10 @@ float4 base (v2f i) : SV_Target {
   float3 n = mul((float3x3)unity_ObjectToWorld, g.normal), up = mul((float3x3)unity_ObjectToWorld, g.up);
   float3 sun = _WorldSpaceLightPos0.xyz;
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * i.tint.w) * sunlight_through(i.at.w);
-  light += max(ShadeSH9(float4(n, 1)), 0);
+  float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * i.tint.w);
+  [branch] if (_AirShape.w > 0) light *= sunlight_through(i.at.w);
+  // KSP's is the same from every side; what this leaves out of ShadeSH9 is 0.
+  light += max(LinearToGammaSpace(SHEvalLinearL0L1(float4(n, 1))), 0);
 #ifdef VERTEXLIGHT_ON
   light += Shade4PointLights(unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0,
     unity_LightColor[0].rgb, unity_LightColor[1].rgb, unity_LightColor[2].rgb, unity_LightColor[3].rgb,
@@ -417,7 +425,7 @@ float4 base (v2f i) : SV_Target {
   [branch] if (_HazeDensity > 0) {
     float3 glow = _HazeColour.rgb * (_LightColor0.rgb * saturate(dot(up, sun) * 2 + 0.2));
     c = lerp(c, glow, i.air.w);
-  } else c = through_air(c, i.air, 1);
+  } else [branch] if (_AirShape.w > 0) c = through_air(c, i.air, 1);
   return float4(c, _Opacity);
 }
 
