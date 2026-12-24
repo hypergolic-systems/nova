@@ -41,7 +41,7 @@ pub fn moho() -> Planet {
         ],
         surface: moho_surface,
         surfaces: |planet, grid| surfaces(planet, grid, moho_land, moho_ground),
-        source: concat!(include_str!("moho.rs"), include_str!("path.rs")).as_bytes(),
+        source: concat!(include_str!("moho.rs"), include_str!("path.rs"), include_str!("mohole.rs")).as_bytes(),
     }
 }
 
@@ -189,9 +189,11 @@ fn kept(c: V, r: f64) -> f64 {
 
 /// How far from the pole the vent and its ground reach, m.
 const VENT_M: f64 = 9_000.0;
-/// How high the ground at its lip is, and its floor.
+/// How high the ground at its lip is, and the bench its funnel ends in. Under
+/// that it is a volume (`mohole.rs`), whose floor is at some 190 m.
 const LIP_M: f64 = 5_000.0;
-const FLOOR_M: f64 = 192.0;
+const BENCH_M: f64 = 990.0;
+const SAG_M: f64 = 16.0;
 
 fn moho_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let land = moho_land(planet, dir, detail);
@@ -396,16 +398,16 @@ fn moho_ground(planet: &Planet, dir: V, land: &MohoLand, detail: &mut Detail) ->
         }
     }
 
-    // The vent itself: a funnel, and under it a shaft with a flat floor.
+    // The vent itself: a funnel down to a bench, which sags to the hole in it.
     if vent < 3_200.0 {
         let round = scale([p[0], p[1], 0.0], 1.0 / vent.max(1.0));
         let grow = smoothstep(0.0, 300.0, vent);
         let lobed = vent * (1.0 + grow * (0.07 * noise(s + 80, scale(round, 1.7)) + 0.035 * noise(s + 81, scale(round, 5.3))));
         let w = detail.shown(1_600.0);
         let deep = 0.12 * smoothstep(2_400.0, 800.0, lobed) + 0.88 * smoothstep(880.0, 210.0, lobed);
-        detail.omitted_m += (1.0 - w) * (LIP_M - FLOOR_M) * smoothstep(3_200.0, 2_400.0, vent) + 0.02 * (LIP_M - FLOOR_M) * w * smoothstep(0.0, 0.1, deep) * (1.0 - detail.shown(300.0));
-        // What lies on its floor is small.
-        h = lerp(h, LIP_M + (h - LIP_M) * lerp(1.0, 0.12, deep) - (LIP_M - FLOOR_M) * deep, w);
+        detail.omitted_m += (1.0 - w) * (LIP_M - BENCH_M + SAG_M) * smoothstep(3_200.0, 2_400.0, vent) + 0.02 * (LIP_M - BENCH_M) * w * smoothstep(0.0, 0.1, deep) * (1.0 - detail.shown(300.0));
+        // What lies on the bench is small.
+        h = lerp(h, LIP_M + (h - LIP_M) * lerp(1.0, 0.12, deep) - (LIP_M - BENCH_M) * deep - SAG_M * smoothstep(230.0, 70.0, vent), w);
     }
 
     let fray = Frayed::at(s + 90, p, 4_200.0, detail);

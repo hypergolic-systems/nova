@@ -1,6 +1,6 @@
 //! A patch of the surface as triangles.
 
-use crate::math::{add, cross, dot, length, scale, sub, V};
+use crate::math::{add, cross, dot, length, normalize, scale, sub, V};
 use crate::sample::{Sample, Terrain, MATERIALS};
 use crate::volume::{corner_kept, Rim};
 use crate::sphere::{PatchKey, CELLS};
@@ -25,6 +25,9 @@ pub struct PatchMesh {
     /// The parent's normal there, between its vertices as a renderer has it
     /// (so not of length one).
     pub morph_normals: Vec<[f32; 3]>,
+    /// Of each vertex of a volume with hot rock, how hot it is and how much
+    /// of the light of what is hot comes to it, 0 to 1. Else empty.
+    pub glow: Vec<[f32; 2]>,
     /// Anticlockwise seen from the sky.
     pub triangles: Vec<[u32; 3]>,
     /// The farthest vertex from the centre, m.
@@ -152,7 +155,7 @@ impl Terrain {
                 }
             }
         }
-        PatchMesh { centre, morph, morph_normals, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
+        PatchMesh { centre, glow: Vec::new(), morph, morph_normals, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
     }
 
     /// How far below each vertex of a patch's four sides (`y` along x = 0 and
@@ -220,7 +223,20 @@ impl Terrain {
                     hang[k + 1] = hang[k + 1].max(under);
                 }
             }
-            hang.map(|d| (spacing + 3.0 * left_out).max(d + 0.25 * spacing) as f32)
+            let mut hang = hang.map(|d| (spacing + 3.0 * left_out).max(d + 0.25 * spacing));
+            // In a cave under it a skirt would be seen: it ends in the roof.
+            // (A patch coarser than these is not drawn over one that is near;
+            // and beside a shallow one no skirt is long enough.)
+            if key.level + 1 >= self.planet().max_level && self.volumes_under(key).iter().any(|i| self.volumes()[*i].is_deep()) {
+                for (k, hang) in hang.iter_mut().enumerate() {
+                    let p = add(mesh.centre, mesh.positions[vertex(k)].map(|c| c as f64));
+                    let roof = self.roof_m(normalize(p), length(p) - r, *hang);
+                    if *hang > roof + 1.0 {
+                        *hang = roof.max(spacing);
+                    }
+                }
+            }
+            hang.map(|d| d as f32)
         })
     }
 

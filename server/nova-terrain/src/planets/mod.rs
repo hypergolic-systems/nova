@@ -3,6 +3,7 @@
 
 use crate::sample::Planet;
 
+pub(crate) mod mohole;
 mod path;
 
 macro_rules! planets {
