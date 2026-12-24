@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using Nova.Client.Planet;
 using UnityEngine;
 
 // Draws the views build.sh exported: a line of views.txt is
@@ -22,12 +23,13 @@ public static class Pictures {
       Func<Vector3> v3 = () => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
       int count = r.ReadInt32();
       float radius = r.ReadSingle();
-      Vector3 up = v3(), ahead = v3();
+      Vector3 up = v3(), ahead = v3(), level = v3();
       var palette = new Vector4[8];
       for (int i = 0; i < 8; i++) palette[i] = v3();
-      using (var s = new Scene(planet == "Kerbin" ? Scene.Kerbin : planet == "Mun" ? Scene.Mun : Scene.Duna, palette)) {
+      var look = Looks.Of(planet);
+      if (look == null) throw new Exception("nothing says how " + planet + " looks (Looks.cs)");
+      using (var s = new Scene(look, palette)) {
         s.ground.SetFloat("_PlanetRadius", radius);
-        s.ground.SetFloat("_Patches", planet == "Kerbin" ? 1 : planet == "Duna" ? 0.7f : 0);
         var relief = File.Exists(path + ".relief") ? new BinaryReader(File.OpenRead(path + ".relief")) : null;
         float nearest = 1e9f, farthest = 0, high_up = 0;
         for (int k = 0; k < count; k++) {
@@ -53,15 +55,14 @@ public static class Pictures {
           var made = s.Patch(mesh, at, offset, up4, morph);
           if (relief != null) Scene.Relief(made, relief, morph);
         }
-        var level = Vector3.ProjectOnPlane(ahead, up).normalized;
         var toSun = Quaternion.AngleAxis(bearing, up) * level * Mathf.Cos(high * Mathf.Deg2Rad) + up * Mathf.Sin(high * Mathf.Deg2Rad);
         s.sun.transform.rotation = Quaternion.LookRotation(-toSun, up);
-        s.camera.transform.rotation = Quaternion.LookRotation(ahead, up);
+        s.camera.transform.rotation = Quaternion.LookRotation(ahead, up * Vector3.Dot(ahead, level) - level * Vector3.Dot(ahead, up));
         s.camera.fieldOfView = fov;
         s.camera.nearClipPlane = Mathf.Max(0.3f, nearest * 0.4f);
         s.camera.farClipPlane = farthest * 1.1f;
         QualitySettings.shadowDistance = Mathf.Clamp(nearest * 60, 300, 10000);
-        if (air > 0) { s.Air(planet, radius); s.Sky(up, high_up, toSun); }
+        if (air > 0 && look.SkyTop > 0) { s.Air(planet, radius); s.Sky(up, high_up, toSun); }
         var shot = s.Shoot(w, h, 4);
         var samples = s.Samples(w, h);
         File.WriteAllBytes(path + ".png", shot.EncodeToPNG());

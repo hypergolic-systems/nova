@@ -30,7 +30,7 @@ echo "building $(git -C "$src" log -1 --format='%h %s')"
   uvx --from cargo-zigbuild --with ziglang cargo-zigbuild build --release -p nova-terrain-ffi -p nova-server --target x86_64-apple-darwin
   bundle=target/terrain-shaders/bundles/macos/nova-terrain
   # Unity takes minutes: only for other sources than the last bundle's.
-  sources=$(git rev-parse HEAD:tools/terrain-shaders)
+  sources=$(git rev-parse HEAD:tools/terrain-shaders; git rev-parse -q --verify HEAD:tools/gas-giant || true)
   if [ ! -f "$bundle" ] || [ "$(cat target/terrain-shaders/built-from 2> /dev/null)" != "$sources" ]; then
     rm -f target/terrain-shaders/built-from
     tools/terrain-shaders/build.sh
@@ -49,9 +49,11 @@ cp "$src/plugins/Nova.Client/build/Mono.CSharp.dll" "$nova/0Mono.CSharp.dll"
 cp "$src/target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib" "$nova/libNovaTerrain.dylib"
 cp "$src/target/x86_64-apple-darwin/release/nova-server" "$nova/bin/"
 cp "$src/target/terrain-shaders/bundles/macos/nova-terrain" "$nova/"
-# The sea's bundle and the lava's, where the commit has them.
+# The sea's bundle, the lava's, the caves' and Jool's, where the commit has them.
 if [ -f "$src/tools/terrain-shaders/unity/Assets/Nova/Sea.shader" ]; then cp "$src/target/terrain-shaders/bundles/macos/nova-sea" "$nova/"; fi
 if [ -f "$src/tools/terrain-shaders/unity/Assets/Nova/Lava.shader" ]; then cp "$src/target/terrain-shaders/bundles/macos/nova-lava" "$nova/"; fi
+if [ -f "$src/tools/terrain-shaders/unity/Assets/Nova/CaveGlow.shader" ]; then cp "$src/target/terrain-shaders/bundles/macos/nova-cave" "$nova/"; fi
+if [ -d "$src/tools/gas-giant" ]; then cp "$src/target/gas-giant/bundles/macos/nova-jool" "$nova/"; fi
 cp -R "$src/data" "$nova/Data"
 for d in "$src"/parts/*/; do
   case $(basename "$d") in build | defs | nova_parts | tests) ;; *) cp -R "$d" "$nova/Parts/" ;; esac

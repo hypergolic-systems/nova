@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::mem::MaybeUninit;
 
+#[path = "../../nova-terrain/tests/common/mod.rs"]
+mod common;
+
 use nova_terrain::math::{add, cross, dot, length as len, normalize as norm, scale, sub, V};
 use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain, CELLS};
 use nova_terrain_ffi::*;
@@ -183,6 +186,8 @@ fn ground_is_seen_out_of_a_skylight() {
 fn what_is_told_to_be_hidden_is_behind_drawn_ground() {
     let mut places = 0;
     let all = [("Kerbin", -1.651, -130.329), ("Kerbin", -0.0972, -74.52), ("Mun", 28.602, 142.412), ("Duna", -8.621, -35.292)];
+    // And two places of every planet, whatever is there.
+    let all = all.into_iter().chain(common::planets().iter().flat_map(|p| [(p.name, 37.0, 101.0), (p.name, -52.0, -12.0)])).collect::<Vec<_>>();
     for (planet, lat, lon) in all {
         let (h, t) = open(planet);
         let (la, lo) = (f64::to_radians(lat), f64::to_radians(lon));

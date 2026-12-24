@@ -4,10 +4,18 @@
 # ///
 """The ground's textures, from noise and seeds alone.
 
-    uv run make_textures.py <output directory> [--size 1024] [--only rock,sand]
+    uv run make_textures.py <output directory> [--size 1024] [--only rock,sand] [--stale]
 
-For each layer, in the order of LAYERS (the order in the texture array, which
-Terrain.shader's `_LayerOf` counts by): <n>-<name>-albedo.png, whose alpha is
+--stale makes only what is missing or older than what makes it.
+
+The layers and their order in the texture array, which Terrain.shader's
+`_LayerOf` counts by, are the client's list, plugins/Nova.Client/Planet/Looks/
+GroundLayer.cs: `RedDust` there is `red_dust` here, a function in this file or
+in one of its own, layers/red_dust.py. Such a file is run as if it stood here:
+it may use everything above LAYERS, and says how its ground is shown in
+sheet pictures, `SHOWN["red_dust"] = (r, g, b)`, linear.
+
+For each layer: <n>-<name>-albedo.png, whose alpha is
 the height, and <n>-<name>-normal.png (x right, y up). Also sheet.png, each
 layer tiled two by two under a low light, to look at.
 
@@ -17,6 +25,7 @@ at 0.8 m to 12.5 km across, so nothing in one says how big it is too loudly.
 """
 import argparse
 import os
+import re
 
 import numpy as np
 from PIL import Image
@@ -456,7 +465,32 @@ def scrub():
     return height, light, hue, 0.7 * unit(dry) + 0.5 * unit(height)
 
 
-LAYERS = [grass, forest, steppe, sand, rock, snow, beach, volcanic, regolith, mare, red_dust, meadow, canopy, scrub]
+SHOWN = {
+    "grass": (.13, .22, .06), "forest": (.05, .12, .04), "steppe": (.36, .31, .14), "sand": (.55, .38, .20), "rock": (.22, .20, .18),
+    "snow": (.85, .88, .92), "beach": (.50, .44, .30), "volcanic": (.08, .07, .07), "regolith": (.34, .33, .32), "mare": (.12, .12, .125),
+    "red_dust": (.42, .17, .075), "meadow": (.13, .22, .06), "canopy": (.05, .12, .04), "scrub": (.36, .31, .14),
+}
+
+
+def listed():
+    """The function that makes each layer of the client's list, in its order."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "../../plugins/Nova.Client/Planet/Looks/GroundLayer.cs")) as f:
+        body = re.sub(r"//.*", "", f.read()).split("enum GroundLayer", 1)[1]
+    found = []
+    for word in re.findall(r"\w+", body):
+        name = re.sub(r"(?<!^)(?=[A-Z])", "_", word).lower()
+        own = os.path.join(here, "layers", name + ".py")
+        if name not in globals() and os.path.exists(own):
+            with open(own) as f:
+                exec(compile(f.read(), own, "exec"), globals())
+        if not callable(globals().get(name)):
+            raise SystemExit(f"GroundLayer.cs lists {word}, but nothing here makes `{name}`: write layers/{name}.py")
+        found.append(globals()[name])
+    return found
+
+
+LAYERS = listed()
 
 
 def finish(height, light, hue, cover=None):
@@ -489,19 +523,21 @@ def save(path, pixels):
     Image.fromarray(pixels[::-1].copy()).save(path)  # rows run down in a file
 
 
-SHOWN = [(.13, .22, .06), (.05, .12, .04), (.36, .31, .14), (.55, .38, .20), (.22, .20, .18), (.85, .88, .92),
-         (.50, .44, .30), (.08, .07, .07), (.34, .33, .32), (.12, .12, .125), (.42, .17, .075), (.13, .22, .06), (.05, .12, .04), (.36, .31, .14)]
-
-
 def main():
     global N
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--size", type=int, default=1024)
     ap.add_argument("--only", default="")
+    ap.add_argument("--stale", action="store_true")
     a = ap.parse_args()
     N = a.size
     os.makedirs(a.out, exist_ok=True)
+    # A picture under another's number, from when the list was another.
+    names = [f"{k:02}-{l.__name__}" for k, l in enumerate(LAYERS)]
+    for f in os.listdir(a.out):
+        if (m := re.fullmatch(r"(?:look-)?(\d\d-\w+?)(?:-albedo|-normal)?\.png", f)) and m[1] not in names:
+            os.remove(os.path.join(a.out, f))
     only = [s for s in a.only.split(",") if s]
     sun = np.array([-0.75, 0.35, 0.55])
     sun /= np.linalg.norm(sun)
@@ -510,12 +546,16 @@ def main():
         name = layer.__name__
         if only and name not in only:
             continue
+        out = [f"{a.out}/{k:02}-{name}-albedo.png", f"{a.out}/{k:02}-{name}-normal.png"]
+        by = max(os.path.getmtime(f) for f in (__file__, layer.__code__.co_filename))
+        if a.stale and all(os.path.exists(f) and os.path.getmtime(f) > by for f in out):
+            continue
         albedo, normal = finish(*layer())
-        save(f"{a.out}/{k:02}-{name}-albedo.png", albedo)
-        save(f"{a.out}/{k:02}-{name}-normal.png", normal)
+        save(out[0], albedo)
+        save(out[1], normal)
         n = normal / 255.0 * 2 - 1
         lit = np.clip(n @ sun, 0, 1)[..., None]
-        c = np.power(np.array(SHOWN[k]), 1 / 2.2) * albedo[..., :3] / 255.0 * 2 * (0.15 + 1.1 * lit)
+        c = np.power(np.array(SHOWN[name]), 1 / 2.2) * albedo[..., :3] / 255.0 * 2 * (0.15 + 1.1 * lit)
         half = (np.clip(c, 0, 1) * 255).astype(np.uint8)
         two = np.tile(half, (2, 2, 1))[::-1]
         Image.fromarray(two.copy()).resize((768, 768), Image.LANCZOS).save(f"{a.out}/look-{k:02}-{name}.png")

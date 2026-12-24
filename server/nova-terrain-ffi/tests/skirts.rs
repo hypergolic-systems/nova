@@ -9,6 +9,9 @@
 use std::ffi::CString;
 use std::mem::MaybeUninit;
 
+#[path = "../../nova-terrain/tests/common/mod.rs"]
+mod common;
+
 use nova_terrain::math::{dot, sub, V};
 use nova_terrain::{recipe, Edit, EditShape, PatchKey, Terrain, CELLS};
 use nova_terrain_ffi::*;
@@ -180,7 +183,7 @@ fn open(name: &str) -> (Terrain, *mut Handle) {
 #[test]
 fn skirts_reach_below_a_coarser_neighbour_at_the_worst_cliffs() {
     std::thread::scope(|all| {
-        for planet in ["Kerbin", "Mun", "Duna"] {
+        for planet in common::planets().iter().map(|p| p.name) {
             all.spawn(move || {
                 let (t, h) = open(planet);
                 let mut random = Random(7);
@@ -273,7 +276,7 @@ fn no_gap_opens_beside_a_patch_when_the_ground_is_edited() {
 #[ignore]
 fn how_many_sides_are_open() {
     std::thread::scope(|all| {
-        for planet in ["Kerbin", "Mun", "Duna"] {
+        for planet in common::planets().iter().map(|p| p.name) {
             for part in 0..4u64 {
                 all.spawn(move || {
                     let (t, h) = open(planet);
@@ -318,7 +321,7 @@ fn how_many_sides_are_open() {
 #[test]
 #[ignore]
 fn what_the_depth_costs() {
-    for planet in ["Kerbin", "Mun", "Duna"] {
+    for planet in common::planets().iter().map(|p| p.name) {
         let (t, h) = open(planet);
         let mut random = Random(5);
         for below in 0..4 {
@@ -343,24 +346,33 @@ fn what_the_depth_costs() {
 /// Skirts of the next do hang in the cave, up to 44 m of them, beside the
 /// opening; but a patch with such skirts errs by 10.9 m or more, so it is
 /// split within three of its sides, 586 m (`PatchTree.ReachOf`), and no place
-/// in the cave is more than 454 m from one. It may show for some frames while
+/// in the cave is more than 454 m from one. (Those are the Mun's figures.) It may show for some frames while
 /// the finer ones are built.
 #[test]
 fn no_skirt_hangs_in_a_cave() {
-    use nova_terrain::math::{add, direction, normalize, scale};
+    for name in ["Mun", "Moho"] {
+        skirts_hang_in_rock(name);
+    }
+}
+
+fn skirts_hang_in_rock(name: &str) {
+    use nova_terrain::math::{add, cross, normalize, scale};
     // As far as a volume's mesh may be off the rock at its walls.
     const OFF_M: f64 = 1.0;
+    let planet = || recipe::by_name(name).unwrap();
     const STEP_M: f64 = 0.25;
-    let opening = Terrain::new(recipe::mun(), vec![]).volumes()[0].opening;
+    let opening = Terrain::new(planet(), vec![]).volumes()[0].opening;
+    let east = normalize(cross([1e-3, 0.0, 1.0], opening));
+    let north = cross(opening, east);
+    let beside = |e: f64, n: f64| normalize(add(opening, scale(add(scale(east, e), scale(north, n)), 1.0 / planet().radius_m)));
     let crater = |dir, radius_m, depth_m| Edit { id: 1, dir, shape: EditShape::Crater { radius_m, depth_m } };
-    for edits in [vec![], vec![crater(opening, 30.0, 20.0)], vec![crater(direction(5.2475, 31.488), 30.0, 20.0)]] {
-        let t = Terrain::new(recipe::mun(), edits);
+    for edits in [vec![], vec![crater(opening, 30.0, 20.0)], vec![crater(beside(-42.0, -9.0), 30.0, 20.0)]] {
+        let t = Terrain::new(planet(), edits);
         let v = &t.volumes()[0];
         let finest = t.planet().max_level;
         for level in [finest, finest - 1] {
             // Twice the volume's half, a tenth of that apart.
             let step = v.half_m / 10.0 / t.planet().radius_m;
-            let (east, north) = (normalize([-v.opening[1], v.opening[0], 0.0]), [0.0, 0.0, 1.0]);
             let keys: std::collections::BTreeSet<PatchKey> = (0..41 * 41)
                 .map(|i| PatchKey::containing(normalize(add(v.opening, add(scale(east, (i % 41 - 20) as f64 * step), scale(north, (i / 41 - 20) as f64 * step)))), level))
                 // A coarser one over the opening is split wherever it can be seen from.
@@ -380,7 +392,7 @@ fn no_skirt_hangs_in_a_cave() {
                         let middle = add(m.centre, scale(add(m.positions[a].map(|c| c as f64), m.positions[b].map(|c| c as f64)), 0.5));
                         let steps = (0.5 * (drops[i] + drops[i + 1]) as f64 / STEP_M) as usize;
                         let bare = (0..=steps).filter(|z| t.is_in_volume(sub(middle, scale(up, *z as f64 * STEP_M)), -0.5)).count() as f64 * STEP_M;
-                        assert!(bare <= OFF_M, "{bare} m of the skirt of {k:?}, side {s}, cell {i}, is in the cave");
+                        assert!(bare <= OFF_M, "{name}: {bare} m of the skirt of {k:?}, side {s}, cell {i}, is in the cave");
                     }
                 }
             }

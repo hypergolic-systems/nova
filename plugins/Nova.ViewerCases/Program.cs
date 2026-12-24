@@ -92,6 +92,15 @@ namespace Nova.ViewerCases {
       Run("the quad lattice: keys, places, the quad a direction is in, seams", TerrainCases.Lattice);
       Run("stock's triangulation of a quad", TerrainCases.Triangles);
       Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
+      Run("the globes: something for every planet first, then what is looked at, then what will be", GlobeCases.Order);
+      Run("the globes: as fine as they are seen, and no finer unless they soon will be", GlobeCases.Enough);
+      Run("the globes: a player who turns to another planet does not wait for the last", GlobeCases.Turning);
+      Run("the globes: a planet arrived at does not stay coarse while its full one is made ready", GlobeCases.Arriving);
+      Run("the globes: a later start makes none that is kept, and is as fine", GlobeCases.Later);
+      Run("the globes: one that fails is tried again, and at last a coarser one does", GlobeCases.Failing);
+      Run("the globes: failures now and then do not make a planet coarser for good", GlobeCases.Stumbling);
+      Run("the globes: as large as the body, whatever the radius of stock's own", FitCases.Globes);
+      Run("stock's models: over Nova's ground as they were over stock's, and left where that is nearly the same", FitCases.Models);
       Run("Nova's ground: a patch is split by its side and by what it leaves out", PatchCases.Reach);
       Run("Nova's ground: a patch in its parent's shape is the same by every other corner", PatchCases.Coarse);
       Run("Nova's ground: by fewer cells a patch's skirts hang as deep", PatchCases.Skirts);
@@ -102,6 +111,7 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: at most two levels between neighbours, building or not", PatchCases.Neighbours);
       Run("Nova's ground: all that can be seen is drawn, from built patches", PatchCases.Whole);
       Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);
+      Run("Nova's ground: so on a small moon", PatchCases.Small);
       Run("Nova's ground: a patch and its children have one shape where they are swapped", PatchCases.Unseen);
       Run("Nova's ground: textures meet across patches", PatchCases.Wrap);
       Run("Nova's ground: a patch wears no relief coarser than its own mesh", PatchCases.Worn);
@@ -116,6 +126,7 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: what hides behind what is judged again when the ground changes under a still eye", ChangeCases.Judged);
       Run("Nova's ground: where triangles are cut away for a cave there is none over the eye", GridCases.Cut);
       Run("Nova's ground: a cave and its opening are drawn together or not at all", ChangeCases.Cave);
+      Run("Nova's ground: a cave's mesh is made before one comes near", ChangeCases.CaveAhead);
       Run("Nova's ground: a change at the cave is drawn whenever the camera comes there", ChangeCases.Arrivals);
       Run("Nova's ground: no change at the cave waits for ever", ChangeCases.Jumps);
       Run("the sea: waves of the order of a metre, dying down toward the shore", SeaCases.Bounds);

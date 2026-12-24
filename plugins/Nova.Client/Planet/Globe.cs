@@ -21,9 +21,12 @@ namespace Nova.Client.Planet {
   // (the rim of the air, the sea's glint by the colour map's alpha), its
   // collider and its atmosphere stay stock's.
   //
-  // A bake takes seconds, so it is made on a thread of its own and kept in
-  // the data directory, by the recipe that made it. Until it is ready a
-  // coarse one is shown, and stock's globe for the moment before that.
+  // A full bake takes seconds to minutes, so it is made on threads of its own,
+  // only for a planet that is seen large or soon will be (GlobePlan.cs), and
+  // kept in the data directory, by the recipe that made it. Until then a
+  // coarse one is shown, which is all there is to see of a planet up to some
+  // 300 pixels wide. Stock's globes are Nova's a few seconds after KSP has
+  // its planets, in the main menu.
   sealed unsafe class Globes : MonoBehaviour {
     // nova_terrain_ffi::NtGlobe.
     [StructLayout(LayoutKind.Sequential)]
@@ -46,16 +49,28 @@ namespace Nova.Client.Planet {
     [DllImport("NovaTerrain")] [return: MarshalAs(UnmanagedType.U1)] static extern bool nt_globe_kept(byte[] planet, uint width, uint dxt5, byte[] keep);
     [DllImport("NovaTerrain")] static extern void nt_globe_free(View* globe);
 
-    // Pixels round a globe: as many as stock's maps have.
-    const uint Coarse = 1024;
-    static uint Fine(CelestialBody body) => body.Radius > 500000.0 ? 8192u : 4096u;
+    // Pixels round a full globe: as many as stock's maps have, and fewer for
+    // the smallest, whose ground takes over from the globe farther off for
+    // their size.
+    static uint Full(CelestialBody body) => body.Radius >= 500000.0 ? 8192u : body.Radius >= 100000.0 ? 4096u : 2048u;
+    // How often what the player looks at is asked, s.
+    const float LookEvery = 0.2f;
+    // How long a frame may go on giving Unity globes, ms.
+    const double TakeMs = 4.0;
 
     sealed class Globe {
       public NovaTerrain.Ground Ground;
       public string Name;
-      public uint Width;
+      public readonly GlobePlan.Body Plan = new GlobePlan.Body();
+      // Pixels round the one it wears.
+      public uint Worn;
       public Renderer Renderer;
       public MeshFilter Filter;
+      // The baked mesh, whose radius is 1000, against the body in the units
+      // of the globe's transform. Those are stock's meshes', and stock's are
+      // of radius 1000 for some bodies and about 100 for others (Vall, Bop,
+      // Gilly, Pol).
+      public float Size;
       public Texture2D Colour, Normal;
       public Mesh Mesh;
       // What stock had there, for the test hook's comparison.
@@ -68,13 +83,28 @@ namespace Nova.Client.Planet {
     static Globes instance;
     static string keep;
     readonly Dictionary<CelestialBody, Globe> globes = new Dictionary<CelestialBody, Globe>();
-    // Made by the thread, taken by Update.
+    // The same in KSP's order, and what is planned for each. The plans are
+    // locked by `plans`, which wakes the threads.
+    readonly List<Globe> inOrder = new List<Globe>();
+    readonly List<GlobePlan.Body> plans = new List<GlobePlan.Body>();
+    float looked = float.MinValue;
+    // Made by the threads, taken by Update.
     readonly Queue<Taking> ready = new Queue<Taking>();
     Taking taking;
-    // Not 0 once the game quits: a bake then gives up, which the game's end
-    // would wait for. In memory of its own, never freed, since the bake reads
-    // it from outside Mono.
-    int* stop;
+    // One of the two threads that make globes.
+    sealed class Maker {
+      // Makes ready what will be needed, not what is.
+      public bool Ahead;
+      // Not 0 once its bake is to be given up, as when the game quits, whose
+      // end would wait for it. In memory of its own, never freed, since the
+      // bake reads it from outside Mono.
+      public int* Stop;
+      // What it is at: an index, -1 for nothing.
+      public int At = -1;
+      public uint Width;
+    }
+    readonly Maker[] makers = { new Maker(), new Maker { Ahead = true } };
+    bool quitting;
     // The colours' format: BC7, or DXT5 on a graphics card without it.
     TextureFormat format;
     bool started, shown = true;
@@ -107,20 +137,64 @@ namespace Nova.Client.Planet {
         started = true;
         Begin();
       }
-      if (taking == null) {
-        lock (ready) {
-          if (ready.Count == 0) return;
-          taking = ready.Dequeue();
+      Look();
+      var clock = Stopwatch.StartNew();
+      bool stepped = false;
+      do {
+        if (taking == null) {
+          lock (ready) {
+            if (ready.Count == 0) return;
+            taking = ready.Dequeue();
+          }
         }
-      }
-      bool more = false;
-      try {
-        more = taking.Step();
-      } finally {
+        // One that would hold the frame up by itself has it to itself.
+        bool alone = taking.Long;
+        if (alone && stepped) return;
+        stepped = true;
+        bool more = false;
+        try {
+          more = taking.Step();
+          if (!more) lock (plans) GlobePlan.Wear(taking.Globe.Plan);
+        } catch (Exception e) {
+          Log.Error("globes: Unity did not take " + taking.Globe.Name + "'s of " + taking.View->Width + " pixels: " + e);
+          taking.Drop();
+          lock (plans) {
+            GlobePlan.Fail(taking.Globe.Plan, taking.View->Width, taking.Globe.Worn);
+            Monitor.PulseAll(plans);
+          }
+        }
         if (!more) {
           nt_globe_free(taking.View);
           taking = null;
         }
+        if (alone) return;
+      } while (clock.Elapsed.TotalMilliseconds < TakeMs);
+    }
+
+    // Tells the threads what the player looks at.
+    void Look() {
+      if (inOrder.Count == 0 || Time.realtimeSinceStartup - looked < LookEvery) return;
+      looked = Time.realtimeSinceStartup;
+      GameScenes scene = HighLogic.LoadedScene;
+      bool map = MapView.MapIsEnabled || scene == GameScenes.TRACKSTATION;
+      Camera eye = map || scene == GameScenes.FLIGHT || scene == GameScenes.SPACECENTER ? ScaledCamera.Instance != null ? ScaledCamera.Instance.cam : null : null;
+      CelestialBody focus = map && PlanetariumCamera.fetch != null && PlanetariumCamera.fetch.target != null ? PlanetariumCamera.fetch.target.celestialBody : null;
+      CelestialBody home = FlightGlobals.GetHomeBody(), flown = scene == GameScenes.FLIGHT ? FlightGlobals.currentMainBody : null;
+      lock (plans) {
+        foreach (Globe g in inOrder) {
+          CelestialBody body = g.Ground.Body;
+          double disc = 0;
+          if (eye != null && !PlanetView.Covers(body)) {
+            double r = body.Radius * ScaledSpace.InverseScaleFactor, d = (eye.transform.position - body.scaledBody.transform.position).magnitude;
+            // As near as the map lets one come: a click or two away.
+            if (body == focus) d = Math.Min(d, 2 * r);
+            disc = eye.pixelHeight * r / (Math.Sqrt(Math.Max(d * d - r * r, 1e-4 * r * r)) * Math.Tan(eye.fieldOfView * 0.5 * Math.PI / 180.0));
+          }
+          g.Plan.Disc = disc;
+          g.Plan.Soon = body == home || body == flown;
+        }
+        foreach (Maker m in makers) if (!m.Ahead && m.At >= 0 && GlobePlan.GiveUp(plans, m.At, m.Width)) Volatile.Write(ref *m.Stop, 1);
+        Monitor.PulseAll(plans);
       }
     }
 
@@ -131,8 +205,6 @@ namespace Nova.Client.Planet {
       }
       format = SystemInfo.SupportsTextureFormat(TextureFormat.BC7) ? TextureFormat.BC7 : TextureFormat.DXT5;
       if (format != TextureFormat.BC7) Log.Info("globes: this graphics card has no BC7 textures; the globes' colours are in DXT5");
-      stop = (int*)Marshal.AllocHGlobal(sizeof(int));
-      *stop = 0;
       foreach (NovaTerrain.Ground ground in NovaTerrain.Grounds.Values) {
         GameObject scaled = ground.Body.scaledBody;
         Renderer r = scaled != null ? scaled.GetComponent<Renderer>() : null;
@@ -143,30 +215,90 @@ namespace Nova.Client.Planet {
         }
         // `material`, the renderer's own copy: ScaledSpaceFader uses it too.
         Material m = r.material;
-        globes[ground.Body] = new Globe {
-          Ground = ground, Name = ground.Body.bodyName, Width = Fine(ground.Body), Renderer = r, Filter = f, StockMesh = f.sharedMesh,
+        var globe = new Globe {
+          Ground = ground, Name = ground.Body.bodyName, Renderer = r, Filter = f, StockMesh = f.sharedMesh,
+          Size = (float)StockFit.GlobeSize(ground.Body.Radius, ScaledSpace.InverseScaleFactor, scaled.transform.lossyScale.x),
           StockColour = m.GetTexture("_MainTex"), StockNormal = m.GetTexture("_BumpMap"), StockTint = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white,
         };
+        globe.Plan.Full = Full(ground.Body);
+        for (uint w = GlobePlan.Coarse; w <= globe.Plan.Full; w *= 2) if (nt_globe_kept(Text(globe.Name), w, Plain, Text(keep))) globe.Plan.Kept |= w;
+        globes[ground.Body] = globe;
+        inOrder.Add(globe);
+        plans.Add(globe.Plan);
       }
-      var work = new List<Globe>(globes.Values);
-      new Thread(() => Bake(work)) { IsBackground = true, Name = "Nova globes", Priority = System.Threading.ThreadPriority.BelowNormal }.Start();
+      foreach (Maker m in makers) {
+        m.Stop = (int*)Marshal.AllocHGlobal(sizeof(int));
+        *m.Stop = 0;
+        new Thread(() => Work(m)) { IsBackground = true, Name = m.Ahead ? "Nova globes ahead" : "Nova globes", Priority = System.Threading.ThreadPriority.BelowNormal }.Start();
+      }
     }
 
-    void Bake(List<Globe> work) {
+    void Work(Maker m) {
       try {
-        foreach (Globe g in work) if (!nt_globe_kept(Text(g.Name), g.Width, Plain, Text(keep))) Make(g, Coarse, null);
-        foreach (Globe g in work) Make(g, g.Width, keep);
+        while (true) {
+          Globe g;
+          lock (plans) {
+            uint width = 0;
+            while (!quitting) {
+              m.At = m.Ahead ? GlobePlan.Soon(plans) : GlobePlan.Seen(plans, out width);
+              if (m.At >= 0) break;
+              Monitor.Wait(plans);
+            }
+            if (quitting) return;
+            m.Width = m.Ahead ? plans[m.At].Full : width;
+            *m.Stop = 0;
+            Making(m, m.Width);
+            g = inOrder[m.At];
+          }
+          Outcome made;
+          try {
+            made = Make(g, m);
+          } catch (Exception e) {
+            Log.Error("globes: " + g.Name + "'s of " + m.Width + " pixels: " + e);
+            made = Outcome.Failed;
+          }
+          lock (plans) {
+            Making(m, 0);
+            if (made == Outcome.Failed) GlobePlan.Fail(g.Plan, m.Width, g.Plan.Have);
+            m.At = -1;
+            Monitor.PulseAll(plans);
+          }
+        }
       } catch (Exception e) {
         Log.Error("globes: " + e);
       }
     }
+    void Making(Maker m, uint width) {
+      if (m.Ahead) plans[m.At].Readying = width; else plans[m.At].Making = width;
+    }
 
-    void Make(Globe g, uint width, string at) {
-      View* view = nt_globe(Text(g.Name), width, 0, Plain, at == null ? null : Text(at), stop);
-      if (Volatile.Read(ref *stop) != 0) return;
-      if (view == null) { Log.Error("globes: " + g.Name + "'s could not be made"); return; }
-      var made = new Taking(this, g, view);
+    enum Outcome { Made, GivenUp, Failed }
+    Outcome Make(Globe g, Maker m) {
+      // The first is only until there is another; the rest are kept.
+      bool passing = m.Width < GlobePlan.Coarse;
+      // The library's own choice of threads, or half as many.
+      uint threads = m.Ahead ? (uint)Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4)) : 0u;
+      View* view = nt_globe(Text(g.Name), m.Width, threads, Plain, passing ? null : Text(keep), m.Stop);
+      if (view == null) {
+        if (Volatile.Read(ref *m.Stop) != 0) return Outcome.GivenUp;
+        Log.Error("globes: " + g.Name + "'s of " + m.Width + " pixels could not be made");
+        return Outcome.Failed;
+      }
+      Taking made;
+      try {
+        made = new Taking(this, g, view);
+      } catch {
+        nt_globe_free(view);
+        throw;
+      }
+      // Before Update can take it: if Unity refuses it, the plan is told that
+      // it is not had after all.
+      lock (plans) {
+        if (!passing && nt_globe_kept(Text(g.Name), m.Width, Plain, Text(keep))) g.Plan.Kept |= m.Width;
+        g.Plan.Have = Math.Max(g.Plan.Have, m.Width);
+      }
       lock (ready) ready.Enqueue(made);
+      return Outcome.Made;
     }
     uint Plain => format == TextureFormat.BC7 ? 0u : 1u;
     static byte[] Text(string s) => Encoding.UTF8.GetBytes(s + "\0");
@@ -181,6 +313,10 @@ namespace Nova.Client.Planet {
       public readonly View* View;
       readonly Globes owner;
       readonly Globe globe;
+      public Globe Globe => globe;
+      // Whether the next step is one Unity takes long over, whatever it is
+      // given at a time: a large map's room, and sending it.
+      public bool Long => View->MapBytes > PieceBytes && (step == 0 || step == 2 || step == 3 || step == 5);
       // The mesh as Unity takes it, made on the bake's thread.
       readonly Vector3[] at, up;
       readonly Vector4[] tangent;
@@ -188,7 +324,7 @@ namespace Nova.Client.Planet {
       readonly int[] indices;
       Texture2D colour, normal;
       Mesh mesh;
-      int step, frames;
+      int step, steps;
       long copied;
       double total, worst;
       string worstAt = "";
@@ -199,7 +335,7 @@ namespace Nova.Client.Planet {
         at = new Vector3[n]; up = new Vector3[n]; tangent = new Vector4[n]; uv = new Vector2[n];
         for (int i = 0; i < n; i++) {
           Vertex v = view->Vertices[i];
-          at[i] = v.Position; up[i] = v.Normal; tangent[i] = v.Tangent; uv[i] = StockUv(v.Uv);
+          at[i] = v.Position * globe.Size; up[i] = v.Normal; tangent[i] = v.Tangent; uv[i] = StockUv(v.Uv);
         }
         indices = new int[view->IndexCount];
         for (int i = 0; i < indices.Length; i++) indices[i] = view->Indices[i];
@@ -207,6 +343,8 @@ namespace Nova.Client.Planet {
 
       // Whether there is more to do.
       public bool Step() {
+        // A finer one was made meanwhile.
+        if (step == 0 && View->Width <= globe.Worn) return false;
         var clock = Stopwatch.StartNew();
         string what = "";
         bool done = true;
@@ -217,16 +355,19 @@ namespace Nova.Client.Planet {
           case 3: what = "normal, made"; normal = Map(TextureFormat.DXT5); break;
           case 4: what = "normal, copied"; done = Copy(View->Normal, normal); break;
           case 5: what = "normal, sent"; normal.Apply(false, true); break;
-          case 6: what = "mesh"; Shape(); break;
-          case 7: what = "worn"; Wear(); break;
+          case 6: what = "mesh's places"; mesh = new Mesh { name = "Nova's " + globe.Name, indexFormat = IndexFormat.UInt16 }; mesh.vertices = at; break;
+          case 7: what = "mesh's normals"; mesh.normals = up; mesh.uv = uv; break;
+          case 8: what = "mesh's tangents"; mesh.tangents = tangent; break;
+          case 9: what = "mesh's triangles"; mesh.triangles = indices; mesh.RecalculateBounds(); break;
+          case 10: what = "worn"; Wear(); break;
         }
         if (done) step++;
         double ms = clock.Elapsed.TotalMilliseconds;
-        frames++;
+        steps++;
         total += ms;
         if (ms > worst) { worst = ms; worstAt = what; }
-        if (step < 8) return true;
-        globe.Made = View->Width + " pixels, " + (View->Kept != 0 ? "read" : "made") + " in " + (View->Ms / 1e3).ToString("F2") + " s, " + (2 * View->MapBytes / 1e6).ToString("F0") + " MB, taken in " + total.ToString("F0") + " ms over " + frames + " frames, the longest " + worst.ToString("F0") + " ms (" + worstAt + ")";
+        if (step < 11) return true;
+        globe.Made = View->Width + " pixels, " + (View->Kept != 0 ? "read" : "made") + " in " + (View->Ms / 1e3).ToString("F2") + " s, " + (2 * View->MapBytes / 1e6).ToString("F0") + " MB, taken in " + total.ToString("F0") + " ms over " + steps + " steps, the longest " + worst.ToString("F0") + " ms (" + worstAt + ")";
         Log.Info("globes: " + globe.Name + ", " + globe.Made);
         return false;
       }
@@ -245,19 +386,25 @@ namespace Nova.Client.Planet {
         return true;
       }
 
-      void Shape() {
-        mesh = new Mesh { name = "Nova's " + globe.Name, indexFormat = IndexFormat.UInt16 };
-        mesh.vertices = at; mesh.normals = up; mesh.tangents = tangent; mesh.uv = uv;
-        mesh.triangles = indices;
-        mesh.RecalculateBounds();
-      }
-
       void Wear() {
         Texture2D oldColour = globe.Colour, oldNormal = globe.Normal;
         Mesh oldMesh = globe.Mesh;
-        globe.Colour = colour; globe.Normal = normal; globe.Mesh = mesh;
-        if (owner.shown) Dress(globe);
-        if (oldColour != null) { Destroy(oldColour); Destroy(oldNormal); Destroy(oldMesh); }
+        globe.Colour = colour; globe.Normal = normal; globe.Mesh = mesh; globe.Worn = View->Width;
+        // The globe's from here on.
+        colour = normal = null; mesh = null;
+        try {
+          if (owner.shown) Dress(globe);
+        } finally {
+          if (oldColour != null) { Destroy(oldColour); Destroy(oldNormal); Destroy(oldMesh); }
+        }
+      }
+
+      // Frees what was made of it, when it is not to be worn.
+      public void Drop() {
+        if (colour != null) Destroy(colour);
+        if (normal != null) Destroy(normal);
+        if (mesh != null) Destroy(mesh);
+        colour = normal = null; mesh = null;
       }
     }
 
@@ -295,7 +442,11 @@ namespace Nova.Client.Planet {
     }
 
     void OnApplicationQuit() {
-      if (stop != null) Volatile.Write(ref *stop, 1);
+      lock (plans) {
+        quitting = true;
+        foreach (Maker m in makers) if (m.Stop != null) Volatile.Write(ref *m.Stop, 1);
+        Monitor.PulseAll(plans);
+      }
     }
 
     // TEST HOOK ONLY (op=globes): Nova's globes or stock's shown, and how
@@ -307,7 +458,7 @@ namespace Nova.Client.Planet {
         foreach (Globe g in instance.globes.Values) if (on.Value) Dress(g); else Undress(g);
       }
       var answer = new Dictionary<string, object> { ["shown"] = instance.shown };
-      foreach (Globe g in instance.globes.Values) answer[g.Name] = g.Made;
+      foreach (Globe g in instance.globes.Values) answer[g.Name] = g.Made + "; its disc " + g.Plan.Disc.ToString("F0") + " pixels";
       return answer;
     }
   }

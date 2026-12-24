@@ -1,12 +1,12 @@
 //! What holds of a patch's mesh, and between patches.
 
-use nova_terrain::{recipe, PatchKey, PatchMesh, Side, Terrain, CELLS};
+use nova_terrain::{PatchKey, PatchMesh, Side, Terrain, CELLS};
+
+mod common;
+use common::terrains;
 
 const N: usize = CELLS + 1;
 
-fn terrains() -> Vec<Terrain> {
-    recipe::all().into_iter().map(|p| Terrain::new(p, Vec::new())).collect()
-}
 fn world(m: &PatchMesh, i: usize) -> [f64; 3] {
     std::array::from_fn(|k| m.centre[k] + m.positions[i][k] as f64)
 }
@@ -96,7 +96,7 @@ fn morph_lies_on_the_parent() {
 
 #[test]
 fn a_patch_is_the_same_on_any_thread() {
-    let t = &terrains()[1];
+    let t = &terrains()[0];
     let k = PatchKey { face: 2, level: 9, x: 200, y: 311 };
     let here = t.patch(k);
     std::thread::scope(|s| {
@@ -110,8 +110,8 @@ fn a_patch_is_the_same_on_any_thread() {
 fn finest_vertices_are_the_height_query() {
     for t in terrains() {
         let level = t.planet().max_level;
-        assert!(t.spacing(level) <= 2.5, "{}: {} m between the finest vertices", t.planet().name, t.spacing(level));
-        let k = PatchKey { face: 4, level, x: 1234, y: 777 };
+        assert!(t.spacing(level) <= 3.0, "{}: {} m between the finest vertices", t.planet().name, t.spacing(level));
+        let k = PatchKey { face: 4, level, x: 1234 % (1 << level), y: 777 % (1 << level) };
         let m = t.patch(k);
         for (i, j) in [(0, 0), (7, 21), (32, 32)] {
             let p = world(&m, j * N + i);

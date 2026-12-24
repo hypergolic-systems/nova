@@ -11,9 +11,9 @@ use std::sync::{Mutex, PoisonError};
 use crate::math::{dot, lerp, smoothstep, V};
 use crate::sample::{Planet, Terrain, DARK_ROCK, MATERIALS, ROCK};
 
-/// Changes with any change to the code that makes the ground or its globe:
-/// what a kept bake has to have been made by.
-pub const FINGERPRINT: u64 = {
+/// Changes with any change to the code that every planet's ground and globe are
+/// made by: [`Planet::fingerprint`] has the planet's own too.
+const FINGERPRINT: u64 = {
     const SOURCES: [&[u8]; 9] = [
         include_bytes!("bake.rs"),
         include_bytes!("landform.rs"),
@@ -51,17 +51,17 @@ pub const ROCK_SLOPE: [f64; 2] = [0.86, 0.68];
 /// to darken and where it is darkest, and the share of its colour left there.
 pub const ROCK_SHADE: [f64; 3] = [0.84, 0.36, 0.42];
 
-/// What the sea looks like from above it, linear, about as stock's globe has
-/// it: where it is deep, and over
-/// the shallows.
-const SEA: [f32; 3] = [0.0036, 0.0130, 0.0380];
-const SHALLOWS: [f32; 3] = [0.0100, 0.0480, 0.1000];
 /// How deep the sea's own colour hides its bed, m.
 const CLEAR_M: f64 = 120.0;
 /// Ground this near the sea's level has some of both in its pixel, m.
 const SHORE_M: f64 = 6.0;
 
 impl Planet {
+    /// What a kept bake of the planet has to have been made by. A change to
+    /// one planet's recipe leaves the others' as they were.
+    pub fn fingerprint(&self) -> u64 {
+        fingerprint(FINGERPRINT, self.source)
+    }
     /// The ground's own colour, linear, from its materials' shares and the
     /// cosine of its slope. The ground's shader mixes the same.
     pub fn colour(&self, material: &[f32; MATERIALS], upright: f64) -> [f32; 3] {
@@ -210,7 +210,7 @@ impl Terrain {
             return None;
         }
 
-        let level = |g: &Ground| if planet.sea { (g.height as f64).max(0.0) } else { g.height as f64 };
+        let level = |g: &Ground| if planet.sea.is_some() { (g.height as f64).max(0.0) } else { g.height as f64 };
         let mut maps = vec![([0u8; 4], [0u8; 2]); ground.len()];
         let whole = rows(&mut maps, width, threads, stop, |j, row| {
             let across = libm::cos(latitude(width, j)) * pixel;
@@ -219,9 +219,12 @@ impl Terrain {
             for (i, out) in row.iter_mut().enumerate() {
                 let at = |a: i64, b: i64| &ground[over_pole(width, i as i64 + a, j as i64 + b)];
                 let here = at(0, 0);
+                // On a small rough body high ground is wider than the same angle
+                // at the radius, and slopes less.
+                let wider = if planet.max_relief_m > 0.1 * planet.radius_m { 1.0 + here.height as f64 / planet.radius_m } else { 1.0 };
                 let lean = |of: &dyn Fn(&Ground) -> f64| {
-                    let east = (of(at(reach, 0)) - of(at(-reach, 0))) / (2.0 * reach as f64 * across);
-                    let north = (of(at(0, 1)) - of(at(0, -1))) / (2.0 * pixel);
+                    let east = (of(at(reach, 0)) - of(at(-reach, 0))) / (2.0 * reach as f64 * across * wider);
+                    let north = (of(at(0, 1)) - of(at(0, -1))) / (2.0 * pixel * wider);
                     let up = 1.0 / (1.0 + east * east + north * north).sqrt();
                     [-east * up, -north * up, up]
                 };
@@ -230,13 +233,13 @@ impl Terrain {
                 let mut colour = planet.colour(&here.material.map(|w| w as f32 / sum), dot(bare, [0.0, 0.0, 1.0]));
                 let mut shown = bare;
                 let mut open = 0.0;
-                if planet.sea {
+                if let Some(sea) = planet.sea {
                     shown = lean(&level);
                     // The shore lies somewhere within the pixel.
                     let deep = -here.height as f64;
                     open = smoothstep(-SHORE_M, SHORE_M, deep) as f32;
                     let clear = libm::exp(-(deep.max(0.0)) / CLEAR_M) as f32;
-                    colour = std::array::from_fn(|c| colour[c] * (1.0 - open) + (SEA[c] + (SHALLOWS[c] - SEA[c]) * clear) * open);
+                    colour = std::array::from_fn(|c| colour[c] * (1.0 - open) + (sea.deep[c] + (sea.shallows[c] - sea.deep[c]) * clear) * open);
                 }
                 let part = |v: f64| (v * 127.5 + 127.5 + 0.5) as u8;
                 *out = ([srgb(colour[0]), srgb(colour[1]), srgb(colour[2]), (open * 255.0 + 0.5) as u8], [part(shown[0]), part(shown[1])]);

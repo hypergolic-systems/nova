@@ -1,0 +1,4 @@
+# Lists that branches add lines to, where the order does not matter: both sides are kept.
+server/nova-terrain/src/planets/mod.rs merge=union
+plugins/Nova.Client/Planet/Looks/Looks.cs merge=union
+plugins/Nova.Client/Planet/Looks/GroundLayer.cs merge=union

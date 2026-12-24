@@ -57,7 +57,7 @@ namespace Nova.Client.Planet {
       public Material Material;
       // A patch's materials: the ground and its depth, and its depth alone
       // once it has faded but still hides the sea beneath it.
-      public Material[] Drawing, Hiding;
+      public Material[] Drawing, Hiding, Glowing;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
       // The reliefs asked for.
       public readonly Dictionary<PatchKey, Node> Reliefs = new Dictionary<PatchKey, Node>();
@@ -249,6 +249,7 @@ namespace Nova.Client.Planet {
           Tree = new PatchTree(g.Info.Radius, g.Info.MaxRelief, g.Info.MaxLevel, () => new Node()),
         };
         made.Drawing = GroundMaterial.Drawing(made.Material);
+        made.Glowing = CaveGlow.Drawing(made.Drawing);
         made.Hiding = made.Drawing.Length > 1 ? new[] { made.Drawing[1] } : made.Drawing;
         Sea.Add(g, made.Material);
         Lava.Add(g, made.Material);
@@ -463,7 +464,7 @@ namespace Nova.Client.Planet {
     }
 
     // Where craft stand, for the tree: the circle on the ground round the box
-    // of each.
+    // of each. Not of one in a cave: the ground over it is none it stands on.
     void Stand(PatchTree tree) {
       tree.Standing.Clear();
       if (!HighLogic.LoadedSceneIsFlight || NoneStand) { boxes.Clear(); return; }
@@ -487,6 +488,7 @@ namespace Nova.Client.Planet {
           round = Math.Max(round, (c - up * high).magnitude);
         }
         double surface = ground.Radius(up), above = middle.magnitude + low - surface;
+        if (above < 0.0 && Native.InCave(ground.Handle, middle)) continue;
         tree.Standing.Add(new PatchTree.Footprint { Middle = V(up * surface), Radius = round + StandRoundM, Off = Math.Max(0.0, above - StandM) });
       }
     }
@@ -516,7 +518,7 @@ namespace Nova.Client.Planet {
       // Never judged: what is seen of it is under the ground.
       if (tree.Opened) {
         Patch p = ((Node)tree.Cave).Patch;
-        PatchPool.Draw(p, drawn);
+        PatchPool.Draw(p, p.Glows && opacity > 0f ? globe.Glowing : drawn);
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);

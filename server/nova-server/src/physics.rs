@@ -930,10 +930,13 @@ impl Physics {
     }
 
     /// The bodies whose ground the server makes, and what of: in place of
-    /// those there were.
+    /// those there were. A body's number may be another planet's now (KSP
+    /// counts them its own way): nothing of the ground of one is the other's,
+    /// neither its caves nor its patches.
     pub fn set_terrains(&mut self, terrains: BTreeMap<u32, std::sync::Arc<nova_terrain::Terrain>>) {
         for body in self.made.keys().copied().collect::<Vec<_>>() {
-            if !terrains.contains_key(&body) {
+            let same = |t: &std::sync::Arc<nova_terrain::Terrain>| self.made[&body].terrain().planet().name == t.planet().name;
+            if !terrains.get(&body).is_some_and(same) {
                 for id in self.made.remove(&body).map(|m| m.ids().collect::<Vec<_>>()).unwrap_or_default() {
                     self.world(body).remove_ground(id);
                 }

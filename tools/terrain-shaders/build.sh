@@ -14,6 +14,7 @@
 #   build.sh sea        the sea's three bundles alone (bundles makes them too)
 #   build.sh sea-test, sea-draw    as test and draw, for the sea
 #   build.sh lava, lava-test, lava-draw    and for the lava
+#   build.sh cave       the glow in caves (bundles makes it too)
 #
 # Bundles: target/terrain-shaders/bundles/{linux,macos,windows}/nova-terrain,
 # each holding "Terrain" (Shader), "Albedo" and "Normal" (Texture2DArray).
@@ -36,10 +37,12 @@ unity() { # method, and the editor's own arguments
   # An old "finished" must not count.
   rm -f "$log"
   rsync -a --delete --exclude /Library --exclude /Bundles --exclude /Temp --exclude /Logs \
-    --exclude '*.meta' --exclude '/Assets/Nova/*.asset' "$here/unity/" "$project/"
-  # The client's own waves, which the sea's shaders are tested against.
-  mkdir -p "$project/Assets/Client"
-  cp "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/ReliefFrame,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes,Planet/Air}.cs "$project/Assets/Client/"
+    --exclude '*.meta' --exclude '/Assets/Nova/*.asset' --exclude /Assets/Client "$here/unity/" "$project/"
+  # The client's own: what the shaders are drawn with and tested against.
+  rm -rf "$out/client"
+  mkdir -p "$out/client" "$project/Assets/Client"
+  cp -p "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/ReliefFrame,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes,Planet/Air}.cs "$root"/plugins/Nova.Client/Planet/Looks/*.cs "$out/client/"
+  rsync -a --delete --exclude '*.meta' "$out/client/" "$project/Assets/Client/"
   LD_LIBRARY_PATH="$unity_libs" DISPLAY="${DISPLAY:-:1}" /usr/bin/unity --no-banner --non-interactive run "$project" \
     --editor-version 2019.4.18f1 --timeout 1500 --log-file "$log" --no-tail -- "$@" -executeMethod "$method" || rc=$?
   grep -E '^NOVA|error CS|[Ss]hader error' "$log" | awk '!seen[$0]++' || true
@@ -66,10 +69,12 @@ else
   ground="$NOVA_TEXTURES"
 fi
 textures() {
-  if [ "$ground" != "$NOVA_TEXTURES" ]; then prepare "$ground"; else uv run -q "$here/make_textures.py" "$ground"; fi
+  if [ "$ground" != "$NOVA_TEXTURES" ]; then prepare "$ground"; else uv run -q "$here/make_textures.py" "$ground" "$@"; fi
 }
-fresh_textures() { # the last file it writes is older than what makes it, or missing
-  local last="$ground/13-scrub-normal.png" from=("$here/make_textures.py")
+layer_list="$root/plugins/Nova.Client/Planet/Looks/GroundLayer.cs"
+fresh_textures() { # those older than what makes them, or missing
+  local last from=("$here/make_textures.py" "$layer_list")
+  if [ -d "$here/layers" ]; then from+=("$here/layers"); fi
   if [ "$ground" != "$NOVA_TEXTURES" ]; then
     echo "the ground's textures: from the scans in external/nova-assets"
     from+=("$here/prepare_scans.py" "$here/scans.toml" "$scans")
@@ -78,21 +83,31 @@ fresh_textures() { # the last file it writes is older than what makes it, or mis
   else
     echo "the ground's textures: generated. For the scanned ones: git submodule update --init --checkout external/nova-assets"
   fi
+  if [ "$ground" = "$NOVA_TEXTURES" ]; then textures --stale; return; fi
+  # The last it writes has the highest number.
+  last=$(ls "$ground"/[0-9]*-normal.png 2>/dev/null | tail -1) || true # none yet
   if [ ! -f "$last" ] || [ -n "$(find "${from[@]}" -type f -newer "$last" -print -quit)" ]; then textures; fi
 }
 ground_unity() { NOVA_TEXTURES="$ground" unity "$@"; }
 
+# In a build directory of its own: in one shared with the repository's
+# workspace (CARGO_BUILD_BUILD_DIR) the two take each other's nova-terrain.
+exporter() { CARGO_BUILD_BUILD_DIR="$here/export/target" cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"; }
+
 draw() {
-  cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+  exporter
   mkdir -p "$NOVA_VIEWS"
   : > "$NOVA_VIEWS/views.txt"
   source "$here/views.sh"
+  for f in "$here"/views/*.sh; do [ ! -e "$f" ] || source "$f"; done
   ground_unity Build.Draw -force-glcore
 }
 
+what=ground # or sea: views/*.sh may have both kinds, and `draw` and `sea-draw` each take their own
 view() { # name planet sun-height sun-bearing morph air, then terrain-export's arguments
   local name=$1 planet=$2 set="$3 $4 $5 $6"
   shift 6
+  [ "$what" = ground ] || return 0
   [ -z "$ONLY" ] || [[ " $ONLY " == *" $name "* ]] || return 0
   "$here/export/target/release/terrain-export" "$planet" "$@" -o "$NOVA_VIEWS/$name.bin" ${RELIEF---relief}
   echo "$name $planet $set ${SIZE:-1280 720} ${FOV:-55}" >> "$NOVA_VIEWS/views.txt"
@@ -104,11 +119,13 @@ sea_bundles() {
     install -D "$project/Bundles/sea-$p/nova-sea" "$out/bundles/$p/nova-sea"
   done
 }
-sea_view() { # name sun-height sun-bearing air instants, then terrain-export's arguments
+sea_view() { # [PLANET=Eve] name sun-height sun-bearing air instants, then terrain-export's arguments
   local name=$1 set="$2 $3 0 $4 1280 720 $5"
   shift 5
-  "$here/export/target/release/terrain-export" Kerbin "$@" -o "$NOVA_VIEWS/$name.bin"
-  echo "$name Kerbin $set" >> "$NOVA_VIEWS/sea-views.txt"
+  [ "$what" = sea ] || return 0
+  [ -z "$ONLY" ] || [[ " $ONLY " == *" $name "* ]] || return 0
+  "$here/export/target/release/terrain-export" "${PLANET:-Kerbin}" "$@" -o "$NOVA_VIEWS/$name.bin"
+  echo "$name ${PLANET:-Kerbin} $set" >> "$NOVA_VIEWS/sea-views.txt"
 }
 
 lava_skin() { # its two pictures, drawn on the display if missing or old
@@ -122,6 +139,12 @@ lava_bundles() {
     install -D "$project/Bundles/lava-$p/nova-lava" "$out/bundles/$p/nova-lava"
   done
 }
+cave_bundles() {
+  unity CaveBuild.Bundles -nographics
+  for p in linux macos windows; do
+    install -D "$project/Bundles/cave-$p/nova-cave" "$out/bundles/$p/nova-cave"
+  done
+}
 lava_view() { # as sea_view
   local name=$1 set="$2 $3 0 $4 1280 720 $5"
   shift 5
@@ -131,12 +154,13 @@ lava_view() { # as sea_view
 }
 
 case "${1:-bundles}" in
+  cave) cave_bundles ;;
   lava) lava_bundles ;;
   lava-test) lava_skin; unity LavaBuild.Test -force-glcore ;;
   lava-draw) # and the names of those to draw, else all
     shift
     ONLY="$*"
-    cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+    exporter
     mkdir -p "$NOVA_VIEWS"
     : > "$NOVA_VIEWS/lava-views.txt"
     source "$here/lava-views.sh"
@@ -145,11 +169,15 @@ case "${1:-bundles}" in
     ;;
   sea) sea_bundles ;;
   sea-test) unity SeaBuild.Test -force-glcore ;;
-  sea-draw)
-    cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+  sea-draw) # and the names of those to draw, else all
+    shift
+    ONLY="$*"
+    what=sea
+    exporter
     mkdir -p "$NOVA_VIEWS"
     : > "$NOVA_VIEWS/sea-views.txt"
     source "$here/sea-views.sh"
+    for f in "$here"/views/*.sh; do [ ! -e "$f" ] || source "$f"; done
     unity SeaBuild.Draw -force-glcore
     ;;
   textures) textures ;;
@@ -165,6 +193,8 @@ case "${1:-bundles}" in
     else echo "generated; the scanned ones need external/nova-assets, and another build"; fi > "$out/bundles/ground.txt"
     sea_bundles
     lava_bundles
+    cave_bundles
+    "$here/../gas-giant/build.sh" # Jool's
     ls -l "$out"/bundles/*/nova-terrain
     ;;
   test)
@@ -195,5 +225,5 @@ case "${1:-bundles}" in
     done
     ls -l "$out"/bundles-scans/*/nova-terrain
     ;;
-  *) sed -n '2,16p' "$0"; exit 2 ;;
+  *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

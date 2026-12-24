@@ -1,6 +1,10 @@
 //! Pictures of a planet with no KSP, drawn from the same patches KSP is
 //! given, and what they cost.
 //!
+//!   terrain-view look <planet> [--places 3] -o <directory>
+//!     all one needs to judge a planet being made: the globe from four sides,
+//!     its map and its zones, and each of its largest zones where it is most
+//!     rugged, from near, from the middle and from far
 //!   terrain-view globe <planet> [--lat --lon] -o out.png
 //!   terrain-view view <planet> --lat --lon --alt [--heading --pitch --sun-lat --sun-lon --fov] -o out.png
 //!     --grain lays on a stand-in for ground textures; --no-shadows
@@ -87,12 +91,13 @@ fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>,
     let r = t.planet().radius_m;
     let side = PatchKey::side(key.level) * r;
     let ground = t.sample(key.centre(), side / CELLS as f64);
-    let middle = scale(key.centre(), r + if key.level > 4 { ground.height_m } else { 0.0 });
+    let middle = scale(key.centre(), r + ground.height_m);
     let d = length(sub(middle, eye));
-    let bound = side * 0.75 + if key.level < 8 { 8_000.0 } else { side * 0.5 };
+    let most = t.planet().max_relief_m;
+    let bound = side * 0.75 + if key.level < 8 { most.max(side * 0.5) } else { side * 0.5 };
     // Beyond the horizon.
-    let lowest = r - 6_000.0;
-    let (e, m) = (length(eye), r + 12_000.0);
+    let lowest = r - most;
+    let (e, m) = (length(eye), r + most);
     let horizon = (e * e - lowest * lowest).max(0.0).sqrt() + (m * m - lowest * lowest).sqrt();
     if d - bound > horizon {
         return;
@@ -105,7 +110,9 @@ fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>,
             return;
         }
     }
-    if key.level < t.planet().max_level && (key.level < 3 || d < near() * side + if key.level < 7 { side * 0.5 } else { 0.0 } || key.level > 6 && d < rough() * side && ground.omitted_m > 0.012 * d) {
+    // As the client's PatchTree.CurvedOf.
+    let curved = (t.planet().max_level - 6).min(7);
+    if key.level < t.planet().max_level && (key.level < 3 || d < near() * side + if key.level < curved { side * 0.5 } else { 0.0 } || key.level >= curved && d < rough() * side && ground.omitted_m > 0.012 * d) {
         for c in key.children() {
             select(t, eye, camera, out, c);
         }
@@ -182,8 +189,8 @@ fn picture(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec
         .map(|i| {
             let (x, y) = (i % w * 2, i / w * 2);
             let v = scale([(0, 0), (1, 0), (0, 1), (1, 1)].iter().fold([0.0; 3], |s, (dx, dy)| add(s, big[(y + dy) * w * 2 + x + dx].map(|c| c.min(4.0)))), 0.25);
-            // Bright things roll off, as on film.
-            v.map(|c| if c < 0.6 { c } else { 0.6 + 0.4 * (1.0 - (-(c - 0.6) / 0.4).exp()) })
+            // Lava is brighter than a picture can be: it rolls off, as on film.
+            v.map(|c| if c < 0.9 { c } else { 0.9 + 0.1 * (1.0 - (-(c - 0.9) / 0.1).exp()) })
         })
         .collect()
 }
@@ -217,12 +224,7 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
         (0..n - 1).flat_map(|i| [[i, i + 1], [(n - 1) * n + i + 1, (n - 1) * n + i], [(i + 1) * n, i * n], [i * n + n - 1, (i + 1) * n + n - 1]]).collect()
     };
     let planet = t.planet();
-    let air = match planet.name {
-        "Kerbin" => 0.9,
-        "Duna" => 0.35,
-        _ => 0.0,
-    };
-    let haze: V = if planet.name == "Duna" { [0.62, 0.42, 0.30] } else { [0.42, 0.58, 0.80] };
+    let (air, haze) = planet.air.map_or((0.0, [0.0; 3]), |a| (a.much, a.colour));
     let height = length(c.at) - planet.radius_m;
     // In bands, each with all the meshes.
     const BANDS: usize = 16;
@@ -287,15 +289,19 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
                         let n = normalize(std::array::from_fn(|a| mix(&|i| m.normals[i][a] as f64)));
                         let mat: [f32; 8] = std::array::from_fn(|a| mix(&|i| m.material[i][a] as f64) as f32);
                         let up = normalize(m.centre);
-                        let light = dot(n, sun).max(0.0) * smoothstep(-0.05, 0.05, dot(up, sun)) * mix(&|i| lit[i]);
+                        // The planet's own shadow is in `lit`: a small, uneven body has
+                        // ground in the sun beyond where a ball has none.
+                        let light = dot(n, sun).max(0.0) * mix(&|i| lit[i]);
                         let rough = if textured {
                             let f = add(c.forward, add(scale(c.right, (q[0] / w as f64 * 2.0 - 1.0) * c.wide), scale(c.up, (1.0 - q[1] / h as f64 * 2.0) * c.tall)));
                             grain(add(c.at, scale(f, z)), z)
                         } else {
                             1.0
                         };
-                        // The sky lights what faces it.
-                        out[i] = scale(ground_colour(t, &mat, n, up), rough * (1.7 * light + (0.03 + 0.16 * air * smoothstep(-0.1, 0.2, dot(up, sun))) * (0.5 + 0.5 * dot(n, up))));
+                        // The sky lights what faces it. As in KSP, which works in
+                        // gamma space, light falls on the colour as it is seen.
+                        let light = rough * (light + (0.06 + 0.18 * air * smoothstep(-0.1, 0.2, dot(up, sun))) * (0.5 + 0.5 * dot(n, up)));
+                        out[i] = ground_colour(t, &mat, n, up).map(|c| (c.max(0.0).powf(1.0 / 2.2) * light).powf(2.2));
                         let hot: Option<[Molten; 3]> = lava.as_ref().and_then(|l| Some([l[(tri[0] % count) as usize]?, l[(tri[1] % count) as usize]?, l[(tri[2] % count) as usize]?]));
                         if let Some(hot) = hot {
                             let w = [k0 * z, k1 * z, k2 * z];
@@ -318,12 +324,12 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
                     let k = b * b - (dot(c.at, c.at) - r * r);
                     (k > 0.0).then(|| -b - k.sqrt()).filter(|d| *d > 0.0)
                 };
-                if planet.sea {
+                if let Some(sea) = &planet.sea {
                     if let Some(d) = meet(planet.radius_m).filter(|d| *d < far) {
                         let n = normalize(add(c.at, scale(ray, d)));
                         let clear = (-(far - d) / 14.0).exp();
                         let shine = dot(normalize(sub(sun, ray)), n).max(0.0).powf(90.0);
-                        let water = scale([0.012, 0.045, 0.10], 2.2 * dot(n, sun).max(0.0) + 0.15);
+                        let water = scale(scale(sea.deep.map(|c| c as f64), 0.5), 2.2 * dot(n, sun).max(0.0) + 0.15);
                         out[i] = add(add(scale(water, 1.0 - clear), scale(out[i], clear * 0.6)), scale([1.0, 0.95, 0.85], 0.5 * shine));
                         far = d;
                     }
@@ -334,7 +340,7 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
                     let through = if far > 1e9 { if b < 0.0 || height < 70_000.0 { 90_000.0 * level } else { 0.0 } } else { far.min(400_000.0) * level };
                     let k = 1.0 - (-through * air / 70_000.0).exp();
                     // Deeper overhead.
-                    let haze: V = if far > 1e9 { let z = smoothstep(0.0, 0.7, dot(ray, normalize(c.at))); std::array::from_fn(|i| haze[i] * (1.15 - z * [0.75, 0.62, 0.35][if planet.sea { i } else { 2 }])) } else { haze };
+                    let haze: V = if far > 1e9 { let z = smoothstep(0.0, 0.7, dot(ray, normalize(c.at))); std::array::from_fn(|i| haze[i] * (1.15 - z * [0.75, 0.62, 0.35][if planet.sea.is_some() { i } else { 2 }])) } else { haze };
                     out[i] = add(scale(out[i], 1.0 - k), scale(haze, k * (dot(normalize(c.at), sun).max(0.0) * 0.9 + 0.05)));
                 }
             }
@@ -352,7 +358,7 @@ fn view(t: &Terrain, a: &Args) {
     let (lat, lon, alt) = (a.number("--lat", 0.0), a.number("--lon", 0.0), a.number("--alt", 1_000.0));
     let (w, h) = (a.number("--width", 1280.0) as usize, a.number("--height", 720.0) as usize);
     let up = direction(lat, lon);
-    let ground = t.height(up).max(if t.planet().sea { 0.0 } else { f64::MIN });
+    let ground = t.height(up).max(if t.planet().sea.is_some() { 0.0 } else { f64::MIN });
     let at = scale(up, t.planet().radius_m + ground + alt);
     let east = normalize([-up[1], up[0], 0.0]);
     let north = cross(up, east);
@@ -372,7 +378,9 @@ fn globe(t: &Terrain, a: &Args) {
     let n = a.number("--width", 1000.0) as usize;
     let up = direction(lat, lon);
     let east = normalize([-up[1], up[0], 0.0]);
-    let c = Camera { at: scale(up, t.planet().radius_m * 6.0), right: east, up: cross(up, east), forward: scale(up, -1.0), tall: 0.18, wide: 0.18 };
+    // Room round it for the highest ground of a small, uneven body.
+    let out = 0.175 * (1.0 + t.planet().max_relief_m / t.planet().radius_m);
+    let c = Camera { at: scale(up, t.planet().radius_m * 6.0), right: east, up: cross(up, east), forward: scale(up, -1.0), tall: out, wide: out };
     save(a.text("-o").expect("-o"), n, n, &picture(t, &c, sun_of(a, lat, lon + 20.0), n, n, a));
 }
 
@@ -398,10 +406,11 @@ fn map(t: &Terrain, a: &Args) {
                 let north = cross(d, east);
                 let at = |v: V| t.sample(normalize(add(d, scale(v, spacing / r))), spacing).height_m;
                 let slope = ((at(east) - s.height_m) - (at(north) - s.height_m)) / spacing;
-                if t.planet().sea && s.height_m < 0.0 {
-                    return scale([0.03, 0.09, 0.2], 1.0 + (s.height_m / 4_500.0).max(-0.8));
+                if let Some(sea) = t.planet().sea.as_ref().filter(|_| s.height_m < 0.0) {
+                    let deep = smoothstep(0.0, -600.0, s.height_m);
+                    return std::array::from_fn(|i| lerp(sea.shallows[i] as f64, sea.deep[i] as f64, deep));
                 }
-                scale(ground_colour(t, &s.material, d, d), (1.35 + 4.0 * slope).clamp(0.25, 3.0))
+                scale(ground_colour(t, &s.material, d, d), (1.35 + 4.0 / (1.0 + 6.0 * t.planet().max_relief_m / r) * slope).clamp(0.25, 3.0))
             })
             .collect::<Vec<V>>()
     })
@@ -409,8 +418,15 @@ fn map(t: &Terrain, a: &Args) {
     save(a.text("-o").expect("-o"), w, h, &pixels);
 }
 
-/// The most rugged places of each zone.
-fn find(t: &Terrain) {
+struct Place {
+    zone: usize,
+    relief_m: f64,
+    lat: f64,
+    lon: f64,
+    height_m: f64,
+}
+/// Places all over, each zone's most rugged first.
+fn rugged(t: &Terrain) -> Vec<Vec<Place>> {
     let ids: Vec<usize> = (0..12_000).collect();
     let r = t.planet().radius_m;
     let found = parallel(&ids, |&i| {
@@ -423,14 +439,54 @@ fn find(t: &Terrain) {
         let north = cross(d, east);
         let around: Vec<f64> = (0..8).map(|j| (j as f64 * std::f64::consts::FRAC_PI_4).sin_cos()).map(|(y, x)| t.sample(normalize(add(d, scale(add(scale(east, x), scale(north, y)), 1_500.0 / r))), 100.0).height_m).collect();
         let relief = around.iter().fold(f64::MIN, |a, b| a.max(*b)) - around.iter().fold(f64::MAX, |a, b| a.min(*b));
-        (s.zone, relief, z.asin().to_degrees(), a.sin().atan2(a.cos()).to_degrees(), s.height_m)
+        Place { zone: s.zone as usize, relief_m: relief, lat: z.asin().to_degrees(), lon: a.sin().atan2(a.cos()).to_degrees(), height_m: s.height_m }
     });
-    for (i, name) in t.planet().zones.iter().enumerate() {
-        let mut here: Vec<_> = found.iter().filter(|f| f.0 as usize == i).collect();
-        here.sort_by(|a, b| b.1.total_cmp(&a.1));
-        println!("{name}: {:.1} % of the planet", here.len() as f64 / ids.len() as f64 * 100.0);
+    let mut zones: Vec<Vec<Place>> = t.planet().zones.iter().map(|_| Vec::new()).collect();
+    for f in found {
+        zones[f.zone].push(f);
+    }
+    zones.iter_mut().for_each(|z| z.sort_by(|a, b| b.relief_m.total_cmp(&a.relief_m)));
+    zones
+}
+
+/// The most rugged places of each zone.
+fn find(t: &Terrain) {
+    let zones = rugged(t);
+    let all: usize = zones.iter().map(Vec::len).sum();
+    for (here, name) in zones.iter().zip(t.planet().zones) {
+        println!("{name}: {:.1} % of the planet", here.len() as f64 / all as f64 * 100.0);
         for f in here.iter().take(3) {
-            println!("   --lat {:.3} --lon {:.3}   {:.0} m up, {:.0} m of relief within 1.5 km", f.2, f.3, f.4, f.1);
+            println!("   --lat {:.3} --lon {:.3}   {:.0} m up, {:.0} m of relief within 1.5 km", f.lat, f.lon, f.height_m, f.relief_m);
+        }
+    }
+}
+
+/// What a planet being made looks like, all into one directory.
+fn look(t: &Terrain, a: &Args) {
+    let to = a.text("-o").expect("-o, a directory");
+    std::fs::create_dir_all(to).unwrap();
+    let args = |said: &str, file: &str| {
+        // A name in `file` may hold no space.
+        let mut all: Vec<String> = said.split_whitespace().map(String::from).collect();
+        all.extend(["-o".into(), format!("{to}/{}", file.replace(' ', "-").to_lowercase())]);
+        Args(all)
+    };
+    for (lat, lon) in [(0, 0), (0, 120), (0, -120), (75, 0)] {
+        globe(t, &args(&format!("--width 700 --lat {lat} --lon {lon}"), &format!("globe-{lat}-{lon}.png")));
+    }
+    map(t, &args("--width 1400", "map.png"));
+    map(t, &args("--width 1400 --zones", "zones.png"));
+    let sea = t.planet().sea.is_some();
+    let mut zones = rugged(t);
+    zones.iter_mut().for_each(|z| z.retain(|p| !sea || p.height_m > 0.0));
+    zones.sort_by_key(|z| std::cmp::Reverse(z.len()));
+    let far = 12_000f64.min(t.planet().radius_m * 0.15);
+    for p in zones.iter().take(a.number("--places", 3.0) as usize).filter_map(|z| z.first()) {
+        for (name, alt, pitch) in [("near", 2.5, -8.0), ("middle", 250.0, -14.0), ("far", far, -28.0)] {
+            let said = format!("--width 960 --height 540 --lat {} --lon {} --alt {alt} --pitch {pitch}", p.lat, p.lon);
+            let grain = if name == "near" { " --grain" } else { "" };
+            println!("{}: {said}{grain}", t.planet().zones[p.zone]);
+            view(t, &args(&(said + grain), &format!("{}-{name}.png", t.planet().zones[p.zone])));
         }
     }
 }
@@ -504,7 +560,8 @@ fn bench(t: &Terrain, a: &Args) {
         println!("  {name}: {start} at first ({first_s:.2} s on 4 threads), at most {most} drawn, {:.0} new a second, {peak} in the worst; needs {:.1} threads in the worst", new as f64 / seconds, peak as f64 * worst_mean / 1e3);
     };
     let r = p.radius_m;
-    let mu = [("Kerbin", 3.5316e12), ("Mun", 6.5138e10), ("Duna", 3.0136e11)].iter().find(|x| x.0 == p.name).unwrap().1;
+    // At the ground, m/s2, for the pace of an orbit.
+    let mu = a.number("--gravity", if r > 500_000.0 { 9.81 } else { r / 100_000.0 }) * r * r;
     let place = |lat: f64, lon: f64, alt: f64| scale(direction(lat, lon), r + t.height(direction(lat, lon)).max(0.0) + alt);
     let (lat, lon) = (a.number("--lat", 10.0), a.number("--lon", 40.0));
     demand("falling at 200 m/s from 6 km", &|s| place(lat, lon, 6_000.0 - 200.0 * s), 29.0);
@@ -550,14 +607,15 @@ fn lava_bench(t: &Terrain, made: std::time::Duration) {
 fn main() {
     let a = Args(std::env::args().skip(1).collect());
     let (Some(what), Some(name)) = (a.0.first(), a.0.get(1)) else {
-        eprintln!("terrain-view globe|view|map|bench <planet> ... -o out.png");
+        eprintln!("terrain-view look|globe|view|map|bench <planet> ... -o out.png");
         std::process::exit(2);
     };
-    let planet = recipe::by_name(name).expect("Kerbin, Mun or Duna");
+    let planet = recipe::by_name(name).unwrap_or_else(|| panic!("no planet {name}: there are {:?}", recipe::all().iter().map(|p| p.name).collect::<Vec<_>>()));
     let s = Instant::now();
     let t = Terrain::new(planet, Vec::new());
     let made = s.elapsed();
     match what.as_str() {
+        "look" => look(&t, &a),
         "globe" => globe(&t, &a),
         "view" => view(&t, &a),
         "map" => map(&t, &a),
@@ -585,6 +643,6 @@ fn main() {
                 println!("{lat:.4} {lon:.4} {:8.1} m  {:?} {}", s.height_m, s.material.map(|m| (m * 100.0) as u8), t.planet().zones[s.zone as usize]);
             }
         }
-        _ => panic!("globe, view, map, find or bench"),
+        _ => panic!("look, globe, view, map, find or bench"),
     }
 }

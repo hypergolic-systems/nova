@@ -2,9 +2,12 @@
 
 use std::collections::HashMap;
 
-use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
-use nova_terrain::math::{add, cross, direction, length, lerp, normalize, scale, unit, Detail, V};
-use nova_terrain::{recipe, Terrain};
+use nova_terrain::landform::{piece, scattered, CraterLaw, Craters, Volcano};
+use nova_terrain::math::{add, cross, direction, dot, hash, length, lerp, normalize, scale, unit, Detail, V};
+use nova_terrain::planets::{dres, ike, moho};
+use nova_terrain::{planets, recipe, PatchKey, Terrain, CELLS};
+
+mod common;
 
 fn terrain(name: &str) -> Terrain {
     Terrain::new(recipe::by_name(name).unwrap(), Vec::new())
@@ -231,8 +234,7 @@ fn crater_depth_follows_diameter() {
 
 #[test]
 fn every_zone_is_found_on_its_planet() {
-    for p in recipe::all() {
-        let t = Terrain::new(p, Vec::new());
+    for t in common::terrains() {
         let mut found: HashMap<u16, usize> = HashMap::new();
         for d in spread(30_000) {
             *found.entry(t.sample(d, 0.0).zone).or_default() += 1;
@@ -241,6 +243,20 @@ fn every_zone_is_found_on_its_planet() {
             assert!(found.remove(&(i as u16)).is_some_and(|n| n >= 5), "{} has next to no {name}", t.planet().name);
         }
         assert!(found.is_empty(), "{} has zones with no name", t.planet().name);
+    }
+}
+
+/// Its finest cells are small enough to stand on and no smaller than they need
+/// be, its ground stays well clear of its centre, and a globe kept on disk is
+/// made again when its own file changes.
+#[test]
+fn every_planet_is_one_the_game_can_hold() {
+    for p in common::planets() {
+        let cell_m = PatchKey::side(p.max_level) * p.radius_m / CELLS as f64;
+        assert!((1.2..3.0).contains(&cell_m), "{}'s finest cells are {cell_m:.2} m", p.name);
+        assert!(p.max_relief_m < 0.6 * p.radius_m, "{}: relief of {} m on a radius of {} m", p.name, p.max_relief_m, p.radius_m);
+        let own = format!("name: \"{}\"", p.name);
+        assert!(std::str::from_utf8(p.source).unwrap().contains(&own), "{}'s `source` is another planet's file", p.name);
     }
 }
 
@@ -301,7 +317,9 @@ fn tear(t: &Terrain, middle: V, bearing_deg: f64, step_m: f64, steps: usize) -> 
                 let hm = t.height(at(m));
                 if (hm - ha).abs() > (hb - hm).abs() { (b, hb) = (m, hm) } else { (a, ha) = (m, hm) }
             }
-            if (hb - ha).abs() > TEAR_M {
+            // A cave's opening has a brink: this height is the pit's in it,
+            // and the finest ground a hole (tests/volume.rs).
+            if (hb - ha).abs() > TEAR_M && !t.is_opening(at(a)) && !t.is_opening(at(b)) {
                 let d = at(a);
                 let (lat, lon) = (d[2].asin().to_degrees(), d[1].atan2(d[0]).to_degrees());
                 return Some(format!("{}: torn by {:.2} m at ({lat:.4}, {lon:.4}), {}", t.planet().name, (hb - ha).abs(), t.planet().zones[t.sample(d, 0.0).zone as usize]));
@@ -338,17 +356,42 @@ fn in_zone(name: &str, zone: &str, most: usize) -> Vec<(V, f64, f64, usize)> {
     spread(60_000).filter(|d| t.sample(*d, 500.0).zone == zone).step_by(3).take(most).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect()
 }
 
+/// Stock sets one model down at each: a ring of stones, and a rock with a
+/// cave in it. Neither may hang over a slope.
 #[test]
-fn kerbin_has_no_tears() {
-    no_tears("Kerbin", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+fn vallhenge_and_tylos_cave_have_level_ground() {
+    for (name, lat, lon) in [("Vall", -60.089, 83.780), ("Tylo", 40.204, 173.998)] {
+        let t = terrain(name);
+        let middle = t.height(direction(lat, lon));
+        for (east, north) in (-6..=6).flat_map(|e| (-6..=6).map(move |n| (e as f64 * 50.0, n as f64 * 50.0))) {
+            let off = t.height(beside(&t, lat, lon, east, north)) - middle;
+            assert!(off.abs() < 1.0, "{name}: {off:.2} m at {east}, {north}");
+        }
+    }
 }
+
+/// Eeloo's soft ice lies level: whatever stands on it is adrift there, and
+/// between its cells a craft can land.
 #[test]
-fn the_mun_has_no_tears() {
-    no_tears("Mun", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+fn eeloos_soft_ice_is_level() {
+    let t = terrain("Eeloo");
+    let patch = t.planet().zones.iter().position(|z| *z == "Soft Ice").unwrap() as u16;
+    let mut heights: Vec<f64> = spread(60_000).map(|d| t.sample(d, 100.0)).filter(|s| s.zone == patch).map(|s| s.height_m).collect();
+    heights.sort_by(f64::total_cmp);
+    let at = |share: f64| heights[(share * (heights.len() - 1) as f64) as usize];
+    assert!(at(0.95) - at(0.05) < 300.0, "from {} to {} m", at(0.05), at(0.95));
 }
+
+/// All over each planet; in every one of its zones, for a rare one is easily
+/// missed; and at its poles, where whatever goes by longitude goes wrong.
 #[test]
-fn duna_has_no_tears() {
-    no_tears("Duna", &spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect::<Vec<_>>());
+fn no_planet_is_torn() {
+    for p in common::planets() {
+        let mut walks: Vec<_> = spread(1_500).enumerate().map(|(i, d)| (d, i as f64 * 77.0, 2.0, 200)).collect();
+        walks.extend(p.zones.iter().flat_map(|z| in_zone(p.name, z, 100)));
+        walks.extend((0..16).flat_map(|k| [1.0, -1.0].map(|z| (normalize([1e-7, 0.0, z]), k as f64 * 11.0, 2.0, 200))));
+        no_tears(p.name, &walks);
+    }
 }
 /// Where gullies meet crests, and where tears of up to 104 m once stood.
 #[test]
@@ -515,6 +558,21 @@ fn ground_round_the_great_canyon_is_not_torn() {
     no_tears("Duna", &walks);
 }
 
+/// Over the edges of each kind of country on the ice worlds and Tylo: shores
+/// that freeze or flood, canyon rims, broken ice, scarps, soot.
+#[test]
+fn edges_on_the_outer_worlds_are_not_torn() {
+    for (name, zones) in [
+        ("Vall", &["Frozen Sea", "Ranges", "Grooved Belt", "Broken Ice", "Open Cracks"][..]),
+        ("Tylo", &["Great Plain", "Rings", "Long Arc", "Broken Highlands", "Great Craters", "Soot"]),
+        ("Eeloo", &["Canyons", "Soft Ice", "Drifted Mountains", "Tarred Hills", "Brown Hollows", "Bladed Ice", "Polar Frost", "Ice Volcano"]),
+    ] {
+        for zone in zones {
+            no_tears(name, &across_the_edge(name, zone, 60));
+        }
+    }
+}
+
 /// Two centimetres a step, straight over a place: random walks never cross a
 /// point, and there every slope that does not come to nothing leaps.
 fn over_the_middle(d: V) -> impl Iterator<Item = (V, f64, f64, usize)> {
@@ -532,7 +590,9 @@ fn crater_middles(craters: &Craters, radius_m: f64, simple: usize) -> Vec<V> {
     let mut found: Vec<_> = found.into_iter().collect();
     found.sort_by_key(|f| f.0);
     let (complex, bowls): (Vec<_>, Vec<_>) = found.into_iter().map(|f| f.1).partition(|f| f.1);
-    assert!(complex.len() > 50 && bowls.len() >= simple);
+    // Enough of them to say anything: a small world may have few with peaks,
+    // or be too small for any.
+    assert!((complex.len() + simple > 50 || craters.largest_m < craters.law.complex_m) && bowls.len() >= simple);
     complex.into_iter().chain(bowls.into_iter().take(simple)).map(|f| f.0).collect()
 }
 #[test]
@@ -555,7 +615,132 @@ fn middles_of_other_round_things_are_not_torn() {
     let over = |at: &[(f64, f64)]| at.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>();
     no_tears("Kerbin", &over(&[(11.0, -92.0), (24.0, 31.0), (-33.0, 118.0), (47.0, -20.0), (recipe::KSC_LATITUDE, recipe::KSC_LONGITUDE)]));
     no_tears("Mun", &over(&[(12.0, -14.0), (14.0, -57.0), (34.0, -17.0), (17.0, 60.0), (-54.0, 172.0), (5.0, -140.0)]));
+    no_tears("Vall", &over(&[(-60.089, 83.780), (90.0, 0.0), (-90.0, 0.0)]));
+    no_tears("Tylo", &over(&[(-20.0, -28.0), (-36.0, 166.0), (-17.4, -116.9), (27.0, 0.0), (77.0, 150.0), (-43.2, -24.5), (3.0, -20.0), (40.204, 173.998), (-3.0, -70.0)]));
+    no_tears("Eeloo", &over(&[(-7.5, 1.3), (23.8, -52.3), (-42.0, -15.0), (-33.0, 6.0), (4.0, 86.0), (22.0, 25.0), (-52.0, 54.0), (31.0, 61.5)]));
     no_tears("Duna", &over(&[(3.0, -112.0), (19.0, -134.0), (11.0, -104.0), (1.0, -113.0), (-9.0, -121.0), (25.0, 147.0), (90.0, 0.0), (-90.0, 0.0)]));
+}
+/// Long walks on every bearing across a place, out past everything laid there:
+/// over its edge, and over every line past which the recipe stops asking.
+fn across(places: &[(f64, f64)], wide_m: f64) -> Vec<(V, f64, f64, usize)> {
+    places.iter().flat_map(|&(lat, lon)| (0..24).map(move |k| (direction(lat, lon), 3.0 + k as f64 * 7.5, 8.0, (wide_m / 8.0) as usize))).collect()
+}
+/// Walks round a place at each of these distances from it, m: 72 short ones
+/// that touch the circle, end to end. Walks through the middle run along what
+/// is laid out like spokes and never cross from one spoke to the next.
+fn round_about(name: &str, places: &[(f64, f64)], out_m: &[f64]) -> Vec<(V, f64, f64, usize)> {
+    let r = terrain(name).planet().radius_m;
+    let mut walks = Vec::new();
+    for middle in places.iter().map(|a| direction(a.0, a.1)) {
+        let east = normalize(cross(if middle[2].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] }, middle));
+        let north = cross(middle, east);
+        for &out in out_m {
+            let steps = (out * std::f64::consts::TAU / 72.0 / 4.0).ceil() as usize + 2;
+            for k in 0..72 {
+                let (s, c) = (k as f64 * 5.0).to_radians().sin_cos();
+                let at = normalize(add(middle, scale(add(scale(east, c), scale(north, s)), (out / r).tan())));
+                let on = add(scale(east, -s), scale(north, c));
+                // As `tear` counts bearings: from the north there.
+                let here = normalize(cross([0.0, 0.0, 1.0], at));
+                walks.push((at, dot(on, here).atan2(dot(on, cross(at, here))).to_degrees(), 4.0, steps));
+            }
+        }
+    }
+    walks
+}
+/// Spokes elsewhere: gullies down volcanoes, rays, lobes.
+#[test]
+fn nothing_is_torn_between_one_spoke_and_the_next() {
+    let round: [(&str, &[(f64, f64)]); 8] = [
+        ("Kerbin", &[(11.0, -92.0), (24.0, 31.0), (-33.0, 118.0), (47.0, -20.0)]),
+        ("Mun", &[(-43.0, -11.0), (9.0, -20.0), (12.0, -14.0), (-54.0, 172.0)]),
+        ("Duna", &[(3.0, -112.0), (19.0, -134.0), (25.0, 147.0), (90.0, 0.0)]),
+        ("Dres", &[(0.9, -75.7), (-19.0, 71.0)]),
+        ("Tylo", &[(-20.0, -28.0), (-36.0, 166.0), (77.0, 150.0), (3.0, -20.0)]),
+        ("Eeloo", &[(23.8, -52.3), (-33.0, 6.0), (4.0, 86.0), (31.0, 61.5)]),
+        ("Eve", &[(-25.0, -158.5), (6.0, 2.9), (19.0, 137.0), (-56.0, 70.0)]),
+        ("Laythe", &[(-17.6, 172.5), (42.3, 153.8), (47.0, -125.0), (34.1, 74.2)]),
+    ];
+    for (name, places) in round {
+        no_tears(name, &round_about(name, places, &[700.0, 2_000.0, 5_000.0, 11_000.0, 24_000.0]));
+    }
+}
+/// The holes at the pole and north of the west, the canyon, the rayed craters
+/// and the star of cracks, whose arms begin 5 km from its middle.
+#[test]
+fn mohos_sights_are_not_torn() {
+    no_tears("Moho", &round_about("Moho", &[(24.7, 25.2)], &[5_200.0, 5_500.0, 6_500.0, 7_500.0, 10_000.0, 20_000.0, 40_000.0, 58_000.0]));
+    no_tears("Moho", &round_about("Moho", &[(90.0, 0.0)], &[150.0, 400.0, 800.0, 1_600.0, 2_800.0, 6_000.0]));
+    no_tears("Moho", &round_about("Moho", &[(76.6, -88.8), (0.5, -53.0), (-37.0, 104.0), (46.0, -37.0)], &[2_000.0, 6_000.0, 12_000.0, 20_000.0, 30_000.0]));
+    let mut walks = across(&[(90.0, 0.0), (76.6, -88.8)], 80_000.0);
+    walks.extend(across(&[(-33.5, -139.5), (-41.0, -141.5), (-47.0, -141.5)], 40_000.0));
+    walks.extend(across(&[(0.5, -53.0), (-37.0, 104.0), (46.0, -37.0), (24.7, 25.2), (-66.0, -92.0)], 60_000.0));
+    no_tears("Moho", &walks);
+}
+/// Where a face meets the plain, and where a scarp comes to its end.
+#[test]
+fn mohos_scarps_and_plains_are_not_torn() {
+    let mut walks = across_the_edge("Moho", "Great Scarp", 300);
+    walks.extend(across_the_edge("Moho", "Lowlands", 300));
+    no_tears("Moho", &walks);
+}
+#[test]
+fn ikes_mountains_and_hollows_are_not_torn() {
+    let mut walks = across(&[(25.26, 178.29), (24.86, -83.73), (-13.0, 24.5), (1.0, 164.0), (-9.0, -73.0)], 50_000.0);
+    for zone in ["Mountains", "Lowlands", "Landslide", "Grooved Ground"] {
+        walks.extend(across_the_edge("Ike", zone, 200));
+    }
+    no_tears("Ike", &walks);
+}
+#[test]
+fn dress_canyon_and_troughs_are_not_torn() {
+    let mut walks = across(&[(-5.4, 18.5), (-2.6, 6.5), (-10.4, 31.0), (0.9, -75.7), (-19.0, 71.0), (-60.0, -58.0), (75.0, -25.0)], 50_000.0);
+    for zone in ["Great Canyon", "Southern Troughs", "Lowlands"] {
+        walks.extend(across_the_edge("Dres", zone, 200));
+    }
+    no_tears("Dres", &walks);
+}
+/// Crater middles, and the middles of other places laid out round a point.
+fn middles_too(craters: Vec<V>, others: &[(f64, f64)]) -> Vec<(V, f64, f64, usize)> {
+    craters.into_iter().chain(others.iter().map(|a| direction(a.0, a.1))).flat_map(over_the_middle).collect()
+}
+#[test]
+fn middles_of_mohos_round_things_are_not_torn() {
+    let moho = moho::moho();
+    let mut middles = crater_middles(&moho::moho_since(&moho), moho.radius_m, 300);
+    middles.extend(crater_middles(&moho::moho_before(&moho), moho.radius_m, 0));
+    no_tears("Moho", &middles_too(middles, &[(90.0, 0.0), (76.6, -88.8), (0.5, -53.0), (-37.0, 104.0), (46.0, -37.0), (24.7, 25.2)]));
+}
+#[test]
+fn middles_of_ikes_round_things_are_not_torn() {
+    let ike = ike::ike();
+    let middles = crater_middles(&ike::ike_craters(&ike), ike.radius_m, 300);
+    no_tears("Ike", &middles_too(middles, &[(25.26, 178.29), (24.86, -83.73), (-13.0, 24.5), (1.0, 164.0), (-9.0, -73.0)]));
+}
+#[test]
+fn middles_of_dress_round_things_are_not_torn() {
+    let dres = dres::dres();
+    let middles = dres::dres_craters(&dres).iter().flat_map(|c| crater_middles(c, dres.radius_m, 300)).collect();
+    no_tears("Dres", &middles_too(middles, &[(0.9, -75.7), (-19.0, 71.0)]));
+}
+/// The holes and heights a player goes to are where the recipes say, each
+/// deeper or higher than anything near it.
+#[test]
+fn the_rock_worlds_sights_stand_out() {
+    let round = |t: &Terrain, d: V, m: f64| -> Vec<f64> {
+        let east = normalize(cross([0.0, 1.0, 0.0], d));
+        let (north, r) = (cross(d, east), t.planet().radius_m);
+        (0..36).map(|k| (k as f64 * 10.0).to_radians().sin_cos()).map(|(s, c)| t.height(normalize(add(d, scale(add(scale(east, s), scale(north, c)), m / r))))).collect()
+    };
+    let (moho, ike, dres) = (terrain("Moho"), terrain("Ike"), terrain("Dres"));
+    for (t, lat, lon, away_m) in [(&moho, 90.0, 0.0, 9_000.0), (&dres, 0.9, -75.7, 15_000.0)] {
+        let d = direction(lat, lon);
+        assert!(round(t, d, away_m).iter().all(|h| *h > t.height(d) + 500.0), "{} at {lat}, {lon} is no hole", t.planet().name);
+    }
+    for (t, lat, lon, away_m) in [(&ike, 25.26, 178.29, 9_000.0), (&dres, -19.0, 71.0, 12_000.0)] {
+        let d = direction(lat, lon);
+        assert!(round(t, d, away_m).iter().all(|h| *h + 500.0 < t.height(d)), "{} at {lat}, {lon} is no height", t.planet().name);
+    }
 }
 /// Every kind of round thing, by itself: its slope comes to nothing at its
 /// middle, where "away from it" has no direction.
@@ -587,9 +772,9 @@ fn slopes_vanish_in_the_middle_of_round_things() {
 /// coarse sample too.
 #[test]
 fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
-    for (name, zones) in [("Kerbin", &["Mountains", "Highlands", "Coast", "Archipelago", "Steppe"][..]), ("Mun", &["Basin Rim", "Rayed Crater", "Highlands", "Rille", "Mare"]), ("Duna", &["Great Canyon", "Shield Volcano", "Southern Highlands", "Northern Lowlands", "Dune Sea", "Polar Cap"])] {
-        let t = terrain(name);
-        for d in zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
+    for p in common::planets() {
+        let (name, t) = (p.name, terrain(p.name));
+        for d in p.zones.iter().flat_map(|z| in_zone(name, z, 1_000)).map(|w| w.0) {
             let fine = t.height(d);
             for spacing in [8.0, 20.0, 45.0, 90.0, 180.0, 400.0, 900.0, 2_000.0] {
                 let s = t.sample(d, spacing);
@@ -605,8 +790,8 @@ fn what_is_left_out_of_rugged_ground_is_owned_up_to() {
 /// rescale them.
 #[test]
 fn material_shares_come_to_one() {
-    for name in ["Kerbin", "Mun", "Duna"] {
-        let t = terrain(name);
+    for t in common::terrains() {
+        let name = t.planet().name;
         for d in spread(40_000) {
             // What the recipe says, before `sample` makes any sum come to 1.
             let m = (t.planet().surface)(t.planet(), d, &mut Detail::new(5.0)).material;
@@ -964,4 +1149,264 @@ fn far_off_a_range_has_as_much_dark_rock_and_snow_as_near_by() {
         println!("{what}: {near:.4} of the ground near by, {far:.4} from afar");
         assert!((far / near - 1.0).abs() < 0.3, "{what}: {near:.4} of the ground near by, {far:.4} from afar");
     }
+}
+
+/// Where a small moon's own things meet the ground round them, and the middles
+/// of whatever is laid out round a point.
+#[test]
+fn the_small_moons_landforms_are_not_torn() {
+    let over = |at: &[(f64, f64)]| at.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>();
+    let bowls = |craters: &[Craters], r: f64| craters.iter().flat_map(|c| crater_middles(c, r, 40)).flat_map(over_the_middle).collect::<Vec<_>>();
+
+    let minmus = planets::minmus::minmus();
+    let mut walks = bowls(&[planets::minmus::minmus_craters(&minmus)], minmus.radius_m);
+    // Horns, the white crater, and a bed's middle.
+    walks.extend(over(&[(-11.5, -4.5), (-24.5, 18.5), (-12.0, -90.5), (13.5, -101.0), (20.5, -178.0), (14.0, -46.5), (-37.0, -62.0), (-9.0, -9.0)]));
+    for zone in ["Great Flats", "Greater Flats", "Lesser Flats", "Tables", "Ice Horns", "White Crater"] {
+        walks.extend(across_the_edge("Minmus", zone, 60));
+    }
+    no_tears("Minmus", &walks);
+
+    let gilly = planets::gilly::gilly();
+    let mut walks = bowls(&[planets::gilly::gilly_craters(&gilly)], gilly.radius_m);
+    // The block, both lumps from either side, and the bite.
+    walks.extend(over(&[(-6.0, -28.0), (-26.0, -118.0), (26.0, 62.0), (14.0, 84.0), (-14.0, -96.0), (57.0, 10.0), (-57.0, -170.0)]));
+    for zone in ["Dust Ponds", "Grooves"] {
+        walks.extend(across_the_edge("Gilly", zone, 100));
+    }
+    no_tears("Gilly", &walks);
+
+    let bop = planets::bop::bop();
+    let mut walks = bowls(&planets::bop::bop_craters(&bop), bop.radius_m);
+    walks.extend(over(&[(4.6, 92.0), (68.429, 116.990), (68.729, 116.990)]));
+    for zone in ["Debris Floors", "Ridges", "Pale Crater"] {
+        walks.extend(across_the_edge("Bop", zone, 100));
+    }
+    no_tears("Bop", &walks);
+
+    let pol = planets::pol::pol();
+    let mut walks = bowls(&planets::pol::pol_craters(&pol), pol.radius_m);
+    for zone in ["Great Ridges", "Dust Pans", "Thickets"] {
+        walks.extend(across_the_edge("Pol", zone, 100));
+    }
+    no_tears("Pol", &walks);
+}
+
+/// How steep the ground is from `d`, over 20 m, the steepest of four ways.
+fn steep_over_20_m(t: &Terrain, d: V) -> f64 {
+    let east = normalize([-d[1], d[0], 0.0]);
+    let north = cross(d, east);
+    let here = t.height(d);
+    let ways = [east, scale(east, -1.0), north, scale(north, -1.0)];
+    ways.iter().map(|w| (t.height(normalize(add(d, scale(*w, 20.0 / t.planet().radius_m)))) - here).abs() / 20.0).fold(0.0, f64::max)
+}
+
+/// Minmus's flats were one sea: they lie at one level all the way round it, and
+/// a craft can come down nearly anywhere on them.
+#[test]
+fn minmuss_flats_are_level_and_at_one_height() {
+    let t = terrain("Minmus");
+    let zone = |d: V| t.planet().zones[t.sample(d, 0.0).zone as usize];
+    for name in ["Great Flats", "Greater Flats", "Lesser Flats"] {
+        let on: Vec<V> = spread(20_000).filter(|d| zone(*d) == name).collect();
+        assert!(!on.is_empty());
+        let at_level = on.iter().filter(|d| t.height(**d).abs() < 25.0).count();
+        let safe = on.iter().filter(|d| steep_over_20_m(&t, **d) < 0.1).count();
+        assert!(at_level * 10 > on.len() * 9, "{at_level} of {} places on the {name} are at their level", on.len());
+        assert!(safe * 10 > on.len() * 9, "{safe} of {} places on the {name} can be landed on", on.len());
+    }
+}
+
+/// However rough a small moon is, some of it is made to land on.
+#[test]
+fn every_small_moon_has_ground_to_land_on() {
+    for (name, ground) in [("Gilly", "Dust Ponds"), ("Bop", "Debris Floors"), ("Pol", "Dust Pans")] {
+        let t = terrain(name);
+        let on: Vec<V> = spread(30_000).filter(|d| t.planet().zones[t.sample(*d, 0.0).zone as usize] == ground).collect();
+        let safe = on.iter().filter(|d| steep_over_20_m(&t, **d) < 0.15).count();
+        assert!(safe * 2 > on.len(), "{safe} of {} places in {name}'s {ground} can be landed on", on.len());
+    }
+}
+
+/// Stock's models stand on this ground. The Kraken's height is fixed, 13 949.7 m
+/// with its foot a little lower; the monolith is set on the ground.
+#[test]
+fn stocks_models_on_the_small_moons_stand_level() {
+    for (name, lat, lon) in [("Bop", 68.429, 116.990), ("Minmus", 23.777, 60.047)] {
+        let t = terrain(name);
+        let steep = steep_over_20_m(&t, direction(lat, lon));
+        assert!(steep < 0.1, "{name}'s model stands on ground as steep as {steep:.2}");
+    }
+    let under = 13_949.7 - terrain("Bop").height(direction(68.429, 116.990));
+    assert!((0.0..3.0).contains(&under), "the Kraken stands {under:.1} m over the ground");
+}
+
+/// Gilly and Bop were never pulled round: whichever way they are seen, their
+/// outline is no circle.
+#[test]
+fn gilly_and_bop_are_not_balls() {
+    for (name, least) in [("Gilly", 0.15), ("Bop", 0.10)] {
+        let t = terrain(name);
+        let r = t.planet().radius_m;
+        for from in spread(40) {
+            let a = normalize(cross(from, if from[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }));
+            let b = cross(from, a);
+            // About its own middle, which need not be the planet's.
+            let edge: Vec<(f64, f64)> = (0..180)
+                .map(|k| (k as f64 * 2.0).to_radians().sin_cos())
+                .map(|(s, c)| {
+                    let high = r + t.sample(normalize(add(scale(a, c), scale(b, s))), 500.0).height_m;
+                    (high * c, high * s)
+                })
+                .collect();
+            let middle = |of: fn(&(f64, f64)) -> f64| edge.iter().map(of).sum::<f64>() / edge.len() as f64;
+            let (x, y) = (middle(|e| e.0), middle(|e| e.1));
+            let far = edge.iter().map(|e| (e.0 - x).hypot(e.1 - y));
+            let (low, high) = far.fold((f64::MAX, 0.0f64), |(low, high), d| (low.min(d), high.max(d)));
+            assert!((high - low) / r > least, "{name} from {from:?} is round to {:.3} of its radius", (high - low) / r);
+        }
+    }
+}
+
+/// Walks of 6 km outward over the ground round a planet's drawn landmarks, out
+/// to where each stops being asked about.
+fn round_places(places: &[(f64, f64)], reach_deg: f64) -> Vec<(V, f64, f64, usize)> {
+    let mut walks = Vec::new();
+    for (i, &(lat, lon)) in places.iter().enumerate() {
+        for k in 0..24 {
+            let (out, bearing) = (reach_deg * (k as f64 + 0.5) / 24.0, (i * 24 + k) as f64 * 2.399_963);
+            let d = direction((lat + out * bearing.cos()).clamp(-89.0, 89.0), lon + out * bearing.sin() / lat.to_radians().cos());
+            walks.push((d, 90.0 - bearing.to_degrees(), 5.0, 1_200));
+        }
+    }
+    walks
+}
+/// Eve's belts, its rift, its domes and rings, the crust of its plains, and the edges of its highlands.
+#[test]
+fn eves_landforms_are_not_torn() {
+    for zone in ["Folded Mountains", "Great Rift", "Domes", "Shield Volcano", "Crater", "Lava Plains"] {
+        no_tears("Eve", &in_zone("Eve", zone, 300));
+        no_tears("Eve", &across_the_edge("Eve", zone, 80));
+    }
+    no_tears("Eve", &across_the_edge("Eve", "Highlands", 200));
+    no_tears("Eve", &round_places(&[(6.0, 2.9), (-20.0, 113.0), (-25.0, -158.5), (-13.0, -34.0), (34.0, -68.0)], 24.0));
+    let middles = [(6.0, 2.9), (-25.0, -158.5), (-31.0, -151.5), (19.0, 137.0), (57.0, -165.0), (-56.0, 70.0), (34.0, -68.0), (24.0, -43.0), (49.0, 99.0), (-14.5, 134.5)];
+    no_tears("Eve", &middles.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>());
+}
+/// Laythe's rings, its volcanoes and banks, and the edge of its ice.
+#[test]
+fn laythes_landforms_are_not_torn() {
+    for zone in ["Banks", "Shallows", "Volcanoes", "Peaks", "Shores", "Dunes", "Polar Ice"] {
+        no_tears("Laythe", &in_zone("Laythe", zone, 300));
+        no_tears("Laythe", &across_the_edge("Laythe", zone, 100));
+    }
+    no_tears("Laythe", &round_places(&[(35.3, 160.5), (16.2, -65.5), (34.1, 74.2), (-5.0, 157.5), (-25.0, -109.5)], 30.0));
+    let middles = [(35.3, 160.5), (16.2, -65.5), (34.1, 74.2), (-5.0, 157.5), (-25.0, -109.5), (-17.6, 172.5), (42.3, 153.8), (47.0, -125.0), (15.6, -65.0), (4.0, 107.5)];
+    no_tears("Laythe", &middles.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>());
+}
+/// The mountain Eve is left from is its highest, and its summit crater has
+/// ground to stand on.
+#[test]
+fn eves_highest_ground_is_olympus() {
+    let t = terrain("Eve");
+    let olympus = direction(-25.0, -158.5);
+    let near = |d: &V| dot(*d, olympus) > (150_000.0 / t.planet().radius_m).cos();
+    let highest = |on: bool| spread(150_000).filter(|d| near(d) == on).map(|d| t.height(d)).fold(f64::MIN, f64::max);
+    assert!(highest(true) > highest(false), "{} m on Olympus, {} m elsewhere", highest(true), highest(false));
+    let level = spread(4_000_000).filter(|d| dot(*d, olympus) > (9_000.0 / t.planet().radius_m).cos()).filter(|d| {
+        let e = normalize([-d[1], d[0], 0.0]);
+        let step = |a: V, m: f64| t.height(normalize(add(*d, scale(a, m / t.planet().radius_m))));
+        let h = t.height(*d);
+        [e, scale(e, -1.0), cross(*d, e), scale(cross(*d, e), -1.0)].iter().all(|a| (step(*a, 20.0) - h).abs() < 20.0 * 0.12)
+    });
+    assert!(level.count() > 0, "nowhere level in the summit crater");
+}
+/// A lake with an island in the middle of it, and Laythe's great ring: sea
+/// inside, land all the way round.
+#[test]
+fn round_waters_are_shut_in() {
+    for (name, lat, lon, inside_m, outside_m) in [("Eve", 6.0, 2.9, 100_000.0, 185_000.0), ("Laythe", 34.1, 74.2, 24_000.0, 85_000.0)] {
+        let t = terrain(name);
+        let middle = direction(lat, lon);
+        let (east, north) = (normalize([-middle[1], middle[0], 0.0]), cross(middle, normalize([-middle[1], middle[0], 0.0])));
+        for k in 0..72 {
+            let (s, c) = (k as f64 * 5f64).to_radians().sin_cos();
+            let out = |m: f64| normalize(add(middle, scale(add(scale(east, s), scale(north, c)), m / t.planet().radius_m)));
+            assert!((0..400).any(|i| t.height(out(lerp(inside_m, outside_m, i as f64 / 400.0))) > 0.0), "{name}: open to {} degrees", k * 5);
+        }
+        assert!(spread(400_000).filter(|d| dot(*d, middle) > (inside_m / t.planet().radius_m).cos()).filter(|d| t.height(*d) < 0.0).count() > 0, "{name}: dry");
+    }
+    assert!(terrain("Eve").height(direction(6.0, 2.9)) > 0.0, "no island in Eve's round lake");
+}
+/// Laythe is an ocean: its empty side has no land, and its poles are under
+/// level ice that stands a little out of the water.
+#[test]
+fn laythe_is_an_ocean_with_ice_at_its_poles() {
+    let t = terrain("Laythe");
+    let empty = direction(9.0, 15.5);
+    for d in spread(100_000) {
+        let h = t.height(d);
+        assert!(dot(d, empty) < 38f64.to_radians().cos() || h < 0.0, "land in Degrasse Sea");
+        assert!(d[2].abs() < 87f64.to_radians().sin() || (0.0..30.0).contains(&h), "{h} m at the pole");
+    }
+    let sea = spread(20_000).filter(|d| t.height(*d) < 0.0).count();
+    assert!(sea > 16_000, "{sea} of 20000 places are sea");
+}
+
+/// And the ice stands on a shelf: where it ends the bed is not far down, or
+/// its edge is a cliff as high as the sea is deep, which a coarse patch draws
+/// anywhere within its cell.
+#[test]
+fn laythes_ice_ends_over_a_shelf() {
+    let t = terrain("Laythe");
+    let walks = across_the_edge("Laythe", "Polar Ice", 150);
+    assert!(!walks.is_empty());
+    let mut edges = 0;
+    for (middle, bearing, _, _) in walks {
+        let east = normalize([-middle[1], middle[0], 0.0]);
+        let (s, c) = bearing.to_radians().sin_cos();
+        let go = add(scale(east, s), scale(cross(middle, east), c));
+        let heights: Vec<f64> = (-300..=300).map(|i| t.height(normalize(add(middle, scale(go, i as f64 * 10.0 / t.planet().radius_m))))).collect();
+        for w in heights.windows(11) {
+            // On the ice, and in the sea next to it for the next 100 m.
+            if w[0] > 0.0 && w[1] < 0.0 {
+                edges += 1;
+                let deepest = w.iter().fold(0.0f64, |a, h| a.min(*h));
+                assert!(deepest > -100.0, "{deepest} m within 100 m of the ice's edge");
+            }
+        }
+    }
+    assert!(edges > 50, "{edges} edges");
+}
+
+/// Whoever looks for the nearest of places scattered one to a cell must find
+/// it wherever it is in its cell: missed, it is a cliff across calm ground.
+#[test]
+fn a_piece_is_its_middles_and_no_nearer_edge_is_missed() {
+    // As loose as a middle may be, and as the recipes have them: only the
+    // first often needs a cell beyond the 27.
+    let mut elsewhere = 0;
+    for within in [(0.0, 1.0), (0.125, 0.75), (0.15, 0.7)] {
+        let middle = move |cell: f64, lot: f64| cell + within.0 + within.1 * lot;
+        for (i, d) in spread(100_000).enumerate() {
+            let p = scale(d, 300.0 + (i % 7) as f64 * 40.0);
+            let one = piece(17, p, 1.0, middle);
+            // All that could be: from three cells before to three after.
+            let base = p.map(|x| x.floor() as i64);
+            let mut all = Vec::with_capacity(343);
+            for k in 0..343 {
+                let c = [k % 7 - 3, k / 7 % 7 - 3, k / 49 - 3];
+                let cell: [i64; 3] = std::array::from_fn(|a| base[a] + c[a]);
+                let h = hash(17, cell[0], cell[1], cell[2]);
+                let off: V = std::array::from_fn(|a| p[a] - middle(cell[a] as f64, (h >> (21 * a) & 0x1f_ffff) as f64 / 2_097_152.0));
+                all.push((dot(off, off), off, h, c.iter().any(|a| a.abs() > 1)));
+            }
+            let own = *all.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            let edge = all.iter().filter(|o| o.1 != own.1).map(|o| ((o.0 - own.0) * 0.5 / length(add(own.1, scale(o.1, -1.0))), o.3)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            assert_eq!(one.hash, own.2, "at {p:?} the nearest middle is {:.3} away, not {:.3}", own.0.sqrt(), length(one.from));
+            assert!((one.edge_m - edge.0).abs() < 1e-9, "at {p:?} the nearest edge is {} away, not {}", edge.0, one.edge_m);
+            elsewhere += (own.3 || edge.1) as usize;
+        }
+    }
+    assert!(elsewhere > 0, "nothing was asked of the cells beyond the 27");
 }

@@ -72,5 +72,7 @@ game-laptop/
 # build123d -> KSP part pipeline (rebuilt by `just parts-build`)
 parts/.venv/
 parts/build/
-__pycache__/
 parts/.pytest_cache/
+
+# Python
+__pycache__/

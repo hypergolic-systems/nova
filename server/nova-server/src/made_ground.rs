@@ -104,9 +104,9 @@ pub fn planets(bodies: &mut [Body]) -> BTreeMap<u32, Arc<Terrain>> {
     for b in bodies {
         let Some(planet) = nova_terrain::recipe::by_name(&b.name).filter(|p| (p.radius_m - b.radius).abs() <= RADIUS_MATCH_M) else { continue };
         b.surface = nova_sim::Surface {
-            ocean: planet.sea,
+            ocean: planet.sea.is_some(),
             highest_m: planet.max_relief_m,
-            lowest_m: if planet.sea { 0.0 } else { -planet.max_relief_m },
+            lowest_m: if planet.sea.is_some() { 0.0 } else { -planet.max_relief_m },
             lattice: Some(QuadLattice::cube(planet.max_level.into())),
         };
         out.insert(b.id.0, Arc::new(Terrain::new(planet, Vec::new())));
@@ -117,31 +117,27 @@ pub fn planets(bodies: &mut [Body]) -> BTreeMap<u32, Arc<Terrain>> {
 /// A load waits for the mesh of a cave this near one of its vessels, m: a
 /// minute of flight, and longer than the mesh takes.
 pub const CAVE_NEAR_M: f64 = 50_000.0;
-/// A cave's mesh is this near the rock it stands for, m
-/// (`nova_terrain::Terrain::is_in_volume`): what is no deeper in the rock is not
-/// taken to be in it.
-pub const CAVE_MARGIN_M: f64 = 1.5;
-
 /// How far under the made ground a body-fixed point is, m; 0 where it is
 /// above it or in a cave's air. The one judge of what is under the ground.
+/// What is no deeper in a cave's rock than its mesh may be is not in it.
 pub fn depth_under(terrain: &Terrain, at: V3) -> f64 {
-    depth_beyond(terrain, at, CAVE_MARGIN_M)
+    depth_beyond(terrain, at, in_cave)
 }
 
 /// [`depth_under`] for what has just gone through a mesh: that it did is
 /// known, so no margin is given it, and a hand's breadth into a cave's rock
 /// is in the rock.
 pub fn depth_crossed(terrain: &Terrain, at: V3) -> f64 {
-    depth_beyond(terrain, at, 0.0)
+    depth_beyond(terrain, at, |terrain, at| terrain.is_in_volume(at.to_array(), 0.0))
 }
 
-fn depth_beyond(terrain: &Terrain, at: V3, margin_m: f64) -> f64 {
+fn depth_beyond(terrain: &Terrain, at: V3, in_air: impl Fn(&Terrain, V3) -> bool) -> f64 {
     let (r, p) = (at.length(), terrain.planet());
     if !(r > 0.0) || r > p.radius_m + p.max_relief_m {
         return 0.0;
     }
     let depth = p.radius_m + surface_height(terrain, at / r) - r;
-    if depth > 0.0 && terrain.is_in_volume(at.to_array(), margin_m) {
+    if depth > 0.0 && in_air(terrain, at) {
         return 0.0;
     }
     depth.max(0.0)
@@ -149,7 +145,7 @@ fn depth_beyond(terrain: &Terrain, at: V3, margin_m: f64) -> f64 {
 
 /// Whether a body-fixed point is in a cave's air, or as good as.
 pub fn in_cave(terrain: &Terrain, at: V3) -> bool {
-    terrain.is_in_volume(at.to_array(), CAVE_MARGIN_M)
+    terrain.is_in_volumes_mesh(at.to_array())
 }
 
 fn patch_key(k: QuadKey) -> PatchKey {
@@ -160,7 +156,7 @@ fn patch_key(k: QuadKey) -> PatchKey {
 /// the ground's, or the sea's where there is one above it.
 pub fn surface_height(terrain: &Terrain, dir: V3) -> f64 {
     let h = terrain.height([dir.x, dir.y, dir.z]);
-    if terrain.planet().sea {
+    if terrain.planet().sea.is_some() {
         h.max(0.0)
     } else {
         h
@@ -709,7 +705,7 @@ fn made_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Option<
         }
         let deepest = under.iter().map(|i| 2.0 * terrain.volumes()[*i].half_m).fold(0.0, f64::max);
         let radius = terrain.planet().radius_m;
-        let rock: Vec<f64> = vertices.iter().map(|v| terrain.roof_m(v.normalize_or_zero().to_array(), v.length() - radius, deepest)).collect();
+        let rock: Vec<f64> = vertices.iter().map(|v| terrain.roof_beside_m(v.normalize_or_zero().to_array(), v.length() - radius, deepest)).collect();
         GroundMesh::terrain_over_air(vertices, triangles, &rock)
     })
 }
@@ -736,7 +732,7 @@ fn meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> {
 fn whole_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> {
     const N: usize = CELLS + 1;
     let radius = terrain.planet().radius_m;
-    let sea = terrain.planet().sea;
+    let sea = terrain.planet().sea.is_some();
     // A row of a patch is a task: one patch is made on many threads.
     // The first is its centre.
     let mut rows: Vec<(PatchKey, usize)> = quads.iter().flat_map(|k| (0..=N).map(|j| (patch_key(*k), j))).collect();
@@ -780,8 +776,8 @@ fn whole_meshes(terrain: &Terrain, quads: &[QuadKey], pool: &Pool) -> Vec<Mesh> 
 /// is no higher than the highest ground, and a ridge between two looks is
 /// missed. It never finds ground that is not there.
 pub fn meets_ground(terrain: &Terrain, b: &Body, el: &OrbitalElements, from: f64, to: f64, most: usize) -> Option<f64> {
-    /// The height a vessel in a cave is taken to have, m: it is looked at
-    /// every fraction of that.
+    /// The height a vessel in a cave is taken to have at least, m: it is
+    /// looked at every fraction of that.
     const IN_CAVE_M: f64 = 1.0;
     let shell = b.radius + b.surface.highest_m;
     if orbit::periapsis(el) > shell || !(to >= from) {
@@ -798,10 +794,9 @@ pub fn meets_ground(terrain: &Terrain, b: &Body, el: &OrbitalElements, from: f64
         let turn = nova_physics::Q::from_rotation_z(-crate::world::meridian(b, t));
         let at = turn * p;
         let height = r - b.radius - surface_height(terrain, at / r);
-        // In a cave's air: how near its rock is is not known, only that it
-        // is not in it.
+        // In a cave's air it may go on as far as its rock is at the least.
         let open = height <= 0.0 && depth_under(terrain, at) == 0.0;
-        Some((Some(if open { IN_CAVE_M } else { height }), speed))
+        Some((Some(if open { IN_CAVE_M.max((1.0 + RISE) * terrain.air_m(at.to_array())) } else { height }), speed))
     };
     // How long it is no higher than the highest ground from `t`, where it
     // is, to `to`: a low pass is a small part of the orbit it belongs to.
@@ -906,7 +901,7 @@ mod tests {
                 assert_eq!(vertices.len(), drawn.positions.len());
                 for (v, d) in vertices.iter().zip(&drawn.positions) {
                     let d = V3::from_array(drawn.centre) + V3::new(d[0] as f64, d[1] as f64, d[2] as f64);
-                    if p.sea && d.length() < p.radius_m {
+                    if p.sea.is_some() && d.length() < p.radius_m {
                         assert!((v.length() - p.radius_m).abs() < 1e-6);
                     } else {
                         assert_eq!(*v, d);
@@ -962,7 +957,7 @@ mod tests {
         for t in terrains() {
             for v in t.volumes() {
                 let (up, r) = (V3::from_array(v.opening), t.planet().radius_m);
-                let along = up.cross(V3::Z).normalize();
+                let along = up.cross(V3::new(1e-3, 0.0, 1.0)).normalize();
                 let deep = |p: V3| r + surface_height(&t, p.normalize()) - p.length();
                 for i in -60..=60 {
                     for j in 0..30 {
@@ -970,7 +965,7 @@ mod tests {
                         let (is, depth) = (t.is_open(p.to_array(), 0.0), depth_under(&t, p));
                         open += (is && deep(p) > 1.0) as u32;
                         assert!(!is || depth == 0.0, "{depth} m under the ground in the air");
-                        if !t.is_open(p.to_array(), CAVE_MARGIN_M) {
+                        if !t.is_open(p.to_array(), v.margin_m()) {
                             assert!((depth - deep(p)).abs() < 1e-6 && depth > 0.0, "{depth} m, not {}", deep(p));
                         }
                     }
@@ -991,7 +986,7 @@ mod tests {
         for t in terrains() {
             for v in t.volumes() {
                 let up = V3::from_array(v.opening);
-                let along = up.cross(V3::Z).normalize();
+                let along = up.cross(V3::new(1e-3, 0.0, 1.0)).normalize();
                 let across = up.cross(along);
                 // Out from inside the cave, away from its opening, every way.
                 let centre = (-60..=60).map(|i| V3::from_array(v.centre) + along * (i as f64 * 4.0)).filter(|p| t.is_in_volume(p.to_array(), 0.0));

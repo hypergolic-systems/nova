@@ -1,10 +1,12 @@
-//! Pictures of the Mun's cave with no KSP, from the meshes KSP is given,
+//! Pictures of a planet's cave (`--planet`, or the Mun's) with no KSP, from the meshes KSP is given,
 //! with the sun's shadows; and what caves and edits cost.
 //!
 //!   cave-view above|rim|floor|tube|afar|pit -o out.png [--at x,y,z --to x,y,z --fov --width --height --sun-up --sun-from --level]
 //!   cave-view bench
 //!
-//! Places are metres east, north and up from the plain at the skylight.
+//! Places are metres east, north and up from the ground beside the opening.
+//! The named views are the Mun's: elsewhere say `--at` and `--to`. `--lamp n`
+//! hangs a lamp at the eye.
 //! `pit` draws no finest patch, as from afar. `--crater x,y,radius,depth` and `--mound x,y,radius,height` add edits.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -143,11 +145,11 @@ fn main() {
     let text = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(|s| s.as_str());
     let number = |name: &str, or: f64| text(name).map_or(or, |s| s.parse().unwrap());
     let numbers = |s: &str| -> Vec<f64> { s.split(',').map(|x| x.parse().unwrap()).collect() };
-    let bare = Terrain::new(recipe::mun(), vec![]);
+    let bare = Terrain::new(recipe::by_name(text("--planet").unwrap_or("Mun")).expect("a planet"), vec![]);
     let up = bare.volumes()[0].opening;
-    let east = normalize([-up[1], up[0], 0.0]);
+    let east = if up[2] > 0.999_999 { [1.0, 0.0, 0.0] } else { normalize([-up[1], up[0], 0.0]) };
     let r = bare.planet().radius_m;
-    let place = Place { up, east, north: cross(up, east), r: r + bare.height(normalize(add(up, scale(east, 80.0 / r)))) };
+    let place = Place { up, east, north: cross(up, east), r: r + bare.height(normalize(add(up, scale(east, (bare.volumes()[0].opening_m + 12.0) / r)))) };
     let what = args.first().map_or("", |s| s.as_str());
     if what == "bench" {
         return bench(&bare);
@@ -166,6 +168,7 @@ fn main() {
         "rim" => ([-47.0, 8.0, 9.0], [6.0, -4.0, -46.0], 88.0, 13),
         "floor" => ([52.0, 4.0, -61.0], [2.0, 0.0, -28.0], 85.0, 13),
         "tube" => ([125.0, 14.0, -58.0], [0.0, 0.0, -52.0], 70.0, 13),
+        _ if text("--at").is_some() => ([0.0; 3], [0.0; 3], 70.0, t.planet().max_level),
         _ => panic!("above, afar, pit, rim, floor, tube or bench"),
     };
     let given = |name: &str, or: V| text(name).map_or(or, |s| { let n = numbers(s); [n[0], n[1], n[2]] });
@@ -234,7 +237,17 @@ fn main() {
             } else {
                 0.05
             };
-            scale(colour, direct + ambient)
+            let ambient = if m.glow.is_empty() { ambient } else { 0.012 };
+            let to_eye = sub(camera.at, p);
+            let lamp = number("--lamp", 0.0) * (dot(n, to_eye) / length(to_eye)).max(0.0) / (1.0 + dot(to_eye, to_eye) / 900.0);
+            let mut out = scale(colour, direct + ambient + lamp);
+            if !m.glow.is_empty() {
+                let (hot, light) = (mix(&|i| m.glow[i][0] as f64), mix(&|i| m.glow[i][1] as f64));
+                out = add(out, scale([colour[0] * 1.0, colour[1] * 0.36, colour[2] * 0.12], 0.9 * light));
+                let h = (hot * 1.15 - 0.25).clamp(0.0, 1.0);
+                out = add(out, [1.3 * h * h, 0.36 * h * h * h, 0.05 * h.powi(5)]);
+            }
+            out
         })
     };
     let glare = number("--exposure", if matches!(what, "floor" | "tube") { 2.6 } else { 1.3 });

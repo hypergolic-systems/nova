@@ -173,3 +173,65 @@ fn a_crease_is_filled_only_where_it_is() {
     gradient_agrees("over", |p| mask_field(5, p, 40.0, 3, 0.5).over(mask_field(6, p, 30.0, 3, 0.5), 0.2), 40.0);
     gradient_agrees("rounded", |p| mask_field(5, p, 40.0, 3, 0.5).rounded(0.1), 40.0);
 }
+
+/// Calls in `code` of what `std` takes from the platform, or may work out
+/// otherwise there, with the line each is on: `x.sin()` or `f64::sin`,
+/// however it is split over lines.
+fn platforms_own(code: &str) -> Vec<(usize, &'static str)> {
+    const THEIRS: [&str; 29] = [
+        "hypot", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sin_cos", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "exp2", "exp_m1", "ln", "ln_1p", "log", "log2",
+        "log10", "powf", "powi", "cbrt", "gamma", "ln_gamma", "mul_add",
+    ];
+    // Without its tests and what is said about it, the lines kept.
+    let code = code.split("#[cfg(test)]\nmod ").next().unwrap();
+    let code: Vec<&str> = code.lines().map(|l| l.split("//").next().unwrap()).collect();
+    let code = code.join("\n");
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = Vec::new();
+    for name in THEIRS {
+        for (at, _) in code.match_indices(name) {
+            let (before, after) = (&code[..at], &code[at + name.len()..]);
+            if before.ends_with(is_word) || after.starts_with(is_word) {
+                continue;
+            }
+            let before = before.trim_end();
+            let method = before.ends_with('.') && after.trim_start().starts_with('(');
+            let path = before.strip_suffix("::").map(|b| b.trim_end().trim_end_matches('>').trim_end());
+            if method || path.is_some_and(|b| b.ends_with("f64") || b.ends_with("f32")) {
+                found.push((before.lines().count().max(1), name));
+            }
+        }
+    }
+    found
+}
+#[test]
+fn the_platforms_functions_are_found_however_they_are_called() {
+    for code in ["x.sin()", "x\n    .sin()", "x.\n    sin\n(1.0)", "f64::sin(x)", "f64::\n sin(x)", "map(f32::exp)", "<f64>::powi(x, 2)", "a.mul_add(b, c)"] {
+        assert_eq!(platforms_own(code).len(), 1, "{code}");
+    }
+    for code in ["libm::sin(x)", "// x.sin()", "x.sine()", "self.sin", "let sin = 1.0;", "a_sin(x)", "#[cfg(test)]\nmod tests { x.sin() }"] {
+        assert_eq!(platforms_own(code), [], "{code}");
+    }
+    assert_eq!(platforms_own("a\n\nb.exp()"), [(3, "exp")]);
+}
+/// The server and KSP make the same ground on different machines, so nothing
+/// here may ask `std` for what it takes from the platform: `libm` has it. Nor
+/// may what hands the ground to KSP.
+#[test]
+fn no_function_is_the_platforms_own() {
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+            if f.is_dir() { files(&f, out) } else { out.push(f) }
+        }
+    }
+    let mut found = Vec::new();
+    for of in ["src", "../nova-terrain-ffi/src"] {
+        let mut all = Vec::new();
+        files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(of), &mut all);
+        assert!(!all.is_empty(), "nothing in {of}");
+        for f in all {
+            found.extend(platforms_own(&std::fs::read_to_string(&f).unwrap()).into_iter().map(|(line, name)| format!("{}:{line}: {name}", f.display())));
+        }
+    }
+    assert!(found.is_empty(), "libm's instead:\n{}", found.join("\n"));
+}

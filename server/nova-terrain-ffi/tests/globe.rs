@@ -3,6 +3,9 @@
 use std::ffi::CString;
 use std::ptr::null;
 
+#[path = "../../nova-terrain/tests/common/mod.rs"]
+mod common;
+
 use nova_terrain::{recipe, GlobeMaps, Terrain};
 use nova_terrain_ffi::*;
 
@@ -61,7 +64,7 @@ fn pixel7(data: &[u8], wide: usize, x: usize, y: usize) -> [f64; 4] {
 #[test]
 fn the_textures_are_the_maps() {
     const W: usize = 1024;
-    for p in recipe::all() {
+    for p in common::planets() {
         let g = globe(p.name, W as u32, None);
         let view = unsafe { &*g };
         let [colour, normal] = maps(view);
@@ -89,7 +92,7 @@ fn the_textures_are_the_maps() {
 /// place on the mesh wears the pixel over that place.
 #[test]
 fn the_mesh_is_the_planet() {
-    for p in recipe::all() {
+    for p in common::planets() {
         let g = globe(p.name, 512, None);
         let view = unsafe { &*g };
         let v = vertices(view);
@@ -101,7 +104,7 @@ fn the_mesh_is_the_planet() {
             let dir = [x / r, z / r, y / r];
             let above = (r / 1000.0 - 1.0) * p.radius_m;
             let want = t.sample(dir, std::f64::consts::TAU * p.radius_m / 512.0).height_m;
-            let want = if p.sea { want.max(0.0) } else { want };
+            let want = if p.sea.is_some() { want.max(0.0) } else { want };
             worst += (above - want).abs() / v.len() as f64;
             tall = tall.max(above);
             // Where it is on the map: longitude, latitude.
@@ -173,23 +176,25 @@ fn a_kept_globe_is_the_one_that_was_made() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A bake that is not wanted any more ends long before it would have, and
-/// keeps nothing.
+/// A bake that is not wanted any more is given up, before it begins or once it
+/// has, and keeps nothing. (How soon: nova-terrain's
+/// `a_bake_stops_where_it_is_told_to`.)
 #[test]
 fn a_bake_can_be_stopped() {
     let dir = std::env::temp_dir().join(format!("nova-globe-stop-{}", std::process::id()));
-    let stop = std::sync::atomic::AtomicU32::new(0);
-    let (made, took) = std::thread::scope(|s| {
-        // Minutes of work.
-        let bake = s.spawn(|| globe_as("Kerbin", 16384, false, Some(dir.to_str().unwrap()), stop.as_ptr()) as usize);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!bake.is_finished());
-        let from = std::time::Instant::now();
+    let keep = Some(dir.to_str().unwrap());
+    let stop = std::sync::atomic::AtomicU32::new(1);
+    assert!(globe_as("Kerbin", 4096, false, keep, stop.as_ptr()).is_null(), "made, though stopped before it began");
+    assert!(!dir.exists(), "stopped, and something is kept");
+    stop.store(0, std::sync::atomic::Ordering::Relaxed);
+    std::thread::scope(|s| {
+        let bake = s.spawn(|| globe_as("Kerbin", 4096, false, keep, stop.as_ptr()) as usize);
+        // It has seconds of work on any machine, and is somewhere in it.
+        std::thread::sleep(std::time::Duration::from_millis(100));
         stop.store(1, std::sync::atomic::Ordering::Relaxed);
-        (bake.join().unwrap(), from.elapsed())
+        assert!(bake.join().unwrap() == 0, "made, though stopped");
     });
-    println!("stopped in {took:?}");
-    assert!(made == 0 && took.as_secs() < 5 && !dir.exists(), "{took:?}");
+    assert!(!dir.exists(), "stopped, and something is kept");
 }
 
 /// For a card without BC7. Its five and six bits a channel lose more.
@@ -220,5 +225,26 @@ fn bad_arguments_are_refused() {
     unsafe {
         assert!(nt_globe(null(), 512, 1, 0, null(), null()).is_null() && !nt_globe_kept(null(), 512, 0, null()));
         nt_globe_free(std::ptr::null_mut());
+    }
+}
+
+/// A bake beside the ground being built ends, and gives the same globe. (That
+/// it makes way is `queue.rs`'s to test.)
+#[test]
+fn a_bake_beside_the_ground_ends_the_same() {
+    const W: u32 = 512;
+    let name = CString::new("Mun").unwrap();
+    let handle = unsafe { nt_open(name.as_ptr(), 1) };
+    // More patches than one thread builds meanwhile.
+    for i in 0..4000 {
+        assert!(unsafe { nt_request(handle, NtKey { face: 0, level: 6, x: i % 64, y: i / 64 }, 1.0) });
+    }
+    let beside = globe("Mun", W, None);
+    unsafe { nt_close(handle) };
+    let alone = globe("Mun", W, None);
+    assert!(maps(unsafe { &*beside }) == maps(unsafe { &*alone }));
+    unsafe {
+        nt_globe_free(beside);
+        nt_globe_free(alone);
     }
 }

@@ -1,20 +1,23 @@
 # Nova's own terrain: findings
 
-Nova can make its own ground for Kerbin, the Mun and Duna: one generator, used by the server's
-physics and by what KSP draws. It is a proof of concept, off by default. The owner decided **go** on
-2026-12-22.
+Nova can make its own ground for Kerbin, the Mun and Duna, and since then for stock's twelve other
+bodies that have any: one generator, used by the server's physics and by what KSP draws. It is a proof
+of concept, off by default. The owner decided **go** on 2026-12-22, from the first three.
 
 Frame times are of commit `ae5ddc3b`, not of the merged `main` itself. The merged plugins differ from
 it only in `NovaClient.cs` (a revert leaves the map); generator and shaders are the same.
+
+The twelve bodies that came after it, the Mohole, Jool's clouds and the globes made only as fine as they
+are seen are in none of those figures: their frame times were not measured.
 
 ## What was built
 
 | Piece | Where | What it does |
 |---|---|---|
-| Generator | `server/nova-terrain` | Pure and deterministic, f64, `libm` only. A planet is a Rust function over noise and landforms (`recipe.rs`, `landform.rs`), not data. Gives height, materials, zone, and `omitted_m`: what the chosen spacing leaves out |
+| Generator | `server/nova-terrain` | Pure and deterministic, f64, `libm` only. A planet is a Rust function over noise and landforms (`planets/`, one file each, on what `recipe.rs` and `landform.rs` share), not data. Gives height, materials, zone, and `omitted_m`: what the chosen spacing leaves out |
 | Patches | `mesh.rs` | A quadtree on a cube sphere; 32 x 32 cells a patch, finest cells 1.2 to 1.9 m |
 | Reliefs | `relief.rs` | For drawing only: a patch's slopes and ground types at 3.75 times its mesh's fineness, two textures of 128 x 128 (43.7 KB a patch), laid over it by `Relief.cginc` |
-| Cave | `volume.rs` | One, on the Mun at 5.25 N, 31.5 E: a skylight and a tube, one mesh of 149,000 triangles |
+| Caves | `volume.rs` | Two, one mesh each. On the Mun at 5.25 N, 31.5 E a skylight and a tube, 149,000 triangles. On Moho the Mohole (`planets/mohole.rs`): from the bench at the foot of its funnel three bells down to a chamber 780 m under it, with a passage round and a small room; 174,000. The least way down is 70 m wide, and the passages 24 m |
 | Edits | `edit.rs` | Crater, mound, flatten; a list on top of the recipe |
 | Lava | `lava/` | A flow on an island volcano, Kerbin 16.996 S, 18.253 W. Solid ground with a moving surface drawn on it; it does not spread or do damage |
 | Globes | `bake.rs` | The planets from afar, baked from the same samples |
@@ -229,7 +232,7 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   the far air is drawn thicker than it is and the near air thinner.
 - A blend of grass and wood is a wash however good its textures. What reads as land is patches with
   edges (`Cover.cginc`), as many of each as the vertices say, and shares that follow the water
-  (`damp` in `recipe.rs`). In full from high up they are camouflage, so they fade with the pixel.
+  (`damp` in `planets/kerbin.rs`). In full from high up they are camouflage, so they fade with the pixel.
 - macOS under OpenGL has no BC7; globes fall back to DXT5.
 - Stock's `PQSCity2` sites lower their legs by rays at layer 15. They get a collider for the length
   of that one call (`StockTerrain.cs`).
@@ -272,18 +275,31 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
 - **Camera.** KSP's was seen under Nova's ground on Duna's steep slopes and in the Mun's basins far
   below the datum. `GroundCamera.cs` now keeps it out; those two places were not tried again.
 - **Sea.** No buoyancy: craft stand on it and do not bob.
-- **Cave.** Nearly black away from the skylight; craft lights light nothing in Nova yet. KSP crashed there
-  once, with no usable trace; long repeats did not.
+- **Cave.** The Mun's is nearly black away from the skylight. Nova takes stock's light off the parts it
+  simulates and has none of its own yet, so no craft lights a cave. A Unity spot light with the
+  figures of stock's lights the walls, tried on a craft in the Mohole. KSP's Sun has
+  shadows of strength 0.75, so a quarter of its light comes through any rock and shows faintly on a
+  cave's walls. The ground casts no shadow at all: the Mohole's funnel is lit on one side by a Sun
+  that stands 2 degrees up. KSP crashed in the Mun's cave once, with no usable trace; long repeats
+  did not.
 - **Lava.** From about 9 km the lake shows a little through nearer rock.
 - **Frame times** beside a craft, from 20 km and over Kerbin's dearest sea: see no-go 2.
 - **Memory.** An earlier build used about 1 GB more than stock at the main menu.
-- **First start.** Baking the globes took about 2 min 45 s on the bench machine; after that they are
-  read from disk. The main menu's planets stay stock's.
+- **First start.** A globe is made only as fine as it is seen (`GlobePlan.cs`): 512 pixels round for
+  every planet, then 1024, then finer for the one looked at, and the full one made ahead for home and
+  the planet flown at. A planet turned to for the first time is coarse for some seconds, and its full
+  globe comes 15 to 60 s later; after that it is read from disk. Nearly all of a bake is sampling the
+  ground, so its cost goes with the square of the width: a full Kerbin (8192) is 60 coarse globes. The
+  main menu's planets stay stock's. Globes are not given back: each planet looked at keeps up to
+  89 MB of video memory, with no bound. Small graphics cards may need one.
 - **Reliefs.** Outlines against the sky are still the mesh's. Only Kerbin's grounds meet at frayed
   edges.
 - **Windows.** The library is not built; `client-install` says so.
 - **Tests.** Of the KSP scenarios only `camera/nova` turns the terrain on by itself.
-- **Other bodies** keep KSP's ground.
+- **Other bodies** keep KSP's ground until they have a recipe (`ADDING_A_PLANET.md`).
+- **Small and thick-aired bodies.** Whether a patch near by is steep is judged against the up at its
+  middle, which is wrong only for the first two or three levels. The sea's bed is seen through water as
+  sand of one colour, the planet's own (`SeaLook.Sand`); the haze under water is as thick everywhere.
 
 ## Turning it on
 
