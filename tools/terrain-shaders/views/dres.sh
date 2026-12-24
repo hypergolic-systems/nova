@@ -1,6 +1,6 @@
-# Dres from the places its stock pictures were taken from.
-FOV=40 view dres-globe-a Dres 50 90 0 0 --lat 0.00 --lon -100.00 --alt 221000 --heading 0 --pitch -90
-FOV=40 view dres-globe-b Dres 50 90 0 0 --lat 0.00 --lon 60.00 --alt 221000 --heading 0 --pitch -90
+# Dres from the places of its stock pictures, or near them.
+FOV=48 view dres-globe-a Dres 50 90 0 0 --lat 0.00 --lon -100.00 --alt 221000 --heading 0 --pitch -90
+FOV=48 view dres-globe-b Dres 50 90 0 0 --lat 0.00 --lon 60.00 --alt 221000 --heading 0 --pitch -90
 FOV=60 view dres-50km-trough Dres 50 70 0 0 --lat -35.16 --lon -80.00 --alt 50000 --heading 180 --pitch -48
 FOV=60 view dres-50km-canyon Dres 55 70 0 0 --lat -20.91 --lon 18.00 --alt 40000 --heading 0 --pitch -49
 FOV=60 view dres-3km-canyon Dres 55 70 0 0 --lat -5.27 --lon 21.03 --alt 2500 --heading 290 --pitch -30
