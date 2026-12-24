@@ -30,14 +30,14 @@ pub fn ike() -> Planet {
         palette: [
             // Grey ground, the dark band, Duna's dust, dark ground, rock,
             // rubble, pale crests, dust on grey.
-            [0.112, 0.109, 0.108],
-            [0.026, 0.026, 0.028],
-            [0.150, 0.092, 0.068],
-            [0.062, 0.060, 0.060],
+            [0.108, 0.107, 0.108],
+            [0.019, 0.019, 0.021],
+            [0.112, 0.086, 0.074],
+            [0.042, 0.041, 0.042],
             [0.100, 0.097, 0.096],
-            [0.094, 0.090, 0.087],
-            [0.185, 0.181, 0.178],
-            [0.122, 0.101, 0.092],
+            [0.070, 0.068, 0.067],
+            [0.250, 0.248, 0.246],
+            [0.104, 0.097, 0.093],
         ],
         surface: ike_surface,
         surfaces: |planet, grid| surfaces(planet, grid, ike_land, ike_ground),
@@ -137,7 +137,7 @@ fn ike_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
 land! {
     /// Ike but for its grooves, its boulders and its small craters.
-    IkeLand { high, pond, foot, slide, band, bend, fresh, broad, patchy }
+    IkeLand { high, pond, foot, slide, band, bend, fresh, broad, patchy, tone }
 }
 
 fn ike_land(planet: &Planet, dir: V, detail: &mut Detail) -> IkeLand {
@@ -219,14 +219,18 @@ fn ike_land(planet: &Planet, dir: V, detail: &mut Detail) -> IkeLand {
     }
     let broad = mask(s + 13, warp(s + 14, p, 40_000.0, 14_000.0, 2), 66_000.0, 5);
     let patchy = mask(s + 17, p, 15_000.0, 5);
-    let band = smoothstep(-6_000.0, 5_000.0, band + 21_000.0 * ragged.v + 9_000.0 * patchy);
-    IkeLand { shape: Field { v: h, g: shape.g }, high, pond, foot, slide, band, bend, fresh, broad, patchy }
+    let tone = mask(s + 19, warp(s + 14, p, 40_000.0, 14_000.0, 2), 29_000.0, 5);
+    // Sharp on one stretch of its edge and drawn out over tens of kilometres
+    // on another.
+    let drawn_out = 4_000.0 + 10_000.0 * smoothstep(-0.15, 0.25, broad);
+    let band = smoothstep(-1.2 * drawn_out, drawn_out, band + 21_000.0 * ragged.v + 9_000.0 * patchy);
+    IkeLand { shape: Field { v: h, g: shape.g }, high, pond, foot, slide, band, bend, fresh, broad, patchy, tone }
 }
 
 fn ike_ground(planet: &Planet, dir: V, land: &IkeLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let IkeLand { shape, high, pond, foot, slide, band, bend, fresh, broad, patchy } = *land;
+    let IkeLand { shape, high, pond, foot, slide, band, bend, fresh, broad, patchy, tone } = *land;
     let mut h = shape.v;
     let steep = length(shape.g);
 
@@ -296,19 +300,22 @@ fn ike_ground(planet: &Planet, dir: V, land: &IkeLand, detail: &mut Detail) -> S
     // Dust lies where it is level, and on Duna's side in the lee of things.
     let level = smoothstep(0.42, 0.10, length(slope));
     let film = soft(level * smoothstep(-0.12, 0.30, 0.55 * broad + 0.6 * patchy + 0.36 * facing - 0.14), 0.6) * (1.0 - 0.75 * high.clamp(0.0, 1.0));
-    let red = fray.edge(pond * smoothstep(-0.30, 0.10, patchy + 0.25 * facing), 0.6) * lerp(0.12, 1.0, facing);
-    let dark = soft(smoothstep(0.02, -0.28, broad + 0.4 * patchy), 0.5);
-    let crest = smoothstep(0.35, 0.85, high) * smoothstep(-0.2, 0.25, patchy) + 0.6 * smoothstep(0.35, 0.75, steep);
-    let black = fray.edge(band, 0.7);
+    let red = pond * smoothstep(-0.12, 0.22, tone + 0.6 * patchy) * facing;
+    // The low ground is the darkest, so that its lumps are seen from afar.
+    let low = smoothstep(5_600.0, 2_600.0, shape.v);
+    let dark = soft(smoothstep(0.04, -0.30, broad + 0.4 * patchy - 0.22 * low), 0.5);
+    let crest = smoothstep(0.30, 0.80, high) * smoothstep(-0.25, 0.2, patchy + 0.5 * tone) + 0.6 * smoothstep(0.35, 0.75, steep);
+    let black = fray.edge(band, 0.7) * lerp(0.68, 1.0, smoothstep(0.22, -0.10, tone + 0.3 * patchy));
     let m = Cover::of(0)
         .lay(3, 0.75 * dark)
         .lay(6, 0.62 * crest)
+        .lay(1, 0.92 * black * (1.0 - 0.35 * smoothstep(0.35, 0.75, steep)))
         .lay(6, 0.45 * fresh.max(0.7 * small_fresh))
-        .lay(1, 0.86 * black * (1.0 - 0.35 * smoothstep(0.35, 0.75, steep)))
         .lay(5, 0.8 * slide)
         .lay(7, 0.40 * film * (1.0 - 0.55 * black))
-        .lay(7, 0.95 * pond)
-        .lay(2, 0.52 * red)
+        .lay(7, 0.60 * pond)
+        .lay(3, 0.70 * pond * smoothstep(0.16, -0.16, tone + 0.6 * patchy))
+        .lay(2, 0.28 * red)
         .weights();
     let zone = if slide > 0.5 {
         5

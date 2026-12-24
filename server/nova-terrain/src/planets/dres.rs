@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 
 use crate::landform::{away_from, craters, scattered, CraterLaw, Craters};
 use crate::math::{cross, direction, dot, length, lerp, mask, mask_field, noise, normalize, ranges, scale, smoothstep, sub, turn, unit, warp, Detail, Field, Highest, V};
-use crate::planets::path::Path;
+use crate::planets::path::{far_rays, Path};
 use crate::recipe::{broken_where_steep, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
 
@@ -32,13 +32,13 @@ pub fn dres() -> Planet {
         palette: [
             // Pale ground, dried mud, salt, middling ground, rock, beds of
             // ice, the palest uplands, what new craters threw out.
-            [0.205, 0.203, 0.196],
-            [0.060, 0.059, 0.059],
+            [0.176, 0.174, 0.168],
+            [0.040, 0.039, 0.040],
             [0.780, 0.775, 0.750],
-            [0.112, 0.110, 0.107],
+            [0.080, 0.078, 0.077],
             [0.150, 0.146, 0.139],
             [0.290, 0.296, 0.300],
-            [0.262, 0.260, 0.252],
+            [0.300, 0.297, 0.286],
             [0.232, 0.242, 0.252],
         ],
         surface: dres_surface,
@@ -125,7 +125,7 @@ fn dres_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
 land! {
     /// Dres but for its domes, its cracks and its small craters.
-    DresLand { high, polar, mud, canyon, lie_m, trough, floors, fresh, salt, lone, broad, patchy }
+    DresLand { high, polar, mud, canyon, lie_m, trough, floors, fresh, salt, lone, broad, patchy, tone }
 }
 
 fn dres_land(planet: &Planet, dir: V, detail: &mut Detail) -> DresLand {
@@ -266,7 +266,8 @@ fn dres_land(planet: &Planet, dir: V, detail: &mut Detail) -> DresLand {
 
     let broad = mask(s + 13, warp(s + 14, p, 44_000.0, 16_000.0, 1), 70_000.0, 4);
     let patchy = mask(s + 17, p, 17_000.0, 5);
-    DresLand { shape: Field { v: h, g: shape.g }, high: high.v, polar: polar.v, mud, canyon, lie_m, trough, floors, fresh, salt, lone, broad, patchy }
+    let tone = mask(s + 19, warp(s + 14, p, 44_000.0, 16_000.0, 1), 30_000.0, 5);
+    DresLand { shape: Field { v: h, g: shape.g }, high: high.v, polar: polar.v, mud, canyon, lie_m, trough, floors, fresh, salt, lone, broad, patchy, tone }
 }
 
 /// The ways across the two sets of clefts, about as long as 1.
@@ -279,7 +280,7 @@ const PATCHES: [(f64, f64, f64); 7] = [(0.0, 0.0, 3_300.0), (5_400.0, 1_900.0, 1
 fn dres_ground(planet: &Planet, dir: V, land: &DresLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let DresLand { shape, high, polar, mud, canyon, lie_m, trough, floors, fresh, salt, lone, broad, patchy } = *land;
+    let DresLand { shape, high, polar, mud, canyon, lie_m, trough, floors, fresh, salt, lone, broad, patchy, tone } = *land;
     let mut h = shape.v;
     let steep = length(shape.g);
 
@@ -373,9 +374,18 @@ fn dres_ground(planet: &Planet, dir: V, land: &DresLand, detail: &mut Detail) ->
     // Dust on dust has no hard edge: that is for mud and lava.
     let soft = |share: f64, much: f64| lerp(share, fray.edge(share, much), 0.35);
     let thrown = soft(fresh.max(0.5 * small_fresh) * smoothstep(-0.45, 0.15, patchy), 0.5);
-    let pale = soft(smoothstep(0.05, 0.55, 0.75 * polar + 0.45 * high + 0.9 * broad + 0.5 * patchy - 0.18), 0.5);
-    let middling = soft(smoothstep(0.42, 0.02, high + 0.7 * broad + 0.5 * patchy), 0.6);
-    let dark = fray.edge(mud * lerp(1.0, 0.62, smoothstep(-0.1, 0.3, patchy)), 0.7);
+    // The pale country lies on the dark plain like a torn sheet: a sharp brink
+    // here, thinning out there, and scraps of it farther out.
+    // It comes farther down from the poles than the heights do.
+    let sheet = high + 0.45 * smoothstep(0.24, 0.55, dir[2] * dir[2]) + 0.95 * tone + 0.60 * patchy + 0.30 * broad;
+    let thin = lerp(0.05, 0.30, smoothstep(-0.12, 0.22, broad));
+    // None on the floor of the salt crater, which is younger.
+    let upland = fray.edge(smoothstep(0.33 - thin, 0.33 + thin, sheet), 0.6) * (1.0 - salt);
+    let palest = soft(smoothstep(-0.10, 0.30, tone + 0.4 * broad + 0.25 * polar), 0.5);
+    // The plain is no one shade either.
+    let dusty = soft(smoothstep(0.02, 0.36, 0.7 * broad + 0.6 * tone + 0.3 * patchy), 0.5);
+    let dark = fray.edge(mud * lerp(1.0, 0.45, smoothstep(-0.15, 0.25, tone + 0.5 * patchy)), 0.7);
+    let rays = far_rays(s + 75, dir, r, *SALT, 105_000.0);
     let bared = smoothstep(0.30, 0.62, length(slope));
     // Ice shows in one bed and not in the next, and is dusty lower down.
     let icy = beds * smoothstep(0.1, 0.7, libm::sin((h - lie_m) / 240.0 * std::f64::consts::TAU + 0.8)) * smoothstep(0.95, 0.35, canyon);
@@ -386,13 +396,14 @@ fn dres_ground(planet: &Planet, dir: V, land: &DresLand, detail: &mut Detail) ->
     } else {
         0.0
     };
-    let m = Cover::of(0)
-        .lay(3, 0.85 * middling)
-        .lay(6, 0.75 * pale)
-        .lay(3, 0.5 * floors * (1.0 - polar))
+    let m = Cover::of(3)
+        .lay(0, 0.45 * dusty)
+        .lay(0, 0.95 * upland)
+        .lay(6, 0.85 * upland * palest)
+        .lay(3, 0.45 * floors)
         .lay(1, 0.92 * dark)
         .lay(3, 0.55 * trough.max(canyon) * (1.0 - bared))
-        .lay(7, 0.60 * thrown)
+        .lay(7, (0.60 * thrown).max(0.45 * rays))
         .lay(3, 0.7 * lone)
         .lay(5, (0.75 * icy).max(0.8 * streaks))
         .lay(2, (0.95 * white).max(0.45 * streaks))
