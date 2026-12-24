@@ -59,6 +59,13 @@ namespace Nova.ViewerCases {
     readonly List<KeyValuePair<double, Action>> toServer = new List<KeyValuePair<double, Action>>();
     readonly List<KeyValuePair<double, Action>> toClient = new List<KeyValuePair<double, Action>>();
 
+    // The client's process stands until this wall, since StandsFrom: its
+    // receive thread stamps then what came meanwhile.
+    double standsFrom, standsUntil, came;
+    public void ClientStands(double seconds) { standsFrom = Wall; standsUntil = Wall + seconds; Step(seconds); }
+    // How far what is drawn is behind the server's clock now.
+    public double Lag => Tick * Dt - Playout.Tau;
+
     // How much later than OneWay the next snapshot is; none overtakes another.
     public Func<double> Late = () => 0;
 
@@ -133,7 +140,11 @@ namespace Nova.ViewerCases {
         apart[ut] = f.X - behind.X;
       }
       Snapshot s = Snap();
-      if (losing > 0) losing--; else if (!Dead) wire.Add(new Arrival(s, Math.Max(Wall + OneWay + Late(), wire.Count > 0 ? wire[wire.Count - 1].At : 0)));
+      if (losing > 0) losing--;
+      else if (!Dead) {
+        came = Math.Max(Wall + OneWay + Late(), came);
+        wire.Add(came > standsFrom && came < standsUntil ? new Arrival(s, standsUntil, standsFrom) : new Arrival(s, came));
+      }
     }
 
     void Tell(Action act) { if (!Mute && !Dead) toClient.Add(new KeyValuePair<double, Action>(Math.Max(Wall, busyUntil) + OneWay + TcpLate, act)); }
@@ -232,7 +243,7 @@ namespace Nova.ViewerCases {
       var got = new List<Arrival>();
       while (wire.Count > 0 && wire[0].At <= Wall) { got.Add(wire[0]); wire.RemoveAt(0); }
       if (ClientPaused) {
-        foreach (Arrival a in got) Playout.Observe(a.Snapshot, a.At);
+        foreach (Arrival a in got) Playout.Observe(a);
         return;
       }
       foreach (KeyValuePair<uint, ulong> kv in live) Playout.Structure[kv.Key] = kv.Value;
@@ -456,6 +467,60 @@ namespace Nova.ViewerCases {
       }
       return null;
     });
+
+    // The client's process stands (a scene load, a garbage collection), the
+    // server and the network do not: what is drawn afterwards is as far
+    // behind the server as before. Snapshots the network brings as late do
+    // put it behind, by as much.
+    public static string ClientStood() => Each(oneWay => {
+      foreach (double stood in new[] { 0.05, 0.15, 0.24, 0.3, 0.6, 1.1 }) {
+        foreach (bool network in new[] { false, true }) {
+          World w = Flying(oneWay);
+          double before = w.Lag, worst = 0, delay = 0;
+          w.Watch();
+          for (int i = 0; i < 4; i++) {
+            if (network) {
+              double until = w.Wall + stood;
+              w.Late = () => Math.Max(0, until - w.Wall - oneWay);
+              w.Run(stood);
+            } else {
+              w.ClientStands(stood);
+            }
+            for (double end = w.Wall + 0.7; w.Wall < end;) { w.Step(); worst = Math.Max(worst, w.Lag); delay = Math.Max(delay, w.Playout.Delay); }
+          }
+          string failure = null;
+          if (!network && worst > before + 0.03) failure = F("drawn {0:F3} s behind the server, {1:F3} s before", worst, before);
+          if (network && delay < stood - oneWay - 0.03) failure = F("the delay is {0:F3} s", delay);
+          if (failure != null) return Say(oneWay, w, F("{0} {1} s, four times: ", network ? "the network late by" : "the client stood", stood) + failure);
+        }
+      }
+      return null;
+    });
+
+    // The receive thread's account of when what it reads can have arrived.
+    public static string Watch() {
+      // One look after another, the socket empty: a datagram found at once.
+      var w = new ReceiveWatch(10);
+      double t = 10;
+      for (int i = 0; i < 5; i++) { w.Empty(); t += ReceiveWatch.Look; w.Runs(t); }
+      if (w.Since(t) != t) return "nothing stood, and an arrival is not when it was read";
+      // Late by the network: the thread was looking all the while.
+      for (int i = 0; i < 50; i++) { w.Empty(); t += ReceiveWatch.Look; w.Runs(t); }
+      if (w.Since(t) != t) return "a datagram that came after a silence is excused";
+      // It stands 0.5 s, and finds several: any of them came since.
+      double ran = t;
+      w.Empty(); t += 0.5; w.Runs(t);
+      for (int i = 0; i < 25; i++) {
+        if (w.Since(t) != ran) return F("found {0} after it stood, a datagram came at {1}, not since {2}", i, w.Since(t), ran);
+        t += 0.0001; w.Runs(t);
+      }
+      // Standing again before it has read them all: still since the first.
+      t += 0.3; w.Runs(t);
+      if (w.Since(t) != ran) return "standing twice, the first is forgotten";
+      // The socket empty: what comes from here on is on time.
+      w.Empty(); t += 0.004; w.Runs(t);
+      return w.Since(t) == t ? null : "the socket was empty since it stood, and what came then is excused";
+    }
 
     // A loaded machine: frames of any length up to 0.3 s, a server that
     // stands for up to a second, snapshots late and in bunches, staged in

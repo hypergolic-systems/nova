@@ -359,7 +359,7 @@ fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) ->
     if knobs > 0.0 {
         for (k, cell) in [(0, 7_500.0), (1, 3_100.0)] {
             let w = detail.shown(0.3 * cell);
-            detail.omitted_m += (1.0 - w) * 0.05 * cell * knobs;
+            let mut up = 0.0;
             let bent = warp(s + 43 + 2 * k, p, 0.4 * cell, 0.07 * cell, 3);
             scattered(s + 44 + k, dir, r, cell, |centre, h2| {
                 let radius_m = cell * (0.12 + 0.15 * unit(h2, 4));
@@ -370,10 +370,13 @@ fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) ->
                     // Some still flat on top, some worn to a point.
                     let top = smoothstep(1.0, 0.40 * unit(h2, 7), x) * here;
                     h += w * radius_m * (0.16 + 0.18 * unit(h2, 6)) * top;
+                    up += radius_m * (0.16 + 0.18 * unit(h2, 6)) * top;
                     knob = knob.max(top);
                     apron = apron.max(here * smoothstep(1.4, 0.95, x));
                 }
             });
+            // As high as one can be here, or as these are where two meet.
+            detail.omitted_m += (1.0 - w) * f64::max(up, 0.27 * 0.34 * cell * smoothstep(0.0, 0.12, knobs));
         }
     }
 

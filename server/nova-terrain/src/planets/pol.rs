@@ -23,7 +23,7 @@ pub fn pol() -> Planet {
         sea: None,
         air: None,
         seed: SEED,
-        max_relief_m: 9_000.0,
+        max_relief_m: 10_000.0,
         dark_rock: false,
         zones: &["Pitted Ground", "Dust Pans", "Great Ridges", "Thickets"],
         palette: [

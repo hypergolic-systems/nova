@@ -217,7 +217,7 @@ namespace Nova.Client.Planet {
         Material m = r.material;
         var globe = new Globe {
           Ground = ground, Name = ground.Body.bodyName, Renderer = r, Filter = f, StockMesh = f.sharedMesh,
-          Size = (float)(ground.Body.Radius * ScaledSpace.InverseScaleFactor / (1000.0 * scaled.transform.lossyScale.x)),
+          Size = (float)StockFit.GlobeSize(ground.Body.Radius, ScaledSpace.InverseScaleFactor, scaled.transform.lossyScale.x),
           StockColour = m.GetTexture("_MainTex"), StockNormal = m.GetTexture("_BumpMap"), StockTint = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white,
         };
         globe.Plan.Full = Full(ground.Body);

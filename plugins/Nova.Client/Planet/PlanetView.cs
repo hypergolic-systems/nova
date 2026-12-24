@@ -464,7 +464,7 @@ namespace Nova.Client.Planet {
     }
 
     // Where craft stand, for the tree: the circle on the ground round the box
-    // of each.
+    // of each. Not of one in a cave: the ground over it is none it stands on.
     void Stand(PatchTree tree) {
       tree.Standing.Clear();
       if (!HighLogic.LoadedSceneIsFlight || NoneStand) { boxes.Clear(); return; }
@@ -488,6 +488,7 @@ namespace Nova.Client.Planet {
           round = Math.Max(round, (c - up * high).magnitude);
         }
         double surface = ground.Radius(up), above = middle.magnitude + low - surface;
+        if (above < 0.0 && Native.InCave(ground.Handle, middle)) continue;
         tree.Standing.Add(new PatchTree.Footprint { Middle = V(up * surface), Radius = round + StandRoundM, Off = Math.Max(0.0, above - StandM) });
       }
     }

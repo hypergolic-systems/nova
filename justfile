@@ -485,8 +485,8 @@ client-install ksp_path: client-build client-waterfall-build parts-build
         cp "$terrain" "$nova/libNovaTerrain.$library"
         cp "$terrain_ground" target/terrain-shaders/bundles/$platform/nova-{sea,lava,cave} "$nova/"
         echo "The ground's textures: $terrain_look"
-        if [ -f target/gas-giant/bundles/$platform/nova-jool ]; then cp target/gas-giant/bundles/$platform/nova-jool "$nova/"
-        else echo "warning: Jool stays stock's: tools/gas-giant/build.sh makes Nova's" >&2; fi
+        jool_bundle $platform
+        [ ! -f "$jool" ] || cp "$jool" "$nova/"
     fi
     # Mono's C# evaluator, for development commands only (DevEval.cs).
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
@@ -568,7 +568,7 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
     put plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/Nova.Client.Waterfall.dll"
     # Nova's own planets, for a KSP started with NOVA_TERRAIN=nova: the
-    # library and the two bundles belong to this mod and to each other, so
+    # library and the four bundles belong to this mod and to each other, so
     # where any is not built, or is older than its sources, none is installed
     # and earlier ones go.
     library=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
@@ -585,8 +585,8 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
         put "$sea" "$nova/nova-sea"
         put "$lava" "$nova/nova-lava"
         put "$cave" "$nova/nova-cave"
-        if [ -f target/gas-giant/bundles/macos/nova-jool ]; then put target/gas-giant/bundles/macos/nova-jool "$nova/nova-jool"
-        else echo "warning: Jool stays stock's: tools/gas-giant/build.sh makes Nova's" >&2; fi
+        jool_bundle macos
+        [ ! -f "$jool" ] || put "$jool" "$nova/nova-jool"
     else
         for f in libNovaTerrain.dylib nova-terrain nova-sea nova-lava nova-cave nova-jool; do
             [ ! -e "$nova/$f" ] || { rm -f "$nova/$f"; echo "  removed $nova/$f (an earlier build's)"; }

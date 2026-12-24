@@ -28,7 +28,17 @@ The owner's three criteria. Every checkpoint reports against them.
 
 ## Non-goals
 
-Ground scatter, new oceans (stock's stays), science reading the zones, other bodies, saving patches with the world, planet packs, and fallback to stock's terrain. The zones themselves are generated and can be queried.
+Ground scatter, science reading the zones, planet packs, and fallback to stock's terrain. The zones themselves are generated and can be queried.
+
+## Beyond the first three
+
+Kerbin, the Mun and Duna prove the pipeline; they are not its limit.
+
+- **The other planets and moons** get ground of Nova's own, each with a character that follows from what the body is.
+- **Seas are Nova's**, drawn with waves and a shore, on every body that has one.
+- **Jool** has no ground, but its look is Nova's too.
+- **Cinder** is a new planet, not one of stock's: young, with moving plates and a great volcano that erupts. It has a design of its own.
+- **Changes to the ground are saved with the world**, and only they: the ground itself is always made again.
 
 ## Approaches
 
@@ -44,7 +54,7 @@ Ground scatter, new oceans (stock's stays), science reading the zones, other bod
 
 **Ground rule.** The server knows the real surface everywhere, so `BelowTerrain` goes away.
 
-**KSP side.** Stock's PQS stays alive, invisible and without colliders, because the KSC, the ocean and stock's height queries hang off it; its height query is answered by our generator. Our patches are drawn relative to the floating origin. Levels are joined without cracks and changed without visible pops. Globes are baked from the same generator.
+**KSP side.** Stock's PQS stays alive, invisible and without colliders, because the KSC and stock's height queries hang off it; its height query is answered by our generator. Our patches are drawn relative to the floating origin. Levels are joined without cracks and changed without visible pops. Globes are baked from the same generator.
 
 **The KSC.** The ground blends to stock's site height around the buildings and keeps its coast.
 

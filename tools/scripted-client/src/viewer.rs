@@ -62,7 +62,10 @@
 //! that must not leap or go back before a player's eyes, and nothing is
 //! drawn here: the scripted client uses the clocks, the tags and the
 //! prediction, and [`Viewer::frame`] is the reference for what one frame
-//! makes of the snapshots. `just viewer-cases` tests the rest.
+//! makes of the snapshots. Nor is the rule that a snapshot which waited in
+//! the socket while the client's process stood is not late for it
+//! (`Arrival.Since`): KSP stands so in every scene load, and this client
+//! loads none. `just viewer-cases` tests the rest.
 
 use std::collections::{BTreeMap, VecDeque};
 

@@ -153,7 +153,7 @@ namespace Nova.Client {
       if (paused) {
         // Nothing is ticked, sent or drawn; what the server did before the
         // pause reached it is still taken in.
-        foreach (Arrival a in arrivals) playout.Observe(a.Snapshot, a.At);
+        foreach (Arrival a in arrivals) playout.Observe(a);
         viewerPaused = true;
         return;
       }
@@ -162,7 +162,7 @@ namespace Nova.Client {
         RestartClocks();
       }
       if (!HighLogic.LoadedSceneHasPlanetarium || sceneLoading || !desiredApplied) {
-        foreach (Arrival a in arrivals) playout.Observe(a.Snapshot, a.At);
+        foreach (Arrival a in arrivals) playout.Observe(a);
         realtime.Ping();
         return;
       }
