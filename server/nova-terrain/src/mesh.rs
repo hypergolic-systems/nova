@@ -1,8 +1,9 @@
 //! A patch of the surface as triangles.
 
 use crate::math::{add, cross, dot, length, normalize, scale, sub, V};
-use crate::sample::{Sample, Terrain, MATERIALS};
-use crate::volume::{corner_kept, Rim};
+use crate::math::Detail;
+use crate::sample::{Sample, Terrain, MATERIALS, ROCK};
+use crate::volume::{corner_kept, Rim, Volume};
 use crate::sphere::{PatchKey, CELLS};
 
 const N: usize = CELLS + 1;
@@ -49,7 +50,11 @@ impl Terrain {
         let holed = finest && self.volumes.iter().any(|v| v.is_under(key));
         let ground = |dir: V| {
             let (s, recipe) = self.surface_and_recipe(dir, spacing);
-            (if finest { s } else { self.pit(dir, spacing, s) }, recipe)
+            let mut s = if finest { s } else { self.pit(dir, spacing, s) };
+            if !finest && self.mouth(dir, spacing).is_some_and(|rock| rock < 0.0) {
+                s.material = std::array::from_fn(|m| if m == ROCK { 1.0 } else { 0.0 });
+            }
+            (s, recipe)
         };
         let place = |dir: V, s: &Sample| scale(dir, r + s.height_m);
         let centre = {
@@ -123,6 +128,7 @@ impl Terrain {
                 let n = cross(sub(ring[k + M], ring[k - M]), sub(ring[k + 1], ring[k - 1]));
                 let l = length(n);
                 let n = if l > 0.0 { scale(n, 1.0 / l) } else { key.centre() };
+                let n = if finest { n } else { self.shaded(n, key.direction(i as i64, j as i64), spacing) };
                 debug_assert!(dot(n, add(p, centre)) > 0.0);
                 normals.push(single(n));
             }
@@ -240,6 +246,28 @@ impl Terrain {
         })
     }
 
+    /// Where a coarse patch shows a deep volume's opening as a pit, or a
+    /// normal is made across the pit's edge: about how far inside rock the
+    /// ground is, below zero in the opening.
+    fn mouth(&self, dir: V, spacing: f64) -> Option<f64> {
+        let shown = Detail::new(spacing);
+        let at = |v: &&Volume| v.is_deep() && v.near(scale(dir, self.planet().radius_m)) && shown.shown(v.opening_m) > 0.0;
+        let v = self.volumes().iter().find(at)?;
+        let rock = v.rock(scale(dir, self.planet().radius_m + self.surface(dir, 0.0).height_m));
+        // It is no more than twice the distance to the edge.
+        (rock < 2.0 * spacing).then_some(rock)
+    }
+    /// A normal for light. The ground takes no shadow, so a pit's wall would
+    /// stand in the full light of a low Sun where the cave it stands for is
+    /// dark: it leans a quarter as much, about what KSP's shadows let through.
+    fn shaded(&self, n: V, dir: V, spacing: f64) -> V {
+        if self.mouth(dir, spacing).is_none() {
+            return n;
+        }
+        let lean = sub(n, scale(dir, dot(n, dir)));
+        normalize(add(dir, scale(lean, 0.25)))
+    }
+
     fn morph(&self, key: PatchKey, centre: V, positions: &[[f32; 3]], normals: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
         if key.level == 0 {
             return (positions.to_vec(), normals.to_vec());
@@ -262,7 +290,8 @@ impl Terrain {
             // As the parent's own are made.
             let n = cross(sub(coarse[k + H], coarse[k - H]), sub(coarse[k + 1], coarse[k - 1]));
             let l = length(n);
-            if l > 0.0 { scale(n, 1.0 / l) } else { key.centre() }
+            let n = if l > 0.0 { scale(n, 1.0 / l) } else { key.centre() };
+            self.shaded(n, key.direction(2 * i as i64, 2 * j as i64), spacing)
         };
         let mid = |a: V, b: V| scale(add(a, b), 0.5);
         let (mut places, mut leans) = (Vec::with_capacity(N * N), Vec::with_capacity(N * N));

@@ -404,6 +404,41 @@ fn from_afar_the_opening_is_a_pit() {
 }
 
 #[test]
+fn from_afar_a_deep_caves_opening_is_in_shadow() {
+    // The ground takes no shadow, so a pit's wall would stand in full sun
+    // until the cave with its dark walls takes its place.
+    let t = moho(vec![]);
+    let v = &t.volumes()[0];
+    let near = |p: V| length(sub(normalize(p), v.opening)) * t.planet().radius_m;
+    let mut seen = 0;
+    for level in (1..t.planet().max_level).rev().take_while(|l| t.spacing(*l) < v.opening_m / 2.0) {
+        let k = PatchKey::containing(v.opening, level);
+        for x in [k.x - 1, k.x] {
+            for y in [k.y - 1, k.y] {
+                let k = PatchKey { x, y, ..k };
+                let (m, parent) = (t.patch(k), t.patch(k.parent().unwrap()));
+                for i in 0..m.positions.len() {
+                    let p = world(&m, i as u32);
+                    if near(p) < 0.6 * v.opening_m {
+                        let (n, up) = (m.normals[i].map(f64::from), normalize(p));
+                        let level = length(sub(n, scale(up, dot(n, up))));
+                        assert!(level <= 0.25, "{k:?} {i}: a low sun lights {level} of the pit's wall");
+                        assert!(m.material[i][nova_terrain::ROCK] > 0.99, "{k:?} {i}: a hole is not dusty");
+                        seen += 1;
+                    }
+                }
+                // And it turns into its parent's with no jump in the light.
+                let (ox, oy) = ((k.x % 2) as usize * CELLS / 2, (k.y % 2) as usize * CELLS / 2);
+                for (j, i) in (0..N).step_by(2).flat_map(|j| (0..N).step_by(2).map(move |i| (j, i))) {
+                    let (n, own) = (m.morph_normals[j * N + i], parent.normals[(oy + j / 2) * N + ox + i / 2]);
+                    assert!(length(sub(n.map(f64::from), own.map(f64::from))) < 1e-3, "{k:?} ({i}, {j})");
+                }
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+#[test]
 fn digging_into_the_cave_opens_it() {
     let t = mun(vec![]);
     let f = Frame::new(&t);

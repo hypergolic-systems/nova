@@ -216,8 +216,12 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   below the datum.
 - **Sea.** No buoyancy: craft stand on it and do not bob.
 - **Cave.** The Mun's is nearly black away from the skylight. Nova takes stock's light off the parts it
-  simulates and has none of its own yet, so no craft lights a cave. KSP crashed there
-  once, with no usable trace; long repeats did not.
+  simulates and has none of its own yet, so no craft lights a cave. A Unity spot light with the
+  figures of stock's lights the walls, tried on a craft in the Mohole. KSP's Sun has
+  shadows of strength 0.75, so a quarter of its light comes through any rock and shows faintly on a
+  cave's walls. The ground casts no shadow at all: the Mohole's funnel is lit on one side by a Sun
+  that stands 2 degrees up. KSP crashed in the Mun's cave once, with no usable trace; long repeats
+  did not.
 - **Lava.** From about 9 km the lake shows a little through nearer rock.
 - **Memory.** An earlier build used about 1 GB more than stock at the main menu.
 - **First start.** Baking the globes took about 2 min 45 s on the bench machine; after that they are
