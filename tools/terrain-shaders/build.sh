@@ -85,13 +85,17 @@ fresh_textures() { # those older than what makes them, or missing
   fi
   if [ "$ground" = "$NOVA_TEXTURES" ]; then textures --stale; return; fi
   # The last it writes has the highest number.
-  last=$(ls "$ground"/[0-9]*-normal.png 2>/dev/null | tail -1)
+  last=$(ls "$ground"/[0-9]*-normal.png 2>/dev/null | tail -1) || true # none yet
   if [ ! -f "$last" ] || [ -n "$(find "${from[@]}" -type f -newer "$last" -print -quit)" ]; then textures; fi
 }
 ground_unity() { NOVA_TEXTURES="$ground" unity "$@"; }
 
+# In a build directory of its own: in one shared with the repository's
+# workspace (CARGO_BUILD_BUILD_DIR) the two take each other's nova-terrain.
+exporter() { CARGO_BUILD_BUILD_DIR="$here/export/target" cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"; }
+
 draw() {
-  cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+  exporter
   mkdir -p "$NOVA_VIEWS"
   : > "$NOVA_VIEWS/views.txt"
   source "$here/views.sh"
@@ -156,7 +160,7 @@ case "${1:-bundles}" in
   lava-draw) # and the names of those to draw, else all
     shift
     ONLY="$*"
-    cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+    exporter
     mkdir -p "$NOVA_VIEWS"
     : > "$NOVA_VIEWS/lava-views.txt"
     source "$here/lava-views.sh"
@@ -169,7 +173,7 @@ case "${1:-bundles}" in
     shift
     ONLY="$*"
     what=sea
-    cargo build --release --quiet --manifest-path "$here/export/Cargo.toml"
+    exporter
     mkdir -p "$NOVA_VIEWS"
     : > "$NOVA_VIEWS/sea-views.txt"
     source "$here/sea-views.sh"
