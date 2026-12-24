@@ -10,7 +10,7 @@ sampler2D _Swell, _Chop, _Ripple, _Lace;
 float4 _Swell_TexelSize, _Chop_TexelSize;
 float4 _Lay[3];
 float4 _Sun, _Reach, _Rough, _TexOffset, _Up;
-float3 _Deep, _Shallow, _Clear, _Sky, _Below;
+float3 _Deep, _Shallow, _Clear, _Sand, _Sky, _Below;
 float _Slant, _NearEnds, _Samples, _Inside, _Surf, _Morph, _Above, _Skirts, _PlanetRadius, _Opacity;
 
 #define PERIOD 12500.0
@@ -377,7 +377,7 @@ float4 frag (v2f i) : SV_Target {
   // ---- Together. Light adds up as light; the screen holds colours as seen,
   // and what comes through is there already: it is taken for sand.
   float kept = through * (1 - mirror);
-  float3 sand = float3(0.50, 0.46, 0.38) * light;
+  float3 sand = _Sand * light;
   float3 c = LinearToGammaSpace(shown + GammaToLinearSpace(water) * (1 - through) * (1 - mirror) + GammaToLinearSpace(sand) * kept);
   // Fading, it is drawn before the ground and hides its bed: it keeps that
   // sand of its own, or the bed would show through it over the globe.

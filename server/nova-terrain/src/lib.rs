@@ -20,6 +20,7 @@ mod mesh;
 mod relief;
 mod sample;
 mod sphere;
+mod strokes;
 mod volume;
 
 pub use bake::GlobeMaps;

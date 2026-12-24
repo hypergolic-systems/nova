@@ -19,6 +19,8 @@ namespace Nova.Client.Planet {
       Vall(),
       Tylo(),
       Eeloo(),
+      Eve(),
+      Laythe(),
     };
 
     // Null for a planet nobody has given one.

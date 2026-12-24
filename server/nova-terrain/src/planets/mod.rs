@@ -30,6 +30,8 @@ planets! {
     vall,
     tylo,
     eeloo,
+    eve,
+    laythe,
 }
 
 pub fn by_name(name: &str) -> Option<Planet> {
