@@ -19,6 +19,7 @@ planets! {
     duna,
     minmus,
     gilly,
+    bop,
     pol,
 }
 

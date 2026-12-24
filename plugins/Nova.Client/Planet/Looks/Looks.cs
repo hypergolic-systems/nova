@@ -11,6 +11,7 @@ namespace Nova.Client.Planet {
       Duna(),
       Minmus(),
       Gilly(),
+      Bop(),
       Pol(),
     };
 
