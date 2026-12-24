@@ -283,7 +283,7 @@ fn ribs(p: V, r: f64) -> f64 {
     let t = (x + 0.35 * y.abs()) / APART_M;
     let k = hash(SEED + 71, t.floor() as i64, (y > 0.0) as i64, 0);
     let off = (t - t.floor() - 0.5).abs() * APART_M;
-    let long = 78.0 * (1.0 - (x / 235.0).powi(2)).max(0.0) * (0.35 + 0.65 * unit(k, 1)).min(0.92);
+    let long = 78.0 * (1.0 - (x / 235.0) * (x / 235.0)).max(0.0) * (0.35 + 0.65 * unit(k, 1)).min(0.92);
     let out = y.abs() / long.max(1.0);
     let whole = smoothstep(0.12, 0.35, unit(k, 2)) * smoothstep(1.0, 0.7, out) * smoothstep(0.05, 0.45, out);
     spine.max(smoothstep(9.0, 0.5, off) * whole) * along

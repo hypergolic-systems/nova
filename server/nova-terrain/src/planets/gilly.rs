@@ -160,7 +160,7 @@ fn gilly_land(planet: &Planet, dir: V, detail: &mut Detail) -> GillyLand {
         let bead = 0.65 + 0.7 * mask(s + 7, p, 330.0, 1);
         let deep = 0.25 + 0.75 * unit(hash(s + 8, row as i64, 0, 0), 1);
         let wide = 62.0 + 70.0 * deep;
-        let across = (1.0 - (off / wide).powi(2)).max(0.0);
+        let across = (1.0 - (off / wide) * (off / wide)).max(0.0);
         groove = grooved * across * across * deep;
         let w = detail.shown(170.0);
         detail.omitted_m += 34.0 * 1.35 * grooved * deep * (1.0 - w);
