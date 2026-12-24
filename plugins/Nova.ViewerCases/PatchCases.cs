@@ -304,6 +304,65 @@ namespace Nova.ViewerCases {
       return Say(looked + " patches kept from frame to frame, at most " + most.ToString("F3") + " in one");
     }
 
+    // A relief takes the place of the normals of a patch's own mesh. Whatever
+    // reliefs there are yet, on the way down and after a jump, what a patch
+    // wears shows no less than that mesh does: of a coarser one, light and
+    // shade would be of slopes that are not there.
+    public static string Worn() {
+      var random = new Random(31);
+      int patches = 0, bare = 0;
+      foreach (double share in new[] { 0.0, 0.05, 0.3, 1.0 }) {
+        var ground = new Ground(0.05, 2);
+        var there = new HashSet<PatchNode>(ground.Tree.Roots);
+        var looked = new HashSet<PatchNode>(there);
+        int i = 0;
+        foreach (Vec3 eye in Trips()) {
+          ground.Frame(eye, eye * -1);
+          if (i++ % 10 != 0) continue;
+          foreach (PatchNode n in ground.Tree.Drawn) {
+            for (PatchNode up = n; up != null; up = up.Parent) if (looked.Add(up) && random.NextDouble() < share) there.Add(up);
+            PatchNode own = ReliefChoice.Own(n, ground.Tree.MaxLevel), worn = ReliefChoice.Worn(n, ground.Tree.MaxLevel, there.Contains);
+            patches++;
+            // A texel of a patch as wide as this one's cell, or finer.
+            double Texel(PatchNode r) => r.Side / (ReliefFrame.Texels - 2 * ReliefFrame.Border);
+            double cell = n.Side / PatchGrid.Cells;
+            Check(Texel(own) < 1.1 * cell, n.Key + "'s own relief is coarser than it");
+            if (worn == null) { bare++; Check(!there.Contains(own), n.Key + " does not wear its own"); continue; }
+            Check(there.Contains(own) ? worn == own : true, n.Key + " wears " + worn.Key + "'s though its own is there");
+            Check(Texel(worn) < 1.1 * cell, n.Key + ", with cells " + cell.ToString("F0") + " m wide, wears " + worn.Key + "'s, with texels " + Texel(worn).ToString("F0") + " m wide");
+          }
+        }
+      }
+      return Say(patches + " looked at, " + bare + " with none");
+    }
+
+    // On arriving somewhere the ground comes level by level. A patch that is
+    // only passing says so, and what is worked at for those that are not (their
+    // reliefs) is for ground that stays.
+    public static string Passing() {
+      int stay = 0, looked = 0, passing = 0;
+      for (int n = 0; n < 12; n++) {
+        var ground = new Ground(0.05, 4);
+        Vec3 eye = Above(-70 + 12 * n, 40 * n, n % 2 == 0 ? 30 : 8000);
+        var said = new HashSet<PatchNode>();
+        int frames = 0;
+        do {
+          ground.Frame(eye, eye * -1);
+          foreach (PatchNode p in ground.Tree.Drawn) {
+            if (!p.Passing) { said.Add(p); continue; }
+            passing++;
+            Check(!ground.Tree.Settled, p.Key + " is passing though nothing is wanted");
+          }
+          Check(++frames < 400, "never settles");
+        } while (!ground.Tree.Settled);
+        looked += said.Count;
+        stay += said.Count(ground.Tree.Drawn.Contains);
+      }
+      Check(passing > 0, "none was passing");
+      Check(stay > 0.9 * looked, "of " + looked + " patches said to stay only " + stay + " did");
+      return Say("of " + looked + " patches said to stay " + stay + " did");
+    }
+
     // Wherever the camera is within its reach of a craft, what the craft
     // stands on is the server's ground: the finest patches in their own shape.
     public static string Stands() {

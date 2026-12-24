@@ -656,7 +656,7 @@ namespace Nova.Client.Planet {
       kept = held - kept;
       double frames = Math.Max(1, f.Frames), seconds = Math.Max(1e-3, Time.realtimeSinceStartup - f.Since);
       var answer = new Dictionary<string, object> {
-        ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["coarse"] = v.shown.FindAll(p => p.Coarse).Count, ["never_coarse"] = v.shown.FindAll(p => !p.HasCoarse && p.Mesh != null).Count, ["waiting_for"] = v.waitingFor,
+        ["body"] = v.ground.Body.bodyName, ["covered"] = v.covered, ["opacity"] = v.opacity, ["steps"] = v.globe.Tree.Steps(), ["coarse"] = v.shown.FindAll(p => p.Coarse).Count, ["never_coarse"] = v.shown.FindAll(p => !p.HasCoarse && p.Mesh != null).Count, ["waiting_for"] = v.waitingFor + v.reliefsDue, ["meshes_waiting"] = v.waitingFor,
         ["altitude_m"] = v.eye.magnitude - v.ground.Info.Radius,
         ["drawn"] = v.shown.Count, ["hidden"] = v.hiddenCount, ["judged"] = f.Judged, ["hide_ms"] = f.HideMs / Math.Max(1, f.Judged), ["hide_ms_a_frame"] = f.HideMs / Math.Max(1, f.Frames), ["worst_hide_ms"] = f.WorstHideMs, ["held"] = held - kept, ["empty"] = empty, ["triangles"] = triangles, ["mesh_mb"] = drawnBytes / 1e6,
         ["held_of_others"] = kept, ["mesh_mb_of_others"] = (bytes - drawnBytes) / 1e6,
