@@ -147,8 +147,14 @@ namespace Nova.Client.Planet {
     // How much of the ground's air the globe behind it wears (GlobeFade.cs).
     public static double AirOver(CelestialBody body) {
       Camera camera = HighLogic.LoadedSceneIsFlight && instance != null ? Eye() : null;
-      Globe g = camera != null ? instance.globes.Find(o => o.Ground.Body == body) : null;
+      Globe g = camera != null ? instance.Of(body) : null;
       return g == null ? 0.0 : GlobeFade.Air((camera.transform.position - body.position).magnitude - g.Ground.Info.Radius, g.FadeTo, g.Ground.Info.Radius);
+    }
+
+    // Asked for in every frame: no closure, which would be garbage.
+    Globe Of(CelestialBody body) {
+      foreach (Globe g in globes) if (g.Ground.Body == body) return g;
+      return null;
     }
 
     static Camera Eye() {
@@ -167,7 +173,7 @@ namespace Nova.Client.Planet {
         if (at != null) {
           Vector3d from = InBody(at.Body, camera.transform.position);
           double d = from.magnitude, r = at.Info.Radius;
-          opacity = OpacityAt(globes.Find(g => g.Ground == at), d - r);
+          opacity = OpacityAt(Of(at.Body), d - r);
           if (d - r >= HideTo(at) || d * d - r * r > FarthestM * FarthestM) at = null;
           else if (at == ground) eye = from;
         }
@@ -186,7 +192,7 @@ namespace Nova.Client.Planet {
       trace?.Frame(this);
     }
 
-    double HideTo(NovaTerrain.Ground at) => globes.Find(g => g.Ground == at)?.HideTo ?? 0.0;
+    double HideTo(NovaTerrain.Ground at) => Of(at.Body)?.HideTo ?? 0.0;
 
     static float OpacityAt(Globe g, double altitude) =>
       g == null ? 0f : (float)GlobeFade.Ground(altitude, g.FadeFrom, g.FadeTo);

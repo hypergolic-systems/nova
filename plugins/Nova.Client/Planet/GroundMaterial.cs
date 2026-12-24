@@ -81,11 +81,15 @@ namespace Nova.Client.Planet {
     // The air a body is seen through; whether it has any. Stock's own sky says
     // what it is.
     public static bool SetAir(Material m, NovaTerrain.Ground ground) {
-      AtmosphereFromGround sky = ground.Body.scaledBody != null ? ground.Body.scaledBody.GetComponentInChildren<AtmosphereFromGround>(true) : null;
+      AtmosphereFromGround sky = SkyOf(ground);
       if (sky == null) return false;
       Air.Set(m, ground.Info.Radius, sky.waveLength, sky.scaleToApply > 0f ? sky.scaleToApply : 1.025f, (Looks.Of(ground.Body.bodyName) ?? Looks.Of("Mun")).NearAir);
       return true;
     }
+
+    public static bool HasAir(NovaTerrain.Ground ground) => SkyOf(ground) != null;
+    static AtmosphereFromGround SkyOf(NovaTerrain.Ground ground) =>
+      ground.Body.scaledBody != null ? ground.Body.scaledBody.GetComponentInChildren<AtmosphereFromGround>(true) : null;
 
     // The plain ground is for a weak graphics card whose player has not asked
     // for more. KSP's setting "Terrain shaders" does not say it alone: 0 is

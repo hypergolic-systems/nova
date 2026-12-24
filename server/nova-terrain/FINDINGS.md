@@ -369,7 +369,7 @@ Tests:
     cargo test --release -p nova-terrain -p nova-terrain-ffi
     cargo test --release -p nova-server --test generated_ground --test cave --test mohole --test terrain_edits --test other_ground
     just viewer-cases
-    tools/terrain-shaders/build.sh test                 # and sea-test, lava-test
+    tools/terrain-shaders/build.sh test                 # and sea-test, lava-test, air-test
     tools/gas-giant/build.sh test                       # Jool's clouds
 
 Pictures without KSP, and frame times in it:

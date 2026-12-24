@@ -27,6 +27,11 @@ pub const ALL: &[Scenario] = &[
         about: "the same crashes on KSP's own ground, the switch, the quickload and the map: the camera stays above it and looks at one place, though the craft is drawn metres into it",
         ..Scenario::ksp(Needs::PRUNED, on_stocks)
     },
+    Scenario {
+        name: "camera/globe",
+        about: "over Eve, which has air, and the Mun, which has none, the eye goes up and down through where Nova's ground goes over into the globe, in jumps and falling: in every frame the globe behind the ground is that frame's, as large as belongs behind so much of the ground, and never stock's; above it the globe of the Mun is stock's object again at once",
+        ..Scenario::ksp(Needs { env: &[("NOVA_DEV_COMMANDS", "1"), ("NOVA_TERRAIN", "nova")], ..Needs::PRUNED }, over_into_the_globe)
+    },
 ];
 
 /// Plain ground some 4 km west of the launch pad, degrees.
@@ -471,6 +476,69 @@ fn on_novas(ctx: &mut Ctx) -> Result<()> {
     survivor(ctx, &mut missed, id, KERBIN_DAY_S)?;
     in_the_cave(ctx, &mut missed)?;
     say_missed(ctx, &missed);
+    finish(ctx, log_from, warnings)
+}
+
+/// The eye held over the place the craft stands at, `km` up; `fall` km/s down
+/// from there, to `least` km.
+fn hold_eye(ctx: &mut Ctx, km: f64, fall: f64, least: f64) -> Result<()> {
+    ctx.call("bench_camera", json!({"latitude": PLAIN.0, "longitude": PLAIN.1, "above": km * 1e3, "heading": 90.0, "pitch": -40.0, "target": false, "fall": fall * 1e3, "least": least * 1e3}))?;
+    Ok(())
+}
+
+/// Every frame of the eye's way through a hand-over, by the mod's own watch.
+fn over_into_the_globe(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    new_game(ctx)?;
+    for (body, name, air) in [(5, "Eve", true), (2, "Mun", false)] {
+        // It stands its ground at Eve, whose air is too heavy for the slice.
+        command_ok(ctx, "dev_place", "dev_place", json!({"craft": "pod-lander", "name": "Below", "activate": true, "body": body, "lat": PLAIN.0, "lon": PLAIN.1, "alt": 0.0}))?;
+        enter(ctx, "FLIGHT")?;
+        // Up from the ground until some of the globe is seen, and until all
+        // is: the altitudes are stock's, by its settings.
+        let ground_at = |ctx: &mut Ctx, km: f64| -> Result<f64> {
+            hold_eye(ctx, km, 0.0, 0.0)?;
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(f(&nova(ctx, "globe_air", json!({}))?["ground"]))
+        };
+        let (mut from, mut to) = (0.0, 0.0);
+        for km in (10..400).step_by(5).map(f64::from) {
+            let ground = ground_at(ctx, km)?;
+            if ground >= 1.0 {
+                from = km;
+            }
+            if ground <= 0.0 {
+                to = km;
+                break;
+            }
+        }
+        ctx.check(from > 0.0 && to > from, format!("{name}: the ground goes over into the globe between {from} and {to} km"))?;
+        let above = nova(ctx, "globe_air", json!({}))?;
+        ctx.report.judge(above["has_air"] == air && above["near"] == air, format!("{name}: above it there is {} ({above})", if air { "still the stand-in for the globe, with its air" } else { "no stand-in for the globe, which has no air to wear" }));
+
+        nova(ctx, "planet_watch", json!({"on": "true", "reset": "true"}))?;
+        let share = |s: f64| from + s * (to - from);
+        for _ in 0..3 {
+            for s in [1.0, 0.9, 0.0, 0.5, 1.0, 0.0, 0.8, 0.95, 0.3] {
+                hold_eye(ctx, share(s), 0.0, 0.0)?;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+        for _ in 0..2 {
+            hold_eye(ctx, to, (to - from) / 4.0, from)?;
+            std::thread::sleep(Duration::from_millis(4_500));
+        }
+        let w = nova(ctx, "planet_watch", json!({"on": "false"}))?;
+        ctx.call("bench_camera", json!({"on": false}))?;
+        for what in ["due", "globe_astray", "holes", "exceptions"] {
+            ctx.metric(&format!("{name}_{what}"), &w[what]);
+        }
+        ctx.check(f(&w["due"]) > 100.0, format!("{name}: the watch saw the way ({} frames)", w["due"]))?;
+        ctx.report.judge(w["globe_astray"] == 0, format!("{name}: the globe behind the ground is the same frame's ({} of {} frames are not: {})", w["globe_astray"], w["due"], w["events"]));
+        ctx.report.judge(w["exceptions"] == 0, format!("{name}: no frame's drawing broke off ({})", w["exceptions"]));
+        enter(ctx, "TRACKSTATION")?;
+    }
     finish(ctx, log_from, warnings)
 }
 

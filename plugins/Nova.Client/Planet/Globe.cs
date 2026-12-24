@@ -149,10 +149,22 @@ namespace Nova.Client.Planet {
       return g.Renderer.enabled || Math.Abs(g.Near.Drawn - size) > 1e-6;
     }
 
+    // TEST HOOKS ONLY (op=globe_air): the air before the globe of the body
+    // flown at, drawn or left out; and what is drawn of the globe.
+    internal static object HookAir(bool? on) {
+      if (on != null) GlobeAir.Without = !on.Value;
+      CelestialBody body = FlightGlobals.currentMainBody;
+      if (instance == null || body == null || !instance.globes.TryGetValue(body, out Globe g)) return null;
+      return new Dictionary<string, object> {
+        ["on"] = !GlobeAir.Without, ["body"] = body.bodyName, ["has_air"] = g.Near.HasAir, ["near"] = g.Near.Drawn > 0.0, ["size"] = g.Near.Drawn,
+        ["air"] = g.Near.HasAir ? PlanetView.AirOver(body) : 0.0, ["ground"] = PlanetView.Opacity(body),
+      };
+    }
+
     static void Behind(Globe g) {
       ScaledSpaceFader fader = g.Fader;
       float ground = PlanetView.Opacity(fader.celestialBody);
-      double air = PlanetView.AirOver(fader.celestialBody);
+      double air = g.Near.HasAir ? PlanetView.AirOver(fader.celestialBody) : 0.0;
       bool behind = ground >= 1f, near = !behind && (ground > 0f || air > 0.0);
       fader.r.enabled = !behind;
       if (!behind) fader.r.material.SetFloat(fader.floatName, 1f);

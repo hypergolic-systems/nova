@@ -33,10 +33,12 @@ namespace Nova.Client.Planet {
     readonly Renderer globe;
     readonly MeshFilter shape, filter;
     readonly MeshRenderer renderer;
-    // Null for a body without air.
+    // Null for a body without air, and where nothing is drawn (no graphics).
     readonly Material air;
     readonly Material look;
-    public bool HasAir => air != null;
+    public readonly bool HasAir;
+    // TEST HOOKS ONLY (op=globe_air): the air left out, stock's rim in its place.
+    internal static bool Without;
     readonly Material[] bare, aired;
 
     public GlobeAir(NovaTerrain.Ground ground, Renderer globe, MeshFilter shape) {
@@ -50,9 +52,10 @@ namespace Nova.Client.Planet {
       renderer.enabled = false;
       look = new Material(globe.material) { name = "Nova globe of " + ground.Body.bodyName + ", near" };
       bare = new[] { look };
-      if (shader == null) return;
+      HasAir = GroundMaterial.HasAir(ground);
+      if (shader == null || !HasAir) return;
       air = new Material(shader) { name = "Nova air of " + ground.Body.bodyName };
-      if (!GroundMaterial.SetAir(air, ground)) { air = null; return; }
+      GroundMaterial.SetAir(air, ground);
       air.SetFloat("_AirScale", ScaledSpace.ScaleFactor);
       // Straight after the globe, before anything drawn over it.
       air.renderQueue = globe.material.renderQueue + 1;
@@ -70,7 +73,7 @@ namespace Nova.Client.Planet {
       globe.enabled = false;
       if (filter.sharedMesh != shape.sharedMesh) filter.sharedMesh = shape.sharedMesh;
       renderer.transform.localScale = Vector3.one * (float)size;
-      bool airy = air != null && much > 0.0;
+      bool airy = air != null && much > 0.0 && !Without;
       // Whatever has been changed of the globe's: its maps, the overlay of
       // resources.
       look.CopyPropertiesFromMaterial(globe.sharedMaterial);

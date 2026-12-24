@@ -38,8 +38,13 @@ public static class AirTests {
     camera.enabled = false; camera.allowHDR = false; camera.clearFlags = CameraClearFlags.SolidColor; camera.backgroundColor = Color.black;
     camera.nearClipPlane = 0.5f; camera.farClipPlane = 1000;
     try {
-      foreach (float high in new[] { 60e3f, 200e3f, 900e3f }) {
-        camera.transform.position = new Vector3(0, (radius + high) / unit, 0);
+      // The last with the planet turned and away from the middle of the world,
+      // where KSP has it; the air is the same.
+      foreach (var (high, away) in new[] { (60e3f, false), (200e3f, false), (900e3f, false), (200e3f, true) }) {
+        Vector3 middle = away ? new Vector3(140, -90, 210) : Vector3.zero;
+        root.transform.SetPositionAndRotation(middle, away ? Quaternion.Euler(40, 70, 15) : Quaternion.identity);
+        once.SetVector("_Middle", middle);
+        camera.transform.position = middle + new Vector3(0, (radius + high) / unit, 0);
         // The planet's edge and what is before it.
         camera.transform.rotation = Quaternion.Euler(Mathf.Acos(radius / (radius + high)) * Mathf.Rad2Deg + 15, 0, 0);
         var r = root.GetComponent<Renderer>();
@@ -51,10 +56,14 @@ public static class AirTests {
         r.sharedMaterials = new[] { once, air };
         air.SetFloat("_AirMuch", 1);
         var got = Shoot(camera);
+        air.SetFloat("_AirMuch", 0.5f);
+        var half = Shoot(camera);
+        var halfway = bare.Zip(want, (x, y) => Color32.Lerp(x, y, 0.5f)).ToArray();
         air.SetFloat("_AirMuch", 0);
         var none = Shoot(camera);
-        string where = " before " + planet + " from " + high / 1000 + " km";
+        string where = " before " + planet + " from " + high / 1000 + " km" + (away ? ", turned and elsewhere" : "");
         Check("the air" + where + " is the ground's", Worst(got, want) <= 2 && Worst(bare, want) > 20, "off by " + Worst(got, want) + " of 255, " + got.Zip(want, (x, y) => Math.Abs(x.r - y.r) + Math.Abs(x.g - y.g) + Math.Abs(x.b - y.b)).Count(d => d > 6) + " pixels by more than 2; without it by " + Worst(bare, want));
+        Check("half of the air" + where + " is halfway to it", Worst(half, halfway) <= 2, "off by " + Worst(half, halfway) + " of 255");
         Check("none of the air" + where + " changes nothing", Worst(none, bare) == 0, "off by " + Worst(none, bare));
       }
     } finally {
