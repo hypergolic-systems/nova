@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
 use nova_terrain::math::{add, cross, direction, length, lerp, normalize, scale, unit, Detail, V};
-use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
+use nova_terrain::{planets, recipe, PatchKey, Terrain, CELLS};
 
 mod common;
 
@@ -546,7 +546,7 @@ fn crater_middles(craters: &Craters, radius_m: f64, simple: usize) -> Vec<V> {
     let mut found: Vec<_> = found.into_iter().collect();
     found.sort_by_key(|f| f.0);
     let (complex, bowls): (Vec<_>, Vec<_>) = found.into_iter().map(|f| f.1).partition(|f| f.1);
-    assert!(complex.len() > 50 && bowls.len() >= simple);
+    assert!((complex.len() > 50 || craters.largest_m < craters.law.complex_m) && bowls.len() >= simple);
     complex.into_iter().chain(bowls.into_iter().take(simple)).map(|f| f.0).collect()
 }
 #[test]
@@ -977,5 +977,109 @@ fn far_off_a_range_has_as_much_dark_rock_and_snow_as_near_by() {
     for (what, near, far) in [("dark rock", dark(362.0), dark(726.0)), ("snow", snow(274.0), snow(551.0))] {
         println!("{what}: {near:.4} of the ground near by, {far:.4} from afar");
         assert!((far / near - 1.0).abs() < 0.3, "{what}: {near:.4} of the ground near by, {far:.4} from afar");
+    }
+}
+
+/// Where a small moon's own things meet the ground round them, and the middles
+/// of whatever is laid out round a point.
+#[test]
+fn the_small_moons_landforms_are_not_torn() {
+    let over = |at: &[(f64, f64)]| at.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>();
+    let bowls = |craters: &[Craters], r: f64| craters.iter().flat_map(|c| crater_middles(c, r, 40)).flat_map(over_the_middle).collect::<Vec<_>>();
+
+    let minmus = planets::minmus::minmus();
+    let mut walks = bowls(&[planets::minmus::minmus_craters(&minmus)], minmus.radius_m);
+    // Horns, the white crater, and a bed's middle.
+    walks.extend(over(&[(-11.5, -4.5), (-24.5, 18.5), (-12.0, -90.5), (13.5, -101.0), (20.5, -178.0), (14.0, -46.5), (-37.0, -62.0), (-9.0, -9.0)]));
+    for zone in ["Great Flats", "Greater Flats", "Lesser Flats", "Highlands", "Ice Horns", "White Crater"] {
+        walks.extend(across_the_edge("Minmus", zone, 60));
+    }
+    no_tears("Minmus", &walks);
+
+    let gilly = planets::gilly::gilly();
+    let mut walks = bowls(&[planets::gilly::gilly_craters(&gilly)], gilly.radius_m);
+    // The block, both lumps from either side, and the bite.
+    walks.extend(over(&[(-6.0, -28.0), (-26.0, -118.0), (26.0, 62.0), (14.0, 84.0), (-14.0, -96.0), (57.0, 10.0), (-57.0, -170.0)]));
+    for zone in ["Dust Ponds", "Grooves"] {
+        walks.extend(across_the_edge("Gilly", zone, 100));
+    }
+    no_tears("Gilly", &walks);
+
+    let bop = planets::bop::bop();
+    let mut walks = bowls(&planets::bop::bop_craters(&bop), bop.radius_m);
+    walks.extend(over(&[(4.6, 92.0), (67.369, 122.361)]));
+    for zone in ["Valley", "Ridges", "Pale Crater"] {
+        walks.extend(across_the_edge("Bop", zone, 100));
+    }
+    no_tears("Bop", &walks);
+
+    let pol = planets::pol::pol();
+    let mut walks = bowls(&planets::pol::pol_craters(&pol), pol.radius_m);
+    for zone in ["Highlands", "Lowlands", "Thickets"] {
+        walks.extend(across_the_edge("Pol", zone, 100));
+    }
+    no_tears("Pol", &walks);
+}
+
+/// How steep the ground is from `d`, over 20 m, the steepest of four ways.
+fn steep_over_20_m(t: &Terrain, d: V) -> f64 {
+    let east = normalize([-d[1], d[0], 0.0]);
+    let north = cross(d, east);
+    let here = t.height(d);
+    let ways = [east, scale(east, -1.0), north, scale(north, -1.0)];
+    ways.iter().map(|w| (t.height(normalize(add(d, scale(*w, 20.0 / t.planet().radius_m)))) - here).abs() / 20.0).fold(0.0, f64::max)
+}
+
+/// Minmus's flats were one sea: they lie at one level all the way round it, and
+/// a craft can come down nearly anywhere on them.
+#[test]
+fn minmuss_flats_are_level_and_at_one_height() {
+    let t = terrain("Minmus");
+    let zone = |d: V| t.planet().zones[t.sample(d, 0.0).zone as usize];
+    for name in ["Great Flats", "Greater Flats", "Lesser Flats"] {
+        let on: Vec<V> = spread(20_000).filter(|d| zone(*d) == name).collect();
+        assert!(!on.is_empty());
+        let at_level = on.iter().filter(|d| t.height(**d).abs() < 25.0).count();
+        let safe = on.iter().filter(|d| steep_over_20_m(&t, **d) < 0.1).count();
+        assert!(at_level * 10 > on.len() * 9, "{at_level} of {} places on the {name} are at their level", on.len());
+        assert!(safe * 10 > on.len() * 9, "{safe} of {} places on the {name} can be landed on", on.len());
+    }
+}
+
+/// However rough a small moon is, some of it is made to land on.
+#[test]
+fn every_small_moon_has_ground_to_land_on() {
+    for (name, ground) in [("Gilly", "Dust Ponds"), ("Bop", "Valley"), ("Pol", "Lowlands")] {
+        let t = terrain(name);
+        let on: Vec<V> = spread(30_000).filter(|d| t.planet().zones[t.sample(*d, 0.0).zone as usize] == ground).collect();
+        let safe = on.iter().filter(|d| steep_over_20_m(&t, **d) < 0.15).count();
+        assert!(safe * 2 > on.len(), "{safe} of {} places in {name}'s {ground} can be landed on", on.len());
+    }
+}
+
+/// Gilly and Bop were never pulled round: whichever way they are seen, their
+/// outline is no circle.
+#[test]
+fn gilly_and_bop_are_not_balls() {
+    for (name, least) in [("Gilly", 0.15), ("Bop", 0.10)] {
+        let t = terrain(name);
+        let r = t.planet().radius_m;
+        for from in spread(40) {
+            let a = normalize(cross(from, if from[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }));
+            let b = cross(from, a);
+            // About its own middle, which need not be the planet's.
+            let edge: Vec<(f64, f64)> = (0..180)
+                .map(|k| (k as f64 * 2.0).to_radians().sin_cos())
+                .map(|(s, c)| {
+                    let high = r + t.sample(normalize(add(scale(a, c), scale(b, s))), 500.0).height_m;
+                    (high * c, high * s)
+                })
+                .collect();
+            let middle = |of: fn(&(f64, f64)) -> f64| edge.iter().map(of).sum::<f64>() / edge.len() as f64;
+            let (x, y) = (middle(|e| e.0), middle(|e| e.1));
+            let far = edge.iter().map(|e| (e.0 - x).hypot(e.1 - y));
+            let (low, high) = far.fold((f64::MAX, 0.0f64), |(low, high), d| (low.min(d), high.max(d)));
+            assert!((high - low) / r > least, "{name} from {from:?} is round to {:.3} of its radius", (high - low) / r);
+        }
     }
 }
