@@ -29,7 +29,9 @@ namespace Nova.Client.Planet {
   //  T6. PQSCity.Orientate puts most of stock's models on the ground, but
   //      some at a height of their own, made for stock's ground (Tylo's
   //      cave, Vall's ring of stones): those are moved up or down by what
-  //      Nova's ground differs there.
+  //      Nova's ground differs there. Worked out once in a KSP process, with
+  //      the edits to the ground there are then: a later edit under a model,
+  //      or another save's, leaves it off by the edit's depth.
   //
   // Stock's flight camera, which finds its ground by such rays too, is
   // GroundCamera's.
@@ -56,9 +58,6 @@ namespace Nova.Client.Planet {
 
     [HarmonyPatch(typeof(PQSCity), nameof(PQSCity.Orientate))]
     static class FixedModel {
-      // Less than this is left: the ground was made to the model's height
-      // (Bop's, under the Kraken), or is stock's (the space centre's).
-      const double LeastM = 10;
       static readonly HashSet<PQSCity> Moved = new HashSet<PQSCity>();
       // As stock asks for a model it does put on the ground: the ground's
       // mods answer though no quad is being built.
@@ -72,14 +71,24 @@ namespace Nova.Client.Planet {
       static void Prefix(PQSCity __instance, bool allowReposition) {
         PQSCity city = __instance;
         if (!allowReposition || !city.repositionToSphere || city.repositionToSphereSurface) return;
-        if (city.sphere == null || NovaTerrain.Of(city.sphere) == null || !Moved.Add(city)) return;
+        if (city.sphere == null || NovaTerrain.Of(city.sphere) == null || Moved.Contains(city)) return;
         Vector3d up = ((Vector3d)city.repositionRadial).normalized;
-        double nova = Height(city.sphere, up), stock;
-        asStock = true;
-        try { stock = Height(city.sphere, up); } finally { asStock = false; }
-        if (System.Math.Abs(nova - stock) < LeastM) return;
-        city.repositionRadiusOffset += nova - stock;
-        Log.Info(city.sphere.name + "'s " + city.name + " moved " + (nova - stock).ToString("F0") + " m up, to Nova's ground");
+        double nova, stock;
+        // A height may fail in another mod's terrain. Stock then places the
+        // model as it would, and the next call tries again.
+        try {
+          nova = Height(city.sphere, up);
+          asStock = true;
+          try { stock = Height(city.sphere, up); } finally { asStock = false; }
+        } catch (System.Exception e) {
+          Log.Error(city.sphere.name + "'s " + city.name + " is not moved to Nova's ground: " + e);
+          return;
+        }
+        Moved.Add(city);
+        double shift = StockFit.ModelShift(stock, nova);
+        if (shift == 0.0) return;
+        city.repositionRadiusOffset += shift;
+        Log.Info(city.sphere.name + "'s " + city.name + " moved " + System.Math.Abs(shift).ToString("F0") + " m " + (shift > 0.0 ? "up" : "down") + ", to Nova's ground");
       }
     }
 

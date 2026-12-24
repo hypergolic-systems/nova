@@ -136,7 +136,8 @@ fn scarps(seed: u64, dir: V, p: V) -> (Field, f64) {
             continue;
         }
         let v = Field { v: dot(p, f.across), g: f.across } + u * u * f.curve;
-        if !(-FACE_M - LOBES_M..BEHIND_M + LOBES_M).contains(&v.v) {
+        // The lobes are from -1.6 to 1.25, and the foot reaches 1.9 faces out.
+        if !(-1.9 * FACE_M - 1.25 * LOBES_M..BEHIND_M + 1.6 * LOBES_M).contains(&v.v) {
             continue;
         }
         // Lobes, blunt before and pinched between.
@@ -339,13 +340,21 @@ fn star(seed: u64, p: V, r: f64) -> f64 {
     let turn = libm::atan2(dot(away.g, north), dot(away.g, east)) / std::f64::consts::TAU + 0.5;
     let wander = 0.55 * mask(seed + 70, p, 24_000.0, 3);
     let at = turn * ARMS + wander;
-    let arm = libm::floor(at + 0.5);
-    let off = (at - arm).abs() / ARMS * std::f64::consts::TAU * away.v;
-    // No two are as long.
-    let lot = noise(seed + 71, [(arm as i64).rem_euclid(ARMS as i64) as f64 * 0.73 + 0.37, 0.41, 0.23]);
-    let (from, to) = (9_000.0 - 5_000.0 * lot, 36_000.0 + 40_000.0 * lot);
-    let ends = smoothstep(from - 3_000.0, from + 2_000.0, away.v) * smoothstep(to, 0.72 * to, away.v) * smoothstep(62_000.0, 55_000.0, away.v) * smoothstep(5_000.0, 7_000.0, away.v);
-    smoothstep(1_050.0, 420.0, off) * ends
+    let nearest = libm::floor(at + 0.5);
+    // The deeper of the two it lies between: near the middle the arms are
+    // wider than their share of the way round, and each is a depth of its own.
+    let next = if at < nearest { nearest - 1.0 } else { nearest + 1.0 };
+    let deep = |arm: f64| {
+        let off = (at - arm).abs() / ARMS * std::f64::consts::TAU * away.v;
+        if off >= 1_050.0 {
+            return 0.0;
+        }
+        // No two are as long.
+        let lot = noise(seed + 71, [(arm as i64).rem_euclid(ARMS as i64) as f64 * 0.73 + 0.37, 0.41, 0.23]);
+        let (from, to) = (9_000.0 - 5_000.0 * lot, 36_000.0 + 40_000.0 * lot);
+        smoothstep(1_050.0, 420.0, off) * smoothstep(from - 3_000.0, from + 2_000.0, away.v) * smoothstep(to, 0.72 * to, away.v)
+    };
+    deep(nearest).max(deep(next)) * smoothstep(62_000.0, 55_000.0, away.v) * smoothstep(5_000.0, 7_000.0, away.v)
 }
 
 fn moho_ground(planet: &Planet, dir: V, land: &MohoLand, detail: &mut Detail) -> Surface {

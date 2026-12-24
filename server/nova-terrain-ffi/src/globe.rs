@@ -176,7 +176,7 @@ fn byte(c: f32) -> u8 {
 }
 fn linear(c: u8) -> f32 {
     let c = c as f32 / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 { c / 12.92 } else { libm::powf((c + 0.055) / 1.055, 2.4) }
 }
 
 // ---- The mesh
@@ -189,12 +189,12 @@ fn vertices(maps: &GlobeMaps, planet: &Planet) -> Vec<GlobeVertex> {
     let mut out = Vec::with_capacity((ROUND + 1) * (across + 1));
     for j in 0..=across {
         let y = j as f64 / across as f64;
-        let (s, c) = ((y - 0.5) * std::f64::consts::PI).sin_cos();
+        let (s, c) = libm::sincos((y - 0.5) * std::f64::consts::PI);
         // One height for a pole, whichever column asks.
         let pole = (j == 0 || j == across).then(|| (0..ROUND).map(|i| maps.height_at(i as f64 / ROUND as f64, y)).sum::<f64>() / ROUND as f64);
         for i in 0..=ROUND {
             let x = i as f64 / ROUND as f64;
-            let (e, n) = ((x % 1.0 - 0.5) * std::f64::consts::TAU).sin_cos();
+            let (e, n) = libm::sincos((x % 1.0 - 0.5) * std::f64::consts::TAU);
             let h = pole.unwrap_or_else(|| maps.height_at(x % 1.0, y));
             let h = if planet.sea.is_some() { h.max(0.0) } else { h };
             let up = [c * n, s, c * e];
@@ -323,7 +323,7 @@ fn bc7(pixels: &Pixels) -> [u8; 16] {
     // Seven bits a channel, and one lowest bit that all four share.
     let store = |e: [f32; 4]| {
         let with = |low: u32| e.map(|c| (((c - low as f32) * 0.5 + 0.5).max(0.0) as u32).min(127) << 1 | low);
-        let off = |q: &[u32; 4]| (0..4).map(|c| (q[c] as f32 - e[c]).powi(2)).sum::<f32>();
+        let off = |q: &[u32; 4]| (0..4).map(|c| q[c] as f32 - e[c]).map(|d| d * d).sum::<f32>();
         let (even, odd) = (with(0), with(1));
         if off(&odd) < off(&even) { odd } else { even }
     };

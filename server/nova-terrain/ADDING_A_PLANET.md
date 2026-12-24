@@ -97,6 +97,11 @@ use `land!` and `surfaces`, which work the wide part out at every fourth place.
 - The slope given to `erode` must be continuous, come to nothing in the middle of anything round, and not turn within
   a gully's width. Otherwise the ground tears, and only walks find it.
 - A gate ("too far to matter") must lie past the reach of everything behind it, smooth joins included.
+- What is laid out like spokes (cracks, rays, lobes, each of its own length) is torn between one and the next where only
+  the nearest is asked: take the greater of the two nearest. Walks through the middle never cross that line; add walks
+  round it (`round_about` in `tests/planets.rs`).
+- How far a place is from a line of legs is written four times (`path.rs`, `strokes.rs`, `pol.rs`, `eeloo.rs`): use
+  `Path` or `Strokes`, not a fifth.
 - Everything a coarse spacing leaves out goes into `omitted_m`; patches are split and hidden by it.
 - Shares that change slowly are a wash of colour: give them an edge (`Frayed`).
 - Ground broken into pieces (rafts, blocks, polygons, columns) is `landform::piece`'s to look up. A search of the 27

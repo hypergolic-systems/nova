@@ -30,7 +30,7 @@ echo "building $(git -C "$src" log -1 --format='%h %s')"
   uvx --from cargo-zigbuild --with ziglang cargo-zigbuild build --release -p nova-terrain-ffi -p nova-server --target x86_64-apple-darwin
   bundle=target/terrain-shaders/bundles/macos/nova-terrain
   # Unity takes minutes: only for other sources than the last bundle's.
-  sources=$(git rev-parse HEAD:tools/terrain-shaders)
+  sources=$(git rev-parse HEAD:tools/terrain-shaders; git rev-parse -q --verify HEAD:tools/gas-giant || true)
   if [ ! -f "$bundle" ] || [ "$(cat target/terrain-shaders/built-from 2> /dev/null)" != "$sources" ]; then
     rm -f target/terrain-shaders/built-from
     tools/terrain-shaders/build.sh
