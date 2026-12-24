@@ -17,7 +17,11 @@ namespace Nova.Client.Viewer {
   //   client's clock, the largest `server_time − arrival` seen, forgotten
   //   at 1 ms a second.
   // - Delay: one snapshot interval, plus the 99th percentile over the last
-  //   3 s of each arrival's lateness against the baseline, plus 1 ms.
+  //   3 s of each arrival's lateness against the baseline, plus 1 ms. Only
+  //   what is surely late counts: a snapshot that waited in the socket while
+  //   the client's own process stood (Arrival.Since) is late by no more than
+  //   it was before that. The Rust twin leaves this rule out: the process it
+  //   runs in loads no scenes, and it is given one arrival time.
   // - Clock: render τ = wall + offset, the offset pulled toward
   //   `baseline − delay` at up to ±2 % of real time with a gain of 2/s, and
   //   snapped to it only when more than 250 ms off.
@@ -113,11 +117,14 @@ namespace Nova.Client.Viewer {
     public Vec3 Correction;
   }
 
-  // A snapshot and when it arrived, on the client's clock.
+  // A snapshot and when it arrived, on the client's clock: at `At`, or, if
+  // the receive thread had been standing when it found it, at some moment
+  // from `Since` to `At` (ReceiveWatch).
   public struct Arrival {
     public Snapshot Snapshot;
-    public double At;
-    public Arrival(Snapshot s, double at) { Snapshot = s; At = at; }
+    public double At, Since;
+    public Arrival(Snapshot s, double at) : this(s, at, at) { }
+    public Arrival(Snapshot s, double at, double since) { Snapshot = s; At = at; Since = since; }
   }
 
   public sealed class PlayoutSettings {
@@ -348,8 +355,11 @@ namespace Nova.Client.Viewer {
 
     // A snapshot that arrived at `wall`, taken in (no frame drawn). False
     // if it was not: of an older timeline, or not a usable snapshot.
-    public bool Observe(Snapshot s, double wall) {
-      if (!Stats(s, wall)) return false;
+    public bool Observe(Snapshot s, double wall) => Observe(new Arrival(s, wall));
+
+    public bool Observe(Arrival a) {
+      Snapshot s = a.Snapshot;
+      if (!Stats(s, a.At, a.Since)) return false;
       Insert(s);
       return true;
     }
@@ -366,20 +376,23 @@ namespace Nova.Client.Viewer {
       return true;
     }
 
-    bool Stats(Snapshot s, double wall) {
+    bool Stats(Snapshot s, double wall, double since) {
       if (!Usable(s) || !Num.IsFinite(wall)) return false;
       if (s.Epoch < epoch) { Stale++; return false; }
       if (s.Epoch > epoch) NewEpoch(s.Epoch);
       Received++;
       Pace(s, wall);
       double o = s.ServerTime - Paced(wall);
+      // The highest it can be: what the client did not hear for standing
+      // itself is not late by it.
+      double most = Math.Max(o, s.ServerTime - Paced(since));
       sinceSilence = wall - heardAt < StageHold.Silence ? Math.Max(sinceSilence, o) : o;
       heardAt = double.IsNaN(heardAt) ? wall : Math.Max(heardAt, wall);
       // The server's clock held: every offset since is lower by the pause.
       if (hasBaseline && o < baseline - Settings.Snap) {
-        if (!low) { low = true; lowSince = wall; lowHigh = o; }
+        if (!low && most < baseline - Settings.Snap) { low = true; lowSince = wall; lowHigh = o; }
         lowHigh = Math.Max(lowHigh, o);
-        if (wall - lowSince >= Settings.LowFor) {
+        if (low && wall - lowSince >= Settings.LowFor) {
           double high = lowHigh;
           RestartStatistics();
           baseline = high; baselineAt = wall; hasBaseline = true;
@@ -393,7 +406,7 @@ namespace Nova.Client.Viewer {
         baseline = Math.Max(o, baseline - 0.001 * Math.Max(0, wall - baselineAt));
         baselineAt = Math.Max(baselineAt, wall);
       }
-      arrivals.Enqueue(new Stamped(wall, o));
+      arrivals.Enqueue(new Stamped(wall, most));
       if (s.EchoClientTime != 0 && s.EchoClientTime != lastEcho && Num.IsFinite(s.EchoClientTime)) {
         lastEcho = s.EchoClientTime;
         double late = s.EchoArrivedTick * PlayoutSettings.Dt - (Paced(s.EchoClientTime) + baseline);
@@ -402,7 +415,7 @@ namespace Nova.Client.Viewer {
       while (arrivals.Count > 0 && arrivals.Peek().At < wall - Settings.Window) arrivals.Dequeue();
       while (echoes.Count > 0 && echoes.Peek().At < wall - Settings.Window) echoes.Dequeue();
       scratch.Clear();
-      foreach (Stamped a in arrivals) scratch.Add(baseline - a.Value);
+      foreach (Stamped a in arrivals) scratch.Add(Math.Max(0, baseline - a.Value));
       Spread = P99(scratch);
       if (echoes.Count == 0) {
         Lead = Settings.LeadUnknown;
@@ -708,7 +721,7 @@ namespace Nova.Client.Viewer {
       var fresh = new List<Snapshot>();
       if (got != null) {
         foreach (Arrival a in got) {
-          if (Stats(a.Snapshot, a.At)) fresh.Add(a.Snapshot);
+          if (Stats(a.Snapshot, a.At, a.Since)) fresh.Add(a.Snapshot);
         }
       }
       // A later arrival of this frame may have begun a new timeline: what
