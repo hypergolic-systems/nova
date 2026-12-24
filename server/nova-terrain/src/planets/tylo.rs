@@ -33,14 +33,14 @@ pub fn tylo() -> Planet {
         palette: [
             // Old dust, the plains, new ejecta, pale highlands, rock, brown
             // dust of low places, soot, the floors of craters.
-            [0.205, 0.180, 0.150],
-            [0.128, 0.108, 0.086],
+            [0.275, 0.243, 0.202],
+            [0.172, 0.145, 0.114],
             [0.530, 0.505, 0.460],
-            [0.345, 0.320, 0.280],
-            [0.170, 0.150, 0.126],
-            [0.165, 0.126, 0.090],
+            [0.415, 0.385, 0.338],
+            [0.235, 0.210, 0.176],
+            [0.215, 0.165, 0.118],
             [0.030, 0.026, 0.023],
-            [0.105, 0.092, 0.078],
+            [0.142, 0.124, 0.104],
         ],
         surface: tylo_surface,
         surfaces: |planet, grid| surfaces(planet, grid, tylo_land, tylo_ground),
