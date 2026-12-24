@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 45;
+  PROTOCOL_VERSION_CURRENT = 46;
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +167,7 @@ message ServerToClient {
     DestroyParts destroy_parts = 27;
     TerrainWanted terrain_wanted = 28;
     SceneryWanted scenery_wanted = 29;
+    TerrainEdits terrain_edits = 30;
   }
 }
 
@@ -205,6 +206,12 @@ message Welcome {
   // The ticks the server's clock has run (nova_realtime.proto
   // Snapshot.tick): the first snapshot is for a tick after it.
   uint64 tick = 10;
+  // The bodies whose ground Nova makes (nova-server --terrain nova), by
+  // name: KSP's body of that name and radius has the ground of nova-terrain's
+  // planet, which the client draws from the same crate. The server asks for
+  // none of it (TerrainWanted) and takes no BelowTerrain for a vessel there.
+  // Empty: every body's ground is KSP's.
+  repeated string made_ground = 11;
 }
 
 enum RejectReason {
@@ -584,6 +591,7 @@ message Command {
     DevPlace dev_place = 50;
     DevOverloadJoint dev_overload_joint = 51;
     DevSetMotion dev_set_motion = 52;
+    DevTerrainEdit dev_terrain_edit = 53;
     // The ground (architecture §5.10): what KSP sends of it, and a vessel
     // it finds below it.
     TerrainQuads terrain_quads = 60;
@@ -903,9 +911,81 @@ message Scenery {
 // it, every part, as a high-speed penetration (DestroyParts; its crew die).
 // STATUS_UNKNOWN_TARGET for a vessel that does not exist; STATUS_REFUSED for
 // one not in the server's physics (on rails, or held for its ground: it is
-// where the server put it).
+// where the server put it). Answered STATUS_OK and nothing done on a body
+// whose ground the server makes (Welcome.made_ground): it knows.
 message BelowTerrain {
   uint32 vessel = 1;
+}
+
+// Every change made to the ground the server makes (Welcome.made_ground), of
+// every body: the whole list each time, so that what is not in it is not
+// there. Sent only by a server that makes ground: after every Welcome, before
+// the first EnterScene, also when there is none; as soon as a change is
+// accepted; and for every replaced world (a new game, a load, a quickload, a
+// revert), before its EnterScene: changes made after the save are gone.
+//
+// The client gives the list to nova-terrain. A patch or cave is out of date
+// when an edit that is in only one of the last two lists touches it (edits
+// compared by their bytes: a timeline gone back to may give an id to
+// another). A mesh finished against an older list than the last that changed
+// it is dropped and made again; the old one is drawn until the new is ready.
+//
+// Each edit's tick is the newest list's, whatever an older one said: a list
+// may differ from the last in ticks alone (a save or a launch brought a
+// change in sooner). None is sent when an edit's tick comes.
+message TerrainEdits {
+  // Larger with every list of a connection. The client forgets the last one
+  // at each Welcome: a server started again counts anew.
+  uint64 revision = 1;
+  repeated GroundChange edits = 2;  // by body, then in id order
+}
+
+message GroundChange {
+  uint32 body = 1;
+  bytes edit = 2;  // as nova.v1.TerrainEdit.edit
+  // The server's vessels stand on ground with this edit in it from this tick
+  // on (nova_realtime.proto Snapshot.tick). 0: it is in the ground already.
+  // Else some ticks ahead, each edit's its own: the server makes the ground
+  // of a change just accepted behind its ticks.
+  uint64 tick = 3;
+}
+
+// DEVELOPMENT AND TESTS ONLY. Change the ground the server makes of a body,
+// for this world: it is saved with it. Refused as DevPlace is; STATUS_REFUSED
+// on a server that makes no ground, with no game, for a change too steep, one
+// place changed too often, or while many changes are still being made;
+// STATUS_UNKNOWN_TARGET for a body whose ground is not the server's;
+// STATUS_INVALID_ARGUMENT for numbers that are not ground (a radius of 0 to
+// 5 km, a height or depth up to 20 km, a radius too small to show).
+message DevTerrainEdit {
+  uint32 body = 1;
+  double latitude = 2;   // radians
+  double longitude = 3;  // radians
+  oneof shape {
+    TerrainCrater crater = 4;
+    TerrainFlatten flatten = 5;
+    TerrainMound mound = 6;
+  }
+}
+
+// A bowl `radius_m` from its middle to its rim's crest, `depth_m` below the
+// ground that was there, with a blanket thrown out to 2.5 radii.
+message TerrainCrater {
+  double radius_m = 1;
+  double depth_m = 2;
+}
+
+// Ground brought to `height_m` above the body's radius, level over the
+// inner six tenths of `radius_m`.
+message TerrainFlatten {
+  double radius_m = 1;
+  double height_m = 2;
+}
+
+// A round hill `height_m` above the ground that was there.
+message TerrainMound {
+  double radius_m = 1;
+  double height_m = 2;
 }
 
 message SurfacePlace {
@@ -914,8 +994,9 @@ message SurfacePlace {
   uint32 body = 2;
   double latitude = 3;   // radians
   double longitude = 4;  // radians
-  // Of the ground there, metres above the body's radius. The server does
-  // not know the terrain: the caller says.
+  // Of the ground there, metres above the body's radius: the server does
+  // not know the terrain, the caller says. On a body whose ground the
+  // server makes (Welcome.made_ground), metres above that ground.
   double altitude = 5;
 }
 

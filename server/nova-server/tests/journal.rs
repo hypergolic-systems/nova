@@ -12,6 +12,112 @@ use nova_server::rules::Rules;
 
 use common::session::{self, data_dir, shown, Session};
 
+/// A flight on ground the server makes (`made_ground`) replays to the same
+/// bytes, on another number of workers too: from a new game, from a
+/// quickload in flight low over the ground, and from a load standing on it.
+/// The journal holds none of the ground.
+#[test]
+fn a_flight_on_made_ground_replays() {
+    let journals = record_and_replay_on("journal-made-ground", Rules::default(), true, builtin, |s| {
+        new_game(s);
+        report_geometry(s);
+        let place = cp::SurfacePlace { site: String::new(), body: 1, latitude: 0.1, longitude: -1.2, altitude: 0.0 };
+        s.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        tick_for(s, 1.0);
+        stage(s);
+        throttle(s, 1.0);
+        tick_for(s, 2.0);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        tick_for(s, 1.0);
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        throttle(s, 0.0);
+        tick_for(s, 12.0);
+        assert!(s.core.physics().terrain_quads_held() > 0, "ground was made");
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        tick_for(s, 1.0);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload, pj::LoadKind::Quickload]);
+    for j in &journals {
+        let Some(pj::record::Kind::Header(h)) = &j[0].kind else { panic!("no header") };
+        assert!(h.config.as_ref().unwrap().nova_terrain);
+        let c = h.carried.as_ref().unwrap();
+        assert!(c.terrain.is_empty() && c.physics.as_ref().unwrap().quads.is_empty(), "no made ground in the journal");
+    }
+}
+
+/// So does a flight that begins on the floor of the Mun's cave and leaves
+/// it by the skylight, loaded in it standing and in flight.
+#[test]
+fn a_flight_out_of_the_cave_replays() {
+    let journals = record_and_replay_on("journal-cave", Rules::default(), true, builtin, |s| {
+        new_game(s);
+        report_geometry(s);
+        // Under the skylight the ground is the cave's floor.
+        let (latitude, longitude) = (nova_terrain::MUN_CAVE_LATITUDE.to_radians(), nova_terrain::MUN_CAVE_LONGITUDE.to_radians());
+        let place = cp::SurfacePlace { site: String::new(), body: 2, latitude, longitude, altitude: 0.0 };
+        let v = s.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true })).vessel;
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        tick_for(s, 1.0);
+        let deep = |s: &Session| {
+            let terrain = s.core.physics().terrain(2).unwrap().clone();
+            let plain = terrain.height([(latitude + 5e-4).cos() * longitude.cos(), (latitude + 5e-4).cos() * longitude.sin(), (latitude + 5e-4).sin()]);
+            let p = s.core.world().vessels[&v].kinematics.position;
+            200_000.0 + plain - p.iter().map(|x| x * x).sum::<f64>().sqrt()
+        };
+        assert!(deep(s) > 30.0, "it stands in the cave, {} m down", deep(s));
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        tick_for(s, 0.5);
+        stage(s);
+        throttle(s, 1.0);
+        tick_for(s, 0.5);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        assert!(deep(s) > 20.0, "it is still in the cave, {} m down", deep(s));
+        tick_for(s, 6.0);
+        assert!(deep(s) < 0.0, "it flew out, {} m down", deep(s));
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload, pj::LoadKind::Quickload]);
+}
+
+/// So does a flight on ground that is changed under it: with a change in the
+/// save it goes back to, one after it, and one on its way as it goes back.
+#[test]
+fn a_flight_on_changed_ground_replays() {
+    let journals = record_and_replay_on("journal-edits", Rules::default(), true, builtin, |s| {
+        new_game(s);
+        report_geometry(s);
+        let (latitude, longitude) = (0.3, 0.7);
+        let place = cp::SurfacePlace { site: String::new(), body: 2, latitude, longitude, altitude: 0.0 };
+        s.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Surface(place)), activate: true }));
+        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::Flight as i32 }));
+        tick_for(s, 1.0);
+        let raise = |s: &mut Session, height_m: f64| {
+            let shape = Some(cp::dev_terrain_edit::Shape::Mound(cp::TerrainMound { radius_m: 60.0, height_m }));
+            let r = s.command(cp::command::Op::DevTerrainEdit(cp::DevTerrainEdit { body: 2, latitude, longitude, shape }));
+            assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+        };
+        let edits = |s: &Session| s.core.world().terrain_edits.get(&2).map_or(0, Vec::len);
+        raise(s, 12.0);
+        tick_for(s, 2.0);
+        assert_eq!(edits(s), 1);
+        s.command(cp::command::Op::Quicksave(cp::Quicksave::default()));
+        raise(s, 5.0);
+        tick_for(s, 2.0);
+        assert_eq!(edits(s), 2);
+        raise(s, 6.0);
+        s.command(cp::command::Op::Quickload(cp::Quickload::default()));
+        assert_eq!(edits(s), 1);
+        tick_for(s, 1.0);
+        raise(s, 7.0);
+        tick_for(s, 2.0);
+        assert_eq!(edits(s), 2);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
+}
+
 /// The kinds of load that began each journal.
 fn kinds(journals: &[Vec<pj::Record>]) -> Vec<pj::LoadKind> {
     journals
@@ -35,9 +141,15 @@ fn record_and_replay(name: &str, catalog: impl Fn() -> Catalog, script: impl Fn(
 /// [`record_and_replay`] of a run with the game's rules relaxed as `rules`
 /// says; the replay is told nothing of them but what the header holds.
 fn record_and_replay_by(name: &str, rules: Rules, catalog: impl Fn() -> Catalog, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
+    record_and_replay_on(name, rules, false, catalog, script)
+}
+
+/// [`record_and_replay_by`], on Nova's own planets if `nova_terrain`: the
+/// replay is told that by the header alone, too.
+fn record_and_replay_on(name: &str, rules: Rules, nova_terrain: bool, catalog: impl Fn() -> Catalog, script: impl Fn(&mut Session)) -> Vec<Vec<pj::Record>> {
     let mut last = Vec::new();
     for (workers, replay_workers) in [(1, 4), (4, 1)] {
-        let mut s = Session::new_journaled_by(&format!("{name}-{workers}"), catalog(), workers, rules);
+        let mut s = Session::new_journaled_on(&format!("{name}-{workers}"), catalog(), workers, rules, nova_terrain);
         script(&mut s);
         let journals = std::mem::take(&mut s.recorder.as_mut().unwrap().sink.journals);
         assert_eq!(journals.len(), s.recorded.len());
@@ -389,6 +501,19 @@ fn idle_at_menu(s: &mut Session) {
     }
 }
 
+/// The game just entered has a new game's kerbals (CREW-1) and KSP was told
+/// of each, so a replay that lost them would not give the same outputs.
+fn assert_new_games_kerbals(s: &Session) {
+    let roster = &s.core.world().roster;
+    assert!(!roster.is_empty());
+    assert_eq!(*roster, nova_server::world::World::new_game("Nova").roster);
+    let told = s.outs.last().unwrap().control.iter().find_map(|(_, m)| match &m.kind {
+        Some(cp::server_to_client::Kind::Reconcile(r)) => Some(r.crew.iter().map(|k| k.name.clone()).collect::<Vec<_>>()),
+        _ => None,
+    });
+    assert_eq!(told.expect("a desired world"), roster.iter().map(|k| k.name.clone()).collect::<Vec<_>>());
+}
+
 /// A game entered with no persistent save to resume starts fresh, as a new
 /// game: a journal begins (NEW_GAME, nothing read). A file left in the
 /// replay's own directory changes nothing: a replay empties its saves, and a
@@ -398,6 +523,7 @@ fn fresh_entry_replays() {
     let journals = record_and_replay("journal-fresh-entry", builtin, |s| {
         idle_at_menu(s);
         s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+        assert_new_games_kerbals(s);
         launch_dart(s);
         tick_for(s, 1.0);
         stage(s);
@@ -421,6 +547,7 @@ fn fresh_entry_replays() {
     let (now, input) = nova_server::journal::input_from_proto(first).unwrap();
     core.handle(now, input);
     assert!(core.world().vessels.is_empty(), "the entry did not resume the file in the core's directory");
+    assert_eq!(core.world().roster, nova_server::world::World::new_game("Nova").roster, "its kerbals are the journal's (CREW-1)");
     let replay = Replay::open(journals[0].clone(), cfg).unwrap();
     assert!(!dir.join("saves/persistent.nvs").exists(), "the replay emptied its saves");
     drop(replay);
@@ -439,6 +566,7 @@ fn corrupt_persistent_replays() {
         s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
         let noticed = s.outs.last().unwrap().control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Notice(_))));
         assert!(noticed, "the player is told the save could not be loaded");
+        assert_new_games_kerbals(s);
         launch_dart(s);
         tick_for(s, 1.0);
     });

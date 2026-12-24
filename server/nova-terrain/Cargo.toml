@@ -1,0 +1,18 @@
+[package]
+name = "nova-terrain"
+description = "Nova's planets: the ground of each body from a recipe, a seed and edits, at any level of detail (docs/superpowers/specs/2026-12-21-terrain-generation-design.md)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "nova_terrain"
+path = "src/lib.rs"
+
+[dependencies]
+# One implementation of sin, exp and the rest on every platform.
+libm = "0.2"
+
+[dev-dependencies]
+png = "0.18"

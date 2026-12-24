@@ -127,7 +127,16 @@ impl Rig {
         all
     }
 
+    /// A new game, as a client asks for one.
     fn new(name: &str) -> Rig {
+        let mut rig = Rig::at_menu(name);
+        assert_eq!(rig.command(cp::command::Op::NewGame(cp::NewGame::default())).status, cp::Status::Ok as i32);
+        rig
+    }
+
+    /// KSP and a UI connected, KSP at its main menu: no game yet, and
+    /// nothing in the data directory.
+    fn at_menu(name: &str) -> Rig {
         let data_dir = std::env::temp_dir().join(format!("nova-crew-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data_dir);
         let cfg = Config {
@@ -140,6 +149,7 @@ impl Rig {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         };
         let mut rig = Rig { core: Core::with_catalog(cfg, catalog()), data_dir, now: 0.0, next: 1, crew: vec![], comms: vec![], vessels: vec![] };
@@ -148,8 +158,11 @@ impl Rig {
         rig.feed(Input::TopicOpened(UI));
         rig.topic(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, token: "t".into(), ..Default::default() }));
         rig.topic(tp::client_message::Kind::Subscribe(tp::Subscribe { sub: 1, topic: Some(tp::TopicRef { kind: TopicKind::Vessels as i32, id: 0 }) }));
-        assert_eq!(rig.command(cp::command::Op::NewGame(cp::NewGame::default())).status, cp::Status::Ok as i32);
         rig
+    }
+
+    fn persistent(&self) -> PathBuf {
+        self.data_dir.join("saves/persistent.nvs")
     }
 
     fn feed(&mut self, input: Input) -> Output {
@@ -238,6 +251,60 @@ fn crew_1_a_new_game_has_four_kerbals_and_every_one_is_available() {
     let w = rig.core.world();
     assert_eq!(w.roster.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["Jebediah Kerman", "Bill Kerman", "Bob Kerman", "Valentina Kerman"]);
     assert_eq!(w.available_crew().len(), 4);
+}
+
+/// A game entered from the main menu as KSP's Start Game enters one, with
+/// `persistent` as the save on disk: a scene asked for and no `NewGame`.
+/// The server has ticked at the menu, as it does while the player reads it.
+fn start_game(name: &str, persistent: Option<&[u8]>) -> Rig {
+    let mut rig = Rig::at_menu(name);
+    if let Some(bytes) = persistent {
+        std::fs::create_dir_all(rig.data_dir.join("saves")).unwrap();
+        std::fs::write(rig.persistent(), bytes).unwrap();
+    }
+    for _ in 0..25 {
+        rig.feed(Input::Tick);
+    }
+    let r = rig.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    rig
+}
+
+/// CREW-1: a game started with nothing to resume is a new game, its kerbals
+/// and all, in the world and in the file saved as it is entered; and one of
+/// them can fly a crewed pod (CREW-10, CREW-14).
+fn assert_starts_a_new_game(name: &str, persistent: Option<&[u8]>) {
+    let new = Rig::new(&format!("{name}-new"));
+    let mut started = start_game(name, persistent);
+    assert!(!new.core.world().roster.is_empty());
+    assert_eq!(started.core.world().roster, new.core.world().roster, "{name}: the kerbals of a new game");
+    assert_eq!(started.core.world(), new.core.world(), "{name}: the world of a new game");
+    let saved = |rig: &Rig| nova_server::save::decode_with(&catalog(), &std::fs::read(rig.persistent()).unwrap()).unwrap();
+    assert_eq!(saved(&started), saved(&new), "{name}: the save of a new game");
+    assert_eq!(saved(&started).roster, new.core.world().roster, "{name}: the kerbals are saved");
+
+    let r = started.launch("lander", &[]);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{name}: {}", r.message);
+    assert_eq!(started.subscribe_comms(r.vessel).authority_source, "pilot", "{name}: a pilot at Flight Controls");
+}
+
+#[test]
+fn crew_1_a_game_started_with_no_save_is_a_new_game() {
+    assert_starts_a_new_game("start-no-save", None);
+}
+
+#[test]
+fn crew_1_a_game_started_over_an_unreadable_save_is_a_new_game() {
+    assert_starts_a_new_game("start-unreadable", Some(b"\xff\xffnot a save"));
+}
+
+#[test]
+fn crew_1_a_launch_from_the_menu_has_a_new_games_kerbals() {
+    // The scripted client launches with no game started: that is a new game too.
+    let mut rig = Rig::at_menu("menu-launch");
+    let r = rig.launch("lander", &[]);
+    assert_eq!(r.status, cp::Status::Ok as i32, "{}", r.message);
+    assert_eq!(rig.subscribe_comms(r.vessel).authority_source, "pilot");
 }
 
 #[test]

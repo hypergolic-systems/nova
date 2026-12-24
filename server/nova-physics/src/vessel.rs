@@ -152,6 +152,8 @@ pub(crate) struct Vessel {
     pub fresh: bool,
     /// Which parts touch the world after the last step.
     pub touching: Vec<bool>,
+    /// Whether one of them touches the planet, not only another vessel.
+    pub grounded: bool,
     pub before: Before,
     /// This step's loads and the gravity applied (eased), kept for the
     /// joint-load pass.

@@ -49,6 +49,9 @@ pub const TICKS_PER_SECOND: f64 = 50.0;
 /// one step; above it every vessel is on rails and a tick moves UT by the
 /// step times the rate (D30).
 pub const MAX_PHYSICS_WARP: f64 = 4.0;
+/// Trajectories searched in a tick for the ground they end at, at most, at
+/// rates of flight: some milliseconds each.
+const SEARCHES: usize = 1;
 /// The slowest warp the server takes, times real time: below it the
 /// pacer's period between ticks (20 s at this rate) means nothing.
 pub const MIN_WARP: f64 = 1.0e-3;
@@ -194,6 +197,9 @@ pub struct Config {
     /// The black box records (docs/superpowers/specs/2026-12-19-black-box-design.md):
     /// each load that goes ahead sets [`Output::journal`].
     pub journal: bool,
+    /// The server makes the ground of the bodies Nova has planets for
+    /// (`--terrain nova`; `crate::made_ground`): KSP is asked for none.
+    pub nova_terrain: bool,
     /// The game's rules relaxed (`--debug`), whatever `dev` and
     /// `dev_commands` say.
     pub rules: Rules,
@@ -796,6 +802,11 @@ pub struct Core {
     /// The rigid-body physics of the vessels the server holds in it
     /// (architecture D30).
     physics: crate::physics::Physics,
+    /// Changes to the ground accepted and not in the world yet, soonest
+    /// first (`crate::ground_edits`).
+    ground_changes: std::collections::VecDeque<crate::ground_edits::Pending>,
+    /// Counts the lists of them sent (`TerrainEdits.revision`).
+    terrain_revision: u64,
     /// The player's attitude input for the vessel flown, as the last
     /// sample applied gave it, `[pitch, yaw, roll, x, y, z]`: held for
     /// every step until the next (control.md CTL-6).
@@ -968,16 +979,21 @@ impl Core {
     /// disk. Reading them is the caller's; the core does no such IO.
     pub fn with_catalog(cfg: Config, catalog: Catalog) -> Self {
         // No game yet: the client is at its main menu, and stays there until
-        // a game is started or loaded.
-        let mut world = World::new("Nova");
+        // a game is started or loaded. A game entered with nothing to resume
+        // keeps this world, so it is a new game's.
+        let mut world = World::new_game("Nova");
         world.scene = Scene::MainMenu;
         world.kerbal_mass_kg = catalog.kerbal_mass_kg();
         world.play_by(cfg.rules);
+        world.nova_terrain = cfg.nova_terrain;
         // The fixture's bodies until KSP reports its own, with Nova's air; a
         // body file naming none of them is simply unused until then.
         let mut bodies = nova_sim::fixtures::kerbol_bodies();
         crate::catalog::with_air(&mut bodies, &catalog);
+        let made = if cfg.nova_terrain { crate::made_ground::planets(&mut bodies) } else { BTreeMap::new() };
         let bodies = nova_sim::Ephemeris::new(bodies);
+        let mut physics = crate::physics::Physics::default();
+        physics.set_terrains(made);
         let comms = crate::comms::CommsNetwork::new(&catalog, &bodies);
         Core {
             cfg,
@@ -1016,7 +1032,9 @@ impl Core {
             out_parts: BTreeMap::new(),
             out_control: BTreeMap::new(),
             out_engines: BTreeMap::new(),
-            physics: crate::physics::Physics::default(),
+            physics,
+            ground_changes: Default::default(),
+            terrain_revision: 0,
             scenery: BTreeMap::new(),
             input: [0.0; 6],
             realtime_port: 0,
@@ -1140,6 +1158,10 @@ impl Core {
     /// warnings of air for bodies it lacks.
     fn take_bodies(&mut self, mut bodies: Vec<nova_sim::Body>) -> Vec<String> {
         let warnings = crate::catalog::with_air(&mut bodies, &self.catalog);
+        if self.cfg.nova_terrain {
+            self.physics.set_terrains(crate::made_ground::planets(&mut bodies));
+        }
+        self.follow_edits();
         self.bodies = nova_sim::Ephemeris::new(bodies);
         self.comms.reconfigure_ground(&self.catalog, &self.bodies);
         warnings
@@ -1202,6 +1224,189 @@ impl Core {
             v.kinematics = kinematics;
             self.physics.forget(vessel);
         }
+    }
+
+    /// `body`'s ground is `terrain` from the next tick on, in place of what
+    /// it was, within `within` of a body-fixed direction or everywhere
+    /// ([`crate::physics::Physics::set_terrain`]). Where a trajectory that
+    /// comes down to where ground can be on `body` ends was found from the
+    /// ground there was: it is worked out anew, and looked at against the
+    /// new ground in the ticks that follow. A vessel the ground rises into
+    /// is lifted out of it ([`crate::physics::Physics::settle_ground`]).
+    pub fn set_terrain(&mut self, body: u32, terrain: std::sync::Arc<nova_terrain::Terrain>, within: Option<(nova_physics::V3, f64)>) {
+        self.settle_terrain(body, terrain, within, None);
+    }
+
+    /// [`Core::set_terrain`], with what was `made` ready of the new ground:
+    /// the vessels lifted that are on rails.
+    fn settle_terrain(
+        &mut self,
+        body: u32,
+        terrain: std::sync::Arc<nova_terrain::Terrain>,
+        within: Option<(nova_physics::V3, f64)>,
+        made: Option<crate::made_ground::Prepared>,
+    ) -> Vec<VesselId> {
+        let was = self.physics.terrain(body).cloned();
+        self.physics.set_terrain(body, terrain, within);
+        let (ut, bodies) = (self.world.ut, &self.bodies);
+        let low = |p: &trajectory::Patch| {
+            p.orbit.body == body && trajectory::body(bodies, body).is_some_and(|b| crate::orbit::periapsis(&p.orbit.elements) <= b.radius + b.surface.highest_m)
+        };
+        for v in self.world.vessels.values_mut() {
+            let Some(orbit) = v.orbit.filter(|_| v.trajectory.patches.iter().any(low)) else { continue };
+            v.trajectory = trajectory::Trajectory::new(bodies, orbit, ut);
+            self.pending.orbit.insert(v.id);
+        }
+        let Some(was) = was else { return Vec::new() };
+        self.physics.settle_ground(&mut self.world, &self.bodies, body, &was, within, made, self.sims.pool())
+    }
+
+    // ---- Changes to the ground (`crate::ground_edits`) ----------------------
+
+    /// DEVELOPMENT AND TESTS ONLY (proto/nova_control.proto,
+    /// DevTerrainEdit): the ground changed, in some ticks' time.
+    fn op_dev_terrain_edit(&mut self, e: &cp::DevTerrainEdit) -> Outcome {
+        use cp::dev_terrain_edit::Shape;
+        use nova_terrain::EditShape;
+        let refused = |why: &str| Outcome::new(cp::Status::Refused, why);
+        if !(self.cfg.dev || self.cfg.dev_commands) {
+            return refused("development commands are off: start nova-server with --dev-commands");
+        }
+        if !self.cfg.nova_terrain {
+            return refused("The ground is KSP's and cannot be changed: start nova-server with --terrain nova");
+        }
+        if !self.in_game {
+            return refused("There is no game whose ground could be changed");
+        }
+        let Some(terrain) = self.physics.terrain(e.body).cloned() else {
+            let name = trajectory::body(&self.bodies, e.body).map_or("There is no such body", |b| b.name.as_str());
+            return Outcome::new(cp::Status::UnknownTarget, format!("{name}: only ground that Nova makes can be changed"));
+        };
+        let shape = match e.shape {
+            Some(Shape::Crater(s)) => EditShape::Crater { radius_m: s.radius_m, depth_m: s.depth_m },
+            Some(Shape::Flatten(s)) => EditShape::Flatten { radius_m: s.radius_m, height_m: s.height_m },
+            Some(Shape::Mound(s)) => EditShape::Mound { radius_m: s.radius_m, height_m: s.height_m },
+            None => return Outcome::new(cp::Status::InvalidArgument, "A change to the ground without a shape"),
+        };
+        // Before it is judged, which is costly over a cave.
+        if self.ground_changes.len() >= crate::ground_edits::MAX_PENDING {
+            return refused("The ground is still being changed: try again in a moment");
+        }
+        let (lat, lon) = (e.latitude, e.longitude);
+        // Those there will be when this one comes.
+        let mut edits = self.world.terrain_edits.get(&e.body).cloned().unwrap_or_default();
+        edits.extend(self.ground_changes.iter().filter(|c| c.body == e.body).map(|c| c.edit));
+        let edit = nova_terrain::Edit { id: edits.last().map_or(1, |last| last.id + 1), dir: [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()], shape };
+        match crate::ground_edits::check(&terrain, &edits, &edit) {
+            Ok(()) => {}
+            Err(crate::ground_edits::Refusal::Invalid(why)) => return Outcome::new(cp::Status::InvalidArgument, why),
+            Err(crate::ground_edits::Refusal::TooMuch(why)) => return refused(&why),
+        }
+        edits.push(edit);
+        let Some(making) = self.physics.prepare_ground(&self.world, &self.bodies, e.body, edits, &edit) else { return refused("the ground is not made here") };
+        // In the order they were asked for.
+        let last = self.ground_changes.back().map_or(0, |c| c.due);
+        let due = self.clock.tick.max(last) + crate::ground_edits::delay(making.patches, making.cave);
+        let pool = self.sims.pool();
+        let ground = if making.cave { pool.start_long(making.work) } else { pool.start(making.work) };
+        log::info!(target: "physics", "the ground of {} changes at tick {due} (now {}): {edit:?}", terrain.planet().name, self.clock.tick);
+        self.ground_changes.push_back(crate::ground_edits::Pending { due, body: e.body, edit, ground });
+        self.send_terrain_edits();
+        Outcome::ok()
+    }
+
+    /// The making of the change to the ground last accepted fails, as a bug
+    /// in it would have it fail.
+    #[doc(hidden)]
+    pub fn spoil_ground_change_for_test(&mut self) {
+        if let Some(c) = self.ground_changes.back_mut() {
+            c.ground = self.sims.pool().start(|| panic!("the ground of a change"));
+        }
+    }
+
+    /// The ground made so far on `body` is as if its making had panicked
+    /// (`crate::made_ground`).
+    #[doc(hidden)]
+    pub fn bare_ground_for_test(&mut self, body: u32) {
+        self.physics.bare_for_test(body);
+    }
+
+    /// The changes to the ground that are due come into the world, and their
+    /// ground with them; or every one there is (`all`: what follows needs
+    /// the whole world), waited for.
+    fn change_ground(&mut self, all: bool) {
+        let tick = self.clock.tick;
+        let (mut resend, mut moved) = (false, false);
+        let mut sooner = BTreeSet::new();
+        while let Some(c) = self.ground_changes.pop_front() {
+            if !all && c.due > tick {
+                self.ground_changes.push_front(c);
+                break;
+            }
+            if c.due > tick {
+                resend = true;
+                sooner.insert((c.body, c.edit.id));
+            }
+            let Some(made) = c.ground.wait() else {
+                log::error!(target: "physics", "the ground could not be made with {:?}: it is left out", c.edit);
+                resend = true;
+                continue;
+            };
+            let edits = self.world.terrain_edits.entry(c.body).or_default();
+            edits.push(c.edit);
+            // Not what was reckoned with, if one before it was left out.
+            let good = made.terrain.edits() == &edits[..];
+            let terrain = if good { made.terrain.clone() } else { std::sync::Arc::new(nova_terrain::Terrain::new(made.terrain.planet().clone(), edits.clone())) };
+            moved |= !self.settle_terrain(c.body, terrain, crate::made_ground::within(&c.edit), good.then_some(made)).is_empty();
+        }
+        if resend {
+            self.send_terrain_edits_with(&sooner);
+        }
+        if moved {
+            self.send_desired_world(false);
+        }
+    }
+
+    /// The ground is what the world's changes make of it (a replaced world,
+    /// bodies newly reported).
+    fn follow_edits(&mut self) {
+        for (body, terrain) in self.physics.terrains() {
+            let edits = self.world.terrain_edits.get(&body).cloned().unwrap_or_default();
+            if terrain.edits() == &edits[..] {
+                continue;
+            }
+            let new = std::sync::Arc::new(nova_terrain::Terrain::new(terrain.planet().clone(), edits.clone()));
+            let differ = terrain.edits().iter().filter(|e| !edits.contains(e)).chain(edits.iter().filter(|e| !terrain.edits().contains(e)));
+            for e in differ {
+                self.physics.set_terrain(body, new.clone(), crate::made_ground::within(e));
+            }
+        }
+    }
+
+    /// Tell the client of every change to the ground there is, those on
+    /// their way too.
+    fn send_terrain_edits(&mut self) {
+        self.send_terrain_edits_with(&BTreeSet::new());
+    }
+
+    /// [`Core::send_terrain_edits`], of which `sooner` (by body and id) have
+    /// just come into the world before the tick told of them.
+    fn send_terrain_edits_with(&mut self, sooner: &BTreeSet<(u32, u64)>) {
+        if !self.cfg.nova_terrain {
+            return;
+        }
+        self.terrain_revision += 1;
+        let mut all: BTreeMap<u32, Vec<(nova_terrain::Edit, u64)>> = BTreeMap::new();
+        for (body, edits) in &self.world.terrain_edits {
+            // The next tick is the first that steps on it.
+            let tick = |e: &nova_terrain::Edit| if sooner.contains(&(*body, e.id)) { self.clock.tick + 1 } else { 0 };
+            all.insert(*body, edits.iter().map(|e| (*e, tick(e))).collect());
+        }
+        for c in &self.ground_changes {
+            all.entry(c.body).or_default().push((c.edit, c.due));
+        }
+        let edits = all.iter().flat_map(|(body, edits)| edits.iter().map(|(e, tick)| cp::GroundChange { body: *body, edit: e.to_bytes().to_vec(), tick: *tick })).collect();
+        self.send_control(cp::server_to_client::Kind::TerrainEdits(cp::TerrainEdits { revision: self.terrain_revision, edits }));
     }
 
     /// The materialised vessels' aerodynamic models.
@@ -1356,6 +1561,7 @@ impl Core {
     #[doc(hidden)]
     pub fn destroy_parts_for_test(&mut self, vessel: VesselId, parts: &[PartId]) {
         self.destroy_parts(vessel, parts, "test");
+        self.finish_flight();
     }
 
     /// The real-time channel's UDP port, which Welcome tells the client
@@ -2391,6 +2597,8 @@ impl Core {
         // stays, with what the new one brings.
         let kept = std::mem::take(&mut self.world.terrain);
         self.world = world;
+        self.ground_changes.clear();
+        self.follow_edits();
         for (k, q) in kept {
             self.world.terrain.entry(k).or_insert(q);
         }
@@ -2400,6 +2608,7 @@ impl Core {
         self.physics.prune_terrain(&mut self.world, &self.bodies);
         self.world.kerbal_mass_kg = self.catalog.kerbal_mass_kg();
         self.world.play_by(self.cfg.rules);
+        self.world.nova_terrain = self.cfg.nova_terrain;
         self.in_game = true;
         self.history.clear();
         self.set_saved(None);
@@ -2453,6 +2662,7 @@ impl Core {
                 self.trace_patches(id, &[]);
             }
         }
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), true);
         self.reset_bubble();
         // The rate the new timeline runs at (real time, or below it where an
         // event on it is near), before the anchor is checked at it.
@@ -2473,6 +2683,7 @@ impl Core {
             self.clock.anchor_tick = self.clock.tick;
         }
         self.solve_dirty();
+        self.send_terrain_edits();
         self.send_desired_world(true);
     }
 
@@ -2482,6 +2693,7 @@ impl Core {
 
     fn write_save(&mut self, name: &str) -> Outcome {
         // A save is the whole world at one UT.
+        self.change_ground(true);
         self.catch_up();
         self.solve_dirty();
         self.world.settle(&self.bodies);
@@ -2526,7 +2738,7 @@ impl Core {
             return Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _");
         }
         let path = self.save_path(name);
-        match self.read_save(&path).and_then(|bytes| Ok((save::decode_with(&self.catalog, &bytes)?, bytes))) {
+        match self.read_save(&path).and_then(|bytes| Ok((save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain)?, bytes))) {
             Ok((world, bytes)) => {
                 log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
                 let kind = if name == QUICKSAVE { crate::journal::pj::LoadKind::Quickload } else { crate::journal::pj::LoadKind::Load };
@@ -2539,6 +2751,10 @@ impl Core {
             }
             Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 Outcome::new(cp::Status::Unavailable, format!("there is no save named {name:?}"))
+            }
+            Err(e @ save::SaveError::OtherGround { .. }) => {
+                log::warn!(target: "save", "{} is refused: {e}", path.display());
+                Outcome::new(cp::Status::Refused, e.to_string())
             }
             Err(e) => {
                 log::error!(target: "save", "loading {} failed: {e}", path.display());
@@ -2564,7 +2780,7 @@ impl Core {
         let Some(bytes) = snapshot else {
             return Outcome::new(cp::Status::Unavailable, format!("there is no {what} to revert to"));
         };
-        match save::decode_with(&self.catalog, &bytes) {
+        match save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain) {
             Ok(mut world) => {
                 self.begin_journal(kind, bytes, false);
                 if let Some(scene) = scene {
@@ -2577,6 +2793,7 @@ impl Core {
                 self.save_persistent();
                 Outcome::ok()
             }
+            Err(e @ save::SaveError::OtherGround { .. }) => Outcome::new(cp::Status::Refused, e.to_string()),
             Err(e) => Outcome::new(cp::Status::Internal, format!("could not revert: {e}")),
         }
     }
@@ -2627,7 +2844,7 @@ impl Core {
                 return Outcome::new(cp::Status::Refused, why);
             }
             let path = self.save_path(PERSISTENT);
-            let read = self.read_save(&path).map(|bytes| (save::decode_with(&self.catalog, &bytes), bytes));
+            let read = self.read_save(&path).map(|bytes| (save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain), bytes));
             match read {
                 Ok((Ok(mut world), bytes)) => {
                     if scene == Scene::Flight && !world.vessels.contains_key(&world.active_vessel) {
@@ -2655,6 +2872,12 @@ impl Core {
                     corrupt_persistent = true;
                     // Nothing read: a replay finds it unreadable too.
                     fresh_start = Some((crate::journal::pj::LoadKind::Resume, Vec::new()));
+                }
+                // Not lost, as one that cannot be read is: no fresh game
+                // takes its place.
+                Ok((Err(e @ save::SaveError::OtherGround { .. }), _)) => {
+                    log::warn!(target: "save", "{} is refused: {e}", path.display());
+                    return Outcome::new(cp::Status::Refused, format!("{e}\n\nTo start a new game instead, move the file {} away.", path.display()));
                 }
                 Ok((Err(e), bytes)) => {
                     log::error!(target: "save", "could not load {}: {e}; starting a fresh game", path.display());
@@ -2930,7 +3153,7 @@ impl Core {
                         body: sp.body,
                         latitude: sp.latitude,
                         longitude: sp.longitude,
-                        altitude: sp.altitude,
+                        altitude: sp.altitude + self.made_height(sp.body, sp.latitude, sp.longitude),
                     })
                 } else {
                     // Exactly the site named (Launch falls back to the first).
@@ -2960,6 +3183,7 @@ impl Core {
             attitude::frame::follow_altitude(v, &self.bodies, ut);
             log::info!(target: "control", "DEV: placed {} (vessel {id}, craft {}) on rails: {:?}", v.name, place.craft, v.kinematics.situation);
         }
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), true);
         self.trace_patches(id, &[]);
         if place.activate {
             self.world.active_vessel = id;
@@ -2969,6 +3193,13 @@ impl Core {
         self.pending.upserted.insert(id);
         self.send_desired_world(false);
         Outcome { vessel: id, ..Outcome::ok() }
+    }
+
+    /// How high the ground the server makes is above the radius of `body` at
+    /// a latitude and longitude, m; 0 where it makes none.
+    fn made_height(&self, body: u32, lat: f64, lon: f64) -> f64 {
+        let dir = nova_physics::V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+        self.physics.terrain(body).map_or(0.0, |t| crate::made_ground::surface_height(t, dir))
     }
 
     fn forget_vessel(&mut self, vessel: VesselId, reason: tp::AbsentReason, successor: VesselId) {
@@ -3126,7 +3357,9 @@ impl Core {
             realtime_port: self.realtime_port.into(),
             session_key: key,
             tick: self.clock.tick,
+            made_ground: if self.cfg.nova_terrain { nova_terrain::recipe::all().iter().map(|p| p.name.to_string()).collect() } else { Vec::new() },
         }));
+        self.send_terrain_edits();
         self.send_desired_world(true);
     }
 
@@ -3572,7 +3805,7 @@ impl Core {
         // What physics cannot hold (nothing to collide with) stays on rails
         // (D30); what would reach ground the server does not have yet waits
         // for it where it is, and the ground ahead is asked for (D33).
-        let synced = self.physics.sync(&mut self.world, &self.bodies, &held, crate::ground::HORIZON_S);
+        let synced = self.physics.sync(&mut self.world, &self.bodies, &held, crate::ground::HORIZON_S, self.sims.pool());
         for w in &synced.wanted {
             self.send_control(cp::server_to_client::Kind::TerrainWanted(cp::TerrainWanted {
                 request_id: w.request_id,
@@ -3618,7 +3851,7 @@ impl Core {
         self.trace_attitude(traced);
         let ut = self.world.ut;
         self.advance_to(to);
-        self.propagate();
+        self.propagate(ut);
         // The vessels the replay's trace describes; none in a live server.
         let detail: BTreeSet<VesselId> = match self.trace {
             Some(_) => held.iter().copied().filter(|id| self.tracing(Subsystem::Physics, Some(*id)) || self.tracing(Subsystem::Aero, Some(*id))).collect(),
@@ -3718,8 +3951,16 @@ impl Core {
     }
 
     /// Move every vessel on rails along its trajectory to the world's UT:
-    /// sphere-of-influence changes and impacts that have happened by now.
-    fn propagate(&mut self) {
+    /// sphere-of-influence changes and impacts that have happened by now,
+    /// having last been moved to `from`.
+    fn propagate(&mut self, from: f64) {
+        /// Looks for made ground along what one vessel flew in a tick, at
+        /// most (some 2 ms). At a rate that takes more, a ridge may be
+        /// passed over; it is met on another time round.
+        const MOST_LOOKS: usize = 64;
+        // Each costs milliseconds: after a change to the ground, one a tick.
+        // At a rate whose warp must stop for what is foretold, all of them.
+        let mut searches = if self.clock.rate > MAX_PHYSICS_WARP { usize::MAX } else { SEARCHES };
         let ut = self.world.ut;
         let ids: Vec<VesselId> = self.world.vessels.values().filter(|v| v.orbit.is_some()).map(|v| v.id).collect();
         let mut crashed = Vec::new();
@@ -3729,6 +3970,8 @@ impl Core {
             let Some(v) = self.world.vessels.get_mut(&id) else { continue };
             let known = v.trajectory.patches.len();
             let last = v.trajectory.patches.last().map(|p| (p.end, p.end_kind));
+            v.trajectory.seek_ground(&self.bodies, from, &mut searches, |b| self.physics.terrain(b).map(|t| &**t));
+            v.trajectory.meet_ground(&self.bodies, from, ut, MOST_LOOKS, |b| self.physics.terrain(b).map(|t| &**t));
             let happened = v.trajectory.advance(&self.bodies, ut);
             if v.trajectory.patches.len() != known || v.trajectory.patches.last().map(|p| (p.end, p.end_kind)) != last {
                 self.pending.orbit.insert(id);
@@ -4018,10 +4261,7 @@ impl Core {
                 self.launch_snapshot = None;
                 self.prelaunch_snapshot = None;
                 let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
-                // A new game's kerbals (CREW-1).
-                let mut fresh = World::new(title);
-                fresh.roster = world::starting_roster();
-                self.replace_world(fresh);
+                self.replace_world(World::new_game(title));
                 self.save_persistent();
                 Outcome::ok()
             }
@@ -4052,6 +4292,7 @@ impl Core {
             Op::DevPlace(p) => self.op_dev_place(&p),
             Op::DevOverloadJoint(o) => self.op_dev_overload_joint(&o),
             Op::DevSetMotion(m) => self.op_dev_set_motion(&m),
+            Op::DevTerrainEdit(e) => self.op_dev_terrain_edit(&e),
             Op::TerrainQuads(t) => self.op_terrain_quads(&t),
             Op::Scenery(s) => self.op_scenery(&s),
             Op::OfferScenery(o) => self.op_offer_scenery(&o),
@@ -4704,6 +4945,8 @@ impl Core {
         if let Some(root) = craft.parts.first() {
             kinematics.rotation = world::turned_by_rest_rotation(kinematics.rotation, &root.placement);
         }
+        // What the world is reverted to has its ground.
+        self.change_ground(true);
         let prelaunch = save::encode(&self.world);
         let id = match self.world.launch_craft(&self.catalog, &craft, kinematics) {
             Ok(id) => id,
@@ -5444,9 +5687,9 @@ impl Core {
             self.send_control(cp::server_to_client::Kind::DestroyParts(cp::DestroyParts { id, vessel, parts: parts.to_vec(), result }));
         }
         if was_active && !broke.survives {
+            // With nothing left to fly the flight ends, once all that was
+            // destroyed with it is carried out: the caller's to finish.
             self.choose_active_after(vessel, "was destroyed");
-            // Nothing left to fly: the flight ends, after the directive.
-            self.finish_flight();
         }
     }
 
@@ -5474,6 +5717,39 @@ impl Core {
         for part in self.overloaded_chutes() {
             log::info!(target: "physics", "parachute {part} is out in air too fast for its canopy: it breaks off (AERO-17)");
             self.separate_at(part, 0.0, cp::SeparationReason::Broke);
+        }
+        // Only now: what other wreckage lost in the same step is in pieces
+        // too, which go on rails with the rest.
+        if self.end_flight.is_some() {
+            self.destroy_moving_wreckage();
+        }
+        self.finish_flight();
+    }
+
+    /// A crash ends the flight (VES-4): of the wreckage on the ground (or water),
+    /// which rails would hold still from here on, what moves over it faster
+    /// than its crash tolerance is destroyed. Each part is judged by its own
+    /// motion, which a piece left of the vessel keeps, so once is enough.
+    fn destroy_moving_wreckage(&mut self) {
+        let mut moving: Vec<(VesselId, Vec<PartId>)> = Vec::new();
+        for v in self.world.vessels.values() {
+            if v.on_rails() || !v.landed() || v.controllable(&self.world.roster) {
+                continue;
+            }
+            let Some(b) = trajectory::body(&self.bodies, v.kinematics.body) else { continue };
+            let spin = nova_physics::V3::new(0.0, 0.0, world::spin(b));
+            let too_fast = |p: &&world::Part| {
+                let k = world::separated_kinematics(v, p.id).unwrap_or(v.kinematics);
+                let over_ground = nova_physics::V3::from_array(k.velocity) - spin.cross(nova_physics::V3::from_array(k.position));
+                p.def().is_some_and(|d| over_ground.length() > d.structure.crash_tolerance_m_s)
+            };
+            let parts: Vec<PartId> = v.parts.iter().filter(too_fast).map(|p| p.id).collect();
+            if !parts.is_empty() {
+                moving.push((v.id, parts));
+            }
+        }
+        for (vessel, parts) in moving {
+            self.destroy_parts(vessel, &parts, "moving as the flight ended");
         }
     }
 
@@ -5554,6 +5830,7 @@ impl Core {
         vessel.off_rails();
         vessel.dirty = true;
         self.physics.forget(m.vessel);
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), true);
         self.osculating.remove(&m.vessel);
         self.pending.orbit.insert(m.vessel);
         log::info!(target: "physics", "development: vessel {} put at {position:?}", m.vessel);
@@ -5679,12 +5956,17 @@ impl Core {
         // Only what the server's physics moves can have gone through the
         // ground: a vessel on rails, or held for its ground, is where the
         // server put it.
+        if self.physics.terrain(v.kinematics.body).is_some() {
+            // The server's own ground: KSP's is not the one to judge by.
+            return Outcome::ok();
+        }
         if !self.physics.holds(vessel) {
             return Outcome::new(cp::Status::Refused, format!("{} is not in the server's physics", v.name));
         }
         let parts = v.part_ids();
         log::warn!(target: "physics", "vessel {vessel} ({}) is below its ground: destroyed", v.name);
         self.destroy_parts(vessel, &parts, "below the ground");
+        self.finish_flight();
         Outcome::ok()
     }
 
@@ -5883,6 +6165,7 @@ impl Core {
             return;
         }
         self.clock.tick += 1;
+        self.change_ground(false);
         self.follow_active();
         self.take_sample();
         if self.world.scene == Scene::MainMenu {
@@ -5891,6 +6174,7 @@ impl Core {
             self.send_snapshot();
             return;
         }
+        self.physics.ready_caves(&self.world, &self.bodies, self.sims.pool(), false);
         let rails = self.clock.rate > MAX_PHYSICS_WARP;
         let step = if rails { TICK_STEP * self.clock.rate } else { TICK_STEP };
         let mut to = self.clock.anchor_ut + self.clock.tick.wrapping_sub(self.clock.anchor_tick) as f64 * step;
@@ -6162,8 +6446,9 @@ impl Core {
             self.put_on_rails(id);
         }
         self.solve_dirty();
+        let from = self.world.ut;
         self.advance_to(ut);
-        self.propagate();
+        self.propagate(from);
         self.follow_frames();
         // In flight, what is materialised still follows the active
         // vessel's distance, on rails as off them (D22).
@@ -6201,7 +6486,7 @@ impl Core {
             "ground" => {
                 let v = self.world.vessels.get(&id).ok_or_else(|| format!("no vessel {id}"))?;
                 match self.physics.ground_clearance(&self.world, &self.bodies, id) {
-                    Some((c, n)) => format!("vessel {id} ({}): lowest collider point {c:.4} m above the server's ground under it ({n} hull points over ground)\nquads kept: {}", v.name, self.world.terrain.len()),
+                    Some((c, n)) => format!("vessel {id} ({}): lowest collider point {c:.4} m above the server's ground under it ({n} hull points over ground)\nquads kept: {}", v.name, self.physics.terrain_quads_held()),
                     None => format!("vessel {id} ({}): not in the physics, or no ground under it", v.name),
                 }
             }

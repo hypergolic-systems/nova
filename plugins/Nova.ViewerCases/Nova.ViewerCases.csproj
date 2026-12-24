@@ -29,10 +29,21 @@
     <Compile Include="../Nova.Client/Viewer/Math.cs" Link="Client/Math.cs" />
     <Compile Include="../Nova.Client/Viewer/Playout.cs" Link="Client/Playout.cs" />
     <Compile Include="../Nova.Client/Viewer/StageHold.cs" Link="Client/StageHold.cs" />
+    <Compile Include="../Nova.Client/Viewer/GroundLook.cs" Link="Client/GroundLook.cs" />
     <Compile Include="../Nova.Client/Viewer/Realtime.cs" Link="Client/Realtime.cs" />
     <Compile Include="../Nova.Client/Viewer/Prediction.cs" Link="Client/Prediction.cs" />
     <Compile Include="../Nova.Client/Viewer/Warp.cs" Link="Client/Warp.cs" />
     <Compile Include="../Nova.Client/Viewer/QuadLattice.cs" Link="Client/QuadLattice.cs" />
+    <Compile Include="../Nova.Client/Planet/PatchTree.cs" Link="Client/PatchTree.cs" />
+    <Compile Include="../Nova.Client/Planet/GroundChanges.cs" Link="Client/GroundChanges.cs" />
+    <Compile Include="../Nova.Client/Planet/Judgement.cs" Link="Client/Judgement.cs" />
+    <Compile Include="../Nova.Client/Planet/PatchGrid.cs" Link="Client/PatchGrid.cs" />
+    <Compile Include="../Nova.Client/Planet/ReliefFrame.cs" Link="Client/ReliefFrame.cs" />
+    <Compile Include="../Nova.Client/Planet/ReliefChoice.cs" Link="Client/ReliefChoice.cs" />
+    <Compile Include="../Nova.Client/Planet/SeaWaves.cs" Link="Client/SeaWaves.cs" />
+    <Compile Include="../Nova.Client/Planet/LavaFlow.cs" Link="Client/LavaFlow.cs" />
+    <Compile Include="../Nova.Client/Planet/GroundSetting.cs" Link="Client/GroundSetting.cs" />
+    <Compile Include="../Nova.Client/Planet/HeldRange.cs" Link="Client/HeldRange.cs" />
     <Compile Include="../Nova.Client/Connection.cs" Link="Client/Connection.cs" />
     <Compile Include="../Nova.Client/Outbox.cs" Link="Client/Outbox.cs" />
     <Compile Include="../Nova.Client/Switches.cs" Link="Client/Switches.cs" />

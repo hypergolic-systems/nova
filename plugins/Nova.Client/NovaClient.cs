@@ -82,6 +82,8 @@ namespace Nova.Client {
       Patches.Install();
       gameObject.AddComponent<ViewerDriver>();
       gameObject.AddComponent<StressGauges>();
+      Planet.PlanetView.Install(gameObject);
+      Planet.Globes.Install(gameObject, dataDirectory);
       // TEST HOOKS ONLY: the harness driver's flight_ready, for a viewer
       // (Puppet.cs, ViewerFlightReady); only where the driver is.
       if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NOVA_TESTDRIVER_PORT")))
@@ -269,6 +271,11 @@ namespace Nova.Client {
           State = Link.Up;
           Log.Info("connected to nova-server " + welcome.Build + " (protocol " + welcome.Protocol +
             (attach != null ? ", at " + attach.Control : ", pid " + server.Announcement.Pid) + "); topics at " + welcome.TopicsUrl + "; server log " + welcome.LogPath);
+          Planet.GroundSetting.Refusal other = Planet.GroundSetting.Mismatch(Planet.NovaTerrain.Setting, welcome.MadeGrounds, attach != null ? attach.Control : "127.0.0.1");
+          if (other != null) {
+            Refuse(other.Why, other.Fix);
+            break;
+          }
           UiHandoff.Publish(welcome);
           OpenRealtime(welcome);
           TerrainConnected();
@@ -329,6 +336,9 @@ namespace Nova.Client {
         case P.ServerToClient.KindOneofCase.TerrainWanted:
           OnTerrainWanted(message.TerrainWanted);
           break;
+        case P.ServerToClient.KindOneofCase.TerrainEdits:
+          Planet.PlanetView.OnEdits(message.TerrainEdits);
+          break;
         case P.ServerToClient.KindOneofCase.SceneryWanted:
           OnSceneryWanted(message.SceneryWanted);
           break;
@@ -372,8 +382,9 @@ namespace Nova.Client {
       return id;
     }
 
+    // A sentence or two stay up long enough to be read.
     static void Tell(string text) {
-      if (HighLogic.LoadedSceneIsGame) ScreenMessages.PostScreenMessage(text, 3f, ScreenMessageStyle.UPPER_CENTER);
+      if (HighLogic.LoadedSceneIsGame) ScreenMessages.PostScreenMessage(text, Mathf.Clamp(text.Length / 15f, 3f, 20f), ScreenMessageStyle.UPPER_CENTER);
     }
 
     // ---- Player operations (reached through the patches and the hooks) ----
@@ -443,18 +454,24 @@ namespace Nova.Client {
         r => { if (r.Status != P.Status.StatusOk) Tell("Quickload failed: " + r.Message); });
 
     // The pause menu's revert. Stock counts on reloading the flight scene to
-    // close its menu and unpause; the server's revert reconciles the scene
-    // KSP has, so the menu is closed here as stock closes it (PauseMenu.Close,
-    // which unpauses: Patches.cs 38 asks the server too). Left open, the game
-    // stays paused, with the vessel drawn where it was rebuilt.
+    // close its menu, unpause and leave the map; the server's revert
+    // reconciles the scene KSP has, so the menu is closed here as stock closes
+    // it (PauseMenu.Close, which unpauses: Patches.cs 38 asks the server too),
+    // and then the map. Left open, the game stays paused, with the vessel drawn
+    // where it was rebuilt. A quickload leaves the map as the player has it.
     public void RevertToLaunch() =>
       Send("revert_to_launch", new P.Command { RevertToLaunch = new P.RevertToLaunch() },
         r => {
           if (r.Status != P.Status.StatusOk) Tell("Cannot revert: " + r.Message);
-          else if (PauseMenu.exists && PauseMenu.isOpen) PauseMenu.Close();
+          else {
+            if (PauseMenu.exists && PauseMenu.isOpen) PauseMenu.Close();
+            if (HighLogic.LoadedSceneIsFlight && MapView.MapIsEnabled) MapView.ExitMapView();
+          }
         });
 
-    public void RevertToEditor() => Send("revert_to_editor", new P.Command { RevertToEditor = new P.RevertToEditor() });
+    public void RevertToEditor() =>
+      Send("revert_to_editor", new P.Command { RevertToEditor = new P.RevertToEditor() },
+        r => { if (r.Status != P.Status.StatusOk) Tell("Cannot revert: " + r.Message); });
 
     // The player asked to fly another vessel. KSP does not switch: the
     // server answers with SetActiveVessel, or refuses.
@@ -522,6 +539,10 @@ namespace Nova.Client {
       string missing = MissingWaterfall();
       if (missing != null) {
         Refuse(missing, "Install Waterfall and an effects pack for your parts (WaterfallRestock with ReStock), and Nova whole, then restart KSP.");
+        return;
+      }
+      if (Planet.NovaTerrain.Problem != null) {
+        Refuse(Planet.NovaTerrain.Problem, "Install Nova whole, then restart KSP.");
         return;
       }
       P.ReportInstall report;

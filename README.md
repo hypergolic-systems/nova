@@ -39,3 +39,5 @@ just harness-smoke     # boot KSP headless and launch a vessel
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+The scanned surfaces the ground's textures are made from are in a repository of their own and are CC0 1.0: see [their credits](tools/terrain-shaders/CREDITS.md).

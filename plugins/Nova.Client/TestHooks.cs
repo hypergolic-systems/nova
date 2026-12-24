@@ -62,6 +62,70 @@ namespace Nova.Client {
         // snapshot's UT; the flown vessel's response model, present only
         // while the server's physics holds it).
         case "snapshot": return HookSnapshot();
+        // What drawing Nova's planets costs, since the last reset.
+        case "planet_hidden": Planet.PlanetView.DrawHidden = Text(args, "drawn", "false") == "true"; Planet.PlanetView.AboutM = Number(args, "about", Planet.PlanetView.AboutM); Planet.PlanetView.JudgeAgain(); return true;
+        // `stands=false`: the ground under craft is drawn like any other.
+        case "planet":
+          if (args.ContainsKey("stands")) Planet.PlanetView.NoneStand = Text(args, "stands", "true") != "true";
+          return Planet.PlanetView.Hook(Text(args, "reset", "false") == "true", Number(args, "rough", 0), Number(args, "shaped", 0));
+        // What the view did in each frame, from `on=true` until `on=false`.
+        case "planet_trace": return Planet.PlanetView.HookTrace(Text(args, "on", "true") == "true");
+        // Nova's globes in scaled space (on=true) or stock's (on=false), and
+        // how each was made.
+        case "globes": return Planet.Globes.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
+        // Every frame judged for ground that ought to be drawn and is not,
+        // from `on=true` until `on=false`; answers what was found so far.
+        case "planet_watch": return Planet.PlanetView.HookWatch(Text(args, "on", "true") == "true", Text(args, "reset", "false") == "true");
+        // The surface as Unity draws it against the generator's ground.
+        case "planet_check": return Planet.PlanetView.HookCheck((int)Number(args, "places", 100), Number(args, "within", 50), Text(args, "at", "camera") == "craft");
+        // Holds the flight camera over a place of the ground, for pictures.
+        case "planet_look":
+          return Planet.HeldCamera.Look(Number(args, "latitude", 0), Number(args, "longitude", 0), Number(args, "above", 100), Number(args, "heading", 0), Number(args, "pitch", 0), Number(args, "fall", 0), Number(args, "along", 0),
+            Number(args, "field", 60), Text(args, "level", "false") == "true", Text(args, "free", "false") == "true", Text(args, "on", "true") == "true", Text(args, "far", "false") == "true");
+        // Points the player's own flight camera: `pitch` and `heading`, radians,
+        // and `distance`, m. `camera_frames` records where it is above the
+        // ground in every frame from `on=true` until `on=false`, and gives
+        // what it has.
+        case "camera": return GroundCamera.Point(Number(args, "pitch", double.NaN), Number(args, "heading", double.NaN), Number(args, "distance", double.NaN));
+        case "camera_frames": return GroundCamera.Record(Text(args, "on", "true") == "true");
+        // Asks the server for a change to the ground of `body` at `latitude`,
+        // `longitude` (degrees): `shape` crater, mound or flatten, `radius`
+        // and `height` (a crater's depth), m.
+        case "terrain_edit": {
+          var edit = new P.DevTerrainEdit { Body = (uint)Number(args, "body", FlightGlobals.currentMainBody.flightGlobalsIndex), Latitude = Number(args, "latitude", 0) * Math.PI / 180.0, Longitude = Number(args, "longitude", 0) * Math.PI / 180.0 };
+          double radius = Number(args, "radius", 30), height = Number(args, "height", 8);
+          switch (Text(args, "shape", "crater")) {
+            case "crater": edit.Crater = new P.TerrainCrater { RadiusM = radius, DepthM = height }; break;
+            case "mound": edit.Mound = new P.TerrainMound { RadiusM = radius, HeightM = height }; break;
+            case "flatten": edit.Flatten = new P.TerrainFlatten { RadiusM = radius, HeightM = height }; break;
+            default: throw new ArgumentException("no such shape");
+          }
+          Planet.PlanetView.HookAsked();
+          Send("terrain_edit", new P.Command { DevTerrainEdit = edit });
+          return true;
+        }
+        // What became of the changes since the last call: how long each took
+        // from the command (else from the list) to be drawn.
+        case "terrain_changes": return Planet.PlanetView.HookChanges();
+        // How far the active vessel is above the ground as it is drawn.
+        case "planet_stand": return Planet.PlanetView.HookStand(FlightGlobals.ActiveVessel);
+        // Nova's sea: what is drawn and what it costs; `seconds` holds its
+        // time there ("NaN" lets it go on); `drawn`, `tiles`, `twice`,
+        // `slant` and `reach` leave parts of it out (Sea.Hook).
+        case "sea": {
+          Func<string, bool?> flag = name => args.ContainsKey(name) ? Text(args, name, "") == "true" : (bool?)null;
+          List<double> reach = args.ContainsKey("reach") ? Numbers(args, "reach") : null;
+          if (reach != null && reach.Count != 4) throw new ArgumentException("reach wants four numbers: swell, chop, ripples, foam, m");
+          return Planet.Sea.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null, flag("drawn"), flag("tiles"), flag("twice"),
+            args.ContainsKey("slant") ? Number(args, "slant", 2) : (double?)null, reach?.ToArray());
+        }
+        // The same of the lava; `slant` and `parts` as Lava.Hook has them.
+        case "lava": return Planet.Lava.Hook(args.ContainsKey("seconds") ? Number(args, "seconds", double.NaN) : (double?)null, args.ContainsKey("slant") ? Number(args, "slant", 2) : (double?)null, args.ContainsKey("parts") ? Text(args, "parts", "all") : null);
+        // How long frames have taken since the last call.
+        case "frame_times": return Planet.FrameTimes.Read(Text(args, "on", "true") == "true");
+        // From there on, `frames` pictures `step` s apart into `directory`;
+        // with neither, how many there are.
+        case "planet_film": return args.ContainsKey("directory") ? Planet.HeldCamera.Film(Text(args, "directory", ""), (int)Number(args, "frames", 60), Number(args, "step", 1.0 / 30)) : Planet.HeldCamera.Filmed();
         // Every pose each puppet is placed at, frame by frame, from
         // `on=true` (the record cleared) until `on=false`; `tracked` gives
         // what was recorded and clears it, and `heard` the snapshots that
@@ -366,10 +430,12 @@ namespace Nova.Client {
           FlightGlobals.fetch.SetVesselTarget(vessel, true);
           return TargetId();
         }
+        // Opens or closes flight's map, or (no `open`) only says whether stock
+        // takes the map to be up, in any scene.
         case "map": {
-          bool open = Text(args, "open", "true").ToLowerInvariant() == "true";
-          if (open && !MapView.MapIsEnabled) MapView.EnterMapView();
-          if (!open && MapView.MapIsEnabled) MapView.ExitMapView();
+          string open = Text(args, "open", "").ToLowerInvariant();
+          if (open == "true" && !MapView.MapIsEnabled) MapView.EnterMapView();
+          if (open == "false" && MapView.MapIsEnabled) MapView.ExitMapView();
           return MapView.MapIsEnabled;
         }
         // The pointer, with no mouse: stock's own hover handlers are called
@@ -446,6 +512,8 @@ namespace Nova.Client {
         ["last_frames"] = t.LastFrames,
         ["last_quads"] = t.LastQuads,
         ["longest_frame_ms"] = t.LongestFrameMs,
+        ["building_frames"] = t.BuildingFrames,
+        ["total_ms"] = t.TotalMs,
         ["scenery_looks"] = t.SceneryLooks,
         ["scenery_offered"] = t.SceneryOffered,
         ["scenery_sent"] = t.ScenerySent,

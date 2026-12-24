@@ -550,6 +550,8 @@ impl ScriptedClient {
                 }
                 self.terrain_wanted.push(w);
             }
+            // It draws no ground.
+            Some(Kind::TerrainEdits(_)) => {}
             Some(Kind::SceneryWanted(w)) => {
                 if let Some(s) = self.scenery_of(&w.site) {
                     self.send_unwaited(command::Op::Scenery(s), "scenery")?;

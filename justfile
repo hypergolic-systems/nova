@@ -384,7 +384,7 @@ client-build config="Release": client-proto
 # one needs a running server in wall time; `just viewer-stream` records a new
 # one (after a change to proto/nova_realtime.proto or the server's motion).
 viewer-cases stream="plugins/Nova.ViewerCases/stream.bin": client-proto
-    dotnet run --project plugins/Nova.ViewerCases -- {{stream}}
+    dotnet run -c Release --project plugins/Nova.ViewerCases -- {{stream}}
 
 # Record the stream viewer-cases replays: the 200 ms run of
 # tools/scripted-client/tests/prediction.rs writes tmp/viewer-cases/stream.bin.
@@ -420,6 +420,20 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --release -p nova-server
+    # Nova's terrain is a library in KSP's own process: on a Mac an Intel
+    # one, under Rosetta on Apple silicon, whatever this machine is. It is not
+    # made for Windows yet, where Nova has KSP's planets only.
+    no_library=""
+    case "$(uname -s)" in
+        Darwin)
+            platform=macos library=dylib terrain=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
+            cargo build --release -p nova-terrain-ffi --target x86_64-apple-darwin \
+                || no_library="Nova's terrain library was not built for KSP, an Intel program: rustup target add x86_64-apple-darwin" ;;
+        Linux)
+            platform=linux library=so terrain=target/release/libnova_terrain_ffi.so
+            cargo build --release -p nova-terrain-ffi ;;
+        *) no_library="Nova's terrain library is not made for this system" ;;
+    esac
     ksp="{{ksp_path}}"
     [ -d "$ksp/GameData" ] || { echo "error: no GameData in $ksp" >&2; exit 1; }
     if [ -e "$ksp/GameData/Nova/Nova.dll" ]; then
@@ -437,10 +451,14 @@ client-install ksp_path: client-build client-waterfall-build parts-build
         just client-dragonglass-build
         just ui-build
     fi
-    rm -rf "$ksp/GameData/Nova"
-    mkdir -p "$ksp/GameData/Nova/bin" "$ksp/GameData/Nova/Parts"
-    cp plugins/Nova.Client/build/Nova.Client.dll plugins/Nova.Client/build/0Harmony.dll "$ksp/GameData/Nova/"
-    cp plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$ksp/GameData/Nova/"
+    # Put together beside GameData (KSP reads all of that), and in the old
+    # install's place only when it is whole.
+    nova="$ksp/Nova.installing"
+    trap 'rm -rf "$nova"' EXIT
+    rm -rf "$nova"
+    mkdir -p "$nova/bin" "$nova/Parts"
+    cp plugins/Nova.Client/build/Nova.Client.dll plugins/Nova.Client/build/0Harmony.dll "$nova/"
+    cp plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/"
     # Waterfall is required. A player's install has it from CKAN with an
     # effects pack (WaterfallRestock); an install without it (the harness's
     # stock clones) is given the submodule's build, with no effects pack.
@@ -451,11 +469,27 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     fi
     # KSP loads a folder's assemblies in name order and logs an error for one
     # whose reference is not loaded yet; the library has to sort first.
-    cp plugins/Nova.Client/build/protobuf-net.dll "$ksp/GameData/Nova/0protobuf-net.dll"
+    cp plugins/Nova.Client/build/protobuf-net.dll "$nova/0protobuf-net.dll"
+    # Nova's terrain, by the name Mono looks for (Planet/Native.cs), and its
+    # shaders and textures (Planet/GroundMaterial.cs), which only Unity can
+    # build. They belong to this mod and to each other: where any is not built,
+    # or is older than its sources, none is installed. Nova then runs with KSP's
+    # planets and refuses to with its own (NOVA_TERRAIN=nova).
+    . tools/terrain-shaders/built.sh
+    if [ -n "$no_library" ]; then
+        terrain_missing="  $no_library"$'\n'
+    else
+        built_bundles $platform
+    fi
+    if [ -z "$terrain_missing" ]; then
+        cp "$terrain" "$nova/libNovaTerrain.$library"
+        cp "$terrain_ground" target/terrain-shaders/bundles/$platform/nova-{sea,lava} "$nova/"
+        echo "The ground's textures: $terrain_look"
+    fi
     # Mono's C# evaluator, for development commands only (DevEval.cs).
-    cp plugins/Nova.Client/build/Mono.CSharp.dll "$ksp/GameData/Nova/0Mono.CSharp.dll"
-    cp target/release/nova-server "$ksp/GameData/Nova/bin/"
-    cp -R data "$ksp/GameData/Nova/Data"
+    cp plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
+    cp target/release/nova-server "$nova/bin/"
+    cp -R data "$nova/Data"
     # Static hand-written PART configs in parts/<dir>/ (e.g. NovaPayload),
     # skipping the Python build123d workspace directories.
     for d in parts/*/; do
@@ -463,23 +497,33 @@ client-install ksp_path: client-build client-waterfall-build parts-build
         case "$base" in
             build|defs|nova_parts|tests|.*) continue ;;
         esac
-        cp -R "$d" "$ksp/GameData/Nova/Parts/$base"
+        cp -R "$d" "$nova/Parts/$base"
     done
     # Built build123d parts from parts/build/ (excluding dotfiles like .manifest.json).
     if [ -d parts/build ]; then
         (cd parts/build && find . -type f ! -name '.*') | while read -r f; do
-            dest="$ksp/GameData/Nova/Parts/${f#./}"
+            dest="$nova/Parts/${f#./}"
             mkdir -p "$(dirname "$dest")"
             cp "parts/build/$f" "$dest"
         done
     fi
     if $dragonglass; then
-        cp plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$ksp/GameData/Nova/"
-        mkdir -p "$ksp/GameData/Nova/UI"
-        cp -R ui/apps/nova/dist/. "$ksp/GameData/Nova/UI/"
+        cp plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/"
+        mkdir -p "$nova/UI"
+        cp -R ui/apps/nova/dist/. "$nova/UI/"
         echo "Dragonglass is installed: added Nova.Client.Dragonglass.dll and the UI (GameData/Nova/UI)"
     fi
+    rm -rf "$ksp/GameData/Nova"
+    mv "$nova" "$ksp/GameData/Nova"
     echo "Installed → $ksp/GameData/Nova"
+    if [ -n "$terrain_missing" ]; then
+        printf 'warning: Nova'"'"'s own planets are not installed. A KSP started with NOVA_TERRAIN=nova will refuse to run.\n%s' "$terrain_missing" >&2
+    fi
+
+# Nova's terrain library for KSP on a Mac (an Intel program, under Rosetta on
+# Apple silicon), built on this box. It needs no signature: only arm64 code does.
+terrain-mac-build:
+    MACOSX_DEPLOYMENT_TARGET=11.0 uvx --from cargo-zigbuild --with ziglang cargo-zigbuild build --release -p nova-terrain-ffi --target x86_64-apple-darwin
 
 # Nova for KSP on the laptop, against `just laptop-server` on this box over
 # Tailscale. The laptop's GameData is synced both ways by Mutagen, so this
@@ -521,6 +565,27 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
     put plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/Nova.Client.Waterfall.dll"
+    # Nova's own planets, for a KSP started with NOVA_TERRAIN=nova: the
+    # library and the two bundles belong to this mod and to each other, so
+    # where any is not built, or is older than its sources, none is installed
+    # and earlier ones go.
+    library=target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib
+    sea=target/terrain-shaders/bundles/macos/nova-sea
+    lava=target/terrain-shaders/bundles/macos/nova-lava
+    . tools/terrain-shaders/built.sh
+    built "$library" "just terrain-mac-build" server/nova-terrain/src server/nova-terrain-ffi/src
+    built_bundles macos
+    if [ -z "$terrain_missing" ]; then
+        put "$library" "$nova/libNovaTerrain.dylib"
+        put "$terrain_ground" "$nova/nova-terrain"
+        echo "  the ground's textures: $terrain_look"
+        put "$sea" "$nova/nova-sea"
+        put "$lava" "$nova/nova-lava"
+    else
+        for f in libNovaTerrain.dylib nova-terrain nova-sea nova-lava; do
+            [ ! -e "$nova/$f" ] || { rm -f "$nova/$f"; echo "  removed $nova/$f (an earlier build's)"; }
+        done
+    fi
     [ -d "$gd/Waterfall" ] || echo "warning: Waterfall is not installed on the laptop: Nova will refuse to start. Install WaterfallRestock with CKAN (it brings Waterfall)." >&2
     (cd ui/apps/nova/dist && find . -type f) | while read -r f; do
         put "ui/apps/nova/dist/$f" "$nova/UI/${f#./}"
@@ -556,6 +621,9 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
         echo "  $nova/attach.txt"
     fi
     echo "Nova for the laptop → $nova (attaches to $ip:47600; run just laptop-server)"
+    if [ -n "$terrain_missing" ]; then
+        printf '\nWARNING: NOVA'"'"'S OWN PLANETS ARE NOT INSTALLED. A KSP started with NOVA_TERRAIN=nova will refuse to run.\n%s' "$terrain_missing" >&2
+    fi
 
 # nova-server for the laptop's KSP (tools/laptop-server.sh), in the
 # foreground: this box's tailnet address, control 47600, topics 47601, the

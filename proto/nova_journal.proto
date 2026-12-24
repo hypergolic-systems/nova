@@ -61,6 +61,9 @@ message ServerConfig {
   // The game's rules relaxed (`--debug`; rules::Rules), which a replay
   // follows as the recorded run did.
   bool immortal_crew = 9;
+  // The server makes the ground of Nova's planets itself (`--terrain nova`).
+  // What it makes is a function of its own code: never carried.
+  bool nova_terrain = 10;
 }
 
 // What the catalogue was built from (catalog::Catalog::sources), in the
@@ -145,6 +148,8 @@ message Carried {
   optional double run = 10;
   // The client steps the clock (`--lockstep`).
   bool lockstep = 51;
+  // The revision of the last list of the ground's changes sent.
+  uint64 terrain_revision = 52;
 
   // The ground the world keeps, which a load merges into the new world's.
   repeated nova.v1.GroundQuad terrain = 11;

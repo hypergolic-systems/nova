@@ -21,12 +21,15 @@ mod contact;
 mod ground;
 mod leg;
 mod loads;
+#[cfg(test)]
+mod sweep;
 mod vessel;
 mod world;
 
 pub use contact::ROCKING_DAMPING;
+pub use ground::DEEPEST_M;
 pub use leg::{LegDrive, LegReport, LegSpec};
-pub use world::{KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};
+pub use world::{touching, GroundMesh, KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};
 
 /// Rapier's vector and rotation (glam's `DVec3`, `DQuat`).
 pub type V3 = rapier3d_f64::math::Vector;
@@ -172,6 +175,9 @@ pub struct VesselReport {
     pub handle: VesselHandle,
     /// Parts touching anything outside the vessel after the step.
     pub touching: Vec<usize>,
+    /// A part touches the ground or scenery after the step, not only
+    /// another vessel.
+    pub on_ground: bool,
     /// The motion is discontinuous over this step: a new body, or a contact
     /// impulse that changed its velocity by more than `CUT_DV_M_S` (or its
     /// rate by more than `CUT_DW_RAD_S`) beyond what the known forces

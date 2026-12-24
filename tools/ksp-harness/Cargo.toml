@@ -29,6 +29,8 @@ nova-autopilot = { path = "../../server/nova-autopilot" }
 nova-physics = { path = "../../server/nova-physics" }
 # The aerodynamic evaluator, for the Rust side of what KSP applies.
 nova-aero = { path = "../../server/nova-aero" }
+# Where the Mun's cave is, for the camera in it.
+nova-terrain = { path = "../../server/nova-terrain" }
 # KSP's PART configs, for the mesh assembly the server makes with no KSP.
 ksp-cfg = { path = "../../server/ksp-cfg" }
 prost.workspace = true

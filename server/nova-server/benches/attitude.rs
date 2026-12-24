@@ -123,6 +123,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         };
         let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, ut: 0.0, next_command: 1 };

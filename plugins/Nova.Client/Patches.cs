@@ -253,6 +253,26 @@ namespace Nova.Client {
   //    49.    Planetarium.UpdateCBsRecursive (private): the home body stands
   //         at angle 0 in every scene loaded.
   //    50.  FloatingOrigin.setOffset: its centre on a grid.
+  //
+  // L. The body the world turns with.
+  //    51.  OrbitPhysicsManager.setDominantBody (private): low over a body
+  //         stock turns its world with it (CelestialBody.inverseRotation),
+  //         and it lets go only as the vessel climbs out. A quickload or a
+  //         revert that goes to another body in the live scene, which stock
+  //         never does, left both turning: each writes the world's one angle
+  //         (Planetarium.InverseRotAngle) in every frame, and the body
+  //         flown over was drawn turned by the other's. The body left lets
+  //         go first, by stock's own way out.
+  //
+  // M. The map view.
+  //    52.  MapView.OnDestroy (private), a postfix: a scene's map is gone, so
+  //         the map is not up. The flag that says it is (MapIsEnabled) is
+  //         static, and stock clears it here for the tracking station's map
+  //         only: a flight left with its map open left the flag set in the
+  //         space centre, the main menu and the game after it, where all that
+  //         is drawn near the camera only outside the map (Nova's ground, and
+  //         stock's sky, sun and fog) took the map to be up. Whether Nova is
+  //         in charge makes no difference.
   static class Patches {
     public const string HarmonyId = "systems.hypergolic.nova.client";
 
@@ -373,7 +393,10 @@ namespace Nova.Client {
         if (!InCharge || nova.SwitchingByNova) return true;
         // A flight scene starting: nothing is flown yet, and stock focuses
         // the vessel the Game names, which is the one the server named.
-        if (ReferenceEquals(FlightGlobals.ActiveVessel, null)) return true;
+        // (From one flight scene to the next FlightGlobals still holds the
+        // last one's vessel, destroyed; a flight whose vessel is destroyed
+        // under it stays ready.)
+        if (!FlightGlobals.ready && FlightGlobals.ActiveVessel == null) return true;
         __result = false;
         uint id = nova.ServerIdOf(v);
         if (id == 0) {
@@ -438,6 +461,15 @@ namespace Nova.Client {
     static class PuppetOrbitPlacement {
       static bool Prefix(OrbitDriver __instance) =>
         !(InCharge && HighLogic.LoadedSceneIsFlight && __instance.vessel != null && __instance.vessel.loaded && NovaClient.Instance.Knows(__instance.vessel));
+    }
+
+    // L. The body the world turns with.
+    [HarmonyPatch(typeof(OrbitPhysicsManager), "setDominantBody")]
+    static class LeavingBody {
+      static void Prefix(OrbitPhysicsManager __instance, CelestialBody body) {
+        CelestialBody left = __instance.dominantBody;
+        if (InCharge && left != null && left != body && left.inverseRotation) OrbitPhysicsManager.SetRotatingFrame(false);
+      }
     }
 
     // J. The clock is the server's.
@@ -748,6 +780,11 @@ namespace Nova.Client {
         NovaClient.Instance.Quickload();
         return false;
       }
+    }
+
+    [HarmonyPatch(typeof(MapView), "OnDestroy")]
+    static class MapGone {
+      static void Postfix() => MapView.MapIsEnabled = false;
     }
 
     [HarmonyPatch(typeof(FlightDriver), nameof(FlightDriver.RevertToLaunch))]

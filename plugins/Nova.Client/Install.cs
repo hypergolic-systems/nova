@@ -169,6 +169,14 @@ namespace Nova.Client {
       return new P.Bounds { Min = Vec(min), Max = Vec(max) };
     }
 
+    // The same for who draws; nothing of a part with no mesh.
+    internal static UnityEngine.Bounds BoxOf(Part prefab) {
+      P.Bounds b = Bounds(prefab, null);
+      var box = new UnityEngine.Bounds();
+      if (b != null) box.SetMinMax(new Vector3((float)b.Min.X, (float)b.Min.Y, (float)b.Min.Z), new Vector3((float)b.Max.X, (float)b.Max.Y, (float)b.Max.Z));
+      return box;
+    }
+
     static bool SameBounds(P.Bounds a, P.Bounds b) {
       if (a == null || b == null) return a == b;
       const double Mm = 0.001;

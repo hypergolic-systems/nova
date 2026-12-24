@@ -46,6 +46,11 @@ pub const ALL: &[Scenario] = &[
         ..Scenario::ksp(Needs::PRUNED, soi)
     },
     Scenario {
+        name: "fleet/bodies",
+        about: "switching between vessels low over different bodies: KSP's world turns with the flown vessel's body and no other, KSP has it over the ground the server has it over, and stock throws nothing",
+        ..Scenario::ksp(Needs::PRUNED, bodies)
+    },
+    Scenario {
         name: "fleet/rendezvous",
         about: "physics range is the server's decision: a ghost that comes within range of the active vessel is materialised where its orbit has it, and torn down to a ghost again when it leaves; the active vessel's part tree is kept throughout",
         ..Scenario::ksp(Needs::PRUNED, rendezvous)
@@ -64,6 +69,7 @@ pub const ALL: &[Scenario] = &[
 
 const KERBIN: u32 = 1;
 const MUN: u32 = 2;
+const DUNA: u32 = 6;
 const KERBIN_MU: f64 = 3.5316000e12;
 
 // ---- Helpers ----------------------------------------------------------------
@@ -221,8 +227,9 @@ fn orbital_energy(ctx: &mut Ctx, id: u32) -> Result<f64> {
 }
 
 /// End a vessel whole: put it 50 m below its ground (DevSetMotion), where
-/// KSP's backstop finds it and reports it (BelowTerrain, architecture
-/// §5.10) and the server destroys it, every part with it.
+/// the server destroys it, every part with it: on KSP's ground once KSP's
+/// backstop has reported it (BelowTerrain, architecture §5.10), on its own by
+/// itself.
 fn bury(ctx: &mut Ctx, id: u32) -> Result<()> {
     let s = nova(ctx, "snapshot", json!({}))?;
     let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
@@ -1228,7 +1235,9 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     let apart = dist(vec3(&ksp_vessel(&all, rocket)?["position"]), vec3(&ksp_vessel(&all, bystander)?["position"]));
     ctx.check(apart > 1_000.0 && apart < nova_server::core::BUBBLE_ENTER, format!("{apart:.0} m apart: in range, so both are materialised"))?;
 
-    ctx.step("the rocket is destroyed whole: buried, KSP reports it below its ground and the server destroys it");
+    // Null where the ground is KSP's.
+    let servers_ground = !nova(ctx, "planet", json!({}))?.is_null();
+    ctx.step("the rocket is destroyed whole: buried, the server destroys it");
     let root = root_of(ctx, rocket)?;
     let notices_before = f(&status(ctx)?["notices"]);
     let below_before = f(&nova(ctx, "terrain", json!({}))?["below_terrain_sent"]);
@@ -1236,7 +1245,7 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     let s = wait_status(ctx, "the server to choose", 30, |s| s["server_active"] == bystander)?;
     ctx.check(s["scene"] == "FLIGHT", "the flight goes on")?;
     let below = f(&nova(ctx, "terrain", json!({}))?["below_terrain_sent"]) - below_before;
-    ctx.check(below >= 1.0, format!("KSP's backstop reported it ({below} BelowTerrain)"))?;
+    ctx.check((below >= 1.0) != servers_ground, format!("KSP's backstop reported it if the ground is KSP's, and only then ({below} BelowTerrain; the server's own ground: {servers_ground})"))?;
     crate::nova::wait_vessels(ctx, "KSP to fly the bystander", 30, |v| v["ksp_active"] == bystander)?;
     ui.sync()?;
     ctx.check(ui.session.is_some_and(|s| s.active_vessel == bystander) && !ui.vessels.contains_key(&rocket), "no piece of the wreck can be controlled: the server flies the controllable vessel standing nearby, and KSP follows")?;
@@ -1249,7 +1258,7 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     check_same_world(ctx, &mut ui, "after the break-up")?;
 
     ctx.step("then the bystander is destroyed too: nothing controllable is left");
-    // (Each burial is reported by the mod as a warning: the two expected.)
+    // (Each burial KSP reports is a warning of the mod's: two, or none.)
     std::thread::sleep(Duration::from_secs(3));
     bury(ctx, bystander)?;
     arrive(ctx, "TRACKSTATION")?;
@@ -1285,5 +1294,85 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     }
 
     enter(ctx, "SPACECENTER")?;
-    crate::nova::finish_expecting(ctx, log_from, warnings + 2.0, &["is below its ground: destroyed"])
+    crate::nova::finish_expecting(ctx, log_from, warnings + if servers_ground { 0.0 } else { 2.0 }, &["is below its ground: destroyed"])
+}
+
+// ---- fleet/bodies -----------------------------------------------------------------
+
+/// What KSP flies: its body, its longitude over it as KSP has the two, KSP's
+/// UT, how far the body is turned about its axis as KSP draws it, degrees
+/// (how it stands in KSP's world, and how that is turned), how many bodies
+/// KSP turns its world with, and whether this is one.
+fn drawn_over(ctx: &mut Ctx) -> Result<[f64; 6]> {
+    let answer = nova(ctx, "eval", json!({"code": "new double[] { FlightGlobals.ActiveVessel.mainBody.flightGlobalsIndex, FlightGlobals.ActiveVessel.mainBody.GetLongitude(FlightGlobals.ActiveVessel.GetWorldPos3D()), Planetarium.GetUniversalTime(), FlightGlobals.ActiveVessel.mainBody.directRotAngle + Planetarium.InverseRotAngle, System.Linq.Enumerable.Count(FlightGlobals.Bodies, b => b.inverseRotation), FlightGlobals.ActiveVessel.mainBody.inverseRotation ? 1 : 0 }"}))?;
+    let is: Value = serde_json::from_str(answer["json"].as_str().unwrap_or("null"))?;
+    let is: Vec<f64> = is.as_array().into_iter().flatten().map(f).collect();
+    is.try_into().map_err(|_| anyhow!("KSP's answer: {answer}"))
+}
+
+/// KSP turns its world with a body while the flown vessel is low over it
+/// (CelestialBody.inverseRotation): with that one and no other, however the
+/// flight came from another. The body is then drawn turned as the server
+/// has it. A switch out of physics range loads the flight
+/// scene anew; a quickload and a revert keep it.
+fn bodies(ctx: &mut Ctx) -> Result<()> {
+    // As in fleet/soi (#235).
+    ctx.tolerate_log_error("Screen position out of view frustum");
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let rocket = to_pad(ctx)?;
+    let eph = ephemeris_of(&nova(ctx, "bodies", json!({"uts": []}))?)?;
+    let pad = drawn_over(ctx)?;
+
+    ctx.step("from the pad: a vessel low over the Mun, one low over Duna, and two about Kerbin, one low, one high");
+    // Each inside or outside the height at which stock turns its world.
+    let mut over = BTreeMap::new();
+    for (name, body, height, low) in [("Low Mun", MUN, 50_000.0, true), ("Low Duna", DUNA, 70_000.0, true), ("Low Kerbin", KERBIN, 90_000.0, true), ("High Kerbin", KERBIN, 200_000.0, false)] {
+        let radius = trajectory::body(&eph, body).ok_or_else(|| anyhow!("body {body}"))?.radius;
+        over.insert(name, (place(ctx, name, body, &circular(radius + height, 1.0), false)?, body, low));
+    }
+
+    let mut worst = 0.0f64;
+    let mut saved = false;
+    for (name, quickload) in [("Low Mun", false), ("Low Duna", false), ("Low Mun", true), ("High Kerbin", false), ("Low Mun", true), ("Low Kerbin", false), ("Low Mun", true), ("Low Mun", false), ("High Kerbin", false), ("Low Mun", false)] {
+        let (id, body, low) = over[name];
+        let how = if quickload { "quickload" } else { "switch" };
+        ctx.step(&format!("{how} to {name}"));
+        let before = f(&status(ctx)?["epoch"]);
+        if quickload {
+            command_ok(ctx, "quickload", "quickload", json!({}))?;
+        } else {
+            command_ok(ctx, "switch_to", "switch_to", json!({"vessel": id}))?;
+        }
+        wait_status(ctx, "KSP to have the server's world", 60, |s| s["server_active"] == id && s["desired_applied"] == true && (!quickload || f(&s["epoch"]) > before))?;
+        crate::nova::wait_vessels(ctx, "KSP to fly it", 60, |v| v["ksp_active"] == id)?;
+        ctx.wait(&["flight_ready==true"], 60)?;
+        std::thread::sleep(Duration::from_secs(2));
+        let [on, _, ut, turned, turns, turning] = drawn_over(ctx)?;
+        let ours = nova_server::world::meridian(trajectory::body(&eph, body).ok_or_else(|| anyhow!("body {body}"))?, ut).to_degrees();
+        let off = (turned - ours + 180.0).rem_euclid(360.0) - 180.0;
+        worst = worst.max(off.abs());
+        ctx.report.judge(on == f64::from(body) && turning == f64::from(low) && turns == f64::from(low), format!("KSP's world turns with {}", if low { "its body and no other" } else { "no body" }));
+        // Kerbin turns by that much in a tenth of a second.
+        ctx.report.judge(off.abs() < 2e-3, format!("KSP draws the body turned as the server has it: {off:.6} degrees off"));
+        if !saved {
+            command_ok(ctx, "quicksave", "quicksave", json!({}))?;
+            saved = true;
+        }
+    }
+    ctx.metric("worst_turned_deg", format!("{worst:.6}"));
+
+    ctx.step("revert to launch from low over the Mun");
+    let before = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "revert", "revert_to_launch", json!({}))?;
+    wait_status(ctx, "the revert to be applied", 60, |s| s["desired_applied"] == true && f(&s["epoch"]) > before)?;
+    crate::nova::wait_vessels(ctx, "KSP to fly the rocket", 60, |v| v["ksp_active"] == rocket)?;
+    ctx.wait(&["flight_ready==true"], 60)?;
+    std::thread::sleep(Duration::from_secs(2));
+    let [on, longitude, _, _, turns, turning] = drawn_over(ctx)?;
+    ctx.report.judge(on == pad[0] && turning == 1.0 && turns == 1.0, "KSP's world turns with Kerbin and no other");
+    ctx.report.judge((longitude - pad[1]).abs() < 1e-5, format!("the rocket is on the pad it was launched from: {:.7} degrees off", longitude - pad[1]));
+
+    enter(ctx, "SPACECENTER")?;
+    finish(ctx, log_from, warnings)
 }

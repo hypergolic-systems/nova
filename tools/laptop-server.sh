@@ -8,6 +8,10 @@
 #
 #   tools/laptop-server.sh [gamedata]    (default game-laptop/GameData)
 #
+# Whose terrain craft stand on is NOVA_TERRAIN's to say, on both sides: `nova`
+# for Nova's own planets, unset or `ksp` for KSP's. A KSP set otherwise than
+# the server is refused at its main menu, naming both.
+#
 # Run from the repository root. Ctrl-C stops the server and the loop.
 set -uo pipefail
 
@@ -42,6 +46,11 @@ start() {
         --gamedata "$gamedata" --definitions data &
     server=$!
     started=$(date +%s)
+    if [ "${NOVA_TERRAIN:-ksp}" = nova ]; then
+        say "terrain: Nova's own (NOVA_TERRAIN=nova). KSP must be started with it too: on the Mac, NOVA_TERRAIN=nova KSP.app/Contents/MacOS/KSP"
+    else
+        say "terrain: KSP's (NOVA_TERRAIN is not set). For Nova's own, set NOVA_TERRAIN=nova here and in KSP's environment"
+    fi
     say "started nova-server (pid $server) on $ip:47600, topics ws://$ip:47601/topics, debug $ip:47603; logs $data_dir/nova-server.log and KSP's $data_dir/ksp.log"
 }
 

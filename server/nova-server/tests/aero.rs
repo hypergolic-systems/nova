@@ -34,6 +34,7 @@ fn session(name: &str, catalog: Catalog) -> Session {
             topics_url: "ws://x/topics".into(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         },
         catalog,

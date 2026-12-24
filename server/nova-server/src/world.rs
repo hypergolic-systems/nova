@@ -1666,6 +1666,15 @@ pub struct World {
     /// after its last step or split; saved, so that a load within the 2 s
     /// they last keeps them apart as the unsaved game would.
     pub kept_apart: Vec<KeptApart>,
+    /// The changes made to the ground the server makes, by body, each
+    /// body's in id order, which is the order they were made in
+    /// (`crate::ground_edits`). Kept, and without effect, by a server that
+    /// makes no ground.
+    pub terrain_edits: BTreeMap<u32, Vec<nova_terrain::Edit>>,
+    /// It is a world on the ground of Nova's own planets, not KSP's
+    /// (`Config::nova_terrain` of the core it is in): what stands on the
+    /// one would be under the other, or in the air above it.
+    pub nova_terrain: bool,
 }
 
 /// A collider pair of two vessels kept apart after a split (design §5.5;
@@ -1681,6 +1690,16 @@ pub struct KeptApart {
 }
 
 impl World {
+    /// The world of a new game: its kerbals (CREW-1) and nothing flying.
+    /// The one place that says what a new game starts with, whether the
+    /// player asks for one or enters a game with no save to resume. What
+    /// comes from the server's configuration (the rules, whose ground, a
+    /// kerbal's mass) is the core's to set, as for a world it loads.
+    pub fn new_game(title: &str) -> Self {
+        World { roster: starting_roster(), ..World::new(title) }
+    }
+
+    /// A world with nothing in it, not even a kerbal.
     pub fn new(title: &str) -> Self {
         World {
             title: title.to_string(),
@@ -1698,6 +1717,8 @@ impl World {
             clock_anchor: (0.0, 0),
             terrain: BTreeMap::new(),
             kept_apart: Vec::new(),
+            terrain_edits: BTreeMap::new(),
+            nova_terrain: false,
         }
     }
 

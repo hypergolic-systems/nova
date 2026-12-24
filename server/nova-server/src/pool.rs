@@ -38,6 +38,35 @@ use rayon::prelude::*;
 pub struct Pool {
     workers: usize,
     threads: OnceLock<Option<rayon::ThreadPool>>,
+    /// The threads of [`Pool::start`], apart from the workers, so that a
+    /// tick's fork-join never waits behind a long job.
+    behind: OnceLock<Option<rayon::ThreadPool>>,
+    /// The threads of [`Pool::start_long`].
+    long: OnceLock<Option<rayon::ThreadPool>>,
+}
+
+/// A job handed to [`Pool::start`].
+pub enum Started<R> {
+    /// Not begun: there are no threads, so it is done when it is wanted.
+    Later(Box<dyn FnOnce() -> R + Send>),
+    Running(std::sync::mpsc::Receiver<R>),
+}
+
+impl<R> Started<R> {
+    /// Its result, waited for if it is not there yet. `None`: it panicked.
+    pub fn wait(self) -> Option<R> {
+        match self {
+            Started::Later(f) => caught(f),
+            Started::Running(result) => result.recv().ok(),
+        }
+    }
+}
+
+/// What `f` gives, or `None` if it panics (which the panic hook has logged).
+/// For work that is a function of what it is given and shares nothing it
+/// could leave half done.
+pub fn caught<R>(f: impl FnOnce() -> R) -> Option<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
 }
 
 impl std::fmt::Debug for Pool {
@@ -58,7 +87,7 @@ impl Pool {
     /// A pool of `workers` threads; 0 for one per physical core. With one worker
     /// everything runs on the calling thread and no thread is started.
     pub fn new(workers: usize) -> Pool {
-        Pool { workers: if workers == 0 { cores() } else { workers }, threads: OnceLock::new() }
+        Pool { workers: if workers == 0 { cores() } else { workers }, threads: OnceLock::new(), behind: OnceLock::new(), long: OnceLock::new() }
     }
 
     pub fn workers(&self) -> usize {
@@ -68,6 +97,25 @@ impl Pool {
     /// Whether [`Pool::map`] on `tasks` tasks would leave the calling thread.
     pub fn fans_out(&self, tasks: usize) -> bool {
         self.workers > 1 && tasks > 1
+    }
+
+    /// Start `f` behind the tick, on threads of its own (half as many as the
+    /// workers, at most four; none with one worker, when it is done on the
+    /// calling thread as it is waited for). When its result is taken must be
+    /// decided by the simulation (a number of ticks), never by whether it is
+    /// ready: then nothing depends on the threads.
+    pub fn start<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> Started<R> {
+        if self.workers <= 1 {
+            return Started::Later(Box::new(f));
+        }
+        start_on(&self.behind, (self.workers / 2).clamp(1, 4), "nova-behind", f)
+    }
+
+    /// [`Pool::start`] for what takes seconds, apart from that too, so that
+    /// nothing started there waits behind it; on a thread whatever the
+    /// number of workers, since no tick has seconds to spare.
+    pub fn start_long<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> Started<R> {
+        start_on(&self.long, 2, "nova-long", f)
     }
 
     /// `f` on every task; the results in the order of `tasks`.
@@ -97,6 +145,33 @@ impl Pool {
             Some(threads) => threads.install(|| tasks.par_iter_mut().with_max_len(1).map(f).collect()),
             None => tasks.iter_mut().map(f).collect(),
         }
+    }
+}
+
+/// Start `f` on `threads`, made when first used.
+fn start_on<R: Send + 'static>(threads: &OnceLock<Option<rayon::ThreadPool>>, n: usize, name: &'static str, f: impl FnOnce() -> R + Send + 'static) -> Started<R> {
+    let threads = threads.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(move |i| format!("{name}-{i}"))
+            .build()
+            .map_err(|e| log::error!(target: "resources", "no threads for work behind the tick ({e}): it is done in it"))
+            .ok()
+    });
+    match threads {
+        Some(threads) => {
+            let (tell, result) = std::sync::mpsc::channel();
+            // First come, first served: the patch needed soonest was
+            // ordered first. (No one listens for a job let go of.)
+            // One that panics tells nothing: rayon would end the process.
+            threads.spawn_fifo(move || {
+                if let Some(r) = caught(f) {
+                    let _ = tell.send(r);
+                }
+            });
+            Started::Running(result)
+        }
+        None => Started::Later(Box::new(f)),
     }
 }
 
@@ -163,6 +238,30 @@ mod tests {
         let mut none: Vec<()> = vec![];
         assert!(pool.map(&mut none, |_| ()).is_empty());
         assert!(pool.threads.get().is_none(), "nothing was handed out, so no thread was started");
+    }
+
+    #[test]
+    fn a_job_started_gives_its_result_whenever_it_is_taken() {
+        for workers in [1, 2, 9] {
+            let pool = Pool::new(workers);
+            let jobs: Vec<Started<u32>> = (0..20u32).map(|i| pool.start(move || i * i)).collect();
+            assert_eq!(jobs.into_iter().rev().map(|j| j.wait()).collect::<Vec<_>>(), (0..20u32).rev().map(|i| Some(i * i)).collect::<Vec<_>>());
+        }
+    }
+
+    /// A job that panics has no result, on whatever thread it is done, and
+    /// those beside it go on.
+    #[test]
+    fn a_job_that_panics_has_no_result() {
+        for workers in [1, 2, 9] {
+            let pool = Pool::new(workers);
+            let job = |i: u32| move || if i % 3 == 1 { panic!("job {i}") } else { i };
+            let expected: Vec<Option<u32>> = (0..20u32).map(|i| (i % 3 != 1).then_some(i)).collect();
+            let jobs: Vec<Started<u32>> = (0..20u32).map(|i| pool.start(job(i))).collect();
+            assert_eq!(jobs.into_iter().map(|j| j.wait()).collect::<Vec<_>>(), expected, "{workers} workers");
+            let long: Vec<Started<u32>> = (0..20u32).map(|i| pool.start_long(job(i))).collect();
+            assert_eq!(long.into_iter().map(|j| j.wait()).collect::<Vec<_>>(), expected, "{workers} workers, long");
+        }
     }
 
     #[test]

@@ -49,6 +49,7 @@ impl Rig {
             log_path: String::new(),
             journal: false,
             rules: Default::default(),
+            nova_terrain: false,
         };
         let core = Core::with_catalog(config, nova_server::catalog::Catalog::builtin().clone());
         let mut rig = Rig { core, now: 0.0, next_command: 1, shown: Vec::new(), told: Vec::new(), directive: 0 };

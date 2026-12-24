@@ -2,7 +2,7 @@
 //! ground, which turns with the planet.
 
 use crate::contact::{Ground, VesselGround, FRICTION};
-use crate::ground::{GroundMesh, Hull};
+use crate::ground::{GroundMesh as Mesh, Hull};
 use crate::leg::Leg;
 use crate::loads::{gauge, joint_loads, Contact, Inertial, Motion};
 use crate::vessel::{hull_shapes, Before, LegBody, LegShape, Part, Vessel};
@@ -10,7 +10,7 @@ use crate::*;
 use rapier3d_f64::prelude::*;
 use rapier3d_f64::pipeline::SubstepBody;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Restitution of every collider, as of the ground: none.
 const RESTITUTION: f64 = 0.0;
@@ -39,6 +39,60 @@ pub struct World {
     apart: BTreeMap<PairKey, Apart>,
     /// Steps taken by this world.
     steps: u64,
+}
+
+/// A piece of the ground as the physics takes it, in body-fixed axes: made
+/// apart from any [`World`] (its search tree and its edges are most of the
+/// work, and may be done on another thread) and put into one by
+/// [`World::add_ground`]. A clone shares it. `None` from either way of
+/// making one: nothing to stand on (no triangle with an area, an index out
+/// of range, a vertex that is not a number).
+#[derive(Clone)]
+pub struct GroundMesh(Arc<Mesh>);
+
+impl GroundMesh {
+    /// Scenery. Its winding is not read: a closed surface is a solid, an
+    /// open one a sheet met from either side.
+    pub fn scenery(vertices: &[V3], triangles: &[[u32; 3]]) -> Option<GroundMesh> {
+        GroundMesh::of(vertices, triangles, false, &[])
+    }
+
+    /// Terrain: a surface that faces away from the body's centre whatever
+    /// its winding.
+    pub fn terrain(vertices: &[V3], triangles: &[[u32; 3]]) -> Option<GroundMesh> {
+        GroundMesh::of(vertices, triangles, true, &[])
+    }
+
+    /// Terrain with a cave under some of it: `rock_m` thick under each
+    /// vertex before there is air, infinite where there is none. What is
+    /// under more than half of that is in the cave and not in the ground:
+    /// the cave's roof, given as scenery, keeps it there.
+    pub fn terrain_over_air(vertices: &[V3], triangles: &[[u32; 3]], rock_m: &[f64]) -> Option<GroundMesh> {
+        GroundMesh::of(vertices, triangles, true, rock_m)
+    }
+
+    fn of(vertices: &[V3], triangles: &[[u32; 3]], terrain: bool, rock_m: &[f64]) -> Option<GroundMesh> {
+        if vertices.iter().any(|v| !v.is_finite()) || triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
+            return None;
+        }
+        Mesh::new(vertices, triangles, terrain, rock_m).map(|m| GroundMesh(Arc::new(m)))
+    }
+}
+
+/// Whether two vessels, held by a world or not, come within `margin_m` of
+/// each other, by their parts' hulls.
+pub fn touching(a: (&[PartSpec], &RigidState), b: (&[PartSpec], &RigidState), margin_m: f64) -> bool {
+    use rapier3d_f64::parry::query;
+    let shapes = |(parts, state): (&[PartSpec], &RigidState)| -> Vec<(Pose, SharedShape)> {
+        parts
+            .iter()
+            .flat_map(|p| hull_shapes(&p.hulls).into_iter().map(move |s| (p, s)))
+            // About the first one's root: a planet's radius is too much.
+            .map(|(p, s)| (Pose::from_parts(state.position - a.1.position + state.rotation * p.pose.0, state.rotation * p.pose.1), s))
+            .collect()
+    };
+    let (of_a, of_b) = (shapes(a), shapes(b));
+    of_a.iter().any(|(pa, sa)| of_b.iter().any(|(pb, sb)| query::distance(pa, &*sa.0, pb, &*sb.0).is_ok_and(|d| d.distance <= margin_m)))
 }
 
 impl World {
@@ -133,6 +187,7 @@ impl World {
             on_ground,
             fresh: true,
             touching: vec![false; n],
+            grounded: false,
             before: Before::default(),
             loads: Vec::new(),
             gravity: V3::ZERO,
@@ -259,7 +314,7 @@ impl World {
                 let top = leg.foot + leg.axis * (d.short_m + leg.spec.travel_m);
                 let length = leg.spec.travel_m;
                 let (from, down) = (back * (pose * top), back * (pose.rotation * -leg.axis));
-                let room = self.ground.values().filter_map(|m| m.cast(from, down, length)).min_by(f64::total_cmp).unwrap_or(length);
+                let room = self.ground.values().filter_map(|m| m.0.cast(from, down, length)).min_by(f64::total_cmp).unwrap_or(length);
                 let pressed = (length - room).max(0.0);
                 if pressed > d.give_m.min(length) {
                     continue;
@@ -625,31 +680,32 @@ impl World {
         self.spin = angular_velocity;
     }
 
-    /// Static scenery as a triangle mesh in body-fixed axes. Its winding is
-    /// not read: a closed surface is a solid, an open one a sheet met from
-    /// either side. A mesh of nothing to stand on (no triangle with an
-    /// area, an index out of range, a vertex that is not a number) is not
+    /// Static scenery as a triangle mesh in body-fixed axes
+    /// ([`GroundMesh::scenery`]). A mesh of nothing to stand on is not
     /// added. An `id` already in use is replaced.
     pub fn add_scenery(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
-        self.insert_ground(id, &vertices, &triangles, false);
+        self.replace_ground(id, GroundMesh::scenery(&vertices, &triangles));
     }
 
     /// A piece of terrain (one of a body's PQS quads, design §5.8) as a
-    /// triangle mesh in body-fixed axes: a surface that faces away from the
-    /// body's centre whatever its winding. A mesh of nothing to stand on is
-    /// not added, and an `id` already in use is replaced, as scenery's.
+    /// triangle mesh in body-fixed axes ([`GroundMesh::terrain`]). A mesh of
+    /// nothing to stand on is not added, and an `id` already in use is
+    /// replaced, as scenery's.
     pub fn add_terrain(&mut self, id: u64, vertices: Vec<V3>, triangles: Vec<[u32; 3]>) {
-        self.insert_ground(id, &vertices, &triangles, true);
+        self.replace_ground(id, GroundMesh::terrain(&vertices, &triangles));
     }
 
-    fn insert_ground(&mut self, id: u64, vertices: &[V3], triangles: &[[u32; 3]], terrain: bool) {
-        self.ground.remove(&id);
-        if vertices.iter().any(|v| !v.is_finite()) || triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
-            return;
-        }
-        if let Some(mesh) = GroundMesh::new(vertices, triangles, terrain) {
-            self.ground.insert(id, mesh);
-        }
+    /// A mesh made ahead, put on the ground: it is shared, not copied. An
+    /// `id` already in use is replaced.
+    pub fn add_ground(&mut self, id: u64, mesh: &GroundMesh) {
+        self.replace_ground(id, Some(mesh.clone()));
+    }
+
+    fn replace_ground(&mut self, id: u64, mesh: Option<GroundMesh>) {
+        match mesh {
+            Some(mesh) => self.ground.insert(id, mesh),
+            None => self.ground.remove(&id),
+        };
     }
 
     /// Where a ray from `from` along the unit `direction`, both in the
@@ -659,7 +715,7 @@ impl World {
         if !(from.is_finite() && direction.is_finite() && max_m > 0.0) {
             return None;
         }
-        self.ground.values().filter_map(|m| m.cast(from, direction, max_m)).min_by(f64::total_cmp)
+        self.ground.values().filter_map(|m| m.0.cast(from, direction, max_m)).min_by(f64::total_cmp)
     }
 
     pub fn remove_ground(&mut self, id: u64) {
@@ -740,7 +796,7 @@ impl World {
 
         // The contacts with the ground are Nova's (`contact`), solved in
         // each of Rapier's substeps; Rapier's are those between vessels.
-        let ground = Ground { rotation: self.rotation, spin: self.spin, meshes: self.ground.values().collect(), rocking: self.params.rocking_damping };
+        let ground = Ground { rotation: self.rotation, spin: self.spin, meshes: self.ground.values().map(|m| &*m.0).collect(), rocking: self.params.rocking_damping };
         let mut standing = BTreeMap::new();
         for v in self.vessels.values_mut() {
             let last = std::mem::take(&mut v.ground);
@@ -796,7 +852,7 @@ impl World {
         // prediction distance: by the step's end it may have bounced clear
         // of touching.)
         let mut impacts: BTreeMap<(u32, usize), f64> = BTreeMap::new();
-        for t in touches.iter().filter(|t| t.pressed) {
+        for t in touches.iter().filter(|t| t.pressed || t.struck) {
             let Some(v) = self.vessels.get(&t.vessel) else {
                 continue;
             };
@@ -827,12 +883,18 @@ impl World {
                 let along = (self.rapier.bodies[v.body].rotation() * v.ground.legs[l].axis).dot(t.contact.normal);
                 speed *= (1.0 - along * along).max(0.0).sqrt();
             }
+            // What struck and pushed nothing has struck only if it is
+            // destroyed by it: else it is on the ground as if it had not.
+            if !t.pressed && !v.parts[t.part].crashes_at(speed) {
+                continue;
+            }
             let e = impacts.entry((t.vessel, t.part)).or_insert(0.0);
             *e = e.max(speed);
         }
         let given_way = self.crush(&impacts, &touches, spin);
         for v in self.vessels.values_mut() {
             v.leaning = false;
+            v.grounded = false;
             for p in &mut v.parts {
                 p.contacts.clear();
                 p.solved.clear();
@@ -842,8 +904,9 @@ impl World {
             }
             v.ground.legs.iter_mut().for_each(|l| l.held = false);
         }
-        for t in touches {
+        for t in touches.into_iter().filter(|t| t.touching || t.pressed || t.impulse > 0.0) {
             let Some(v) = self.vessels.get_mut(&t.vessel) else { continue };
+            v.grounded |= t.touching && matches!(t.other, Other::Ground);
             v.leaning |= matches!(t.other, Other::Vessel(_));
             if matches!(t.other, Other::Vessel(_)) {
                 v.ground.legs.iter_mut().filter(|l| l.part == t.part).for_each(|l| l.held = true);
@@ -996,6 +1059,7 @@ impl World {
                     .filter(|(_, &t)| t)
                     .map(|(i, _)| i)
                     .collect(),
+                on_ground: v.grounded,
                 cut,
                 joints: gauges,
                 broken,
@@ -1122,6 +1186,7 @@ impl World {
                 other: Other::Ground,
                 touching: t.near,
                 pressed: t.pressed,
+                struck: t.struck,
                 leg: t.leg,
                 depth: -t.gap,
                 impulse: t.impulse,
@@ -1158,6 +1223,7 @@ impl World {
                             other: Other::Vessel(them.0 .0),
                             touching: pt.dist <= TOUCH_M,
                             pressed: true,
+                            struck: true,
                             leg: None,
                             depth: -pt.dist,
                             impulse: pt.data.impulse,
@@ -1202,6 +1268,13 @@ impl World {
     /// ran into their bound. Zeros for a handle not in this world.
     pub fn contact_effort(&self, h: VesselHandle) -> (usize, usize) {
         self.vessels.get(&h.0).map_or((0, 0), |v| (v.ground.iterations, v.ground.unconverged))
+    }
+
+    /// How much of the ground the last step examined for the vessel's
+    /// contacts: triangles and pairs of features, each time one was looked
+    /// at. The work, whatever the machine. 0 for a handle not in this world.
+    pub fn contact_work(&self, h: VesselHandle) -> usize {
+        self.vessels.get(&h.0).map_or(0, |v| v.ground.looked())
     }
 
     /// Every joint's strength (one per part with a joint, in part order)
@@ -1366,6 +1439,9 @@ struct Touch {
     /// It was pushed there in the step (rather than only near, or about to
     /// strike and stopped with what did).
     pressed: bool,
+    /// It struck there, though none of what stopped it may have come out
+    /// at this point.
+    struck: bool,
     /// It is on the strut of a leg that slides (`VesselGround::legs`).
     leg: Option<usize>,
     /// How deep the shapes overlap, m (negative: apart), and the normal

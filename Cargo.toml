@@ -1,7 +1,8 @@
 [workspace]
 members = ["server/*", "tools/*"]
 # Forks of crates.io crates, used through [patch.crates-io] below.
-exclude = ["server/vendor"]
+# And the shaders and the bench Mac, which are not crates; the shaders' exporter is on its own.
+exclude = ["server/vendor", "tools/terrain-shaders", "tools/mac-bench"]
 resolver = "2"
 
 [workspace.package]
@@ -46,6 +47,10 @@ opt-level = 3
 [profile.dev.package.rapier3d-f64]
 opt-level = 3
 [profile.dev.package.parry3d-f64]
+opt-level = 3
+
+# Terrain is sampled thousands of points a patch.
+[profile.dev.package.nova-terrain]
 opt-level = 3
 
 # The black box hashes the server's executable (about 300 MB in a debug

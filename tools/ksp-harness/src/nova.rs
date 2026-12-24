@@ -85,6 +85,11 @@ pub const ALL: &[Scenario] = &[
         ..Scenario::ksp(Needs::PRUNED, frame)
     },
     Scenario {
+        name: "flight/map",
+        about: "a flight left with its map open, running or paused, for the space centre, the tracking station, the editor and the main menu, or reverted to its launch or to the editor: the map is up only where there is one, so what is drawn near the camera is drawn (with NOVA_TERRAIN=nova in the harness's environment, Nova's ground in flight and at the space centre too); a quickload in the map leaves it open, and it still closes",
+        ..Scenario::ksp(Needs::PRUNED, map)
+    },
+    Scenario {
         name: "failures/no-server",
         about: "(with NOVA_SERVER_BIN pointing nowhere) a server that cannot start is reported to the player, and the game stays stock",
         ..Scenario::ksp(Needs { env: &[("NOVA_SERVER_BIN", "/nonexistent/nova-server")], own_ksp: true, log_errors: true, ..Needs::PRUNED }, no_server)
@@ -354,6 +359,13 @@ pub(crate) fn server_log_lines(ctx: &mut Ctx) -> Result<usize> {
     let s = status(ctx)?;
     let path = s["server_log"].as_str().ok_or_else(|| anyhow!("no server log path"))?;
     Ok(std::fs::read_to_string(path).map(|t| t.lines().count()).unwrap_or(0))
+}
+
+/// The line of the server log this KSP's own server began at: the KSPs run on
+/// an install one after another write to one log.
+fn server_log_start(ctx: &mut Ctx) -> Result<usize> {
+    let lines = server_log_since(ctx, 0)?;
+    lines.iter().rposition(|l| l.contains(" started: listening on ")).ok_or_else(|| anyhow!("the server log does not say that a server started"))
 }
 
 /// What every scenario ends with: neither side complained.
@@ -824,6 +836,111 @@ fn scenes(ctx: &mut Ctx) -> Result<()> {
     ctx.check(ui.vessels.contains_key(&id), "the server's vessel is still in the world")?;
 
     ctx.check(files_under(&ctx.ksp.ksp_dir.join("saves").join("Nova")).is_empty(), "through all of it KSP wrote no file to its save folder")?;
+    finish(ctx, log_from, warnings)
+}
+
+/// Stock's flag that the map is up (static, read by whatever draws near the
+/// camera) against whether the scene has a map open; and Nova's own ground,
+/// where KSP runs with it: patches in the list, and frames in which they were
+/// drawn (the list alone outlives a map opened over it).
+fn map_is(ctx: &mut Ctx, up: bool, place: &str) -> Result<()> {
+    let says = nova(ctx, "map", json!({}))?;
+    ctx.check(says == up, format!("{place}: the map is {} (stock says {says})", if up { "up" } else { "not up" }))?;
+    let scene = nova(ctx, "status", json!({}))?["scene"].clone();
+    let on = scene == "SPACECENTER" || (scene == "FLIGHT" && !up);
+    let planet = nova(ctx, "planet", json!({}))?;
+    if on && !planet.is_null() {
+        let mut frames = f(&planet["frames"]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let drawn = loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let now = nova(ctx, "planet", json!({}))?;
+            let drawn = if f(&now["frames"]) > frames { f(&now["drawn"]) } else { 0.0 };
+            if drawn > 0.0 || Instant::now() > deadline {
+                break drawn;
+            }
+            frames = f(&now["frames"]);
+        };
+        ctx.check(drawn > 0.0, format!("{place}: Nova's ground is drawn ({drawn} patches)"))?;
+    }
+    Ok(())
+}
+
+fn map(ctx: &mut Ctx) -> Result<()> {
+    let log_from = server_log_lines(ctx).unwrap_or(0);
+    let warnings = f(&ready(ctx)?["warnings"]);
+    let open = |ctx: &mut Ctx, place: &str| -> Result<()> {
+        nova(ctx, "map", json!({"open": true}))?;
+        // Stock's own opening takes a moment more than its flag.
+        std::thread::sleep(Duration::from_secs(1));
+        map_is(ctx, true, place)
+    };
+    let launch = |ctx: &mut Ctx| -> Result<()> {
+        command_ok(ctx, "launch", "launch", json!({"craft": "slice"}))?;
+        crate::nova_fleet::arrive(ctx, "FLIGHT")?;
+        map_is(ctx, false, "a new flight")
+    };
+
+    ctx.step("to the space centre from the map");
+    to_pad(ctx)?;
+    open(ctx, "the first flight")?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre")?;
+
+    ctx.step("a quickload in the map, then to the space centre from the paused map");
+    launch(ctx)?;
+    command_ok(ctx, "quicksave", "quicksave", json!({}))?;
+    open(ctx, "the second flight")?;
+    let epoch = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "quickload", "quickload", json!({}))?;
+    wait_status(ctx, "the quickload's world to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > epoch)?;
+    ctx.wait(&["flight_ready==true"], 60)?;
+    map_is(ctx, true, "after the quickload")?;
+    nova(ctx, "map", json!({"open": false}))?;
+    map_is(ctx, false, "closed by the player")?;
+    open(ctx, "opened again")?;
+    nova(ctx, "eval", json!({"code": "FlightDriver.SetPause(true, true);"}))?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre")?;
+
+    ctx.step("to the tracking station, whose map is always up, and from it");
+    launch(ctx)?;
+    open(ctx, "the third flight")?;
+    crate::nova_fleet::enter(ctx, "TRACKSTATION")?;
+    map_is(ctx, true, "the tracking station")?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre")?;
+
+    ctx.step("a revert to launch in the map, then to the editor from the map");
+    launch(ctx)?;
+    open(ctx, "the fourth flight")?;
+    let epoch = f(&status(ctx)?["epoch"]);
+    command_ok(ctx, "stock_revert", "revert_to_launch", json!({}))?;
+    wait_status(ctx, "the launch state to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > epoch)?;
+    ctx.wait(&["flight_ready==true"], 60)?;
+    map_is(ctx, false, "after the revert to launch")?;
+    open(ctx, "opened after the revert")?;
+    crate::nova_fleet::enter(ctx, "EDITOR")?;
+    map_is(ctx, false, "the editor")?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre after the editor")?;
+
+    ctx.step("a revert to the editor in the map");
+    launch(ctx)?;
+    open(ctx, "the fifth flight")?;
+    nova(ctx, "stock_revert_to_editor", json!({}))?;
+    crate::nova_fleet::arrive(ctx, "EDITOR")?;
+    map_is(ctx, false, "the editor after the revert")?;
+    crate::nova_fleet::enter(ctx, "SPACECENTER")?;
+    map_is(ctx, false, "the space centre after the revert")?;
+
+    ctx.step("to the main menu, and into a game from it");
+    launch(ctx)?;
+    open(ctx, "the sixth flight")?;
+    crate::nova_fleet::enter(ctx, "MAINMENU")?;
+    map_is(ctx, false, "the main menu")?;
+    new_game(ctx)?;
+    map_is(ctx, false, "the new game's space centre")?;
     finish(ctx, log_from, warnings)
 }
 
@@ -1911,7 +2028,8 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     // Nova's), without the extra one.
     let defined = defined_parts(&ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts"))?.into_values().collect::<BTreeSet<_>>().len();
     ctx.check(simulated == defined && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the parts the install has definitions for, which KSP does have, are simulated; the missing one is not")?;
-    let problems = server_log_problems(ctx, 0)?;
+    let from = server_log_start(ctx)?;
+    let problems = server_log_problems(ctx, from)?;
     for p in &problems {
         println!("    server log: {p}");
     }
@@ -1997,7 +2115,8 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
         .collect();
     ctx.check(unexplained.is_empty() && warnings.len() == elsewhere.len(), format!("the server's {} warnings are one for each definition of a part this install does not have, and nothing else ({unexplained:?})", warnings.len()))?;
     ctx.check(f(&s["warnings"]) == warnings.len() as f64 && s["errors"] == 0, "the mod logged each as a warning, once, and no error")?;
-    let problems = server_log_problems(ctx, 0)?;
+    let from = server_log_start(ctx)?;
+    let problems = server_log_problems(ctx, from)?;
     let other: Vec<&String> = problems.iter().filter(|p| !(p.contains("\"WARN\"") && p.contains("which KSP did not load"))).collect();
     for p in &other {
         println!("    server log: {p}");

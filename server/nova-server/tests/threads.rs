@@ -115,6 +115,7 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
+            nova_terrain: false,
             rules: Default::default(),
         });
         core.set_sim_workers(workers);

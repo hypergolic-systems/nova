@@ -78,6 +78,10 @@ impl Rig {
 
     /// A core on `data_dir` as it is (a new server on an old data directory).
     fn open(data_dir: PathBuf, catalog: nova_server::catalog::Catalog) -> Rig {
+        Rig::open_by(data_dir, catalog, Default::default())
+    }
+
+    fn open_by(data_dir: PathBuf, catalog: nova_server::catalog::Catalog, rules: nova_server::rules::Rules) -> Rig {
         let config = Config {
             data_dir,
             dev: true,
@@ -88,7 +92,8 @@ impl Rig {
             topics_url: String::new(),
             log_path: String::new(),
             journal: false,
-            rules: Default::default(),
+            nova_terrain: false,
+            rules,
         };
         let mut rig = Rig { core: Core::with_catalog(config, catalog), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new(), scenery_wanted: Vec::new() };
         // As main.rs starts a server: the scenery cached in its data
@@ -1183,6 +1188,7 @@ fn dev_overload_joint_is_refused_where_it_cannot_act() {
         topics_url: String::new(),
         log_path: String::new(),
         journal: false,
+        nova_terrain: false,
         rules: Default::default(),
     };
     let mut off = Rig { core: Core::with_catalog(config, stack_catalog()), now: 0.0, next_command: 1, answer_terrain: true, ground_m: 0.0, ground: None, wanted: Vec::new(), scenery_wanted: Vec::new() };
@@ -1536,6 +1542,133 @@ fn a_crash_of_the_root_leaves_new_vessels_and_flies_the_controllable_piece() {
     assert!(new.iter().all(|id| listed.contains(id)), "listed {listed:?}");
     assert!(removed.contains(&v), "removed {removed:?}");
     assert_eq!(absent, Some((tp::AbsentReason::Destroyed as i32, 0)));
+}
+
+/// Each part's place and crash tolerance, body-fixed.
+fn parts_over_ground(rig: &Rig) -> BTreeMap<u32, (nova_physics::V3, f64)> {
+    let body = kerbin(&rig.core);
+    let w = rig.core.world();
+    w.vessels
+        .values()
+        .flat_map(|v| v.parts.iter().map(move |p| (v, p)))
+        .map(|(v, p)| {
+            let at = nova_server::world::separated_kinematics(v, p.id).unwrap().position;
+            (p.id, (body_fixed(&body, at, w.ut), p.def().unwrap().structure.crash_tolerance_m_s))
+        })
+        .collect()
+}
+
+/// VES-4: whatever the craft, its speed and how it comes down, nothing is
+/// left standing by the flight's end that was moving over the ground in
+/// that tick faster than its crash tolerance.
+#[test]
+fn no_wreckage_is_stopped_dead_by_the_end_of_a_flight() {
+    let (mut ended, mut left, mut failed) = (0, 0, Vec::new());
+    for craft in ["solid-boosters", "drop-tanks", "two-stage", "tee"] {
+        for speed in [30.0, 100.0, 600.0, 2500.0] {
+            for dive in [0.2f64, 1.5] {
+                for turn in 0..2 {
+                    let mut rig = Rig::open(data_dir(&format!("dead-{craft}-{speed}-{dive}-{turn}")), stack_catalog());
+                    let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), ..Default::default() }));
+                    set_over_ground(&mut rig, v, 1.0, 40.0, [speed * dive.cos(), 0.0, -speed * dive.sin()]);
+                    let k = rig.kinematics(v);
+                    let q = nova_physics::Q::from_scaled_axis(nova_physics::V3::new(0.3, 0.9, -0.4).normalize() * (1.1 * f64::from(turn))) * nova_physics::Q::from_array(k.rotation);
+                    rig.core.set_motion_for_test(v, nova_server::world::Kinematics { rotation: q.to_array(), angular_velocity: [0.2, 0.1, 0.3], ..k });
+                    for _ in 0..600 {
+                        let (before, ut) = (parts_over_ground(&rig), rig.core.ut());
+                        rig.tick();
+                        if rig.core.world().scene == nova_server::world::Scene::Flight {
+                            continue;
+                        }
+                        ended += 1;
+                        let (after, dt) = (parts_over_ground(&rig), rig.core.ut() - ut);
+                        for x in rig.core.world().vessels.values().filter(|x| x.landed()) {
+                            for part in x.part_ids() {
+                                left += 1;
+                                let (at, tolerance) = after[&part];
+                                let moved = (at - before[&part].0).length() / dt;
+                                if moved > tolerance {
+                                    failed.push((craft, speed, dive, turn, part, moved));
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(ended > 32, "{ended} flights ended");
+    assert!(failed.is_empty(), "{} of {left} parts left standing were moving (craft, m/s, dive, turn, part, m/s then): {failed:?}", failed.len());
+}
+
+/// VES-4: as a crash ends the flight, wreckage on the ground that moves
+/// faster than its crash tolerance is destroyed, its kerbals with it, and
+/// KSP is told before it is sent to the tracking station; what slides
+/// slower or stands stays, and so does everything when the player leaves.
+#[test]
+fn a_crash_that_ends_the_flight_destroys_the_wreckage_that_still_slides() {
+    use nova_server::world::{Fate, Kinematics, Scene, Situation};
+    const BOB: &str = "Bob Kerman";
+    let mut catalog = nova_server::catalog::Catalog::builtin().clone();
+    catalog.insert_craft_for_test(placed_craft("lone-pod", &[("crewPod", None, None, [0.0, 0.0])]));
+    let tolerance = catalog.part("crewPod").unwrap().structure.crash_tolerance_m_s;
+    let ground = catalog.site("LaunchPad").unwrap().altitude;
+    for (immortal_crew, crash, slide) in [
+        (false, true, 0.0),
+        (false, true, 0.6 * tolerance),
+        (false, true, 3.0 * tolerance),
+        (true, true, 3.0 * tolerance),
+        (false, false, 3.0 * tolerance),
+    ] {
+        let dies = crash && slide > tolerance;
+        let case = format!("slides-{immortal_crew}-{crash}-{slide:.0}");
+        let mut rig = Rig::open_by(data_dir(&case), catalog.clone(), nova_server::rules::Rules { immortal_crew });
+        rig.ground_m = ground;
+        // Two pods side by side: one nobody can fly, and the one flown.
+        let pod = |rig: &mut Rig, seat: u32, kerbal: &str, lon: f64| {
+            let crew = vec![cp::LaunchSeatPick { slot: 0, part: 1, seat, kerbal: kerbal.into() }];
+            let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: "lone-pod".into(), crew, ..Default::default() }));
+            set_over_ground(rig, v, lon, ground + 1.2, [0.0; 3]);
+            for _ in 0..200 {
+                rig.tick();
+            }
+            v
+        };
+        let wreck = pod(&mut rig, 1, BOB, 1.0);
+        let flown = pod(&mut rig, 0, "Jebediah Kerman", 1.0002);
+        let part = rig.core.world().vessels[&wreck].root();
+        let (at, k) = (rig.kinematics(wreck), rig.kinematics(flown));
+        assert!(rig.core.physics().holds(wreck) && at.situation == Situation::Landed, "{case}: {at:?}");
+        let up = scale(at.position, 1.0 / norm(at.position));
+        rig.core.set_motion_for_test(wreck, Kinematics { velocity: add(at.velocity, scale([0.0, 0.0, 1.0], slide)), ..at });
+        if crash {
+            rig.core.set_motion_for_test(flown, Kinematics { position: add(k.position, scale(up, 2.0)), velocity: add(k.velocity, scale(up, -3.0 * tolerance)), situation: Situation::Flying, ..k });
+        }
+        let (mut told, mut last) = (Vec::new(), at);
+        for t in 0..30 {
+            last = rig.kinematics(wreck);
+            let out = if !crash && t == 5 {
+                rig.command_out(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })).1
+            } else {
+                rig.tick_out()
+            };
+            told.extend(out.control.into_iter().filter_map(|(_, m)| m.kind));
+            if rig.core.world().scene != Scene::Flight {
+                break;
+            }
+        }
+        let w = rig.core.world();
+        assert_eq!(w.scene, if crash { Scene::TrackingStation } else { Scene::SpaceCenter }, "{case}: the flight is over");
+        assert_eq!(last.situation, Situation::Landed, "{case}: it slid on the ground");
+        assert_eq!(w.vessels.get(&wreck).map(|v| v.on_rails()), (!dies).then_some(true), "{case}");
+        let fate = w.roster.iter().find(|k| k.name == BOB).unwrap().fate;
+        assert_eq!(fate, if dies && !immortal_crew { Fate::Dead } else { Fate::Alive }, "{case}");
+        let destroyed = told.iter().position(|m| matches!(m, cp::server_to_client::Kind::DestroyParts(d) if d.vessel == wreck && d.parts == [part] && d.result.is_empty()));
+        assert_eq!(destroyed.is_some(), dies, "{case}: KSP is told");
+        let left = told.iter().position(|m| matches!(m, cp::server_to_client::Kind::EnterScene(_))).expect("KSP leaves the flight");
+        assert!(destroyed.is_none_or(|d| d < left), "{case}: told before it leaves");
+    }
 }
 
 /// VES-3: a crash, its pieces' falls and what they lose in their turn are
@@ -1973,6 +2106,118 @@ fn put_aside(rig: &mut Rig, v: u32, from: nova_server::world::Kinematics, east: 
 
 fn launch_dart(rig: &mut Rig) -> u32 {
     rig.command(cp::command::Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() }))
+}
+
+/// VES-1: when the vessel flown ends in a crash with nothing left to fly,
+/// every piece is on rails, also what came off other wreckage in the same
+/// step: none is left where nothing moves it.
+#[test]
+fn a_flight_that_ends_in_a_crash_leaves_no_piece_behind() {
+    let (mut ended, mut failed) = (0, Vec::new());
+    for craft in ["solid-boosters", "drop-tanks"] {
+        for speed in [100.0, 300.0, 600.0] {
+            for turn in 0..4 {
+                let mut rig = Rig::new(&format!("ends-{craft}-{speed}-{turn}"));
+                let v = rig.command(cp::command::Op::Launch(cp::Launch { craft: craft.into(), ..Default::default() }));
+                for _ in 0..3 {
+                    rig.tick();
+                }
+                let k = rig.kinematics(v);
+                let up = scale(k.position, 1.0 / norm(k.position));
+                let q = nova_physics::Q::from_scaled_axis(nova_physics::V3::new(0.3, 0.9, -0.4).normalize() * (1.1 * f64::from(turn))) * nova_physics::Q::from_array(k.rotation);
+                rig.core.set_motion_for_test(
+                    v,
+                    nova_server::world::Kinematics {
+                        position: add(k.position, scale(up, 25.0)),
+                        velocity: add(k.velocity, scale(up, -speed)),
+                        rotation: q.to_array(),
+                        angular_velocity: [0.2, 0.1, 0.3],
+                        situation: nova_server::world::Situation::Flying,
+                        ..k
+                    },
+                );
+                for _ in 0..100 {
+                    rig.tick();
+                }
+                let w = rig.core.world();
+                if w.scene != nova_server::world::Scene::Flight {
+                    ended += 1;
+                    let left: Vec<u32> = w.vessels.values().filter(|x| !x.on_rails()).map(|x| x.id).collect();
+                    if !left.is_empty() {
+                        failed.push((craft, speed, turn, left));
+                    }
+                }
+            }
+        }
+    }
+    assert!(ended > 12, "{ended} flights ended");
+    assert!(failed.is_empty(), "neither on rails nor in the physics (craft, m/s, turn, vessels): {failed:?}");
+}
+
+/// Architecture §5.9: a vessel that stands and is struck from above by
+/// another keeps its ground through the step it is struck in. It is not
+/// driven down by more than a small part of the striker's speed, and at a
+/// few m/s, under what its parts bear, nothing of either is destroyed.
+#[test]
+fn a_standing_vessel_that_is_struck_keeps_its_ground() {
+    let v3 = |a: nova_physics::V3| Some(cp::Vec3d { x: a.x, y: a.y, z: a.z });
+    let mut failed = Vec::new();
+    for speed in [2.0, 4.0, 6.0] {
+        let mut rig = Rig::new(&format!("knocked-{speed}"));
+        // Two on the site, side by side.
+        let struck = launch_dart(&mut rig);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        let k = rig.kinematics(struck);
+        put_aside(&mut rig, struck, k, 6.0, 0.0);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        let striker = launch_dart(&mut rig);
+        for _ in 0..50 {
+            rig.tick();
+        }
+        // Now one falls on the other.
+        let (parts, below, k) = (part_count(&rig), rig.kinematics(struck), rig.kinematics(striker));
+        let at = nova_physics::V3::from_array(below.position);
+        let (at, up) = (at + at.normalize() * 8.0, at.normalize());
+        let spin = nova_physics::V3::new(0.0, 0.0, nova_server::world::spin(&kerbin(&rig.core)));
+        let r = k.rotation;
+        rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+            vessel: striker,
+            position: v3(at),
+            velocity: v3(spin.cross(at) - up * speed),
+            rotation: Some(cp::Quatd { x: r[0], y: r[1], z: r[2], w: r[3] }),
+            angular_velocity: v3(spin),
+            translation_only: false,
+        }));
+        let (mut down, mut falls, mut knocked) = (0.0f64, speed, false);
+        for _ in 0..200 {
+            rig.tick();
+            if !rig.core.world().vessels.contains_key(&struck) || !rig.core.world().vessels.contains_key(&striker) {
+                break;
+            }
+            let rate = |rig: &Rig, v: u32| {
+                let k = rig.kinematics(v);
+                (nova_physics::V3::from_array(k.velocity) - spin.cross(nova_physics::V3::from_array(k.position))).dot(up)
+            };
+            // (Until it first strikes: what follows is a tumble.)
+            let now = -rate(&rig, striker);
+            down = down.max(-rate(&rig, struck));
+            if now < 0.7 * falls {
+                knocked = true;
+                break;
+            }
+            falls = now;
+        }
+        println!("struck at {falls:.2} m/s: goes down at {down:.3} m/s, {} parts of {parts}", part_count(&rig));
+        assert!(knocked, "the one struck the other");
+        if down > 0.1 * falls || part_count(&rig) != parts {
+            failed.push((falls, down, part_count(&rig)));
+        }
+    }
+    assert!(failed.is_empty(), "driven into the ground, or destroyed (struck at, down at, parts left): {failed:?}");
 }
 
 /// Architecture §5.10, two vessels at one site when its scenery comes. A

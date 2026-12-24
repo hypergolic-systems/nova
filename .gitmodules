@@ -5,3 +5,8 @@
 	# we don't care about that drift. `dirty` still reports pointer moves
 	# so a bump to a new Waterfall commit is visible in `git status`.
 	ignore = dirty
+[submodule "external/nova-assets"]
+	path = external/nova-assets
+	url = ../nova-assets.git
+	shallow = true
+	update = none

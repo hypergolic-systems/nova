@@ -15,7 +15,8 @@ namespace Nova.ViewerCases {
   // checked against a stream recorded from a real nova-server through a
   // network of 200 ms round trip, 6 ms jitter and 1 % loss each way
   // (tools/scripted-client/tests/prediction.rs), and against made-up
-  // streams. Every case runs; exit 1 if any fails.
+  // streams. Every case runs, or with a second argument those with it in their
+  // name; exit 1 if any fails.
   //
   // The design's numbers (2026-12-17 server physics, Global Constraints and
   // §5.4, §5.7; the viewer notes' measurements, docs/research/2026-12-17-
@@ -23,10 +24,12 @@ namespace Nova.ViewerCases {
   // pacing under 0.35 ms a frame at 60 frames a second.
   static class Program {
     static int failures;
+    static string only = "";
 
     static int Main(string[] args) {
-      if (args.Length != 1) {
-        Console.Error.WriteLine("usage: Nova.ViewerCases <stream.bin>");
+      if (args.Length == 2) only = args[1];
+      if (args.Length != 1 && args.Length != 2) {
+        Console.Error.WriteLine("usage: Nova.ViewerCases <stream.bin> [part of a case's name]");
         return 2;
       }
       Stream stream;
@@ -63,6 +66,19 @@ namespace Nova.ViewerCases {
       Run("a quickload or a switch of vessel in a stage's hold", ClockCases.StageOvertaken);
       Run("at physics warp the clock runs at the server's pace and poses match their UT", Cases.PhysicsWarp);
       Run("only the player's warp is asked of the server; stock's display follows it", Cases.Warp);
+      Run("the camera looks where stock does while the craft is over the ground", LookCases.Flight);
+      Run("the camera at a crash, until the craft is gone and after", LookCases.Dive);
+      Run("the camera goes on with a craft whose centre moved while it was held", LookCases.CentreMoves);
+      Run("the camera stays with a craft that slides, a little in the ground at times", LookCases.Slide);
+      Run("the camera eases back to a craft that was deep in the ground and lives", LookCases.Bounce);
+      Run("the camera does not follow a craft drawn through a ridge, and does one that is past it", LookCases.Ridge);
+      Run("the camera does not follow a craft drawn through a cave's roof", LookCases.CaveRoof);
+      Run("the camera stays with a craft sliding on a cave's floor", LookCases.CaveFloor);
+      Run("the camera on another craft, held or easing", LookCases.Switch);
+      Run("the camera after a gap in its frames", LookCases.Gap);
+      Run("the camera at a quickload while it is held", LookCases.Quickload);
+      Run("the camera held for a craft the server no longer has", LookCases.Unknown);
+      Run("the camera's looks at the ground in one frame", LookCases.Cost);
       Run("no interpolation or correction across a cut", Cases.Cut);
       Run("a change of structure revision is a cut", Cases.Revision);
       Run("a knock between two snapshots held is no jump", Cases.Knock);
@@ -76,6 +92,46 @@ namespace Nova.ViewerCases {
       Run("the quad lattice: keys, places, the quad a direction is in, seams", TerrainCases.Lattice);
       Run("stock's triangulation of a quad", TerrainCases.Triangles);
       Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
+      Run("Nova's ground: a patch is split by its side and by what it leaves out", PatchCases.Reach);
+      Run("Nova's ground: a patch in its parent's shape is the same by every other corner", PatchCases.Coarse);
+      Run("Nova's ground: by fewer cells a patch's skirts hang as deep", PatchCases.Skirts);
+      Run("Nova's ground: beside a cave's opening a patch keeps all its cells", PatchCases.Pinned);
+      Run("Nova's ground: a patch goes to its parent's shape by the rule, without a jump", PatchCases.Shape);
+      Run("Nova's ground: under a craft it is the finest, in its own shape", PatchCases.Stands);
+      Run("Nova's ground: it comes to that little by little as a craft lands, moves and leaves", PatchCases.Lands);
+      Run("Nova's ground: at most two levels between neighbours, building or not", PatchCases.Neighbours);
+      Run("Nova's ground: all that can be seen is drawn, from built patches", PatchCases.Whole);
+      Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);
+      Run("Nova's ground: a patch and its children have one shape where they are swapped", PatchCases.Unseen);
+      Run("Nova's ground: textures meet across patches", PatchCases.Wrap);
+      Run("Nova's ground: a patch wears no relief coarser than its own mesh", PatchCases.Worn);
+      Run("Nova's ground: a patch drawn only until finer ground is there says so", PatchCases.Passing);
+      Run("Nova's ground: a relief lies on the ground it was made of", ReliefCases.Lies);
+      Run("Nova's ground: a patch with no triangle is built and is no mesh", PatchCases.Empty);
+      Run("Nova's ground: a change is drawn at its tick, everywhere in one frame, with no hole", ChangeCases.Changes);
+      Run("Nova's ground: a change of the tick alone is taken; what is undone goes at once", ChangeCases.Ticks);
+      Run("Nova's ground: an edit too small to show has deep sea bed made again, and nothing else", ChangeCases.Deep);
+      Run("Nova's ground: so has bed that is deep only since an edit not drawn yet", ChangeCases.DeepSoon);
+      Run("Nova's ground: the lava from afar is made again with every change of the edits", ChangeCases.Renewed);
+      Run("Nova's ground: what hides behind what is judged again when the ground changes under a still eye", ChangeCases.Judged);
+      Run("Nova's ground: where triangles are cut away for a cave there is none over the eye", GridCases.Cut);
+      Run("Nova's ground: a cave and its opening are drawn together or not at all", ChangeCases.Cave);
+      Run("Nova's ground: a change at the cave is drawn whenever the camera comes there", ChangeCases.Arrivals);
+      Run("Nova's ground: no change at the cave waits for ever", ChangeCases.Jumps);
+      Run("the sea: waves of the order of a metre, dying down toward the shore", SeaCases.Bounds);
+      Run("the sea: no wave folds over, and slopes are the height's own", SeaCases.Slopes);
+      Run("the sea: its tiles repeat with the period places are wrapped to", SeaCases.Repeats);
+      Run("the sea: whole across the planet and through time", SeaCases.Whole);
+      Run("the sea: on two planes at most, as high however they share it", SeaCases.Planes);
+      Run("the sea: phases stay small and true in a long game", SeaCases.Wrap);
+      Run("the sea: its clock stops in a pause and does not race in warp", SeaCases.Clock);
+      Run("Nova's ground: KSP and a server of different terrain are refused, both settings named", SettingCases.Agree);
+      Run("held camera: where it may stand KSP's two cameras leave no hole between them", HeldCases.Range);
+      Run("lava: the client reads the library's structs where they are", LavaCases.Layouts);
+      Run("lava: its ribbon is each stream's width, whole, and ends at the sea", LavaCases.Ribbon);
+      Run("lava: an edit takes it away where it is and moves none", LavaCases.Edited);
+      Run("lava: a craft is lit from the lava nearest to it", LavaCases.Nearest);
+      Run("lava: its time wraps without a jump and stops in a pause", LavaCases.Time);
       Run("a command reaches the server promptly during an upload", ConnectionCases.KeyDuringUpload);
       Run("a Goodbye goes ahead of an upload and after the log", ConnectionCases.GoodbyeDuringUpload);
       Run("what is sent overtakes only what it may", ConnectionCases.Order);
@@ -89,6 +145,7 @@ namespace Nova.ViewerCases {
     }
 
     static void Run(string name, Func<string> c) {
+      if (!name.Contains(only)) return;
       string failure;
       try {
         failure = c();

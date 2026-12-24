@@ -13,3 +13,7 @@ path = "src/lib.rs"
 [dependencies]
 # The vendored fork (server/vendor, [patch.crates-io] in the workspace).
 rapier3d-f64 = { version = "0.36", features = ["enhanced-determinism"] }
+
+[dev-dependencies]
+# The ground the search is tried on.
+nova-terrain = { path = "../nova-terrain" }

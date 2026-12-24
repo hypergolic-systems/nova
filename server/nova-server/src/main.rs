@@ -176,6 +176,26 @@ struct Args {
     /// development commands): every input from each load on.
     #[arg(long, value_enum, default_value_t = Journal::On)]
     journal: Journal,
+    /// Whose ground vessels stand on: `ksp`, the quads KSP is asked for;
+    /// or `nova`, the server's own on the bodies Nova has planets for
+    /// (nova-terrain), told to the client in Welcome. Empty is `ksp`.
+    #[arg(long, value_parser = terrain, default_value = "ksp", env = "NOVA_TERRAIN")]
+    terrain: Terrain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Terrain {
+    Ksp,
+    Nova,
+}
+
+/// NOVA_TERRAIN set but empty is not set, as KSP reads it.
+fn terrain(value: &str) -> Result<Terrain, String> {
+    match value {
+        "" | "ksp" => Ok(Terrain::Ksp),
+        "nova" => Ok(Terrain::Nova),
+        _ => Err("it is ksp or nova".into()),
+    }
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +391,7 @@ fn main() -> ExitCode {
                 topics_url,
                 log_path: log_path.display().to_string(),
                 journal,
+                nova_terrain: args.terrain == Terrain::Nova,
                 rules,
             },
             catalog,
@@ -381,6 +402,10 @@ fn main() -> ExitCode {
         core.set_announcement(announcement.clone());
         core.set_realtime_port(realtime_addr.port());
         core.set_sim_workers(args.sim_threads);
+        log::info!(target: "server", "terrain: {}", if args.terrain == Terrain::Nova { "Nova's own (--terrain nova)" } else { "KSP's" });
+        if args.terrain == Terrain::Nova && args.sim_threads == 1 {
+            log::warn!(target: "server", "--sim-threads 1 with --terrain nova: with no other thread to make ground ahead, a tick makes it all, some 20 ms a patch, and will run long");
+        }
         core.set_lockstep(args.lockstep);
         log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());
         let opts = Options {

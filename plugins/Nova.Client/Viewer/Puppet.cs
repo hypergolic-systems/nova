@@ -111,6 +111,11 @@ namespace Nova.Client {
       realtime = null;
     }
 
+    // The server's tick (Snapshot.tick) that vessels are drawn at in this
+    // frame, all but one flown clear of the ground, which is drawn ahead of
+    // it. Before any snapshot, past every tick.
+    internal double ShownTick => double.IsNaN(playout.Tau) ? double.PositiveInfinity : playout.Tau / PlayoutSettings.Dt + 1e-6;
+
     // A body's μ by the snapshots' index (KSP's own, as the install
     // reported); negative for one KSP does not have.
     static double MuOf(uint body) =>
@@ -220,7 +225,7 @@ namespace Nova.Client {
     }
 
     // The meridian KSP draws `body` at now, radians.
-    static double DrawnMeridian(CelestialBody body) =>
+    internal static double DrawnMeridian(CelestialBody body) =>
       body.rotates && body.rotationPeriod != 0.0 ? body.rotationAngle * Math.PI / 180.0 : Frames.MeridianAngle(body, Planetarium.GetUniversalTime());
 
     // Put a puppet where the frame rule says `d` is.
@@ -234,6 +239,21 @@ namespace Nova.Client {
       PlaceAt(v, body, inertial, velocity, new Frames.Quat(q.X, q.Y, q.Z, q.W), d.Ut);
       lastPlaced[lv.Id] = new Placed { Revision = d.Revision, Body = d.Body, Ut = d.Ut, Tau = d.Tau, Inertial = inertial, Velocity = velocity, Mode = d.Mode, Frame = Time.frameCount, Correction = new Vector3d(d.Correction.X, d.Correction.Y, d.Correction.Z) };
       stats.Placements++;
+    }
+
+    // How far a vessel is drawn from where the newest snapshot has it over the
+    // ground, in the world's axes. False where there is none of it.
+    internal static bool DrawnAhead(Vessel vessel, out Vector3d ahead) {
+      ahead = Vector3d.zero;
+      NovaClient nova = Instance;
+      uint id = nova != null ? nova.ServerIdOf(vessel) : 0;
+      R.VesselMotion m = id != 0 ? nova.NewestMotion(id) : null;
+      if (m == null || !nova.lastPlaced.TryGetValue(id, out Placed p) || m.Body != p.Body) return false;
+      CelestialBody body = FlightGlobals.Bodies[(int)p.Body];
+      Vector3d newest = new Vector3d(m.Position.X, m.Position.Y, m.Position.Z);
+      double drawn = DrawnMeridian(body);
+      ahead = Frames.DirectionToWorld(Frames.RotateZ(p.Inertial, drawn - Frames.MeridianAngle(body, p.Ut)) - Frames.RotateZ(newest, drawn - Frames.MeridianAngle(body, nova.playout.Newest.Ut)));
+      return true;
     }
 
     // A landing leg as its vessel was last placed: how far out its motor has

@@ -104,6 +104,9 @@ namespace Nova.Client {
       public double LastMs;
       public int LastFrames, LastQuads;
       public double LongestFrameMs;
+      // The frames that built quads, and all their time.
+      public int BuildingFrames;
+      public double TotalMs;
       public string LastScenery = "";
     }
     internal readonly TerrainStats terrainStats = new TerrainStats();
@@ -150,6 +153,8 @@ namespace Nova.Client {
     void TerrainUpdate() {
       if (State != Link.Up || !HighLogic.LoadedSceneHasPlanetarium) return;
       var clock = Stopwatch.StartNew();
+      bool building = terrainJobs.Count > 0;
+      long heights = Planet.NovaTerrain.HeightCalls, heightTicks = Planet.NovaTerrain.HeightTicks;
       while (terrainJobs.Count > 0 && clock.Elapsed.TotalMilliseconds < BuildBudgetMs) {
         TerrainJob job = terrainJobs[0];
         job.Frames++;
@@ -178,6 +183,12 @@ namespace Nova.Client {
       }
       double spent = clock.Elapsed.TotalMilliseconds;
       if (spent > terrainStats.LongestFrameMs) terrainStats.LongestFrameMs = spent;
+      if (building) {
+        terrainStats.BuildingFrames++;
+        terrainStats.TotalMs += spent;
+        Planet.NovaTerrain.QuadHeightCalls += Planet.NovaTerrain.HeightCalls - heights;
+        Planet.NovaTerrain.QuadHeightTicks += Planet.NovaTerrain.HeightTicks - heightTicks;
+      }
       bool flying = HighLogic.LoadedSceneIsFlight && FlightGlobals.ready;
       if (flying || HighLogic.LoadedScene == GameScenes.SPACECENTER) LookForScenery();
       if (flying) CheckBelowTerrain();
@@ -583,7 +594,8 @@ namespace Nova.Client {
         if (v == null || v.state == Vessel.State.DEAD || !v.loaded || v.parts.Count == 0 || v.rootPart == null) continue;
         if (m.Body >= FlightGlobals.Bodies.Count || m.Position == null || m.Rotation == null) continue;
         CelestialBody body = FlightGlobals.Bodies[(int)m.Body];
-        if (body.pqsController == null) continue;
+        // The server makes this ground itself, caves and all.
+        if (body.pqsController == null || Planet.NovaTerrain.Of(body) != null) continue;
         double clearance = HighestClearance(body, v, m, snap.Ut);
         if (!(clearance < -BelowTerrainM)) {
           belowAtTick.Remove(m.Vessel);

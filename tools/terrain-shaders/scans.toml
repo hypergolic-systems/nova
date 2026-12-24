@@ -1,0 +1,379 @@
+# The scanned surfaces the ground's textures can be made from, and how each is
+# made ready (prepare_scans.py). The files are in the submodule
+# external/nova-assets, terrain/<name>/, as they were downloaded. All are CC0 1.0: ambientCG's by
+# https://docs.ambientcg.com/license/, Poly Haven's by https://polyhaven.com/license
+# (read 2026-12-23). This is the one list: the NOTICE.md there is made from it
+# (`prepare_scans.py credits`).
+#
+# To add one: a [[scan]] here without its files' `sha256`, `prepare_scans.py
+# fetch`, which downloads it and says what they are, then `credits`; and a commit
+# in each repository.
+
+# The array's layers, by make_textures.py's names, whose order it is. `contrast`: the deviation of the lightness.
+# `slope`: the mean lean of the normals, degrees. `even` (0.35): what is wider
+# than this share of a tile is taken out. `hue` (0.6): how much of the scan's
+# own colour stays. `patches` (0): lighter and darker tufts a tenth of a tile
+# wide, from noise, where a scan is one even tone from a little way off.
+# `over`: the layer of make_textures.py it lies on; `under`: how much of that
+# is kept; `lift`: how far the scan's height stands out of it.
+
+[[layer]]
+name = "grass"
+scan = "Grass004"
+contrast = 0.22
+slope = 30.0
+hue = 0.7
+patches = 0.06
+
+[[layer]]
+name = "forest"
+scan = "Ground082S"
+contrast = 0.3
+slope = 31.0
+even = 0.25
+patches = 0.08
+
+[[layer]]
+name = "steppe"
+scan = "withered_grass"
+contrast = 0.24
+slope = 28.0
+even = 0.15
+hue = 0.4
+patches = 0.05
+
+[[layer]]
+name = "sand"
+scan = "Ground055S"
+contrast = 0.1
+slope = 15.0
+even = 0.25
+patches = 0.03
+
+[[layer]]
+name = "rock"
+scan = "Rock030"
+contrast = 0.27
+slope = 36.0
+even = 0.18
+patches = 0.06
+
+[[layer]]
+name = "snow"
+scan = "Snow006"
+contrast = 0.045
+slope = 11.0
+even = 0.25
+patches = 0.012
+
+[[layer]]
+name = "beach"
+scan = "Ground079S"
+contrast = 0.14
+slope = 13.0
+even = 0.25
+over = "beach"
+under = 0.6
+lift = 0.5
+
+[[layer]]
+name = "volcanic"
+scan = "Rock033"
+contrast = 0.27
+slope = 33.0
+even = 0.12
+patches = 0.05
+
+[[layer]]
+name = "regolith"
+scan = "moon_dusted_05"
+contrast = 0.08
+slope = 11.0
+even = 0.15
+over = "regolith"
+under = 0.8
+lift = 0.25
+
+[[layer]]
+name = "mare"
+scan = "Ground039"
+contrast = 0.11
+slope = 14.0
+even = 0.2
+hue = 0.3
+over = "mare"
+under = 0.7
+lift = 0.35
+
+[[layer]]
+name = "red_dust"
+scan = "gravelly_sand"
+contrast = 0.12
+slope = 13.0
+even = 0.2
+over = "red_dust"
+under = 0.7
+lift = 0.35
+
+# What grows, seen from tens of metres and more (the shader's AFAR). One picture
+# serves every size from there, so nothing in it may be a landmark. Canopy and
+# scrub stay generated: no scan has crowns (Moss 003 was the nearest), and
+# Aerial Ground Rock's streaks are landmarks.
+[[layer]]
+name = "meadow"
+scan = "aerial_grass_rock"
+contrast = 0.2
+slope = 22.0
+even = 0.12
+hue = 0.3
+over = "meadow"
+under = 0.6
+lift = 0.4
+
+# After the others in the array. No material draws it yet: made with --extra only.
+[[layer]]
+name = "scree"
+extra = true
+scan = "rocks_ground_01"
+contrast = 0.27
+slope = 34.0
+even = 0.2
+patches = 0.04
+
+[[scan]]
+name = "Grass004"
+title = "Grass 004"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Grass004"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Grass004_2K-PNG.zip"
+sha256 = "08dc98c95a936794b01b4c406bac578137688e603c678f98bb0512bf1222b274"
+colour = "Grass004_2K-PNG_Color.png"
+normal = "Grass004_2K-PNG_NormalGL.png"
+height = "Grass004_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "Ground082S"
+title = "Ground 082 S"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Ground082S"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Ground082S_2K-PNG.zip"
+sha256 = "69088bf98c3190d500210eb538285714219999246e3829290ea91b1a46a594ad"
+colour = "Ground082S_2K-PNG_Color.png"
+normal = "Ground082S_2K-PNG_NormalGL.png"
+height = "Ground082S_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "withered_grass"
+title = "Withered Grass"
+site = "Poly Haven"
+page = "https://polyhaven.com/a/withered_grass"
+author = "Charlotte Baglioni"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/withered_grass/withered_grass_diff_2k.png"
+sha256 = "ca1600e92cb82ba4c579d54f9b02a36c5fd1d55174c5732c6031ba5885f8323f"
+colour = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/withered_grass/withered_grass_nor_gl_2k.png"
+sha256 = "5b4be863674ec322952cc3e0aa2a33980b194ad65d83ff012e348ae4bd38849f"
+normal = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/withered_grass/withered_grass_disp_2k.png"
+sha256 = "2a7bf2836fd70e443e093f7239f8de3488a8e675c1301771371adba92836ea57"
+height = true
+
+[[scan]]
+name = "Ground055S"
+title = "Ground 055 S"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Ground055S"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Ground055S_2K-PNG.zip"
+sha256 = "1c8f31aa6d0b091ca9e1e781b65b9bf6bff4c1743aa562dd48cb022d06f7a9f8"
+colour = "Ground055S_2K-PNG_Color.png"
+normal = "Ground055S_2K-PNG_NormalGL.png"
+height = "Ground055S_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "Rock030"
+title = "Rock 030"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Rock030"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Rock030_2K-PNG.zip"
+sha256 = "1f548aa38bd8daca31254db183c32994910adfa3aeeaab84ad939963c37c0c79"
+colour = "Rock030_2K-PNG_Color.png"
+normal = "Rock030_2K-PNG_NormalGL.png"
+height = "Rock030_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "Snow006"
+title = "Snow 006"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Snow006"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Snow006_2K-PNG.zip"
+sha256 = "ac6dc4e4148f9fde3db4a865f0253ff56984e673f0e71015076c7868121ccece"
+colour = "Snow006_2K-PNG_Color.png"
+normal = "Snow006_2K-PNG_NormalGL.png"
+height = "Snow006_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "Ground079S"
+title = "Ground 079 S"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Ground079S"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Ground079S_2K-PNG.zip"
+sha256 = "b15389f12e17055c425bbfdcfce575ba293445f26115a19a78925ea9dff18cb6"
+colour = "Ground079S_2K-PNG_Color.png"
+normal = "Ground079S_2K-PNG_NormalGL.png"
+height = "Ground079S_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "Rock033"
+title = "Rock 033"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Rock033"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Rock033_2K-PNG.zip"
+sha256 = "032b9597756997d2bba5c6925fcd1719e9c2725e42516423fb221871bc62807a"
+colour = "Rock033_2K-PNG_Color.png"
+normal = "Rock033_2K-PNG_NormalGL.png"
+height = "Rock033_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "moon_dusted_05"
+title = "Moon Dusted 05"
+site = "Poly Haven"
+page = "https://polyhaven.com/a/moon_dusted_05"
+author = "Greg Zaal, Rico Cilliers, Jenelle van Heerden, Dario Barresi"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/moon_dusted_05/moon_dusted_05_diff_2k.png"
+sha256 = "fc0113cdcd0121266a2bb42a95cd552f086649cb02964e07aa48a8c58643667d"
+colour = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/moon_dusted_05/moon_dusted_05_nor_gl_2k.png"
+sha256 = "cb0c93b4a08f25ab3743cd103fbb0929c2294df4e83d5249d61c879f9263fcd1"
+normal = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/moon_dusted_05/moon_dusted_05_disp_2k.png"
+sha256 = "b5f10dc000cb39be905d0e07f8f8a4b85f4f113d440e9f5e4df6c6ebe6230b86"
+height = true
+
+[[scan]]
+name = "Ground039"
+title = "Ground 039"
+site = "ambientCG"
+page = "https://ambientcg.com/a/Ground039"
+author = "ambientCG (names no other)"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://ambientcg.com/get?file=Ground039_2K-PNG.zip"
+sha256 = "711240a26b4710d1adb88ba09a0e39a273756c3bf023e22022a2b5462762b1b3"
+colour = "Ground039_2K-PNG_Color.png"
+normal = "Ground039_2K-PNG_NormalGL.png"
+height = "Ground039_2K-PNG_Displacement.png"
+
+[[scan]]
+name = "gravelly_sand"
+title = "Gravelly Sand"
+site = "Poly Haven"
+page = "https://polyhaven.com/a/gravelly_sand"
+author = "Dario Barresi"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/gravelly_sand/gravelly_sand_diff_2k.png"
+sha256 = "a4982853355c4c08e3eb98dd8933062d688a42942f40121cc73f69675f3b7c2e"
+colour = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/gravelly_sand/gravelly_sand_nor_gl_2k.png"
+sha256 = "0a85e7552f13186b165c048fd0ccd4d281f7925d2ee3f289d3f182ab6d70bfc9"
+normal = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/gravelly_sand/gravelly_sand_disp_2k.png"
+sha256 = "c25baa34c381fcf18fbb132bc52a2eb8ec0fc339f0b30f3585defc06cc34a972"
+height = true
+
+[[scan]]
+name = "rocks_ground_01"
+title = "Rocks Ground 01"
+site = "Poly Haven"
+page = "https://polyhaven.com/a/rocks_ground_01"
+author = "Rob Tuytel"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/rocks_ground_01/rocks_ground_01_diff_2k.png"
+sha256 = "4f4abd3206c27a21e1a4ea9264636ead036e13198e4d1c5c59029e02514f0e85"
+colour = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/rocks_ground_01/rocks_ground_01_nor_gl_2k.png"
+sha256 = "3b86cb68cf6d1627726b78a3569cd5d5a6144e8190559465bc7e3a697ca6fbd0"
+normal = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/rocks_ground_01/rocks_ground_01_disp_2k.png"
+sha256 = "d81e3fa663a7bcc0b4d120f1aab0b870fba7074908d7e9a848900b9ce8047173"
+height = true
+
+[[scan]]
+name = "aerial_grass_rock"
+title = "Aerial Grass Rock"
+site = "Poly Haven"
+page = "https://polyhaven.com/a/aerial_grass_rock"
+author = "Rob Tuytel"
+licence = "CC0-1.0"
+resolution = "2K PNG"
+fetched = "2026-12-23"
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/aerial_grass_rock/aerial_grass_rock_diff_2k.png"
+sha256 = "b88e29903589b8a1a0448e4555f49fb1e0e653c1eae01358ab0666c8180e6e10"
+colour = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/aerial_grass_rock/aerial_grass_rock_nor_gl_2k.png"
+sha256 = "e78b6f7012c60d50da2ea295c2351427df415cfa1d5ec865b36859c31da211cc"
+normal = true
+[[scan.file]]
+url = "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/aerial_grass_rock/aerial_grass_rock_disp_2k.png"
+sha256 = "4588acc4bdc3091758d6f08b0aaaaf82908f307d1609cbbc8c3a5e549c35583b"
+height = true
