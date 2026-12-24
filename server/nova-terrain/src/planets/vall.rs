@@ -159,6 +159,8 @@ struct Joins {
     /// How far into a range this is, 0 to 1, with its slope; and how high the
     /// ranges here are, about 1.
     range: Highest,
+    /// Its crest: 1 along the middle of it, falling away to both sides.
+    crest: Highest,
     tall: f64,
     weight: f64,
     /// Grooves: how high they stand, m, and how much of the place is theirs.
@@ -284,9 +286,15 @@ fn join(seed: u64, p: V, warped: &Bent, smooth: &Bent, i: usize, j: usize, there
         let wide = 13_000.0 + 8_000.0 * unit(h, 2);
         let pass = mask_field(seed + 11 + i as u64 * 97 + j as u64, p, 52_000.0, 2, 0.5).step(-0.55, 0.10);
         let spurs = mask_field(seed + 14, p, 21_000.0, 3, 0.55) * (1.1 * wide);
+        // It swells and thins along its length.
+        let thin = mask_field(seed + 17, p, 88_000.0, 2, 0.5);
+        let spurs = spurs + thin * 17_000.0;
         let up = (d.rounded(2_500.0) + spurs).step(wide, 1_000.0) * d.abs().step(REACH_M, 0.8 * REACH_M) * pass * there;
         let w = up.v * up.v + 1e-6 * there;
         out.range.add(up);
+        let wander = mask_field(seed + 15, p, 26_000.0, 3, 0.5) * 6_500.0;
+        let crest = (d + wander).rounded(700.0) * (-1.0 / (0.95 * wide)) + thin * -0.55 + 1.0;
+        out.crest.add(crest.over(Field::flat(0.0), 0.12) * pass * there);
         out.tall += w * (0.72 + 0.50 * unit(h, 3));
         out.weight += w;
     } else if !one_basin && lot < 0.88 {
@@ -422,21 +430,23 @@ fn vall_land(planet: &Planet, dir: V, detail: &mut Detail) -> VallLand {
     let mut ribs = (0.0, 0.0);
     if range.v > 0.0 {
         let (ridge, ridge_bend) = bent_ranges(s + 3, p, 19_000.0, 4);
-        let share = (range * (ridge * 0.8 + 0.35)).step(0.10, 0.62);
+        // Peaks stand on the crest and its spurs, not beside it.
+        let crest = joins.crest.get() * range.step(0.0, 0.6);
+        let share = (range * (ridge * 0.6 + crest * 0.7)).step(0.25, 0.85);
         let mut peaks = Peaks::default();
         if share.v > 0.0 {
             for (class, cell) in [(0, 15_000.0), (1, 7_500.0)] {
                 scattered(s + 82 + class, dir, r, cell, |centre, k| {
                     let radius_m = cell * (0.38 + 0.12 * unit(k, 4));
-                    peaks.add(horn(p, centre, r, radius_m, radius_m * (0.27 + 0.22 * unit(k, 5)), k), 0.16 * ridge.v, detail);
+                    peaks.add(horn(p, centre, r, radius_m, radius_m * (0.20 + 0.18 * unit(k, 5)), k), 0.16 * ridge.v, detail);
                 });
             }
             ribs = peaks.ribs();
             ribs = (joins.tall * share.v * ribs.0, joins.tall * share.v * ribs.1);
         }
         let (peaks, peaks_bend) = peaks.get();
-        shape = shape + (range * (ridge * 3_500.0 + 450.0) + peaks * share) * joins.tall;
-        bend += joins.tall * (range.v * ridge_bend * 3_500.0 + peaks_bend * share.v + 3e-5 * smoothstep(0.0, 0.1, range.v));
+        shape = shape + (range * (ridge * 2_900.0 + 300.0) + crest * 2_600.0 + peaks * share) * joins.tall;
+        bend += joins.tall * (range.v * ridge_bend * 2_900.0 + peaks_bend * share.v + 3e-5 * smoothstep(0.0, 0.1, range.v));
     }
     if let Some(grooves) = joins.grooves {
         shape = shape + grooves;
@@ -593,7 +603,7 @@ fn vall_ground(planet: &Planet, dir: V, land: &VallLand, detail: &mut Detail) ->
     let pale = edge.edge(smoothstep(-0.18, 0.34, broad), 0.9);
     // Frost settles on what is high and level; the sun and the sliding ice
     // keep it off the faces.
-    let high = smoothstep(2_900.0, 5_600.0, shape.v + 1_500.0 * broad) * smoothstep(0.85, 0.30, steep);
+    let high = smoothstep(3_100.0, 6_600.0, shape.v + 2_200.0 * broad + 700.0 * fine) * smoothstep(1.1, 0.5, steep);
     let hollow = smoothstep(4.0, 90.0, -cut) * (1.0 - frozen);
     let sea = edge.edge(frozen, 0.5);
     let m = Cover::of(0)
@@ -606,7 +616,7 @@ fn vall_ground(planet: &Planet, dir: V, land: &VallLand, detail: &mut Detail) ->
         .lay(1, sea * lerp(0.90, 0.60, shore) * lerp(1.0, 0.62, smoothstep(-0.05, 0.35, broad)))
         .lay(5, 0.60 * stain.clamp(0.0, 1.0))
         .lay(1, 0.4 * floors * (1.0 - frozen))
-        .lay(6, 0.75 * smoothstep(0.0, 0.5, range) * smoothstep(0.9, 0.4, steep))
+        .lay(6, 0.50 * smoothstep(0.1, 0.8, range) * smoothstep(1.2, 0.6, steep))
         .lay(2, (0.80 * high).max(0.75 * fresh).max(0.4 * small_fresh))
         .lay(2, (0.66 * edge.edge(frost, 0.9)).max(0.9 * vent))
         .lay(1, 0.8 * slot)
