@@ -35,7 +35,7 @@ pub fn dres() -> Planet {
             [0.176, 0.174, 0.168],
             [0.040, 0.039, 0.040],
             [0.780, 0.775, 0.750],
-            [0.088, 0.086, 0.084],
+            [0.080, 0.078, 0.077],
             [0.150, 0.146, 0.139],
             [0.290, 0.296, 0.300],
             [0.300, 0.297, 0.286],
@@ -376,9 +376,11 @@ fn dres_ground(planet: &Planet, dir: V, land: &DresLand, detail: &mut Detail) ->
     let thrown = soft(fresh.max(0.5 * small_fresh) * smoothstep(-0.45, 0.15, patchy), 0.5);
     // The pale country lies on the dark plain like a torn sheet: a sharp brink
     // here, thinning out there, and scraps of it farther out.
-    let sheet = high + 0.75 * tone + 0.60 * patchy + 0.30 * broad;
+    // It comes farther down from the poles than the heights do.
+    let sheet = high + 0.45 * smoothstep(0.24, 0.55, dir[2] * dir[2]) + 0.95 * tone + 0.60 * patchy + 0.30 * broad;
     let thin = lerp(0.05, 0.30, smoothstep(-0.12, 0.22, broad));
-    let upland = fray.edge(smoothstep(0.42 - thin, 0.42 + thin, sheet), 0.6);
+    // None on the floor of the salt crater, which is younger.
+    let upland = fray.edge(smoothstep(0.33 - thin, 0.33 + thin, sheet), 0.6) * (1.0 - salt);
     let palest = soft(smoothstep(-0.10, 0.30, tone + 0.4 * broad + 0.25 * polar), 0.5);
     // The plain is no one shade either.
     let dusty = soft(smoothstep(0.02, 0.36, 0.7 * broad + 0.6 * tone + 0.3 * patchy), 0.5);
