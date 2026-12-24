@@ -63,6 +63,7 @@ namespace Nova.Client.Planet {
     readonly List<Vessel> gone = new List<Vessel>();
     readonly List<ShadowFit.Map> each = new List<ShadowFit.Map>();
     readonly List<Renderer> found = new List<Renderer>();
+    readonly Plane[] planes = new Plane[6];
     readonly Collider[] about = new Collider[256];
     ShadowMaps maps;
     bool on, among;
@@ -227,26 +228,33 @@ namespace Nova.Client.Planet {
     // The last moment before a frame is drawn: the Sun and all craft are where
     // they will be drawn.
     void BeforeCulling(Camera c) {
-      if (!on || sun == null) return;
-      if (IsFar(c)) {
+      if (!on || sun == null || maps == null) return;
+      Restore();
+      if (Flights(c) && (c.nearClipPlane > 100f || !Sees(c))) {
         kept = sun.shadows;
         sun.shadows = LightShadows.None;
       }
-      if (maps == null || c != maps.First) return;
+      if (c != maps.First) return;
       CelestialBody body = FlightGlobals.currentMainBody;
       maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance);
     }
 
-    // KSP draws what is beyond 400 m with a camera of its own, where it has
-    // two. Unity would collect a whole screen's shadow for it too, and
-    // nothing takes it: the ground has the maps, and craft that far are a few
-    // pixels large. So for that camera the Sun throws none.
-    static bool IsFar(Camera c) {
-      if (FlightCamera.fetch == null || c.nearClipPlane < 100f) return false;
-      foreach (Camera f in FlightCamera.fetch.cameras) if (f == c) return true;
+    // Unity collects a whole screen's shadow for the craft alone: the ground
+    // has the maps. So the Sun throws none for a camera that sees no craft,
+    // nor for the one KSP has for what is beyond 400 m, where craft are a few
+    // pixels large.
+    bool Sees(Camera c) {
+      GeometryUtility.CalculateFrustumPlanes(c, planes);
+      foreach (ShadowFit.Map m in maps.Maps)
+        if (GeometryUtility.TestPlanesAABB(planes, new Bounds(new Vector3((float)m.At.X, (float)m.At.Y, (float)m.At.Z), 2f * (float)m.Width * Vector3.one))) return true;
       return false;
     }
-    void AfterDrawing(Camera c) { if (kept != null && IsFar(c)) Restore(); }
+    // Whether it is one of KSP's own for the flight.
+    static bool Flights(Camera c) {
+      if (FlightCamera.fetch != null) foreach (Camera f in FlightCamera.fetch.cameras) if (f == c) return true;
+      return false;
+    }
+    void AfterDrawing(Camera c) { if (kept != null && Flights(c)) Restore(); }
     void Restore() {
       if (kept != null && sun != null) sun.shadows = kept.Value;
       kept = null;
@@ -256,10 +264,8 @@ namespace Nova.Client.Planet {
     // the inside of a craft among them, has Unity's.
     void BeforeDrawing(Camera c) {
       if (!on || sun == null) return;
-      bool flight = false;
-      if (FlightCamera.fetch != null) foreach (Camera f in FlightCamera.fetch.cameras) flight |= f == c;
       Vector3 way = -sun.transform.forward;
-      Shader.SetGlobalVector(ScreenId, new Vector4(way.x, way.y, way.z, flight ? 1f : 0f));
+      Shader.SetGlobalVector(ScreenId, new Vector4(way.x, way.y, way.z, Flights(c) ? 1f : 0f));
     }
 
     // TEST HOOK ONLY (op=craft_shadow): what it does, and switched off for the
