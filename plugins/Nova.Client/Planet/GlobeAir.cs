@@ -6,15 +6,16 @@ using UnityEngine.Rendering;
 namespace Nova.Client.Planet {
 
   // What stands in for a planet's globe near the planet, where the ground goes
-  // over into it (GlobeFade.cs): the same mesh and the same material, a little
-  // smaller, and over it the air the ground is seen through (GlobeAir.shader).
+  // over into it (GlobeFade.cs): the same mesh and the same look, a little
+  // smaller, and over it the air the ground is seen through (GlobeAir.shader)
+  // in place of the rim that stands for it from afar.
   // It is a child of the globe, since the globe's own transform is its sky's
   // too.
   sealed class GlobeAir {
     // Beside Nova.Client.dll, from tools/terrain-shaders/build.sh.
     const string File = "nova-air";
     static Shader shader;
-    static readonly int SunId = Shader.PropertyToID("_AirSun"), MuchId = Shader.PropertyToID("_AirMuch");
+    static readonly int SunId = Shader.PropertyToID("_AirSun"), MuchId = Shader.PropertyToID("_AirMuch"), RimId = Shader.PropertyToID("_rimBlend");
 
     // Loads its shader; why it cannot be drawn, or null.
     public static string Problem() {
@@ -34,6 +35,8 @@ namespace Nova.Client.Planet {
     readonly MeshRenderer renderer;
     // Null for a body without air.
     readonly Material air;
+    readonly Material look;
+    public bool HasAir => air != null;
     readonly Material[] bare, aired;
 
     public GlobeAir(NovaTerrain.Ground ground, Renderer globe, MeshFilter shape) {
@@ -45,14 +48,15 @@ namespace Nova.Client.Planet {
       renderer.shadowCastingMode = ShadowCastingMode.Off;
       renderer.receiveShadows = false;
       renderer.enabled = false;
-      bare = new[] { globe.material };
+      look = new Material(globe.material) { name = "Nova globe of " + ground.Body.bodyName + ", near" };
+      bare = new[] { look };
       if (shader == null) return;
       air = new Material(shader) { name = "Nova air of " + ground.Body.bodyName };
       if (!GroundMaterial.SetAir(air, ground)) { air = null; return; }
       air.SetFloat("_AirScale", ScaledSpace.ScaleFactor);
       // Straight after the globe, before anything drawn over it.
       air.renderQueue = globe.material.renderQueue + 1;
-      aired = new[] { bare[0], air };
+      aired = new[] { look, air };
     }
 
     // In the globe's place, or not. `size`: the globe's is 1; `much`: how much
@@ -64,6 +68,10 @@ namespace Nova.Client.Planet {
       if (filter.sharedMesh != shape.sharedMesh) filter.sharedMesh = shape.sharedMesh;
       renderer.transform.localScale = Vector3.one * (float)size;
       bool airy = air != null && much > 0.0;
+      // Whatever has been changed of the globe's: its maps, the overlay of
+      // resources.
+      look.CopyPropertiesFromMaterial(globe.sharedMaterial);
+      if (airy && look.HasProperty(RimId)) look.SetFloat(RimId, look.GetFloat(RimId) * (1f - (float)much));
       renderer.sharedMaterials = airy ? aired : bare;
       if (!airy) return;
       Vector3 sun = (Planetarium.fetch.Sun.position - (Vector3d)ScaledSpace.ScaledToLocalSpace(globe.transform.position)).normalized;

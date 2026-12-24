@@ -237,14 +237,17 @@ namespace Nova.ViewerCases {
     }
 
     public static string Lowered() {
-      double last = GlobeFade.Size(1);
-      Check(GlobeFade.Size(0) == 1, "with the ground gone the globe is not its own size");
-      for (double ground = 1; ground >= 0; ground -= 0.001) {
-        double size = GlobeFade.Size(ground);
-        Check(size <= 1 && (ground < GlobeFade.LoweredTo || size == 1 - GlobeFade.Lowered), "behind " + ground + " of the ground it is " + size);
-        // A tenth of a pixel at most, a kilometre up or so.
-        Check(size >= last && size - last < 1e-5, "it jumps from " + last + " to " + size);
-        last = size;
+      foreach (bool air in new[] { false, true }) {
+        double least = GlobeFade.Size(1, air), last = least;
+        Check(least < 1, "behind the ground the globe is as large as the ground");
+        Check(GlobeFade.Size(0, air) == 1, "with the ground gone the globe is not its own size");
+        for (double ground = 1; ground >= 0; ground -= 0.001) {
+          double size = GlobeFade.Size(ground, air);
+          Check(size <= 1 && (ground < GlobeFade.LoweredTo || size == least), "behind " + ground + " of the ground it is " + size);
+          // A few metres at most.
+          Check(size >= last && size - last < 1e-5, "it jumps from " + last + " to " + size);
+          last = size;
+        }
       }
       return null;
     }

@@ -134,7 +134,7 @@ namespace Nova.Client.Planet {
       bool behind = ground >= 1f, near = !behind && (ground > 0f || air > 0.0);
       fader.r.enabled = !behind;
       if (!behind) fader.r.material.SetFloat(fader.floatName, 1f);
-      g.Near.Show(near, GlobeFade.Size(ground), air);
+      g.Near.Show(near, GlobeFade.Size(ground, g.Near.HasAir), air);
     }
 
     void Update() {
