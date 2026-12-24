@@ -19,16 +19,23 @@ namespace Nova.ViewerCases {
       readonly int[] at = { -1, -1 };
       readonly uint[] width = new uint[2];
       readonly double[] left = new double[2];
+      readonly bool[] heavy = new bool[2];
+      readonly uint[] worn;
+      public int Read;
       public double Now;
+      // Of a planet's globes of a width, whether Unity takes them.
+      public Func<int, uint, bool> Takes = (i, w) => true;
 
       public Bench(Random random, int count) {
         for (int i = 0; i < count; i++) Bodies.Add(new GlobePlan.Body { Full = GlobePlan.Middle << random.Next(3) });
+        worn = new uint[count];
       }
       static double Cost(uint width) => width / 1024.0 * (width / 1024.0);
+      public uint Worn(int i) => worn[i];
       public bool Idle => at[0] < 0 && at[1] < 0;
       public void Step() {
         for (int k = 0; k < 2; k++) {
-          if (at[k] >= 0 && k == 0 && GlobePlan.GiveUp(Bodies, at[0], width[0])) { Set(0, 0); at[0] = -1; }
+          if (at[k] >= 0 && k == 0 && GlobePlan.GiveUp(Bodies, at[0], width[0])) { Set(0, 0); at[0] = -1; heavy[0] = false; }
           if (at[k] >= 0) continue;
           uint w = 0;
           at[k] = k == 0 ? GlobePlan.Seen(Bodies, out w) : GlobePlan.Soon(Bodies);
@@ -38,7 +45,12 @@ namespace Nova.ViewerCases {
           Check(w > b.Have && w <= b.Full, "a globe of " + w + " for a planet that has " + b.Have + " of " + b.Full);
           Check(w != (k == 0 ? b.Readying : b.Making), "both threads make the same");
           Set(k, w);
-          width[k] = w; left[k] = Cost(w) * (k == 0 ? 1 : 2);
+          width[k] = w;
+          bool kept = (b.Kept & w) != 0;
+          left[k] = kept ? 0.01 : Cost(w) * (k == 0 ? 1 : 2);
+          heavy[k] = w == 8192 && !kept;
+          Check(!(heavy[0] && heavy[1]), "two of 8192 made at once");
+          if (kept) Read++;
           Begun.Add((k == 1, at[k], w));
         }
         double next = Enumerable.Range(0, 2).Where(k => at[k] >= 0).Select(k => left[k]).DefaultIfEmpty(0).Min();
@@ -47,8 +59,13 @@ namespace Nova.ViewerCases {
         Now += next;
         for (int k = 0; k < 2; k++) {
           if (at[k] < 0 || (left[k] -= next) > 1e-9) continue;
-          Bodies[at[k]].Have = Math.Max(Bodies[at[k]].Have, width[k]);
+          GlobePlan.Body b = Bodies[at[k]];
+          b.Have = Math.Max(b.Have, width[k]);
+          if (width[k] >= GlobePlan.Coarse) b.Kept |= width[k];
+          if (Takes(at[k], width[k])) worn[at[k]] = Math.Max(worn[at[k]], width[k]);
+          else GlobePlan.Fail(b, width[k], worn[at[k]]);
           Set(k, 0);
+          heavy[k] = false;
           at[k] = -1;
         }
       }
@@ -137,6 +154,47 @@ namespace Nova.ViewerCases {
         }
         bench.Finish();
         Check(to.Have == to.Full, "not full in the end");
+      }
+      return null;
+    }
+
+    // A later start, with the same looked at: all of it is on disk.
+    public static string Later() {
+      var random = new Random(9);
+      for (int round = 0; round < 300; round++) {
+        var bench = new Bench(random, 1 + random.Next(16));
+        foreach (GlobePlan.Body b in bench.Bodies) { b.Disc = random.NextDouble() < 0.5 ? 0 : 3000 * random.NextDouble(); b.Soon = random.Next(4) == 0; }
+        bench.Finish();
+        var later = new Bench(random, bench.Bodies.Count);
+        for (int i = 0; i < later.Bodies.Count; i++) {
+          GlobePlan.Body was = bench.Bodies[i], b = later.Bodies[i];
+          b.Full = was.Full; b.Disc = was.Disc; b.Soon = was.Soon; b.Kept = was.Kept;
+        }
+        later.Finish();
+        Check(later.Read == later.Begun.Count, "one made that was kept, or that a finer one kept does for");
+        for (int i = 0; i < later.Bodies.Count; i++) Check(later.Bodies[i].Have >= bench.Bodies[i].Have, "coarser than the last time: " + later.Bodies[i].Have + " and " + bench.Bodies[i].Have);
+      }
+      return null;
+    }
+
+    // Globes Unity does not take: now and then, or never those of a width.
+    public static string Failing() {
+      var random = new Random(10);
+      for (int round = 0; round < 200; round++) {
+        var bench = new Bench(random, 1 + random.Next(16));
+        foreach (GlobePlan.Body b in bench.Bodies) { b.Disc = 3000 * random.NextDouble(); b.Soon = random.Next(4) == 0; }
+        uint least = GlobePlan.First << random.Next(6);
+        var full = bench.Bodies.Select(b => b.Full).ToList();
+        int never = random.Next(bench.Bodies.Count), once = 0;
+        bench.Takes = (i, w) => i == never ? w < least : i != 0 || once++ > 0;
+        bench.Finish();
+        for (int i = 0; i < bench.Bodies.Count; i++) {
+          GlobePlan.Body b = bench.Bodies[i];
+          uint best = i == never ? Math.Min(full[i], least / 2) : full[i];
+          if (best < GlobePlan.First) best = 0;
+          Check(bench.Worn(i) >= Math.Min(best, b.Disc * Math.PI), "a planet wears one of " + bench.Worn(i) + " that could have one of " + best);
+        }
+        Check(bench.Begun.Count(b => b.at == never) < 40, "tried for ever");
       }
       return null;
     }

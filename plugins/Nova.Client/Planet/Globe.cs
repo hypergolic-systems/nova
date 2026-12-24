@@ -134,6 +134,7 @@ namespace Nova.Client.Planet {
       }
       Look();
       var clock = Stopwatch.StartNew();
+      bool stepped = false;
       do {
         if (taking == null) {
           lock (ready) {
@@ -141,15 +142,26 @@ namespace Nova.Client.Planet {
             taking = ready.Dequeue();
           }
         }
+        // One that would hold the frame up by itself has it to itself.
+        bool alone = taking.Long;
+        if (alone && stepped) return;
+        stepped = true;
         bool more = false;
         try {
           more = taking.Step();
-        } finally {
-          if (!more) {
-            nt_globe_free(taking.View);
-            taking = null;
+        } catch (Exception e) {
+          Log.Error("globes: Unity did not take " + taking.Globe.Name + "'s of " + taking.View->Width + " pixels: " + e);
+          taking.Drop();
+          lock (plans) {
+            GlobePlan.Fail(taking.Globe.Plan, taking.View->Width, taking.Globe.Worn);
+            Monitor.PulseAll(plans);
           }
         }
+        if (!more) {
+          nt_globe_free(taking.View);
+          taking = null;
+        }
+        if (alone) return;
       } while (clock.Elapsed.TotalMilliseconds < TakeMs);
     }
 
@@ -202,6 +214,7 @@ namespace Nova.Client.Planet {
           StockColour = m.GetTexture("_MainTex"), StockNormal = m.GetTexture("_BumpMap"), StockTint = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white,
         };
         globe.Plan.Full = Full(ground.Body);
+        for (uint w = GlobePlan.Coarse; w <= globe.Plan.Full; w *= 2) if (nt_globe_kept(Text(globe.Name), w, Plain, Text(keep))) globe.Plan.Kept |= w;
         globes[ground.Body] = globe;
         inOrder.Add(globe);
         plans.Add(globe.Plan);
@@ -230,12 +243,17 @@ namespace Nova.Client.Planet {
             Making(m, m.Width);
             g = inOrder[m.At];
           }
-          uint made = Make(g, m);
+          Outcome made;
+          try {
+            made = Make(g, m);
+          } catch (Exception e) {
+            Log.Error("globes: " + g.Name + "'s of " + m.Width + " pixels: " + e);
+            made = Outcome.Failed;
+          }
           lock (plans) {
             Making(m, 0);
-            // One that cannot be made is not tried again.
-            if (made == 0) g.Plan.Full = g.Plan.Have = Math.Max(g.Plan.Have, 1);
-            else if (made != GivenUp) g.Plan.Have = Math.Max(g.Plan.Have, made);
+            if (made == Outcome.Failed) GlobePlan.Fail(g.Plan, m.Width, g.Plan.Have);
+            if (made == Outcome.Made) g.Plan.Have = Math.Max(g.Plan.Have, m.Width);
             m.At = -1;
             Monitor.PulseAll(plans);
           }
@@ -248,27 +266,28 @@ namespace Nova.Client.Planet {
       if (m.Ahead) plans[m.At].Readying = width; else plans[m.At].Making = width;
     }
 
-    // How many pixels round it was made; 0 if it could not be.
-    const uint GivenUp = uint.MaxValue;
-    uint Make(Globe g, Maker m) {
-      uint width = m.Width, full = g.Plan.Full;
-      byte[] name = Text(g.Name), at = Text(keep);
-      // What is kept is read sooner than less is made.
-      if (width < GlobePlan.Coarse && nt_globe_kept(name, GlobePlan.Coarse, Plain, at)) width = GlobePlan.Coarse;
-      else if (width > GlobePlan.Coarse && nt_globe_kept(name, full, Plain, at)) width = full;
-      // The first and the middle one are only until there is another.
-      bool passing = width < GlobePlan.Coarse || (width == GlobePlan.Middle && width < full);
+    enum Outcome { Made, GivenUp, Failed }
+    Outcome Make(Globe g, Maker m) {
+      // The first is only until there is another; the rest are kept.
+      bool passing = m.Width < GlobePlan.Coarse;
       // The library's own choice of threads, or half as many.
       uint threads = m.Ahead ? (uint)Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4)) : 0u;
-      View* view = nt_globe(name, width, threads, Plain, passing ? null : at, m.Stop);
+      View* view = nt_globe(Text(g.Name), m.Width, threads, Plain, passing ? null : Text(keep), m.Stop);
       if (view == null) {
-        if (Volatile.Read(ref *m.Stop) != 0) return GivenUp;
-        Log.Error("globes: " + g.Name + "'s could not be made");
-        return 0;
+        if (Volatile.Read(ref *m.Stop) != 0) return Outcome.GivenUp;
+        Log.Error("globes: " + g.Name + "'s of " + m.Width + " pixels could not be made");
+        return Outcome.Failed;
       }
-      var made = new Taking(this, g, view);
+      Taking made;
+      try {
+        made = new Taking(this, g, view);
+      } catch {
+        nt_globe_free(view);
+        throw;
+      }
+      if (!passing) lock (plans) if (nt_globe_kept(Text(g.Name), m.Width, Plain, Text(keep))) g.Plan.Kept |= m.Width;
       lock (ready) ready.Enqueue(made);
-      return width;
+      return Outcome.Made;
     }
     uint Plain => format == TextureFormat.BC7 ? 0u : 1u;
     static byte[] Text(string s) => Encoding.UTF8.GetBytes(s + "\0");
@@ -283,6 +302,10 @@ namespace Nova.Client.Planet {
       public readonly View* View;
       readonly Globes owner;
       readonly Globe globe;
+      public Globe Globe => globe;
+      // Whether the next step is one Unity takes long over, whatever it is
+      // given at a time: a large map's room, and sending it.
+      public bool Long => View->MapBytes > PieceBytes && (step == 0 || step == 2 || step == 3 || step == 5);
       // The mesh as Unity takes it, made on the bake's thread.
       readonly Vector3[] at, up;
       readonly Vector4[] tangent;
@@ -356,8 +379,21 @@ namespace Nova.Client.Planet {
         Texture2D oldColour = globe.Colour, oldNormal = globe.Normal;
         Mesh oldMesh = globe.Mesh;
         globe.Colour = colour; globe.Normal = normal; globe.Mesh = mesh; globe.Worn = View->Width;
-        if (owner.shown) Dress(globe);
-        if (oldColour != null) { Destroy(oldColour); Destroy(oldNormal); Destroy(oldMesh); }
+        // The globe's from here on.
+        colour = normal = null; mesh = null;
+        try {
+          if (owner.shown) Dress(globe);
+        } finally {
+          if (oldColour != null) { Destroy(oldColour); Destroy(oldNormal); Destroy(oldMesh); }
+        }
+      }
+
+      // Frees what was made of it, when it is not to be worn.
+      public void Drop() {
+        if (colour != null) Destroy(colour);
+        if (normal != null) Destroy(normal);
+        if (mesh != null) Destroy(mesh);
+        colour = normal = null; mesh = null;
       }
     }
 
