@@ -227,8 +227,9 @@ fn orbital_energy(ctx: &mut Ctx, id: u32) -> Result<f64> {
 }
 
 /// End a vessel whole: put it 50 m below its ground (DevSetMotion), where
-/// KSP's backstop finds it and reports it (BelowTerrain, architecture
-/// §5.10) and the server destroys it, every part with it.
+/// the server destroys it, every part with it: on KSP's ground once KSP's
+/// backstop has reported it (BelowTerrain, architecture §5.10), on its own by
+/// itself.
 fn bury(ctx: &mut Ctx, id: u32) -> Result<()> {
     let s = nova(ctx, "snapshot", json!({}))?;
     let m = s["vessels"].as_array().and_then(|a| a.iter().find(|m| f(&m["vessel"]) as u32 == id)).cloned().ok_or_else(|| anyhow!("no snapshot of vessel {id}"))?;
@@ -1234,7 +1235,9 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     let apart = dist(vec3(&ksp_vessel(&all, rocket)?["position"]), vec3(&ksp_vessel(&all, bystander)?["position"]));
     ctx.check(apart > 1_000.0 && apart < nova_server::core::BUBBLE_ENTER, format!("{apart:.0} m apart: in range, so both are materialised"))?;
 
-    ctx.step("the rocket is destroyed whole: buried, KSP reports it below its ground and the server destroys it");
+    // Null where the ground is KSP's.
+    let servers_ground = !nova(ctx, "planet", json!({}))?.is_null();
+    ctx.step("the rocket is destroyed whole: buried, the server destroys it");
     let root = root_of(ctx, rocket)?;
     let notices_before = f(&status(ctx)?["notices"]);
     let below_before = f(&nova(ctx, "terrain", json!({}))?["below_terrain_sent"]);
@@ -1242,7 +1245,7 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     let s = wait_status(ctx, "the server to choose", 30, |s| s["server_active"] == bystander)?;
     ctx.check(s["scene"] == "FLIGHT", "the flight goes on")?;
     let below = f(&nova(ctx, "terrain", json!({}))?["below_terrain_sent"]) - below_before;
-    ctx.check(below >= 1.0, format!("KSP's backstop reported it ({below} BelowTerrain)"))?;
+    ctx.check((below >= 1.0) != servers_ground, format!("KSP's backstop reported it if the ground is KSP's, and only then ({below} BelowTerrain; the server's own ground: {servers_ground})"))?;
     crate::nova::wait_vessels(ctx, "KSP to fly the bystander", 30, |v| v["ksp_active"] == bystander)?;
     ui.sync()?;
     ctx.check(ui.session.is_some_and(|s| s.active_vessel == bystander) && !ui.vessels.contains_key(&rocket), "no piece of the wreck can be controlled: the server flies the controllable vessel standing nearby, and KSP follows")?;
@@ -1255,7 +1258,7 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     check_same_world(ctx, &mut ui, "after the break-up")?;
 
     ctx.step("then the bystander is destroyed too: nothing controllable is left");
-    // (Each burial is reported by the mod as a warning: the two expected.)
+    // (Each burial KSP reports is a warning of the mod's: two, or none.)
     std::thread::sleep(Duration::from_secs(3));
     bury(ctx, bystander)?;
     arrive(ctx, "TRACKSTATION")?;
@@ -1291,7 +1294,7 @@ fn wreck(ctx: &mut Ctx) -> Result<()> {
     }
 
     enter(ctx, "SPACECENTER")?;
-    crate::nova::finish_expecting(ctx, log_from, warnings + 2.0, &["is below its ground: destroyed"])
+    crate::nova::finish_expecting(ctx, log_from, warnings + if servers_ground { 0.0 } else { 2.0 }, &["is below its ground: destroyed"])
 }
 
 // ---- fleet/bodies -----------------------------------------------------------------
