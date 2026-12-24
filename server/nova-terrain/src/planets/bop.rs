@@ -210,7 +210,10 @@ fn bop_land(planet: &Planet, dir: V, detail: &mut Detail) -> BopLand {
         if let Some(up) = c.up {
             shape = shape + up;
         }
-        (pale, near) = (c.bright, c.near);
+        // The finest of it went farther than the rays, and lies in drifts.
+        let drifts = 0.60 + 0.9 * mask(s + 31, p, 9_000.0, 4);
+        let far = 0.62 * drifts * away_from(p, *PALE, r).step(42_000.0, 7_000.0).v;
+        (pale, near) = (c.bright.max(far.clamp(0.0, 1.0)), c.near);
     }
     let tone = mask(s + 30, p, 27_000.0, 5);
     BopLand { shape, crest, fallen, shelf: yard.v, fresh, floors: floor.max(0.7 * deep) * (1.0 - fallen) * (1.0 - clean), pale, near, tone }
@@ -329,7 +332,7 @@ fn bop_ground(planet: &Planet, dir: V, land: &BopLand, detail: &mut Detail) -> S
         .lay(7, 0.75 * floors)
         .lay(1, 0.92 * laid)
         .lay(6, 0.8 * fresh)
-        .lay(2, 0.85 * frayed.edge(dusted, 0.25))
+        .lay(2, 0.85 * (0.6 * dusted + 0.4 * frayed.edge(dusted, 0.9)))
         .lay(4, 0.85 * stone)
         .lay(2, 0.7 * w * smoothstep(0.05, 0.4, bones))
         .weights();
