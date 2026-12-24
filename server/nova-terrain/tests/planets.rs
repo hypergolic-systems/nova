@@ -1296,7 +1296,7 @@ fn eves_landforms_are_not_torn() {
 /// Laythe's rings, its volcanoes and banks, and the edge of its ice.
 #[test]
 fn laythes_landforms_are_not_torn() {
-    for zone in ["Banks", "Shallows", "Volcanoes", "Peaks", "Shores", "Dunes"] {
+    for zone in ["Banks", "Shallows", "Volcanoes", "Peaks", "Shores", "Dunes", "Polar Ice"] {
         no_tears("Laythe", &in_zone("Laythe", zone, 300));
         no_tears("Laythe", &across_the_edge("Laythe", zone, 100));
     }
@@ -1351,6 +1351,32 @@ fn laythe_is_an_ocean_with_ice_at_its_poles() {
     }
     let sea = spread(20_000).filter(|d| t.height(*d) < 0.0).count();
     assert!(sea > 16_000, "{sea} of 20000 places are sea");
+}
+
+/// And the ice stands on a shelf: where it ends the bed is not far down, or
+/// its edge is a cliff as high as the sea is deep, which a coarse patch draws
+/// anywhere within its cell.
+#[test]
+fn laythes_ice_ends_over_a_shelf() {
+    let t = terrain("Laythe");
+    let walks = across_the_edge("Laythe", "Polar Ice", 150);
+    assert!(!walks.is_empty());
+    let mut edges = 0;
+    for (middle, bearing, _, _) in walks {
+        let east = normalize([-middle[1], middle[0], 0.0]);
+        let (s, c) = bearing.to_radians().sin_cos();
+        let go = add(scale(east, s), scale(cross(middle, east), c));
+        let heights: Vec<f64> = (-300..=300).map(|i| t.height(normalize(add(middle, scale(go, i as f64 * 10.0 / t.planet().radius_m))))).collect();
+        for w in heights.windows(11) {
+            // On the ice, and in the sea next to it for the next 100 m.
+            if w[0] > 0.0 && w[1] < 0.0 {
+                edges += 1;
+                let deepest = w.iter().fold(0.0f64, |a, h| a.min(*h));
+                assert!(deepest > -100.0, "{deepest} m within 100 m of the ice's edge");
+            }
+        }
+    }
+    assert!(edges > 50, "{edges} edges");
 }
 
 /// Whoever looks for the nearest of places scattered one to a cell must find

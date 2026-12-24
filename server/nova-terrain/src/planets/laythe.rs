@@ -174,6 +174,9 @@ static VOLCANOES: LazyLock<Vec<Volcano>> = LazyLock::new(|| {
 /// The empty side, that Jool stands over.
 static DEGRASSE: LazyLock<V> = LazyLock::new(|| direction(9.0, 15.5));
 const BED_M: f64 = -1_750.0;
+/// Where the shelf under the ice comes up from the deep, as `ice` counts: some
+/// two kilometres of ground, for its edge is frayed.
+const SHELF_M: f64 = -9_500.0;
 
 fn laythe_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let land = laythe_land(planet, dir, detail);
@@ -390,6 +393,10 @@ fn laythe_ground(planet: &Planet, dir: V, land: &LaytheLand, detail: &mut Detail
 
     // Sea ice: a sheet some metres out of the water, cracked, with ridges
     // where its plates have met.
+    // It lies on a shelf, which runs out some way under the open sea.
+    if ice > SHELF_M {
+        h = h.max(lerp(BED_M - 1_000.0, -40.0 + 6.0 * mottled, smoothstep(SHELF_M, 0.3 * SHELF_M, ice)));
+    }
     let sheet = if ice > -400.0 { smoothstep(-25.0, 0.0, ice) * smoothstep(40.0, 5.0, h) } else { 0.0 };
     if sheet > 0.0 {
         let plates = mask_field(s + 95, p, 5_200.0, 3, 0.5).distance(3e-5).v.abs();
