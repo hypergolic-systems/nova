@@ -49,7 +49,8 @@ public static class Build {
       EditorUtility.CompressCubemapTexture(cube, TextureFormat.DXT5, UnityEditor.TextureCompressionQuality.Normal);
       cube.filterMode = FilterMode.Trilinear;
       cube.wrapMode = TextureWrapMode.Clamp;
-      cube.anisoLevel = 8;
+      // The shader's own: see Level in GasGiant.cginc.
+      cube.anisoLevel = 1;
       Keep(cube, asset);
     }
     string tile = From("detail"), to = "Assets/Nova/Detail.asset";
@@ -59,7 +60,7 @@ public static class Build {
     var flat = new Texture2D(n, n, TextureFormat.RGBA32, true, true) { name = "Detail" };
     flat.SetPixels(Colours(t, 0, n * n));
     flat.Apply(true);
-    EditorUtility.CompressTexture(flat, TextureFormat.DXT1, UnityEditor.TextureCompressionQuality.Best);
+    EditorUtility.CompressTexture(flat, TextureFormat.DXT5, UnityEditor.TextureCompressionQuality.Best);
     flat.filterMode = FilterMode.Trilinear;
     flat.wrapMode = TextureWrapMode.Repeat;
     flat.anisoLevel = 8;

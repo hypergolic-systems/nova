@@ -9,7 +9,8 @@
 //!   base.raw    six faces of a cube (+X -X +Y -Y +Z -Z): warmth, brightness
 //!               and height of small clouds, turbulence, tone
 //!   storms.raw  the same of the storms: warmth, tone, height, cover
-//!   detail.raw  a tile, streaks along x: streaks, billows, wisps, 255
+//!   detail.raw  a tile, streaks along x: streaks, billows, wisps, and how high
+//!               heaped cloud stands
 mod noise;
 
 use noise::*;
@@ -256,11 +257,11 @@ fn storms(planet: &Planet, p: V) -> [f64; 4] {
             let along = smooth(0.2, 1.0, west) * (1.0 - smooth(1.6, 4.0, west));
             let across = 1.0 - smooth(0.15, 0.75, (side - 0.45 - sway).abs());
             let b = noise([e * 2.6 + 0.8 * rag, n * 2.2 + sway * 2.0, 1.5], seed + 3, [0; 3]) + 0.6 * noise([e * 6.0, n * 5.0 + rag, 2.5], seed + 4, [0; 3]);
-            let w = along * across * smooth(-0.15, 0.5, b) * s.wake * 0.75;
+            let w = along * across * smooth(-0.35, 0.25, b) * s.wake * 0.92;
             if w > cover {
                 cover = w;
-                tone = 0.60 + 0.35 * b;
-                height = 0.5 + 0.4 * b;
+                tone = 0.40 + 0.75 * b;
+                height = 0.5 + 0.55 * b;
                 warm = 0.54;
             }
         }
@@ -269,8 +270,34 @@ fn storms(planet: &Planet, p: V) -> [f64; 4] {
     r
 }
 
-/// Of a tile: streaks drawn out along x, billows, and long wisps.
-fn detail(u: f64, v: f64) -> [f64; 3] {
+/// Domes about scattered middles, `n` by `n` to a tile: the highest at a place.
+fn domes(x: f64, y: f64, n: i64, seed: u32) -> f64 {
+    let (x, y) = (x * n as f64, y * n as f64);
+    let mut high: f64 = 0.0;
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let (a, b) = (x.floor() as i64 + i, y.floor() as i64 + j);
+            let any = |k: u32| {
+                let mut h = (a.rem_euclid(n) as u32).wrapping_mul(0x9E37_79B1) ^ (b.rem_euclid(n) as u32).wrapping_mul(0x85EB_CA77) ^ (seed + k).wrapping_mul(0xC2B2_AE3D);
+                h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+                h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
+                (h ^ (h >> 15)) as f64 / u32::MAX as f64
+            };
+            let (dx, dy) = (a as f64 + any(0) - x, b as f64 + any(1) - y);
+            // Some large, some hardly there.
+            let size = 0.55 + 0.45 * any(2);
+            let dome = size * (1.0 - (dx * dx + dy * dy) / (size * size)).max(0.0).sqrt();
+            // Together where they meet, with a soft crease.
+            let k = 0.12;
+            let t = (0.5 + 0.5 * (dome - high) / k).clamp(0.0, 1.0);
+            high = high * (1.0 - t) + dome * t + k * t * (1.0 - t);
+        }
+    }
+    high
+}
+
+/// Of a tile: streaks drawn out along x, billows, long wisps, and heaps.
+fn detail(u: f64, v: f64) -> [f64; 4] {
     let at = |x: f64, y: f64, nx: i64, ny: i64, seed: u32| noise([x * nx as f64, y * ny as f64, 0.5], seed, [nx, ny, 0]);
     let bend = 0.026 * at(u, v, 2, 3, 300) + 0.008 * at(u, v, 5, 6, 301);
     let slide = 0.05 * at(u, v, 2, 5, 303) + 0.012 * at(u, v, 4, 11, 304);
@@ -283,7 +310,11 @@ fn detail(u: f64, v: f64) -> [f64; 3] {
         billow += size * (0.42 - 1.6 * at(x + 0.6 * bend, y + 0.6 * slide, 7 * k, 9 * k, 320 + i as u32).abs());
         wisp += size * at(x + 0.4 * slide, y, 2 * k, 17 * k, 330 + i as u32);
     }
-    [streak, billow, wisp]
+    // Heaps on heaps, pushed about, higher in some places than in others.
+    let push = |a: i64, seed: u32| 0.016 * at(u, v, a, a, seed) + 0.006 * at(u, v, 3 * a, 3 * a, seed + 1);
+    let (x, y) = (u + push(6, 340), v + push(6, 342));
+    let heap = 0.9 * at(u, v, 3, 4, 344) + domes(x, y, 7, 350) + 0.42 * domes(x, y, 17, 351) + 0.19 * domes(x, y, 41, 352) + 0.09 * domes(x, y, 97, 353);
+    [streak, billow, wisp, heap]
 }
 
 fn byte(x: f64) -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 }
@@ -326,15 +357,15 @@ fn main() {
     if only.is_none_or(|o| o == "detail") {
         // About a half in the mean, so that from far off it comes to nothing,
         // and each as strong as the others.
-        let all = rows(DETAIL, DETAIL, |j, o: &mut [[f64; 3]]| {
+        let all = rows(DETAIL, DETAIL, |j, o: &mut [[f64; 4]]| {
             for (i, o) in o.iter_mut().enumerate() { *o = detail((i as f64 + 0.5) / DETAIL as f64, (j as f64 + 0.5) / DETAIL as f64); }
         });
         let count = all.len() as f64;
-        let mean: V = std::array::from_fn(|k| all.iter().map(|c| c[k]).sum::<f64>() / count);
-        let spread: V = std::array::from_fn(|k| (all.iter().map(|c| (c[k] - mean[k]).powi(2)).sum::<f64>() / count).sqrt());
+        let mean: [f64; 4] = std::array::from_fn(|k| all.iter().map(|c| c[k]).sum::<f64>() / count);
+        let spread: [f64; 4] = std::array::from_fn(|k| (all.iter().map(|c| (c[k] - mean[k]).powi(2)).sum::<f64>() / count).sqrt());
         out("detail", all.iter().map(|c| {
-            let v: V = std::array::from_fn(|k| 0.5 + 0.17 * (c[k] - mean[k]) / spread[k]);
-            [byte(v[0]), byte(v[1]), byte(v[2]), 255]
+            let v: [f64; 4] = std::array::from_fn(|k| 0.5 + 0.17 * (c[k] - mean[k]) / spread[k]);
+            v.map(byte)
         }).collect());
         eprintln!("detail {:.1?}", start.elapsed());
     }

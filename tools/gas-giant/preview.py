@@ -7,6 +7,7 @@
 and drawn without Unity or a display, to work on its look: seconds a round.
 
   preview.py <textures dir> <out dir> [view ...]     NOVA_JOOL_SIZE=1280x800
+                                                     NOVA_JOOL_DEVICE=1: another of EGL's devices
 
 What KSP draws is Unity's to say: build.sh draw, and KSP itself."""
 import math, os, re, sys, time
@@ -42,7 +43,8 @@ def shader():
 #define atan2 atan
 #define samplerCUBE uniform samplerCube
 #define sampler2D uniform sampler2D
-#define texCUBEgrad textureGrad
+#define texCUBElod(s, v) textureLod(s, (v).xyz, (v).w)
+#define tex2Dlod(s, v) textureLod(s, (v).xy, (v).w)
 #define tex2Dgrad textureGrad
 """
     return head + src + """
@@ -62,7 +64,7 @@ void main() {
 
 def cube(ctx, file):
     a = np.fromfile(file, np.uint8); n = int(round(math.sqrt(a.size / 24)))
-    t = ctx.texture_cube((n, n), 4, a.tobytes()); t.build_mipmaps(); t.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR); t.anisotropy = 8; return t
+    t = ctx.texture_cube((n, n), 4, a.tobytes()); t.build_mipmaps(); t.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR); return t
 
 def views():
     lines = [l.split() for l in open(os.path.join(here, "views.txt")) if l.strip() and l[0] != "#"]
@@ -75,7 +77,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     all_ = views(); names = names or list(all_)
     w, h = map(int, os.environ.get("NOVA_JOOL_SIZE", "1280x800").split("x"))
-    ctx = moderngl.create_standalone_context(backend="egl")
+    ctx = moderngl.create_standalone_context(backend="egl", device_index=int(os.environ.get("NOVA_JOOL_DEVICE", "0")))
     prog = ctx.program(vertex_shader="#version 330\nin vec2 at; void main() { gl_Position = vec4(at, 0, 1); }", fragment_shader=shader())
     quad = ctx.vertex_array(prog, [(ctx.buffer(np.array([-1, -1, 3, -1, -1, 3], "f4").tobytes()), "2f", "at")])
     def put(n, v):

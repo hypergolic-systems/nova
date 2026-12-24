@@ -40,6 +40,7 @@ public static class Tests {
       Light(s);
       Fall(s);
       Steady(s);
+      Faces(s);
       Hides(s);
     }
     if (failed > 0) throw new Exception(failed + " checks failed");
@@ -77,14 +78,14 @@ public static class Tests {
     Check(Mean(night) < 3, "it is dark in the clouds at midnight: " + Mean(night));
   }
 
-  // From space to the planet's own level: nothing jumps, least of all where
+  // Down over the clouds and to the planet's own level: nothing jumps, least of all where
   // the eye goes through the deck.
   static void Fall(Stage s) {
     foreach (float pitch in new[] { -60f, -5f, 30f }) {
       double before = -1, worst = 0;
       float where = 0;
       int bad = 0;
-      for (float h = 56000; h > 44000; h -= 40) {
+      for (float h = 76000; h > 44000; h -= 40) {
         var c = Seen(s, 5, 0, h, 60, pitch, 60, 0, 50, 0);
         double now = Mean(c);
         if (now < 2) bad++;
@@ -102,6 +103,37 @@ public static class Tests {
       var a = Seen(s, 5, 0, h, 60, -30, 60, 0, 50, 0);
       var b = Seen(s, 5, 0, h + 1, 60, -30, 60, 0, 50, 0);
       Check(Most(a, b) <= 6, "a metre higher at " + h / 1000 + " km changes no pixel by more than " + Most(a, b) + " of 255");
+    }
+  }
+
+  // Where two faces of the clouds' cube meet nothing shows. Its levels are each
+  // painted a tone of their own here: were another taken for the pixels on the
+  // edge, they would stand out.
+  static void Faces(Stage s) {
+    var clouds = (Cubemap)s.planet.Material.GetTexture("_Base");
+    var storms = s.planet.Material.GetTexture("_Storms");
+    var levels = new Cubemap(clouds.width, TextureFormat.RGBA32, true) { filterMode = clouds.filterMode, anisoLevel = clouds.anisoLevel, wrapMode = clouds.wrapMode };
+    var none = new Cubemap(1, TextureFormat.RGBA32, false);
+    for (int f = 0; f < 6; f++) {
+      none.SetPixels(new[] { Color.clear }, CubemapFace.PositiveX + f);
+      for (int m = 0; m < levels.mipmapCount; m++) levels.SetPixels(Enumerable.Repeat(new Color(0.5f, 0.5f, 0f, m / (levels.mipmapCount - 1f)), Math.Max(1, (clouds.width >> m) * (clouds.width >> m))).ToArray(), CubemapFace.PositiveX + f, m);
+    }
+    levels.Apply(false);
+    none.Apply(false);
+    try {
+      s.planet.Material.SetTexture("_Base", levels);
+      s.planet.Material.SetTexture("_Storms", none);
+      int worst = 0;
+      foreach (float latitude in new[] { 0f, 35f, 50f }) foreach (float away in new[] { 7e6f, 24e6f }) {
+        Color32[] c = Seen(s, latitude, 45, away, 0, -90, away > 1e7f ? 32 : 50, 0, 45, 0);
+        for (int y = 100; y < 200; y++) for (int x = 190; x < 290; x++) worst = Mathf.Max(worst, Mathf.Abs(c[y * 480 + x].g - c[y * 480 + x + 1].g), Mathf.Abs(c[y * 480 + x].g - c[y * 480 + 480 + x].g));
+      }
+      Check(worst <= 5, "no edge between the faces of the clouds' cube: neighbours differ by " + worst + " of 255 at most");
+    } finally {
+      s.planet.Material.SetTexture("_Base", clouds);
+      s.planet.Material.SetTexture("_Storms", storms);
+      UnityEngine.Object.DestroyImmediate(levels);
+      UnityEngine.Object.DestroyImmediate(none);
     }
   }
 
