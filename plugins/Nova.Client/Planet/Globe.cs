@@ -66,6 +66,11 @@ namespace Nova.Client.Planet {
       public uint Worn;
       public Renderer Renderer;
       public MeshFilter Filter;
+      // The baked mesh, whose radius is 1000, against the body in the units
+      // of the globe's transform. Those are stock's meshes', and stock's are
+      // of radius 1000 for some bodies and about 100 for others (Vall, Bop,
+      // Gilly, Pol).
+      public float Size;
       public Texture2D Colour, Normal;
       public Mesh Mesh;
       // What stock had there, for the test hook's comparison.
@@ -212,6 +217,7 @@ namespace Nova.Client.Planet {
         Material m = r.material;
         var globe = new Globe {
           Ground = ground, Name = ground.Body.bodyName, Renderer = r, Filter = f, StockMesh = f.sharedMesh,
+          Size = (float)(ground.Body.Radius * ScaledSpace.InverseScaleFactor / (1000.0 * scaled.transform.lossyScale.x)),
           StockColour = m.GetTexture("_MainTex"), StockNormal = m.GetTexture("_BumpMap"), StockTint = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white,
         };
         globe.Plan.Full = Full(ground.Body);
@@ -329,7 +335,7 @@ namespace Nova.Client.Planet {
         at = new Vector3[n]; up = new Vector3[n]; tangent = new Vector4[n]; uv = new Vector2[n];
         for (int i = 0; i < n; i++) {
           Vertex v = view->Vertices[i];
-          at[i] = v.Position; up[i] = v.Normal; tangent[i] = v.Tangent; uv[i] = StockUv(v.Uv);
+          at[i] = v.Position * globe.Size; up[i] = v.Normal; tangent[i] = v.Tangent; uv[i] = StockUv(v.Uv);
         }
         indices = new int[view->IndexCount];
         for (int i = 0; i < indices.Length; i++) indices[i] = view->Indices[i];
