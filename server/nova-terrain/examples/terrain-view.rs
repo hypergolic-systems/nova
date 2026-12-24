@@ -189,8 +189,8 @@ fn picture(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec
         .map(|i| {
             let (x, y) = (i % w * 2, i / w * 2);
             let v = scale([(0, 0), (1, 0), (0, 1), (1, 1)].iter().fold([0.0; 3], |s, (dx, dy)| add(s, big[(y + dy) * w * 2 + x + dx].map(|c| c.min(4.0)))), 0.25);
-            // Bright things roll off, as on film.
-            v.map(|c| if c < 0.6 { c } else { 0.6 + 0.4 * (1.0 - (-(c - 0.6) / 0.4).exp()) })
+            // Lava is brighter than a picture can be: it rolls off, as on film.
+            v.map(|c| if c < 0.9 { c } else { 0.9 + 0.1 * (1.0 - (-(c - 0.9) / 0.1).exp()) })
         })
         .collect()
 }
@@ -298,8 +298,10 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
                         } else {
                             1.0
                         };
-                        // The sky lights what faces it.
-                        out[i] = scale(ground_colour(t, &mat, n, up), rough * (1.7 * light + (0.03 + 0.16 * air * smoothstep(-0.1, 0.2, dot(up, sun))) * (0.5 + 0.5 * dot(n, up))));
+                        // The sky lights what faces it. As in KSP, which works in
+                        // gamma space, light falls on the colour as it is seen.
+                        let light = rough * (light + (0.06 + 0.18 * air * smoothstep(-0.1, 0.2, dot(up, sun))) * (0.5 + 0.5 * dot(n, up)));
+                        out[i] = ground_colour(t, &mat, n, up).map(|c| (c.max(0.0).powf(1.0 / 2.2) * light).powf(2.2));
                         let hot: Option<[Molten; 3]> = lava.as_ref().and_then(|l| Some([l[(tri[0] % count) as usize]?, l[(tri[1] % count) as usize]?, l[(tri[2] % count) as usize]?]));
                         if let Some(hot) = hot {
                             let w = [k0 * z, k1 * z, k2 * z];
