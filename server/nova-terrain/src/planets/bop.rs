@@ -25,7 +25,7 @@ pub fn bop() -> Planet {
         seed: SEED,
         max_relief_m: 30_000.0,
         dark_rock: false,
-        zones: &["Slopes", "Peaks", "Ridges", "Valley", "Poles", "Pale Crater"],
+        zones: &["Split Faces", "Ridges", "Debris Floors", "Pale Crater"],
         palette: [
             // Brown dust, what lies in the valleys, the pale crater's dust, red
             // brown, rock, old dark ground, bare tops, the floors of craters.
@@ -299,12 +299,12 @@ fn bop_ground(planet: &Planet, dir: V, land: &BopLand, detail: &mut Detail) -> S
     let wear = 0.07 * smoothstep(0.12, 0.50, steep);
     let (cut, slope) = detail.erode(s + 40, p, dir, shape.g, 0.0, 900.0, 5, wear);
     h += cut + broken_where_steep(s + 41, p, 11.0, length(slope), detail.steepest(length(slope), 900.0, 5, wear), detail);
-    let (small, new) = craters(s + 11, dir, r, LAW, 850.0, 11.0, detail, |_, _| 0.42);
+    let (small, new) = craters(s + 11, dir, r, LAW, 850.0, 14.0, detail, |_, _| 0.42);
     let hit = 1.0 - 0.7 * calm;
     h += small * hit;
     fresh = fresh.max(0.6 * new * hit);
     // The floors are heaps and hollows of what fell, all of them low.
-    h += (1.0 - 0.8 * shelf) * (detail.fbm(s + 12, p, 1_300.0, 24.0 * (1.0 - 0.45 * fallen), 9, 0.50) + detail.broken(s + 13, p, 60.0, 2.2, 5, 0.52));
+    h += (1.0 - 0.8 * shelf) * (detail.fbm(s + 12, p, 1_300.0, 24.0 * (1.0 - 0.45 * fallen), 7, 0.50) + detail.broken(s + 13, p, 60.0, 2.2, 4, 0.52));
 
     // Some of what fell was large.
     let (up, stone) = boulders(s + 70, dir, r, 110.0, 6, 0.42 * fallen * smoothstep(-0.25, 0.25, tone + 0.1), detail);
@@ -337,14 +337,10 @@ fn bop_ground(planet: &Planet, dir: V, land: &BopLand, detail: &mut Detail) -> S
         .lay(2, 0.7 * w * smoothstep(0.05, 0.4, bones))
         .weights();
     let zone = if near > 0.5 {
-        5
-    } else if dir[2].abs() > 0.915 {
-        4
-    } else if fallen > 0.4 {
         3
-    } else if crest > 0.8 {
+    } else if fallen > 0.4 {
         2
-    } else if shape.v > 14_500.0 {
+    } else if crest > 0.8 {
         1
     } else {
         0
