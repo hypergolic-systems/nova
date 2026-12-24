@@ -5,7 +5,7 @@ import time
 
 from mac import BenchError, say
 
-BODIES = {"Kerbin": (1, 600e3), "Mun": (2, 200e3), "Duna": (6, 320e3)}
+BODIES = {"Kerbin": (1, 600e3), "Mun": (2, 200e3), "Eve": (5, 700e3), "Duna": (6, 320e3)}
 RATES = [1, 5, 10, 50, 100, 1000, 10000, 100000]  # stock's, by index
 
 
@@ -56,7 +56,7 @@ class Nova:
         """The server has no command for the clock: it is warped there."""
         for _ in range(60):
             away = self.d("bench_sun", body=p["body"], latitude=p["lat"], longitude=p["lon"], elevation=elevation, set=False)
-            day = {"Kerbin": 21600, "Mun": 138984, "Duna": 65518}[p["body"]]
+            day = {"Kerbin": 21600, "Mun": 138984, "Eve": 81662, "Duna": 65518}[p["body"]]
             if away < 30 or away > day - day / 60:
                 break
             index = max(i for i, r in enumerate(RATES) if r <= max(1, away / 3))
@@ -90,6 +90,11 @@ class Nova:
 
     def count_afresh(self):
         self.hook("planet", reset="true")
+
+    def switch(self, name, on):
+        said = self.hook(name, on="true" if on else "false")
+        time.sleep(0.5)
+        return said
 
     def extra(self):
         return {"nova": self.hook("planet")}

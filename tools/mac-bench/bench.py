@@ -198,7 +198,7 @@ def limited_by(row):
     return "CPU" if max(row["gpu_use"]) < 90 else "GPU (not its pixels)"
 
 
-HEAD = f"{'place':<12}{'above m':>8}{'pass':>5}{'mean':>8}{'median':>8}{'95 %':>7}{'99 %':>7}{'worst':>7}{'main':>7}{'all CPU':>8}{'GPU %':>7}{'small':>7}  limit"
+HEAD = f"{'place':<14}{'above m':>8}{'pass':>5}{'mean':>8}{'median':>8}{'95 %':>7}{'99 %':>7}{'worst':>7}{'main':>7}{'all CPU':>8}{'GPU %':>7}{'small':>7}  limit"
 
 
 def line(row):
@@ -213,7 +213,7 @@ def line(row):
         notes.append("others at work: " + ", ".join(f"{n} {c:.0f} %" for c, n in row["machine"]["others_cpu"]))
     if abs(row["view"]["sun_elevation"] - SUN) > 5:
         notes.append(f"Sun at {row['view']['sun_elevation']:.0f}")
-    return (f"{row['place']:<12}{row['above']:>8.0f}{row['pass']:>5}{row['mean']:>8.1f}{row['median']:>8.1f}{row['p95']:>7.1f}{row['p99']:>7.1f}{row['worst']:>7.1f}"
+    return (f"{row['place']:<14}{row['above']:>8.0f}{row['pass']:>5}{row['mean']:>8.1f}{row['median']:>8.1f}{row['p95']:>7.1f}{row['p99']:>7.1f}{row['worst']:>7.1f}"
             f"{main:>7}{process:>8}{gpu:>7}{small:>7}  {limited_by(row)} {'; '.join(notes)}").rstrip()
 
 
@@ -245,9 +245,17 @@ def run(args):
                 for above in p["heights"]:
                     name = f"{args.out}/{args.install}-{p['name']}-{above:.0f}.png"
                     row = measure(ksp, world, p, above, args, name if n == 1 else None, small=n == 1 and not args.no_small)
-                    row["pass"] = n
-                    rows.append(row)
-                    print(line(row), flush=True)
+                    rows_of = [row]
+                    if args.without:
+                        row["switch"] = world.switch(args.without, True)
+                        said = world.switch(args.without, False)
+                        rows_of.append(measure(ksp, world, {**p, "name": p["name"] + "-off"}, above, args, name.replace(".png", "-off.png") if n == 1 else None, small=n == 1 and not args.no_small))
+                        rows_of[1]["switch"] = said
+                        world.switch(args.without, True)
+                    for row in rows_of:
+                        row["pass"] = n
+                        rows.append(row)
+                        print(line(row), flush=True)
                     json.dump(result, open(f"{args.out}/{args.install}.json", "w"))
                 for name in MOTIONS if args.motion and not p["orbit"] else ():
                     row = move(ksp, world, p, name)
@@ -272,6 +280,12 @@ def table(result, path):
         f.write(f"{result['install']}, {result['began']}; ms a frame; main, all CPU: processor time a frame; small: mean in a {SMALL[0]}x{SMALL[1]} window\n")
         f.write(json.dumps(result.get("info")) + "\n\n" + HEAD + "\n")
         f.writelines(line(r) + "\n" for r in rows)
+        if any(name + "-off" == other for name, _ in spread for other, _ in spread):
+            f.write("\nWhat was switched off takes, ms a frame, by the mean of the passes:\n")
+            for (name, above), m in spread.items():
+                off = spread.get((name + "-off", above))
+                if off:
+                    f.write(f"{name:<14}{above:>8.0f}  {sum(m) / len(m) - sum(off) / len(off):7.2f}\n")
         f.write("\nMean of each pass, and how far apart they are:\n")
         for (name, above), m in spread.items():
             if len(m) > 1:
@@ -297,6 +311,7 @@ def main():
     r.add_argument("--seconds", type=float, default=15)
     r.add_argument("--no-small", action="store_true", help="leave out the small window")
     r.add_argument("--running", action="store_true", help="leave the clock running: physics, and a craft that stands there")
+    r.add_argument("--without", metavar="HOOK", help="measure each view a second time, as <place>-off, with this switched off (`nova op=<HOOK> on=false`): globe_air")
     r.add_argument("--motion", action="store_true", help="also fly down onto each place, and low over it")
     for name in ("start", "info", "stop", "cmd"):
         s = sub.add_parser(name)
