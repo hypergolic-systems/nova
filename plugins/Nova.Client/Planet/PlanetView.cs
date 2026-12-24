@@ -427,19 +427,68 @@ namespace Nova.Client.Planet {
       return true;
     }
 
-    // Craft this high over the ground are not on it yet, m (a craft's place is
-    // its middle, up to some tens of metres above its feet).
-    const double StandM = 50.0;
+    // Ground is got ready under craft lower than this, m: before they are on it.
+    const double StandM = 40.0;
+    // Round a craft's box, m: legs, which reach out of it, and its motion
+    // until its box is next looked at.
+    const float StandRoundM = 3f;
     // For the test hooks.
     internal static bool NoneStand;
+    // The box round each craft's parts, in the axes of its root.
+    sealed class Box { public int Parts; public float At; public Bounds Of; }
+    readonly Dictionary<Vessel, Box> boxes = new Dictionary<Vessel, Box>();
+    readonly List<Vessel> gone = new List<Vessel>();
+    static readonly Dictionary<string, Bounds> partBoxes = new Dictionary<string, Bounds>();
+
+    static Bounds PartBox(Part part) {
+      if (part.partInfo == null || part.partInfo.partPrefab == null) return new Bounds(Vector3.zero, Vector3.one);
+      if (!partBoxes.TryGetValue(part.partInfo.name, out Bounds b)) partBoxes[part.partInfo.name] = b = Nova.Client.Install.BoxOf(part.partInfo.partPrefab);
+      return b;
+    }
+
+    static Vector3 Corner(Bounds b, int i) => b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
+
+    Bounds BoxOf(Vessel vessel) {
+      if (!boxes.TryGetValue(vessel, out Box box)) boxes[vessel] = box = new Box { Parts = -1 };
+      if (box.Parts == vessel.parts.Count && now - box.At < 1f && now >= box.At) return box.Of;
+      Matrix4x4 to = vessel.transform.worldToLocalMatrix;
+      var of = new Bounds(Vector3.zero, Vector3.zero);
+      foreach (Part part in vessel.parts) {
+        if (part == null) continue;
+        Bounds own = PartBox(part);
+        Matrix4x4 m = to * part.transform.localToWorldMatrix;
+        for (int i = 0; i < 8; i++) of.Encapsulate(m.MultiplyPoint3x4(Corner(own, i)));
+      }
+      box.Parts = vessel.parts.Count; box.At = now; box.Of = of;
+      return of;
+    }
+
+    // Where craft stand, for the tree: the circle on the ground round the box
+    // of each.
     void Stand(PatchTree tree) {
       tree.Standing.Clear();
-      if (!HighLogic.LoadedSceneIsFlight || NoneStand) return;
-      foreach (Vessel vessel in FlightGlobals.VesselsLoaded) {
+      if (!HighLogic.LoadedSceneIsFlight || NoneStand) { boxes.Clear(); return; }
+      List<Vessel> loaded = FlightGlobals.VesselsLoaded;
+      foreach (Vessel known in boxes.Keys) if (known == null || !loaded.Contains(known)) gone.Add(known);
+      foreach (Vessel v in gone) boxes.Remove(v);
+      gone.Clear();
+      foreach (Vessel vessel in loaded) {
         if (vessel.mainBody != ground.Body) continue;
-        Vector3d at = InBody(ground.Body, vessel.transform.position), up = at.normalized;
-        double surface = ground.Radius(up);
-        tree.Standing.Add(V(up * (surface + Math.Max(0.0, Math.Abs(at.magnitude - surface) - StandM))));
+        Vector3d root = InBody(ground.Body, vessel.transform.position), up = root.normalized;
+        // Far up its box does not matter.
+        if (root.magnitude - ground.Info.Radius > ground.Info.MaxRelief + 1000.0) continue;
+        Bounds box = BoxOf(vessel);
+        Vector3d middle = InBody(ground.Body, vessel.transform.TransformPoint(box.center));
+        up = middle.normalized;
+        double round = 0.0, low = 0.0;
+        for (int i = 0; i < 8; i++) {
+          Vector3d c = InBody(ground.Body, vessel.transform.TransformPoint(Corner(box, i))) - middle;
+          double high = Vector3d.Dot(c, up);
+          low = Math.Min(low, high);
+          round = Math.Max(round, (c - up * high).magnitude);
+        }
+        double surface = ground.Radius(up), above = middle.magnitude + low - surface;
+        tree.Standing.Add(new PatchTree.Footprint { Middle = V(up * surface), Radius = round + StandRoundM, Off = Math.Max(0.0, above - StandM) });
       }
     }
 

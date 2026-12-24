@@ -85,6 +85,7 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: beside a cave's opening a patch keeps all its cells", PatchCases.Pinned);
       Run("Nova's ground: a patch goes to its parent's shape by the rule, without a jump", PatchCases.Shape);
       Run("Nova's ground: under a craft it is the finest, in its own shape", PatchCases.Stands);
+      Run("Nova's ground: it comes to that little by little as a craft lands, moves and leaves", PatchCases.Lands);
       Run("Nova's ground: at most two levels between neighbours, building or not", PatchCases.Neighbours);
       Run("Nova's ground: all that can be seen is drawn, from built patches", PatchCases.Whole);
       Run("Nova's ground: an eye at rest gets its view and keeps it", PatchCases.Settles);

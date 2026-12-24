@@ -286,7 +286,7 @@ namespace Nova.ViewerCases {
           // 0.5 m or so a frame, the craft along another way; some of it with
           // the camera where a craft begins to count.
           ground.Tree.Standing.Clear();
-          ground.Tree.Standing.Add(Above(20 - i * 3e-5, 33.0 + i * 3e-5, 0));
+          ground.Tree.Standing.Add(Craft(Above(20 - i * 3e-5, 33.0 + i * 3e-5, 0), 5));
           ground.Frame(Above(20 + (cliff > 0 ? 0.13 : 0) + i * 5e-5, 33 + i * 2e-5, 700), new Vec3(0, 1, 0));
           foreach (PatchNode p in ground.Tree.Drawn) {
             if (p.Key.Level < 8 || !was.TryGetValue(p, out float last)) continue;
@@ -297,10 +297,9 @@ namespace Nova.ViewerCases {
           foreach (PatchNode p in ground.Tree.Drawn) was[p] = p.Morph;
         }
       }
-      // The craft moves 0.44 m a frame, which counts 1.7 times, and parts from
-      // the camera by 0.84, which counts 1.5 times; the smallest patches take
-      // their parents' shape over 15 m.
-      Check(most < 1.7 * 0.44 / 15 + 1.5 * 0.84 / 15 + 0.005, "a jump of " + most + " from one frame to the next");
+      // The craft moves 0.44 m a frame. The camera, 0.6 m a frame, counts for
+      // the smallest patches, which take their parents' shape over 15 m.
+      Check(most < 0.44 / PatchTree.StandStep + 0.6 / 15 + 0.005, "a jump of " + most + " from one frame to the next");
       return Say(looked + " patches kept from frame to frame, at most " + most.ToString("F3") + " in one");
     }
 
@@ -363,34 +362,106 @@ namespace Nova.ViewerCases {
       return Say("of " + looked + " patches said to stay " + stay + " did");
     }
 
-    // Wherever the camera is within its reach of a craft, what the craft
-    // stands on is the server's ground: the finest patches in their own shape.
+    static PatchTree.Footprint Craft(Vec3 at, double radius, double off = 0) => new PatchTree.Footprint { Middle = at, Radius = radius, Off = off };
+
+    static void Axes(Vec3 at, out Vec3 up, out Vec3 east, out Vec3 north) {
+      up = at * (1 / at.Length);
+      east = up.Cross(new Vec3(0, 1, 0)); east = east * (1 / east.Length);
+      north = east.Cross(up);
+    }
+
+    // However far off the camera is, what each craft stands on is the server's
+    // ground: the finest patches in their own shape, all over its footprint.
+    // Only there: the rest is drawn as if no craft were.
     public static string Stands() {
       var random = new Random(23);
       int most = 0;
-      for (int n = 0; n < 60; n++) {
-        double lat = 140 * random.NextDouble() - 70, lon = 360 * random.NextDouble();
-        Vec3 craft = Above(lat, lon, 0);
+      for (int n = 0; n < 80; n++) {
+        // Some over a cube's edge and corner.
+        double lat = n % 5 == 0 ? 35.2 + 0.1 * random.NextDouble() : 140 * random.NextDouble() - 70, lon = n % 5 == 0 ? 45 + 0.001 * (random.NextDouble() - 0.5) : 360 * random.NextDouble();
+        Vec3 first = Above(lat, lon, 0);
+        Axes(first, out Vec3 up, out Vec3 east, out Vec3 north);
         double away = n % 3 == 0 ? 1950 : 30 + 1900 * random.NextDouble(), high = 0.05 + 0.9 * random.NextDouble(), round = 2 * Math.PI * random.NextDouble();
-        Vec3 up = craft * (1 / craft.Length), east = up.Cross(new Vec3(0, 1, 0)); east = east * (1 / east.Length);
-        Vec3 eye = craft + (up * high + (east * Math.Cos(round) + east.Cross(up) * Math.Sin(round)) * Math.Sqrt(1 - high * high)) * away;
-        int Settle(Ground g) {
+        Vec3 eye = first + (up * high + (east * Math.Cos(round) + north * Math.Sin(round)) * Math.Sqrt(1 - high * high)) * away;
+        Vec3 On(Vec3 about, double within) {
+          double a = 2 * Math.PI * random.NextDouble(), r = within * Math.Sqrt(random.NextDouble());
+          Vec3 at = about + (east * Math.Cos(a) + north * Math.Sin(a)) * r;
+          return at * (Radius / at.Length);
+        }
+        var crafts = new List<PatchTree.Footprint> { Craft(first, 3 + 20 * random.NextDouble()) };
+        while (crafts.Count < 1 + n % 4) {
+          Vec3 at = On(first, 400);
+          if ((at - eye).Length < PatchTree.StandFrom) crafts.Add(Craft(at, 3 + 20 * random.NextDouble()));
+        }
+        void Settle(Ground g) {
           int frames = 0;
           do { g.Frame(eye, eye * -1); Check(g.Tree.Steps() <= 2, "more than two levels apart"); Check(++frames < 400, "never settles"); } while (!g.Tree.Settled);
-          return g.Tree.Drawn.Count;
         }
         var with = new Ground(0.2, 2);
-        with.Tree.Standing.Add(craft);
+        with.Tree.Standing.AddRange(crafts);
+        Settle(with);
         var bare = new Ground(0.2, 2);
-        most = Math.Max(most, Settle(with) - Settle(bare));
-        for (int i = 0; i < 50; i++) {
-          double a = 2 * Math.PI * random.NextDouble(), r = 25 * Math.Sqrt(random.NextDouble());
-          Vec3 at = craft + (east * Math.Cos(a) + east.Cross(up) * Math.Sin(a)) * r;
-          PatchNode p = with.Tree.DrawnAt(at * (1 / at.Length));
-          Check(p != null && p.Key.Level == with.Tree.MaxLevel && p.Morph == 0, r + " m from a craft " + away + " m off: " + (p == null ? "nothing" : p.Key + " with " + p.Morph + " of its parent's shape"));
+        Settle(bare);
+        foreach (PatchTree.Footprint craft in crafts)
+          for (int i = 0; i < 50; i++) {
+            Vec3 at = On(craft.Middle, craft.Radius);
+            PatchNode p = with.Tree.DrawnAt(at * (1 / at.Length));
+            Check(p != null && p.Key.Level == with.Tree.MaxLevel && p.Morph == 0, "under a craft " + away + " m off: " + (p == null ? "nothing" : p.Key + " with " + p.Morph + " of its parent's shape"));
+          }
+        int more = with.Tree.Drawn.Count - bare.Tree.Drawn.Count;
+        most = Math.Max(most, more / crafts.Count);
+        // It touches at most four of the finest, and of each size above.
+        Check(more <= crafts.Count * 3 * 4 * 8, more + " patches more for " + crafts.Count + " craft");
+        // A finest patch no craft is near, in ground that is coarser without
+        // the craft, is only its parent's shape.
+        foreach (PatchNode p in with.Tree.Drawn) {
+          if (p.Key.Level != with.Tree.MaxLevel || crafts.Any(c => (p.Middle - c.Middle).Length < p.Side + c.Radius + PatchTree.StandStep)) continue;
+          PatchNode o = bare.Tree.DrawnAt(p.Middle * (1 / p.Middle.Length));
+          if (o != null && o.Key.Level < p.Key.Level) Check(PatchTree.Few(p.Morph), p.Key + " is drawn in full for a craft that is not near it");
         }
       }
-      return Say("at most " + most + " patches more");
+      return Say("at most " + most + " patches more for each craft");
+    }
+
+    // A craft that comes down, moves over the ground and takes off again, far
+    // from the camera: the ground under it changes little by little, never by
+    // a level at once. Beside it a patch may be split for its finer
+    // neighbour's sake, which is one level.
+    public static string Lands() {
+      double most = 0, beside = 0;
+      int finest = 0;
+      foreach (double away in new[] { 200.0, 700.0, 1800.0 }) {
+        var ground = new Ground(0.2, 0);
+        Vec3 start = Above(20, 33, 0);
+        Axes(start, out Vec3 up, out Vec3 east, out Vec3 north);
+        Vec3 eye = start + (up + north * 2) * (away / Math.Sqrt(5));
+        var was = new Dictionary<int, double>();
+        for (int i = -100; i < 1500; i++) {
+          double off = i < 0 ? 1000 : i < 500 ? 80 - 0.2 * i : i < 1000 ? 0 : 0.2 * (i - 1000);
+          Vec3 at = start + east * (i < 500 ? 0 : i < 1000 ? 0.2 * (i - 500) : 100);
+          ground.Tree.Standing.Clear();
+          ground.Tree.Standing.Add(Craft(at, 6, Math.Max(0, off)));
+          ground.Frame(eye, eye * -1);
+          for (int k = 0; k < 90; k++) {
+            Vec3 place = start + east * (3 * (k % 15) + 0.5) + north * (9 * (k / 15) - 25);
+            PatchNode p = ground.Tree.DrawnAt(place * (1 / place.Length));
+            // The level whose shape the ground has there.
+            double shape = p.Key.Level - p.Morph;
+            if (shape == ground.Tree.MaxLevel) finest++;
+            if (i > 0 && was.TryGetValue(k, out double last)) {
+              double change = Math.Abs(shape - last);
+              if ((place - at).Length < 6 + PatchTree.StandStep) most = Math.Max(most, change);
+              else beside = Math.Max(beside, change);
+            }
+            was[k] = shape;
+          }
+        }
+      }
+      Check(finest > 0, "never the finest");
+      // 0.2 m a frame; new patches come a frame or two late.
+      Check(most < 4 * 0.2 / PatchTree.StandStep, "a jump of " + most + " levels");
+      Check(beside <= 1, "a jump of " + beside + " levels beside it");
+      return Say("at most " + most.ToString("F3") + " of a level in one frame, beside it " + beside.ToString("F3"));
     }
 
     // By every other corner a patch is the same surface, once each corner left
