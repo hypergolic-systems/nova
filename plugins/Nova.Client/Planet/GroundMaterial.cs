@@ -73,11 +73,18 @@ namespace Nova.Client.Planet {
         m.SetVector("_Lawn", new Vector4(1.35f, 1.20f, 1.25f, 0f));
       }
       m.SetFloat("_PlanetRadius", (float)info.Radius);
-      // Stock's own sky says what the air is; a body without one has none.
-      AtmosphereFromGround sky = ground.Body.scaledBody != null ? ground.Body.scaledBody.GetComponentInChildren<AtmosphereFromGround>(true) : null;
-      if (sky != null) Air.Set(m, ground.Info.Radius, sky.waveLength, sky.scaleToApply > 0f ? sky.scaleToApply : 1.025f, look.NearAir);
+      SetAir(m, ground);
       SetOpacity(m, 1f);
       return m;
+    }
+
+    // The air a body is seen through; whether it has any. Stock's own sky says
+    // what it is.
+    public static bool SetAir(Material m, NovaTerrain.Ground ground) {
+      AtmosphereFromGround sky = ground.Body.scaledBody != null ? ground.Body.scaledBody.GetComponentInChildren<AtmosphereFromGround>(true) : null;
+      if (sky == null) return false;
+      Air.Set(m, ground.Info.Radius, sky.waveLength, sky.scaleToApply > 0f ? sky.scaleToApply : 1.025f, (Looks.Of(ground.Body.bodyName) ?? Looks.Of("Mun")).NearAir);
+      return true;
     }
 
     // The plain ground is for a weak graphics card whose player has not asked

@@ -217,5 +217,36 @@ namespace Nova.ViewerCases {
       }
       return null;
     }
+
+    // The haze over a planet as it is seen: the ground's own, and what of the
+    // globe's shows past the ground.
+    public static string Haze() {
+      var random = new Random(12);
+      for (int round = 0; round < 500; round++) {
+        double radius = 2e5 + 5e5 * random.NextDouble(), from = radius * (0.03 + 0.2 * random.NextDouble()), to = from + radius * (0.03 + 0.3 * random.NextDouble());
+        double step = radius / 100, last = 1;
+        for (double h = 0; h < 2 * radius; h += step) {
+          double ground = GlobeFade.Ground(h, from, to), air = GlobeFade.Air(h, to, radius), seen = ground + (1 - ground) * air;
+          Check(ground <= 0 || Math.Abs(seen - 1) < 1e-9, "at " + h + " m, with " + ground + " of the ground, " + seen + " of the haze");
+          Check(seen <= last && last - seen <= 0.03, "the haze goes from " + last + " to " + seen + " in a hundredth of the radius");
+          last = seen;
+        }
+        Check(last == 0, "from afar the globe is not the map's");
+      }
+      return null;
+    }
+
+    public static string Lowered() {
+      double last = GlobeFade.Size(1);
+      Check(GlobeFade.Size(0) == 1, "with the ground gone the globe is not its own size");
+      for (double ground = 1; ground >= 0; ground -= 0.001) {
+        double size = GlobeFade.Size(ground);
+        Check(size <= 1 && (ground < GlobeFade.LoweredTo || size == 1 - GlobeFade.Lowered), "behind " + ground + " of the ground it is " + size);
+        // A tenth of a pixel at most, a kilometre up or so.
+        Check(size >= last && size - last < 1e-5, "it jumps from " + last + " to " + size);
+        last = size;
+      }
+      return null;
+    }
   }
 }

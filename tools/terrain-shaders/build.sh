@@ -15,6 +15,7 @@
 #   build.sh sea-test, sea-draw    as test and draw, for the sea
 #   build.sh lava, lava-test, lava-draw    and for the lava
 #   build.sh cave       the glow in caves (bundles makes it too)
+#   build.sh air        the air before a globe (bundles makes it too); air-test
 #
 # Bundles: target/terrain-shaders/bundles/{linux,macos,windows}/nova-terrain,
 # each holding "Terrain" (Shader), "Albedo" and "Normal" (Texture2DArray).
@@ -140,9 +141,15 @@ lava_bundles() {
   done
 }
 cave_bundles() {
-  unity CaveBuild.Bundles -nographics
+  unity SmallBuild.Bundles -nographics
   for p in linux macos windows; do
     install -D "$project/Bundles/cave-$p/nova-cave" "$out/bundles/$p/nova-cave"
+  done
+}
+air_bundles() {
+  unity SmallBuild.AirBundles -nographics
+  for p in linux macos windows; do
+    install -D "$project/Bundles/air-$p/nova-air" "$out/bundles/$p/nova-air"
   done
 }
 lava_view() { # as sea_view
@@ -155,6 +162,8 @@ lava_view() { # as sea_view
 
 case "${1:-bundles}" in
   cave) cave_bundles ;;
+  air) air_bundles ;;
+  air-test) unity AirTests.All -force-glcore ;;
   lava) lava_bundles ;;
   lava-test) lava_skin; unity LavaBuild.Test -force-glcore ;;
   lava-draw) # and the names of those to draw, else all
@@ -194,6 +203,7 @@ case "${1:-bundles}" in
     sea_bundles
     lava_bundles
     cave_bundles
+    air_bundles
     "$here/../gas-giant/build.sh" # Jool's
     ls -l "$out"/bundles/*/nova-terrain
     ;;
@@ -225,5 +235,5 @@ case "${1:-bundles}" in
     done
     ls -l "$out"/bundles-scans/*/nova-terrain
     ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

@@ -66,6 +66,8 @@ namespace Nova.Client.Planet {
       public uint Worn;
       public Renderer Renderer;
       public MeshFilter Filter;
+      // Drawn in its place near the planet.
+      public GlobeAir Near;
       // The baked mesh, whose radius is 1000, against the body in the units
       // of the globe's transform. Those are stock's meshes', and stock's are
       // of radius 1000 for some bodies and about 100 for others (Vall, Bop,
@@ -118,17 +120,21 @@ namespace Nova.Client.Planet {
     // After stock's ScaledSpaceFader has set a globe's own opacity. Stock's
     // comes in while its ground is still whole and is partly clear where the
     // ground begins to fade, so that black shows through both. Ours is whole
-    // wherever the ground is not.
+    // wherever the ground is not, and near the planet it is another that stands
+    // in for it (GlobeAir.cs).
     public static void Fade(ScaledSpaceFader fader) {
       if (fader.r == null || instance == null) return;
-      if (!instance.globes.ContainsKey(fader.celestialBody)) {
+      if (!instance.globes.TryGetValue(fader.celestialBody, out Globe g)) {
         if (PlanetView.Covers(fader.celestialBody)) fader.r.enabled = false;
         return;
       }
-      if (FlightGlobals.currentMainBody != fader.celestialBody || MapView.MapIsEnabled) return;
-      bool behind = PlanetView.Covers(fader.celestialBody);
+      if (FlightGlobals.currentMainBody != fader.celestialBody || MapView.MapIsEnabled) { g.Near.Show(false); return; }
+      float ground = PlanetView.Opacity(fader.celestialBody);
+      double air = PlanetView.AirOver(fader.celestialBody);
+      bool behind = ground >= 1f, near = !behind && (ground > 0f || air > 0.0);
       fader.r.enabled = !behind;
       if (!behind) fader.r.material.SetFloat(fader.floatName, 1f);
+      g.Near.Show(near, GlobeFade.Size(ground), air);
     }
 
     void Update() {
@@ -222,6 +228,7 @@ namespace Nova.Client.Planet {
         };
         globe.Plan.Full = Full(ground.Body);
         for (uint w = GlobePlan.Coarse; w <= globe.Plan.Full; w *= 2) if (nt_globe_kept(Text(globe.Name), w, Plain, Text(keep))) globe.Plan.Kept |= w;
+        globe.Near = new GlobeAir(ground, r, f);
         globes[ground.Body] = globe;
         inOrder.Add(globe);
         plans.Add(globe.Plan);

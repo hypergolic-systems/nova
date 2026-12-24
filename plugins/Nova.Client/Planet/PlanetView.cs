@@ -144,6 +144,13 @@ namespace Nova.Client.Planet {
     public static float Opacity(CelestialBody body) =>
       instance != null && instance.covered && instance.ground != null && instance.ground.Body == body && !MapView.MapIsEnabled ? instance.opacity : 0f;
 
+    // How much of the ground's air the globe behind it wears (GlobeFade.cs).
+    public static double AirOver(CelestialBody body) {
+      Camera camera = HighLogic.LoadedSceneIsFlight && instance != null ? Eye() : null;
+      Globe g = camera != null ? instance.globes.Find(o => o.Ground.Body == body) : null;
+      return g == null ? 0.0 : GlobeFade.Air((camera.transform.position - body.position).magnitude - g.Ground.Info.Radius, g.FadeTo, g.Ground.Info.Radius);
+    }
+
     static Camera Eye() {
       if (HighLogic.LoadedSceneIsFlight) return FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
       return HighLogic.LoadedScene == GameScenes.SPACECENTER ? Camera.main : null;
@@ -181,7 +188,7 @@ namespace Nova.Client.Planet {
     double HideTo(NovaTerrain.Ground at) => globes.Find(g => g.Ground == at)?.HideTo ?? 0.0;
 
     static float OpacityAt(Globe g, double altitude) =>
-      g == null ? 0f : (float)Math.Max(0.0, Math.Min(1.0, (g.FadeTo - altitude) / Math.Max(1.0, g.FadeTo - g.FadeFrom)));
+      g == null ? 0f : (float)GlobeFade.Ground(altitude, g.FadeFrom, g.FadeTo);
 
     void Draw(Camera camera, long memory) {
       now = Time.realtimeSinceStartup;

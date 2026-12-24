@@ -322,7 +322,7 @@ plugins/                # KSP mods (C#, .NET Framework 4.8)
                         #   (each part's mesh assembly, for the server's aerodynamics), TestHooks.cs
                         #   Planet/: Nova's own planets drawn (NOVA_TERRAIN=nova): PatchTree and PatchPool (the
                         #   ground's patches), Judgement (what may be hidden), GroundChanges (edits), Globe (from
-                        #   afar), Sea, Lava, StockTerrain (stock's switched off), Watch (holes in the drawn ground)
+                        #   afar), GlobeFade and GlobeAir (the ground going over into it, and its air there), Sea, Lava, StockTerrain (stock's switched off), Watch (holes in the drawn ground)
   Nova.Client.Waterfall/  # Waterfall's engine, RCS, gimbal and air controllers fed from the server (Bridge.cs, Controllers.cs);
                         #   separate so Nova.Client loads, and refuses, without Waterfall
   Nova.ViewerCases/     # net8.0 console: Viewer/ (Realtime.cs: the UDP channel, its receive thread and tagged input;
