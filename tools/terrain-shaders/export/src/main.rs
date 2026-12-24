@@ -15,7 +15,8 @@ const PERIOD: f64 = 12_500.0;
 fn select(t: &Terrain, eye: V, ahead: V, out: &mut Vec<PatchKey>, key: PatchKey) {
     let r = t.planet().radius_m;
     let side = PatchKey::side(key.level) * r;
-    let middle = scale(key.centre(), r + if key.level > 4 { t.sample(key.centre(), side).height_m } else { 0.0 });
+    // On the ground, as the client's: on a small moon that is far from the ball.
+    let middle = scale(key.centre(), r + t.sample(key.centre(), side).height_m);
     let most = t.planet().max_relief_m;
     let (away, bound) = (sub(middle, eye), side * 0.75 + most.min(side * 0.5));
     let d = length(away);
