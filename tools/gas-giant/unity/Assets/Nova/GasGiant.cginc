@@ -169,11 +169,14 @@ Clouds CloudsAt(float3 p, float3 dx, float3 dy, float3 look, float near) {
   float2 bend = float2(c.warm - 0.5, c.height) * 0.10 + slant * (c.height * 0.0016 * TILE_A);
   float3 fa = Detail(la, 1.0, bend), fb = Detail(lb, 1.0, bend);
   float3 f = lerp(fa, fb, w);
-  float fine = lerp(f.x, f.y * 1.2, smoothstep(0.35, 0.85, c.rough));
+  // Billows where it is rough, and toward a pole, where the tile lies flat and
+  // its streaks would run across the wind.
+  float billows = max(smoothstep(0.35, 0.85, c.rough), smoothstep(0.955, 0.985, abs(p.y)));
+  float fine = lerp(f.x, f.y * 1.2, billows);
   // A little way toward the Sun, longer shadows as it sinks.
   float2 step_ = sun * (0.0011 * TILE_A / max(up, 0.25));
   float3 g = lerp(Detail(la, 1.0, bend + step_), Detail(lb, 1.0, bend + step_), w);
-  float beside = lerp(g.x, g.y * 1.2, smoothstep(0.35, 0.85, c.rough));
+  float beside = lerp(g.x, g.y * 1.2, billows);
   c.relief = beside - fine;
 
   // Small clouds, and thin ones high over all.
@@ -182,7 +185,7 @@ Clouds CloudsAt(float3 p, float3 dx, float3 dy, float3 look, float near) {
   float2 lean = slant * (fine * 0.0010 * TILE_B);
   float3 small = Detail(at, TILE_B / TILE_A, lean + bend * 3.0);
   float3 next = Detail(at, TILE_B / TILE_A, lean + bend * 3.0 + sun * (0.00011 * TILE_B / max(up, 0.25)));
-  float knots = 0.15 + 0.55 * c.rough, tiny = lerp(small.x, small.y, knots), tinier = lerp(next.x, next.y, knots);
+  float knots = max(0.15 + 0.55 * c.rough, smoothstep(0.955, 0.985, abs(p.y))), tiny = lerp(small.x, small.y, knots), tinier = lerp(next.x, next.y, knots);
   float2 high = slant * (_Heights.w * TILE_A * 0.71);
   float2 thrown = sun * (_Heights.w * TILE_A * 0.71 / max(up, 0.2));
   c.wisp = Detail(at, 0.71, high).z;
@@ -279,7 +282,7 @@ float4 GasGiant(float3 eye, float3 look, float3 lookX, float3 lookY) {
     float day = max(cosine, 0.0), open = Unshaded(p);
     // Cloud is no matt ball: flatter in the middle, darker to the limb.
     float lit = pow(day + 0.004, 0.82) * pow(out_ + 0.03, 0.10) * open;
-    lit *= clamp(1.0 - c.relief * (1.7 + 1.2 * (1.0 - day)), 0.30, 1.8);
+    lit *= clamp(1.0 - c.relief * (1.7 + 0.3 * (1.0 - day)), 0.30, 1.8);
     lit *= 1.0 - 0.42 * smoothstep(0.05, 0.42, c.shade);
     colour = Paint(c);
     float veil = 0.34 * smoothstep(0.06, 0.40, c.wisp);
