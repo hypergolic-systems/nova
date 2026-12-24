@@ -1,6 +1,6 @@
 # Ike from the places of its stock pictures, or near them.
-FOV=48 view ike-globe-a Ike 50 90 0 0 --lat 0.00 --lon 0.00 --alt 208000 --heading 0 --pitch -90
-FOV=48 view ike-globe-b Ike 50 90 0 0 --lat 0.00 --lon -180.00 --alt 208000 --heading 0 --pitch -90
+FOV=48 view ike-globe-a Ike 32 80 0 0 --lat 0.00 --lon 0.00 --alt 208000 --heading 0 --pitch -90
+FOV=48 view ike-globe-b Ike 32 80 0 0 --lat 0.00 --lon -180.00 --alt 208000 --heading 0 --pitch -90
 FOV=60 view ike-30km-a Ike 55 70 0 0 --lat -25.43 --lon -70.00 --alt 30000 --heading 0 --pitch -48
 FOV=60 view ike-30km-b Ike 55 70 0 0 --lat 9.57 --lon 178.00 --alt 30000 --heading 0 --pitch -39
 FOV=60 view ike-3km-eastern-ridge Ike 55 70 0 0 --lat 19.09 --lon 178.29 --alt 2000 --heading 0 --pitch -1
