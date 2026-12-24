@@ -177,6 +177,79 @@ pub fn scattered(seed: u64, dir: V, radius_m: f64, cell_m: f64, mut f: impl FnMu
     }
 }
 
+/// One piece of a surface broken into pieces ([`piece`]).
+pub struct Piece {
+    /// Metres to its nearest edge.
+    pub edge_m: f64,
+    pub hash: u64,
+    /// From its middle to the place, m.
+    pub from: V,
+}
+/// The piece `p` lies on, of a surface broken into pieces about `size_m`
+/// across: that of the nearest of the middles, of which every cell that wide
+/// has one. In cells, a middle is at `middle` of the cell's number and a lot
+/// from 0 to 1 along each axis, and inside its cell. Edges are straight; for
+/// others bend `p` first. What stands on a piece must come to nothing at its
+/// edge.
+///
+/// The nearest may be two cells away, as may the one across the nearest edge:
+/// one place in eight thousand where middles lie anywhere in their cells, next
+/// to none where they keep an eighth of it from its sides. Whoever looks only
+/// in the 27 cells about a place has a step in the ground where such a one
+/// comes in: a cliff on calm ground.
+pub fn piece(seed: u64, p: V, size_m: f64, middle: impl Fn(f64, f64) -> f64) -> Piece {
+    let q = scale(p, 1.0 / size_m);
+    let base = q.map(floor);
+    // From a cell's middle to `q`, its square, and the cell's hash.
+    let of = |c: [i64; 3]| {
+        let h = hash(seed, base[0] + c[0], base[1] + c[1], base[2] + c[2]);
+        let off: V = std::array::from_fn(|i| q[i] - middle((base[i] + c[i]) as f64, (h >> (21 * i) & 0x1f_ffff) as f64 / 2_097_152.0));
+        (off, dot(off, off), h)
+    };
+    // The square of how far away the nearest corner of a cell is, by axis, for
+    // the cells from two before to two after.
+    let gap: [[f64; 5]; 3] = std::array::from_fn(|i| {
+        let t = q[i] - base[i] as f64;
+        [t + 1.0, t, 0.0, 1.0 - t, 2.0 - t].map(|d| d * d)
+    });
+    // The cells beyond the 27 that come within a distance.
+    let beyond = |within: f64, f: &mut dyn FnMut([i64; 3])| {
+        for z in -2..=2i64 {
+            for y in -2..=2i64 {
+                let side = gap[1][(y + 2) as usize] + gap[2][(z + 2) as usize];
+                if side >= within * within {
+                    continue;
+                }
+                for x in -2..=2i64 {
+                    if x.abs().max(y.abs()).max(z.abs()) == 2 && side + gap[0][(x + 2) as usize] < within * within {
+                        f([x, y, z]);
+                    }
+                }
+            }
+        }
+    };
+    let near: [_; 27] = std::array::from_fn(|k| of([(k % 3) as i64 - 1, (k / 3 % 3) as i64 - 1, (k / 9) as i64 - 1]));
+    let mut mine = near[0];
+    for one in &near[1..] {
+        if one.1 < mine.1 {
+            mine = *one;
+        }
+    }
+    beyond(mine.1.sqrt(), &mut |c| {
+        let one = of(c);
+        if one.1 < mine.1 {
+            mine = one;
+        }
+    });
+    let (from, least, h) = mine;
+    // From the plane half way between two middles.
+    let edge_to = |one: &(V, f64, u64)| if one.0 == from { f64::MAX } else { (one.1 - least) * 0.5 / length(sub(from, one.0)) };
+    let mut edge = near.iter().map(edge_to).fold(f64::MAX, f64::min);
+    // No plane to a middle `d` away is nearer than half of `d` less `least`'s.
+    beyond(least.sqrt() + 2.0 * edge, &mut |c| edge = edge.min(edge_to(&of(c))));
+    Piece { edge_m: edge * size_m, hash: h, from: scale(from, size_m) }
+}
+
 /// How one crater differs from the next, and one side of it from another:
 /// each from −1 to 1.
 #[derive(Clone, Copy, Default)]

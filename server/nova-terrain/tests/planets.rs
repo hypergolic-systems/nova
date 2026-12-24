@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
-use nova_terrain::math::{add, cross, direction, dot, length, lerp, normalize, scale, unit, Detail, V};
+use nova_terrain::landform::{piece, scattered, CraterLaw, Craters, Volcano};
+use nova_terrain::math::{add, cross, direction, dot, hash, length, lerp, normalize, scale, unit, Detail, V};
 use nova_terrain::planets::{dres, ike, moho};
 use nova_terrain::{planets, recipe, PatchKey, Terrain, CELLS};
 
@@ -1308,4 +1308,36 @@ fn laythe_is_an_ocean_with_ice_at_its_poles() {
     }
     let sea = spread(20_000).filter(|d| t.height(*d) < 0.0).count();
     assert!(sea > 16_000, "{sea} of 20000 places are sea");
+}
+
+/// Whoever looks for the nearest of places scattered one to a cell must find
+/// it wherever it is in its cell: missed, it is a cliff across calm ground.
+#[test]
+fn a_piece_is_its_middles_and_no_nearer_edge_is_missed() {
+    // As loose as a middle may be, and as the recipes have them: only the
+    // first often needs a cell beyond the 27.
+    let mut elsewhere = 0;
+    for within in [(0.0, 1.0), (0.125, 0.75), (0.15, 0.7)] {
+        let middle = move |cell: f64, lot: f64| cell + within.0 + within.1 * lot;
+        for (i, d) in spread(100_000).enumerate() {
+            let p = scale(d, 300.0 + (i % 7) as f64 * 40.0);
+            let one = piece(17, p, 1.0, middle);
+            // All that could be: from three cells before to three after.
+            let base = p.map(|x| x.floor() as i64);
+            let mut all = Vec::with_capacity(343);
+            for k in 0..343 {
+                let c = [k % 7 - 3, k / 7 % 7 - 3, k / 49 - 3];
+                let cell: [i64; 3] = std::array::from_fn(|a| base[a] + c[a]);
+                let h = hash(17, cell[0], cell[1], cell[2]);
+                let off: V = std::array::from_fn(|a| p[a] - middle(cell[a] as f64, (h >> (21 * a) & 0x1f_ffff) as f64 / 2_097_152.0));
+                all.push((dot(off, off), off, h, c.iter().any(|a| a.abs() > 1)));
+            }
+            let own = *all.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            let edge = all.iter().filter(|o| o.1 != own.1).map(|o| ((o.0 - own.0) * 0.5 / length(add(own.1, scale(o.1, -1.0))), o.3)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            assert_eq!(one.hash, own.2, "at {p:?} the nearest middle is {:.3} away, not {:.3}", own.0.sqrt(), length(one.from));
+            assert!((one.edge_m - edge.0).abs() < 1e-9, "at {p:?} the nearest edge is {} away, not {}", edge.0, one.edge_m);
+            elsewhere += (own.3 || edge.1) as usize;
+        }
+    }
+    assert!(elsewhere > 0, "nothing was asked of the cells beyond the 27");
 }

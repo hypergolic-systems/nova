@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use crate::landform::{away_from, cliff, craters, horn, CraterLaw, Craters, Peaks};
+use crate::landform::{away_from, cliff, craters, horn, piece, CraterLaw, Craters, Peaks};
 use crate::math::{direction, dot, hash, length, mask, mask_field, noise, scale, smoothstep, sub, Detail, Field, Highest, V};
 use crate::recipe::{self, broken_where_steep, dunes, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
@@ -249,30 +249,8 @@ fn minmus_land(planet: &Planet, dir: V, detail: &mut Detail) -> MinmusLand {
 /// How far from the nearest seam between the polygons a flat is cracked into,
 /// m, and a number for the polygon.
 fn polygons(seed: u64, p: V, wide_m: f64) -> (f64, f64) {
-    let q = scale(p, 1.0 / wide_m);
-    let base = q.map(|v| v.floor());
-    let mut near = (f64::MAX, [0.0; 3], 0u64);
-    let mut all = [([0.0; 3], 0u64); 27];
-    for (k, one) in all.iter_mut().enumerate() {
-        let c = [base[0] + (k % 3) as f64 - 1.0, base[1] + (k / 3 % 3) as f64 - 1.0, base[2] + (k / 9) as f64 - 1.0];
-        let h = hash(seed, c[0] as i64, c[1] as i64, c[2] as i64);
-        // Not too near each other, so that no polygon beyond these can matter.
-        let at: V = std::array::from_fn(|i| c[i] + 0.5 + 0.75 * ((h >> (21 * i) & 0x1f_ffff) as f64 / 2_097_152.0 - 0.5));
-        let off = sub(at, q);
-        *one = (off, h);
-        let d = dot(off, off);
-        if d < near.0 {
-            near = (d, off, h);
-        }
-    }
-    let mut edge = f64::MAX;
-    for (off, h) in all {
-        if h != near.2 {
-            let between = sub(off, near.1);
-            edge = edge.min(0.5 * (dot(off, off) - near.0) / length(between).max(1e-9));
-        }
-    }
-    (edge.min(0.6) * wide_m, (near.2 >> 40 & 0xff) as f64 / 255.0)
+    let one = piece(seed, p, wide_m, |cell, lot| cell + 0.5 + 0.75 * (lot - 0.5));
+    (one.edge_m.min(0.6 * wide_m), (one.hash >> 40 & 0xff) as f64 / 255.0)
 }
 
 fn minmus_ground(planet: &Planet, dir: V, land: &MinmusLand, detail: &mut Detail) -> Surface {

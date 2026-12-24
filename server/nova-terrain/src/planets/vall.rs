@@ -11,8 +11,8 @@
 
 use std::sync::LazyLock;
 
-use crate::landform::{away_from, craters, horn, scattered, CraterLaw, Craters, Peaks};
-use crate::math::{add, bent_ranges, cross, direction, dot, floor, hash, length, lerp, mask, mask_field, noise_field, normalize, scale, smoothstep, sub, unit, Detail, Field, Highest, V};
+use crate::landform::{away_from, craters, horn, piece, scattered, CraterLaw, Craters, Peaks};
+use crate::math::{add, bent_ranges, cross, direction, dot, hash, length, lerp, mask, mask_field, noise_field, normalize, scale, smoothstep, sub, unit, Detail, Field, Highest, V};
 use crate::recipe::{broken_where_steep, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
 
@@ -362,44 +362,6 @@ fn lines(q: V, r: f64) -> (f64, f64) {
 }
 const LINE_M: f64 = 9_000.0;
 
-/// One piece of a surface broken into pieces about `size_m` across.
-pub(crate) struct Piece {
-    /// Metres to its nearest edge.
-    pub edge_m: f64,
-    pub hash: u64,
-    /// From its middle to the place, m.
-    pub from: V,
-}
-/// The piece `p` lies on. Its edges are straight; for others bend `p` first.
-/// What stands on a piece must come to nothing at its edge.
-pub(crate) fn piece(seed: u64, p: V, size_m: f64) -> Piece {
-    let q = scale(p, 1.0 / size_m);
-    let base = q.map(floor);
-    let mut all = [([0.0; 3], 0u64); 27];
-    let (mut least, mut mine) = (f64::MAX, 0);
-    for (k, one) in all.iter_mut().enumerate() {
-        let c = [base[0] + (k % 3) as i64 - 1, base[1] + (k / 3 % 3) as i64 - 1, base[2] + (k / 9) as i64 - 1];
-        let h = hash(seed, c[0], c[1], c[2]);
-        let at: V = std::array::from_fn(|i| c[i] as f64 + 0.15 + 0.7 * (h >> (21 * i) & 0x1f_ffff) as f64 / 2_097_152.0);
-        let off = sub(q, at);
-        let d = dot(off, off);
-        *one = (off, h);
-        if d < least {
-            (least, mine) = (d, k);
-        }
-    }
-    let (from, h) = all[mine];
-    let mut edge = f64::MAX;
-    for (k, (off, _)) in all.iter().enumerate() {
-        if k != mine {
-            // From the plane halfway between the two.
-            let way = sub(from, *off);
-            edge = edge.min((dot(*off, *off) - least) * 0.5 / length(way));
-        }
-    }
-    Piece { edge_m: edge * size_m, hash: h, from: scale(from, size_m) }
-}
-
 fn vall_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
     let land = vall_land(planet, dir, detail);
     vall_ground(planet, dir, &land, detail)
@@ -522,8 +484,10 @@ fn vall_ground(planet: &Planet, dir: V, land: &VallLand, detail: &mut Detail) ->
         let bent = add(p, [0, 1, 2].map(|i| 1_500.0 * mask(s + 30 + i, p, 7_000.0, 4)));
         let mut gone: f64 = 0.0;
         let mut tipped = 0.0;
+        // Not too near each other.
+        let within = |cell: f64, lot: f64| cell + 0.15 + 0.7 * lot;
         for (k, size) in [(0, 9_500.0), (1, 3_700.0)] {
-            let one = piece(s + 33 + k, bent, size);
+            let one = piece(s + 33 + k, bent, size, within);
             let lost = smoothstep(0.10, 0.0, unit(one.hash, 1) - broke * (0.20 + 0.16 * k as f64));
             let gap = size * (0.010 + 0.060 * unit(one.hash, 2)) * broke;
             let on = smoothstep(gap, gap + 330.0, one.edge_m);

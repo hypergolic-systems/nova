@@ -12,9 +12,8 @@
 
 use std::sync::LazyLock;
 
-use crate::landform::{away_from, craters, CraterLaw, Craters, Volcano};
+use crate::landform::{away_from, craters, piece, CraterLaw, Craters, Volcano};
 use crate::math::{add, bent_ranges, direction, dot, length, lerp, mask, mask_field, scale, sin_turns, smoothstep, sub, unit, warp, warp_field, Detail, Field, V};
-use crate::planets::vall::piece;
 use crate::recipe::{broken_where_steep, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
 
@@ -298,6 +297,11 @@ fn eeloo_land(planet: &Planet, dir: V, detail: &mut Detail) -> EelooLand {
     EelooLand { shape, bend, patch_m: patch.v, soft, drifted, west, high: high.v, tar, frost_m, low: low.v, canyon, floor, crack_m, volcano, blades, cap, rows, fresh, floors, broad, fine }
 }
 
+/// Where in its cell a piece's middle is ([`piece`]): not too near another's.
+fn off_corner(cell: f64, lot: f64) -> f64 {
+    cell + 0.15 + 0.7 * lot
+}
+
 fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
@@ -313,7 +317,7 @@ fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) 
     // each edge a trough with a ridge in it, and pits where it wastes away.
     let (mut trough, mut heart, mut pitted) = (0.0, 0.0, 0.0);
     if soft > 0.0 {
-        let one = piece(s + 20, warp(s + 21, p, 26_000.0, 4_500.0, 3), 21_000.0);
+        let one = piece(s + 20, warp(s + 21, p, 26_000.0, 4_500.0, 3), 21_000.0, off_corner);
         let up = smoothstep(0.0, 5_500.0, one.edge_m);
         trough = soft * smoothstep(900.0, 150.0, one.edge_m);
         heart = soft * smoothstep(1_500.0, 8_000.0, one.edge_m);
@@ -330,7 +334,7 @@ fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) 
     if drifted > 0.0 {
         let bent = warp(s + 24, p, 6_000.0, 900.0, 3);
         for (k, size, tall) in [(0, 9_000.0, 1_500.0), (1, 3_900.0, 700.0)] {
-            let one = piece(s + 25 + k, bent, size);
+            let one = piece(s + 25 + k, bent, size, off_corner);
             // Fewer of them the farther out.
             let here = smoothstep(0.0, 0.16, drifted * 1.05 - unit(one.hash, 1));
             if here > 0.0 {
@@ -368,7 +372,7 @@ fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) 
     let crazed = old * smoothstep(-0.02, 0.24, broad + 0.27 * smoothstep(22_000.0, 4_000.0, crack_m));
     if crazed > 0.0 {
         for (k, size, wide, deep) in [(0, 17_000.0, 620.0, 210.0), (1, 5_200.0, 190.0, 45.0)] {
-            let one = piece(s + 34 + k, p, size);
+            let one = piece(s + 34 + k, p, size, off_corner);
             // Its sides lean back; the outermost of them stand up a little.
             let w = detail.shown(1.8 * wide);
             detail.omitted_m += (1.0 - w) * deep * crazed;
