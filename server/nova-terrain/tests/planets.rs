@@ -367,12 +367,12 @@ fn vallhenge_and_tylos_cave_have_level_ground() {
     }
 }
 
-/// The Babbage Patch froze level: whatever stands on it is adrift there, and
+/// Eeloo's soft ice lies level: whatever stands on it is adrift there, and
 /// between its cells a craft can land.
 #[test]
 fn eeloos_soft_ice_is_level() {
     let t = terrain("Eeloo");
-    let patch = t.planet().zones.iter().position(|z| *z == "Babbage Patch").unwrap() as u16;
+    let patch = t.planet().zones.iter().position(|z| *z == "Soft Ice").unwrap() as u16;
     let mut heights: Vec<f64> = spread(60_000).map(|d| t.sample(d, 100.0)).filter(|s| s.zone == patch).map(|s| s.height_m).collect();
     heights.sort_by(f64::total_cmp);
     let at = |share: f64| heights[(share * (heights.len() - 1) as f64) as usize];
@@ -561,8 +561,8 @@ fn ground_round_the_great_canyon_is_not_torn() {
 fn edges_on_the_outer_worlds_are_not_torn() {
     for (name, zones) in [
         ("Vall", &["Frozen Sea", "Ranges", "Grooved Belt", "Broken Ice", "Open Cracks"][..]),
-        ("Tylo", &["Great Plain", "Rings", "Long Arc", "Broken Highlands", "Great Craters", "Mara"]),
-        ("Eeloo", &["Ice Canyons", "Babbage Patch", "Drifted Mountains", "Highlands", "Lowlands", "Bladed Ice", "Poles", "Ice Volcano"]),
+        ("Tylo", &["Great Plain", "Rings", "Long Arc", "Broken Highlands", "Great Craters", "Soot"]),
+        ("Eeloo", &["Canyons", "Soft Ice", "Drifted Mountains", "Tarred Hills", "Brown Hollows", "Bladed Ice", "Polar Frost", "Ice Volcano"]),
     ] {
         for zone in zones {
             no_tears(name, &across_the_edge(name, zone, 60));

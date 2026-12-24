@@ -6,7 +6,7 @@
 //! round it for 3000 km. The shock ran round the moon and met itself on the
 //! far side, where the crust lies broken into blocks: the highlands. All else
 //! is old, wide and worn: strong gravity has let the rims of the great
-//! craters sink and their floors swell. A few dark spots, the mara, are vents
+//! craters sink and their floors swell. A few dark spots are vents
 //! that blew soot long after.
 //!
 //! Its landforms are few and very large on purpose: from the ground a scarp
@@ -29,7 +29,7 @@ pub fn tylo() -> Planet {
         seed: 0x5459_4c4f,
         max_relief_m: 24_000.0,
         dark_rock: false,
-        zones: &["Cratered Plains", "Great Plain", "Rings", "Long Arc", "Broken Highlands", "Great Craters", "Mara"],
+        zones: &["Cratered Plains", "Great Plain", "Rings", "Long Arc", "Broken Highlands", "Great Craters", "Soot"],
         palette: [
             // Old dust, the plains, new ejecta, pale highlands, rock, brown
             // dust of low places, soot, the floors of craters.
@@ -90,8 +90,8 @@ static CRATERS: LazyLock<Vec<Great>> = LazyLock::new(|| {
     .map(|&(lat, lon, radius_m, floor_m, rim_m, ring, dark)| Great { centre: direction(lat, lon), radius_m, floor_m, rim_m, ring, dark })
     .collect()
 });
-/// The mara: where, and how wide.
-static MARA: LazyLock<Vec<(V, f64)>> = LazyLock::new(|| {
+/// The vents: where, and how wide.
+static VENTS: LazyLock<Vec<(V, f64)>> = LazyLock::new(|| {
     [
         (-43.2, -24.5, 38_000.0),
         (-12.0, -155.4, 24_000.0),
@@ -147,7 +147,7 @@ fn tylo_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
 land! {
     /// Tylo but for its gullies and its smaller craters.
-    TyloLand { bend, arc, rings, plain, blocks, great, floor, dark, mara, fresh, floors, rayed, broad, mottled, arch }
+    TyloLand { bend, arc, rings, plain, blocks, great, floor, dark, soot, fresh, floors, rayed, broad, mottled, arch }
 }
 
 fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
@@ -269,9 +269,9 @@ fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
         shape = shape.towards(Field { v: level + left.v, g: left.g }, fill);
     }
 
-    // The mara: a low shield of soot about a vent.
-    let mut mara = 0.0f64;
-    for &(centre, wide_m) in MARA.iter() {
+    // The vents: a low shield of soot about a vent.
+    let mut soot = 0.0f64;
+    for &(centre, wide_m) in VENTS.iter() {
         let away = away_from(p, centre, r);
         if away.v > 1.7 * wide_m {
             continue;
@@ -279,7 +279,7 @@ fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
         let x = away * (1.0 / wide_m);
         shape = shape + x.step(1.0, 0.0) * 750.0 + x.step(0.15, 0.08) * -900.0;
         let blown = x.v + 1.1 * mask(s + 15, p, 0.8 * wide_m, 5);
-        mara = mara.max(smoothstep(1.05, 0.45, blown) * smoothstep(1.7, 1.3, x.v));
+        soot = soot.max(smoothstep(1.05, 0.45, blown) * smoothstep(1.7, 1.3, x.v));
     }
     let mut rayed = 0.0f64;
     for &(centre, radius, seed) in RAYED.iter() {
@@ -312,13 +312,13 @@ fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
     let arch = arch.v;
     let broad = mask(s + 17, p, 230_000.0, 5);
     let mottled = mask(s + 18, p, 38_000.0, 5);
-    TyloLand { shape, bend, arc: arc.v, rings, plain, blocks: blocks.v, great, floor, dark, mara, fresh, floors, rayed, broad, mottled, arch }
+    TyloLand { shape, bend, arc: arc.v, rings, plain, blocks: blocks.v, great, floor, dark, soot, fresh, floors, rayed, broad, mottled, arch }
 }
 
 fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let TyloLand { shape, bend, arc, rings, plain, blocks, great, floor, dark, mara, mut fresh, floors, rayed, broad, mottled, arch } = *land;
+    let TyloLand { shape, bend, arc, rings, plain, blocks, great, floor, dark, soot, mut fresh, floors, rayed, broad, mottled, arch } = *land;
     let mut h = shape.v;
     let level = plain.max(floor);
 
@@ -354,10 +354,10 @@ fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) ->
         .lay(7, 0.70 * floors * (1.0 - level))
         .lay(3, 0.75 * smoothstep(0.14, 0.45, steep))
         .lay(5, 0.55 * gully)
-        .lay(6, 0.93 * edge.edge(mara, 0.6))
+        .lay(6, 0.93 * edge.edge(soot, 0.6))
         .lay(2, 0.80 * fresh)
         .weights();
-    let zone = if mara > 0.5 {
+    let zone = if soot > 0.5 {
         6
     } else if floor > 0.5 || rayed > 0.5 {
         5

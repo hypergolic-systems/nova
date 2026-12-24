@@ -2,7 +2,7 @@
 //!
 //! Its shell of old grey ice froze through long ago, swelled and split in
 //! straight lines from corner to corner, and canyons opened along them, down
-//! to brown ground. Only one place still moves: the Babbage Patch, a deep
+//! to brown ground. Only one place still moves: a deep
 //! basin full of soft bright ice that turns over in slow cells, as Pluto's
 //! Sputnik Planitia, with broken mountains adrift along its western shore.
 //! The highlands are its oldest ground, tarred dark red by the Sun, their
@@ -28,7 +28,7 @@ pub fn eeloo() -> Planet {
         seed: 0x4545_4c4f,
         max_relief_m: 9_000.0,
         dark_rock: false,
-        zones: &["Midlands", "Ice Canyons", "Babbage Patch", "Drifted Mountains", "Highlands", "Lowlands", "Bladed Ice", "Poles", "Ice Volcano"],
+        zones: &["Old Ice", "Canyons", "Soft Ice", "Drifted Mountains", "Tarred Hills", "Brown Hollows", "Bladed Ice", "Polar Frost", "Ice Volcano"],
         palette: [
             // Old ice, brown floors, bright soft ice, tan, bare ice on steep
             // ground, tar, blue ice, dirty ice.
