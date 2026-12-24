@@ -6,16 +6,17 @@
 //! round it for 3000 km. The shock ran round the moon and met itself on the
 //! far side, where the crust lies broken into blocks: the highlands. All else
 //! is old, wide and worn: strong gravity has let the rims of the great
-//! craters sink and their floors swell. A few dark spots are vents
-//! that blew soot long after.
+//! craters sink and their floors swell. On the plains past the mountains the
+//! shock left only furrows, and old rims worn down to fields of pale knobs in
+//! their own dark dust. A few dark spots are vents that blew soot long after.
 //!
 //! Its landforms are few and very large on purpose: from the ground a scarp
 //! goes from one horizon to the other.
 
 use std::sync::LazyLock;
 
-use crate::landform::{away_from, cliff, craters, CraterLaw, Craters};
-use crate::math::{bent_ranges, direction, dot, length, lerp, mask, mask_field, noise_field, normalize, scale, smoothstep, sub, warp, Detail, Field, V};
+use crate::landform::{away_from, cliff, craters, scattered, CraterLaw, Craters};
+use crate::math::{bent_ranges, direction, dot, length, lerp, mask, mask_field, noise_field, normalize, scale, smoothstep, sub, unit, warp, Detail, Field, V};
 use crate::recipe::{self, broken_where_steep, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
 
@@ -29,18 +30,18 @@ pub fn tylo() -> Planet {
         seed: 0x5459_4c4f,
         max_relief_m: 24_000.0,
         dark_rock: false,
-        zones: &["Cratered Plains", "Great Plain", "Rings", "Long Arc", "Broken Highlands", "Great Craters", "Soot"],
+        zones: &["Cratered Plains", "Great Plain", "Rings", "Long Arc", "Broken Highlands", "Great Craters", "Soot", "Knobs"],
         palette: [
             // Old dust, the plains, new ejecta, pale highlands, rock, brown
             // dust of low places, soot, the floors of craters.
-            [0.275, 0.243, 0.202],
-            [0.172, 0.145, 0.114],
+            [0.318, 0.270, 0.208],
+            [0.240, 0.196, 0.143],
             [0.530, 0.505, 0.460],
-            [0.415, 0.385, 0.338],
+            [0.440, 0.396, 0.328],
             [0.235, 0.210, 0.176],
-            [0.215, 0.165, 0.118],
+            [0.272, 0.202, 0.135],
             [0.030, 0.026, 0.023],
-            [0.142, 0.124, 0.104],
+            [0.190, 0.166, 0.139],
         ],
         surface: tylo_surface,
         surfaces: |planet, grid| surfaces(planet, grid, tylo_land, tylo_ground),
@@ -57,6 +58,10 @@ const RINGS_M: f64 = 500_000.0;
 const ARC_M: f64 = 575_000.0;
 /// From one ring to the next.
 const RING_M: f64 = 47_000.0;
+/// Past the mountains the shock only pulled the ground apart: furrows, from
+/// here to here, and from one to the next.
+const FURROWS_M: [f64; 2] = [700_000.0, 1_480_000.0];
+const FURROW_M: f64 = 66_000.0;
 
 /// A crater so large that it sank under its own weight.
 struct Great {
@@ -147,7 +152,7 @@ fn tylo_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
 land! {
     /// Tylo but for its gullies and its smaller craters.
-    TyloLand { bend, arc, rings, plain, blocks, great, floor, dark, soot, fresh, floors, rayed, broad, mottled, arch }
+    TyloLand { bend, arc, rings, plain, blocks, great, floor, dark, soot, fresh, floors, rayed, broad, mottled, arch, knobs }
 }
 
 fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
@@ -191,6 +196,17 @@ fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
         let there = there.map(there.v, 1.0 / 190_000.0).step(-0.42, 0.12);
         rings = within.v * up.v * there.v;
         shape = shape + within * up * there * 1_750.0;
+    }
+
+    // Furrows: long, shallow and flat, their sides a little raised.
+    let open = out.step(FURROWS_M[0], FURROWS_M[0] + 60_000.0) * out.step(FURROWS_M[1], FURROWS_M[1] - 90_000.0) * (blocks * -1.0 + 1.0);
+    if open.v > 0.0 {
+        let x = (out + mask_field(s + 22, p, 80_000.0, 3, 0.5) * 15_000.0) * (1.0 / FURROW_M);
+        let row = x.v.floor();
+        let off = ((x + (-row - 0.5)) * FURROW_M).rounded(300.0);
+        let there = noise_field(s + 170 + row as u64, scale(p, 1.0 / 170_000.0));
+        let there = open * there.map(there.v, 1.0 / 170_000.0).step(-0.15, 0.15);
+        shape = shape + there * (off.step(6_400.0, 3_000.0) * -900.0 + off.step(17_000.0, 6_400.0) * 220.0);
     }
 
     // The Long Arc: highest in the north, worn low and broken in the south.
@@ -312,13 +328,16 @@ fn tylo_land(planet: &Planet, dir: V, detail: &mut Detail) -> TyloLand {
     let arch = arch.v;
     let broad = mask(s + 17, p, 230_000.0, 5);
     let mottled = mask(s + 18, p, 38_000.0, 5);
-    TyloLand { shape, bend, arc: arc.v, rings, plain, blocks: blocks.v, great, floor, dark, soot, fresh, floors, rayed, broad, mottled, arch }
+    // Old high ground worn down to knobs, on the plains only.
+    let old = open.v * (1.0 - plain) * (1.0 - great.max(floor)) * (1.0 - soot) * (1.0 - arch);
+    let knobs = old * smoothstep(-0.10, 0.12, mask(s + 23, p, 150_000.0, 4));
+    TyloLand { shape, bend, arc: arc.v, rings, plain, blocks: blocks.v, great, floor, dark, soot, fresh, floors, rayed, broad, mottled, arch, knobs }
 }
 
 fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let TyloLand { shape, bend, arc, rings, plain, blocks, great, floor, dark, soot, mut fresh, floors, rayed, broad, mottled, arch } = *land;
+    let TyloLand { shape, bend, arc, rings, plain, blocks, great, floor, dark, soot, mut fresh, floors, rayed, broad, mottled, arch, knobs } = *land;
     let mut h = shape.v;
     let level = plain.max(floor);
 
@@ -333,6 +352,34 @@ fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) ->
     let hills = lerp(60.0, 190.0, strewn.max(0.8 * blocks)) * (1.0 - 0.85 * level) * (1.0 - arch);
     h += hills * detail.fbm(s + 42, p, 6_300.0, 1.0, 3, 0.5);
     detail.omitted_m += (hills - 1.0).max(0.0) * 1.75 * (1.0 - detail.shown(1_575.0));
+
+    // Knobs: what is left of old crater rims, pale on top, their dark dust
+    // slid down round them.
+    let (mut knob, mut apron) = (0.0f64, 0.0f64);
+    if knobs > 0.0 {
+        for (k, cell) in [(0, 7_500.0), (1, 3_100.0)] {
+            let w = detail.shown(0.3 * cell);
+            detail.omitted_m += (1.0 - w) * 0.05 * cell * knobs;
+            let bent = warp(s + 43 + 2 * k, p, 0.4 * cell, 0.07 * cell, 3);
+            scattered(s + 44 + k, dir, r, cell, |centre, h2| {
+                let radius_m = cell * (0.12 + 0.15 * unit(h2, 4));
+                let x = length(sub(bent, scale(centre, r))) / radius_m;
+                // Fewer where the field ends.
+                let here = smoothstep(0.0, 0.12, knobs - unit(h2, 5));
+                if x < 1.4 && here > 0.0 {
+                    // Some still flat on top, some worn to a point.
+                    let top = smoothstep(1.0, 0.40 * unit(h2, 7), x) * here;
+                    h += w * radius_m * (0.16 + 0.18 * unit(h2, 6)) * top;
+                    knob = knob.max(top);
+                    apron = apron.max(here * smoothstep(1.4, 0.95, x));
+                }
+            });
+        }
+    }
+
+    if knob > 0.0 {
+        h += knob * detail.broken(s + 48, p, 420.0, 16.0, 6, 0.5);
+    }
 
     let (small, small_fresh) = craters(s + 11, dir, r, TYLO_LAW, 1_250.0, 10.0, detail, |_, _| 0.42);
     h += small * (1.0 - arch);
@@ -354,6 +401,8 @@ fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) ->
         .lay(7, 0.70 * floors * (1.0 - level))
         .lay(3, 0.75 * smoothstep(0.14, 0.45, steep))
         .lay(5, 0.55 * gully)
+        .lay(5, 0.65 * apron)
+        .lay(2, 0.55 * smoothstep(0.25, 0.75, knob))
         .lay(6, 0.93 * edge.edge(soot, 0.6))
         .lay(2, 0.80 * fresh)
         .weights();
@@ -369,6 +418,8 @@ fn tylo_ground(planet: &Planet, dir: V, land: &TyloLand, detail: &mut Detail) ->
         4
     } else if rings > 0.12 {
         2
+    } else if knobs > 0.5 {
+        7
     } else {
         0
     };
