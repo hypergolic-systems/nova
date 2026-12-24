@@ -36,7 +36,7 @@ namespace Nova.Client.Planet {
       public uint Making, Readying;
       // The widths that are on disk, added up: each is a power of two.
       public uint Kept;
-      // How often one has failed since the last that had to do.
+      // How often one has failed since the last that was worn.
       public int Failed;
     }
 
@@ -110,6 +110,9 @@ namespace Nova.Client.Planet {
       for (int i = 0; i < bodies.Count; i++) if (i != at && Short(bodies[i]) && Next(bodies, bodies[i], Step(bodies[i])) != 0) return true;
       return false;
     }
+
+    // The planet wears a new one: what failed before it was by the way.
+    public static void Wear(Body b) => b.Failed = 0;
 
     // One of `width` could not be made, or not be given to Unity, and the
     // planet wears one of `worn`. It is tried again, and after some tries a

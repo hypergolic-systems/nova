@@ -62,7 +62,7 @@ namespace Nova.ViewerCases {
           GlobePlan.Body b = Bodies[at[k]];
           b.Have = Math.Max(b.Have, width[k]);
           if (width[k] >= GlobePlan.Coarse) b.Kept |= width[k];
-          if (Takes(at[k], width[k])) worn[at[k]] = Math.Max(worn[at[k]], width[k]);
+          if (Takes(at[k], width[k])) { worn[at[k]] = Math.Max(worn[at[k]], width[k]); GlobePlan.Wear(b); }
           else GlobePlan.Fail(b, width[k], worn[at[k]]);
           Set(k, 0);
           heavy[k] = false;
@@ -195,6 +195,25 @@ namespace Nova.ViewerCases {
           Check(bench.Worn(i) >= Math.Min(best, b.Disc * Math.PI), "a planet wears one of " + bench.Worn(i) + " that could have one of " + best);
         }
         Check(bench.Begun.Count(b => b.at == never) < 40, "tried for ever");
+      }
+      return null;
+    }
+
+    // Every width of every planet fails, but never as often as it is tried.
+    public static string Stumbling() {
+      var random = new Random(11);
+      for (int round = 0; round < 200; round++) {
+        var bench = new Bench(random, 1 + random.Next(16));
+        foreach (GlobePlan.Body b in bench.Bodies) { b.Disc = 3000 * random.NextDouble(); b.Soon = random.Next(4) == 0; }
+        var full = bench.Bodies.Select(b => b.Full).ToList();
+        var failed = new HashSet<(int, uint)>();
+        bench.Takes = (i, w) => !failed.Add((i, w));
+        bench.Finish();
+        for (int i = 0; i < full.Count; i++) {
+          GlobePlan.Body b = bench.Bodies[i];
+          Check(b.Full == full[i], "a planet of " + full[i] + " has to do with " + b.Full + " after one failure of each width");
+          Check(bench.Worn(i) >= Math.Min(full[i], b.Disc * Math.PI), "a planet wears one of " + bench.Worn(i));
+        }
       }
       return null;
     }

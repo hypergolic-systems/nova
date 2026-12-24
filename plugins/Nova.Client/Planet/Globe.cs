@@ -149,6 +149,7 @@ namespace Nova.Client.Planet {
         bool more = false;
         try {
           more = taking.Step();
+          if (!more) lock (plans) GlobePlan.Wear(taking.Globe.Plan);
         } catch (Exception e) {
           Log.Error("globes: Unity did not take " + taking.Globe.Name + "'s of " + taking.View->Width + " pixels: " + e);
           taking.Drop();
@@ -253,7 +254,6 @@ namespace Nova.Client.Planet {
           lock (plans) {
             Making(m, 0);
             if (made == Outcome.Failed) GlobePlan.Fail(g.Plan, m.Width, g.Plan.Have);
-            if (made == Outcome.Made) g.Plan.Have = Math.Max(g.Plan.Have, m.Width);
             m.At = -1;
             Monitor.PulseAll(plans);
           }
@@ -285,7 +285,12 @@ namespace Nova.Client.Planet {
         nt_globe_free(view);
         throw;
       }
-      if (!passing) lock (plans) if (nt_globe_kept(Text(g.Name), m.Width, Plain, Text(keep))) g.Plan.Kept |= m.Width;
+      // Before Update can take it: if Unity refuses it, the plan is told that
+      // it is not had after all.
+      lock (plans) {
+        if (!passing && nt_globe_kept(Text(g.Name), m.Width, Plain, Text(keep))) g.Plan.Kept |= m.Width;
+        g.Plan.Have = Math.Max(g.Plan.Have, m.Width);
+      }
       lock (ready) ready.Enqueue(made);
       return Outcome.Made;
     }

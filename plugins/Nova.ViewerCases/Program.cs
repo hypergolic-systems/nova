@@ -98,6 +98,7 @@ namespace Nova.ViewerCases {
       Run("the globes: a planet arrived at does not stay coarse while its full one is made ready", GlobeCases.Arriving);
       Run("the globes: a later start makes none that is kept, and is as fine", GlobeCases.Later);
       Run("the globes: one that fails is tried again, and at last a coarser one does", GlobeCases.Failing);
+      Run("the globes: failures now and then do not make a planet coarser for good", GlobeCases.Stumbling);
       Run("Nova's ground: a patch is split by its side and by what it leaves out", PatchCases.Reach);
       Run("Nova's ground: at most two levels between neighbours, building or not", PatchCases.Neighbours);
       Run("Nova's ground: all that can be seen is drawn, from built patches", PatchCases.Whole);
