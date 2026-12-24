@@ -11,6 +11,7 @@ namespace Nova.Client.Planet {
       Duna(),
       Minmus(),
       Gilly(),
+      Pol(),
     };
 
     // Null for a planet nobody has given one.
