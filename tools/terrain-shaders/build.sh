@@ -190,6 +190,7 @@ case "${1:-bundles}" in
     sea_bundles
     lava_bundles
     cave_bundles
+    "$here/../gas-giant/build.sh" # Jool's
     ls -l "$out"/bundles/*/nova-terrain
     ;;
   test)

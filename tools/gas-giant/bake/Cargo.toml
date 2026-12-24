@@ -1,0 +1,10 @@
+# On its own, not in the workspace: only tools/gas-giant/build.sh runs it.
+[workspace]
+
+[package]
+name = "gas-giant-bake"
+version = "0.0.0"
+edition = "2021"
+
+[profile.release]
+debug = false
