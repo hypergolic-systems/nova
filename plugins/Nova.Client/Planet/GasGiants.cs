@@ -66,11 +66,11 @@ namespace Nova.Client.Planet {
       bundle.Unload(false);
       if (shader == null || painted == null || storms == null || detail == null || winds == null) return File + " is not whole.";
       if (!shader.isSupported) return File + " cannot be used by this graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ").";
-      clouds = new GasGiant(shader, painted, storms, detail, winds.text, new GasGiantLook(), body.Radius);
+      var made = new GasGiant(shader, painted, storms, detail, winds.text, new GasGiantLook(), body.Radius);
       // The planet's radius in the globe's own measure.
       float size = (float)(body.Radius * ScaledSpace.InverseScaleFactor / globe.transform.lossyScale.y);
       ball = GasGiant.Ball(GasGiant.Top * size);
-      clouds.Material.SetFloat("_Size", size);
+      made.Material.SetFloat("_Size", size);
       stockBall = filter.sharedMesh;
       stockMaterial = globe.material;
       sky = body.scaledBody.GetComponentInChildren<AtmosphereFromGround>(true);
@@ -78,6 +78,8 @@ namespace Nova.Client.Planet {
       stockClouds = body.scaledBody.GetComponent<GasGiantMaterialControls>();
       foreach (CelestialBody moon in body.orbitingBodies) if (moon.Radius > 0.02 * body.Radius) moons.Add(moon);
       sunRadius = Planetarium.fetch.Sun.Radius;
+      // Last: LateUpdate draws with them from here on.
+      clouds = made;
       Dress(true);
       Log.Info("gas giants: " + Name + " is Nova's");
       return null;
