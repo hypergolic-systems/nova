@@ -58,9 +58,9 @@ pub fn column(x: f64, y: f64, over: f64, margin: f64) -> bool {
     }
     let flat = |p: V| [p[0], p[1], 0.0];
     let q = [(x - CHAMBER[0]) / (CHAMBER_HALF[0] + 24.0 + margin), (y - CHAMBER[1]) / (CHAMBER_HALF[1] + 24.0 + margin)];
-    let shaft = SHAFT.iter().any(|t| (x - t.at[0]).hypot(y - t.at[1]) < 100.0 + margin);
+    let shaft = SHAFT.iter().any(|t| libm::hypot(x - t.at[0], y - t.at[1]) < 100.0 + margin);
     let passage = |(way, wide): (&[V], f64)| way.windows(2).any(|s| from_line([x, y, 0.0], flat(s[0]), flat(s[1])) < wide + 12.0 + margin);
-    shaft || q[0] * q[0] + q[1] * q[1] < 1.0 || (x - ROOM[0]).hypot(y - ROOM[1]) < ROOM_M + 12.0 + margin || passage((&ROUND.0, ROUND.1)) || passage((&ASIDE.0, ASIDE.1))
+    shaft || q[0] * q[0] + q[1] * q[1] < 1.0 || libm::hypot(x - ROOM[0], y - ROOM[1]) < ROOM_M + 12.0 + margin || passage((&ROUND.0, ROUND.1)) || passage((&ASIDE.0, ASIDE.1))
 }
 
 fn from_line(p: V, a: V, b: V) -> f64 {
@@ -124,7 +124,7 @@ fn crack(x: f64, y: f64) -> f64 {
             }
             let s = site(own.2 .0 + a, own.2 .1 + b);
             let way = [s[0] - own.0[0], s[1] - own.0[1]];
-            let far = way[0].hypot(way[1]);
+            let far = libm::hypot(way[0], way[1]);
             least = least.min((0.5 * (s[0] + own.0[0]) * way[0] + 0.5 * (s[1] + own.0[1]) * way[1]) / far.max(1e-6));
         }
     }
@@ -134,8 +134,8 @@ fn crack(x: f64, y: f64) -> f64 {
 /// How far the crust's cracks gape, 0 to 1: here and there, and all over the
 /// small room.
 fn gapes(x: f64, y: f64) -> f64 {
-    let room = smoothstep(80.0, 45.0, (x - ROOM[0]).hypot(y - ROOM[1]));
-    let heap = smoothstep(95.0, 60.0, (x - HEAP[0]).hypot(y - HEAP[1]));
+    let room = smoothstep(80.0, 45.0, libm::hypot(x - ROOM[0], y - ROOM[1]));
+    let heap = smoothstep(95.0, 60.0, libm::hypot(x - HEAP[0], y - HEAP[1]));
     let some = smoothstep(-0.05, 0.40, noise(SEED + 21, [x / 88.0, y / 88.0, 0.5]) + 0.12);
     some.max(0.9 * room) * (1.0 - heap)
 }
@@ -207,16 +207,16 @@ pub fn rock(p: V) -> f64 {
     for (at, waist) in PILLARS {
         let up = (z.min(ROOF) - FLOOR) / 205.0 - 0.45;
         let thick = waist + 52.0 * up * up + 2.0 * noise(SEED + 18, scale(p, 1.0 / 19.0));
-        rock = rock.max(((thick - (x - at[0]).hypot(y - at[1])) * 0.85).min(ROOF - z));
+        rock = rock.max(((thick - libm::hypot(x - at[0], y - at[1])) * 0.85).min(ROOF - z));
     }
     if z > FLOOR + 48.0 {
         // No farther than what lies on the floor stands up.
         return rock.max(FLOOR + 26.0 - z);
     }
     // The floor, and what fell on it.
-    let from_heap = (x - HEAP[0]).hypot(y - HEAP[1]);
+    let from_heap = libm::hypot(x - HEAP[0], y - HEAP[1]);
     let heap = smoothstep(88.0, 0.0, from_heap);
-    let floor = |x: f64, y: f64| FLOOR + 0.8 * noise(SEED + 24, [x / 55.0, y / 55.0, 0.5]) + 19.0 * smoothstep(88.0, 0.0, (x - HEAP[0]).hypot(y - HEAP[1]));
+    let floor = |x: f64, y: f64| FLOOR + 0.8 * noise(SEED + 24, [x / 55.0, y / 55.0, 0.5]) + 19.0 * smoothstep(88.0, 0.0, libm::hypot(x - HEAP[0], y - HEAP[1]));
     let mut here = floor(x, y) + heap * 2.2 * noise(SEED + 25, [x / 12.0, y / 12.0, 0.5]);
     let open = gapes(x, y);
     if open > 0.0 && z < FLOOR + 14.0 {
@@ -229,7 +229,7 @@ pub fn rock(p: V) -> f64 {
         for a in -1..=1 {
             let h = hash(SEED + 26, cell[0] + a, cell[1] + b, 0);
             let at = [((cell[0] + a) as f64 + unit(h, 0)) * APART, ((cell[1] + b) as f64 + unit(h, 1)) * APART];
-            let near = smoothstep(100.0, 55.0, (at[0] - HEAP[0]).hypot(at[1] - HEAP[1]));
+            let near = smoothstep(100.0, 55.0, libm::hypot(at[0] - HEAP[0], at[1] - HEAP[1]));
             if unit(h, 2) > 0.02 + 0.6 * near {
                 continue;
             }
