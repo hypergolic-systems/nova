@@ -21,7 +21,7 @@ it only in `NovaClient.cs` (a revert leaves the map); generator and shaders are 
 | C library | `server/nova-terrain-ffi` | `nt_*`: worker threads, skirts, which patches are hidden, globes, lava meshes |
 | Server | `made_ground.rs`, `ground_edits.rs` | Makes the finest patches ahead of vessels, on the pool |
 | Client | `plugins/Nova.Client/Planet/` | Chooses, uploads and draws patches; sea, lava, globes; switches stock's off |
-| Shaders | `tools/terrain-shaders` | Ground, sea and lava, with generated textures, as Unity bundles for three systems |
+| Shaders | `tools/terrain-shaders` | Ground, sea and lava, with textures made from scanned surfaces (`external/nova-assets`) or, without them, from noise; Unity bundles for three systems |
 
 How they fit:
 
@@ -269,10 +269,10 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   to 16 % of such a patch; an ignored test holds the case.
 - **Torn ground.** The rims of archipelago volcanoes are still torn. Mending them lowers the rims 40
   to 190 m and moves the ground under the lava's route.
-- **Camera.** KSP's can go under Nova's ground on Duna's steep slopes and in the Mun's basins far
-  below the datum.
+- **Camera.** KSP's was seen under Nova's ground on Duna's steep slopes and in the Mun's basins far
+  below the datum. `GroundCamera.cs` now keeps it out; those two places were not tried again.
 - **Sea.** No buoyancy: craft stand on it and do not bob.
-- **Cave.** Nearly black away from the skylight; craft lights were not tried. KSP crashed there
+- **Cave.** Nearly black away from the skylight; craft lights light nothing in Nova yet. KSP crashed there
   once, with no usable trace; long repeats did not.
 - **Lava.** From about 9 km the lake shows a little through nearer rock.
 - **Frame times** beside a craft, from 20 km and over Kerbin's dearest sea: see no-go 2.
