@@ -1,7 +1,7 @@
 //! Minmus: a ball of mint-green ice. Brine rose into its low ground and froze,
 //! all of it to one level: the flats. Between them the old crust is melted into
 //! domes (as on Triton), and where it is thick it stands in tables with sharp
-//! brinks, rimed with frost and stained olive on top. Here and there a horn of
+//! brinks, rimed with frost and a little yellowed on top. Here and there a horn of
 //! ice sticks out of a flat.
 
 use std::sync::LazyLock;
@@ -21,18 +21,18 @@ pub fn minmus() -> Planet {
         seed: 0x4d49_4e4d,
         max_relief_m: 9_000.0,
         dark_rock: false,
-        zones: &["Lowlands", "Highlands", "Flats", "Great Flats", "Greater Flats", "Lesser Flats", "Poles", "Ice Horns", "White Crater"],
+        zones: &["Domes", "Tables", "Flats", "Great Flats", "Greater Flats", "Lesser Flats", "Polar Frost", "Ice Horns", "White Crater"],
         palette: [
             // Mint ice, a flat's ice, new ice, old ice of a flat, bare cliffs,
             // frost, the stain on the high tables, the seams of the flats.
             [0.235, 0.345, 0.265],
-            [0.105, 0.205, 0.182],
+            [0.098, 0.200, 0.158],
             [0.520, 0.620, 0.560],
-            [0.175, 0.300, 0.255],
-            [0.135, 0.205, 0.165],
+            [0.165, 0.290, 0.226],
+            [0.195, 0.285, 0.225],
             [0.375, 0.475, 0.405],
-            [0.165, 0.205, 0.130],
-            [0.290, 0.410, 0.370],
+            [0.270, 0.350, 0.262],
+            [0.290, 0.410, 0.345],
         ],
         surface: minmus_surface,
         surfaces: |planet, grid| surfaces(planet, grid, minmus_land, minmus_ground),
@@ -118,6 +118,7 @@ static WHITE: LazyLock<V> = LazyLock::new(|| direction(-37.0, -62.0));
 const WHITE_M: f64 = 2_600.0;
 /// Where stock's monolith stands: on a spur of a table, kept level round it.
 static MONOLITH: LazyLock<V> = LazyLock::new(|| direction(23.777, 60.047));
+static MONOLITH_M: LazyLock<f64> = LazyLock::new(|| minmus_land(&minmus(), *MONOLITH, &mut Detail::new(1.0)).shape.v);
 const LAW: CraterLaw = CraterLaw { complex_m: 14_000.0, wear: 0.85 };
 pub fn minmus_craters(planet: &Planet) -> Craters {
     Craters { seed: planet.seed + 20, law: LAW, largest_m: 7_000.0, smallest_m: 900.0, kept: (0.16, 0.16) }
@@ -161,23 +162,29 @@ fn minmus_land(planet: &Planet, dir: V, detail: &mut Detail) -> MinmusLand {
     }
     let thick = thick.get();
     // The beds, their banks, and the crust behind them.
-    let mut shape = inland.step(-5_000.0, 13_000.0) * 2_300.0 + inland.step(-700.0, 1_100.0) * 420.0 + -650.0;
-    shape = shape + thick * dry * 1_500.0 + mask_field(s + 2, p, 38_000.0, 3, 0.5) * dry * 1_500.0;
+    let mut shape = inland.step(-5_000.0, 13_000.0) * 1_500.0 + inland.step(-700.0, 1_100.0) * 420.0 + -650.0;
+    // Great swells of it, that stand clear on the horizon.
+    let swell = mask_field(s + 2, p, 30_000.0, 3, 0.42);
+    shape = shape + thick * dry * 2_300.0 + swell.step(-0.30, 0.42) * dry * 2_600.0;
 
     // Tables, in two steps, with bays and outliers.
     let edge = mask_field(s + 3, p, 18_000.0, 5, 0.47) * 1.2 + thick * 0.55 + -0.33;
     let edge = edge + away_from(p, *MONOLITH, r).step(4_500.0, 700.0) * 0.32;
-    let low = cliff(edge.distance(1.0e-5), 330.0, 1_900.0);
-    let high = cliff((edge + -0.21).distance(1.0e-5), 260.0, 1_500.0);
+    // Here a brink, there no more than a slope.
+    let broken = smoothstep(-0.25, 0.30, mask(s + 8, p, 11_000.0, 2));
+    let low = cliff(edge.distance(1.0e-5), 500.0 + 1_900.0 * broken, 2_600.0 + 2_600.0 * broken);
+    let high = cliff((edge + -0.21).distance(1.0e-5), 420.0 + 1_600.0 * (1.0 - broken), 2_200.0 + 2_000.0 * (1.0 - broken));
     let table = low * dry;
-    shape = shape + table * 950.0 + high * dry * 850.0;
+    shape = shape + table * 700.0 + high * dry * 600.0;
 
     // Domes with creases between: what melted from below and sank back.
     // A crease is rounded, but turns fast.
     const CREASE: f64 = 0.08;
     let mut bend = 0.0;
     let mut domes = Field::flat(0.0);
-    for (k, wide, tall) in [(0, 7_600.0, 1_500.0), (1, 3_300.0, 620.0), (2, 1_500.0, 170.0)] {
+    // Large ones everywhere, the smaller in some places only.
+    let many = mask_field(s + 7, p, 16_000.0, 2, 0.5).step(-0.15, 0.35);
+    for (k, wide, tall) in [(0, 14_000.0, 2_000.0), (1, 5_600.0, 1_000.0), (2, 1_700.0, 170.0)] {
         // From afar the smallest are only noise.
         let w = detail.shown(0.2 * wide);
         detail.omitted_m += 1.1 * tall * (1.0 - w);
@@ -190,12 +197,12 @@ fn minmus_land(planet: &Planet, dir: V, detail: &mut Detail) -> MinmusLand {
         let n = mask_field(s + 4 + k, p, wide, 1, 0.5);
         let d = n.rounded(CREASE);
         bend += tall * dot(n.g, n.g) * CREASE * CREASE / (d.v * d.v * d.v);
-        domes = domes + d * tall;
+        domes = domes + if k == 0 { d * tall } else { d * (many * 0.75 + 0.25) * tall };
     }
     let here = low * -0.82 + 1.0;
     let bend = bend * here.v * inland.step(-3_000.0, 1_200.0).v;
     let domes = domes * here;
-    shape = shape + (domes + -430.0) * inland.step(-3_000.0, 1_200.0);
+    shape = shape + (domes + -480.0) * inland.step(-3_000.0, 1_200.0);
 
     let (some, _, _) = minmus_craters(planet).at(dir, r, detail, |_, _| 0.16);
     shape = shape + some;
@@ -287,7 +294,9 @@ fn minmus_ground(planet: &Planet, dir: V, land: &MinmusLand, detail: &mut Detail
     h += detail.octaves(s + 13, p, 85.0, cups, 3, 0.5, |n| 1.6 * n.abs() - 0.4);
     let (small, new) = craters(s + 11, dir, r, LAW, 800.0, 12.0, detail, |_, _| 0.10);
     h += small;
-    h += (shape.v - h) * level;
+    if level > 0.0 {
+        h += (*MONOLITH_M - h) * level;
+    }
     let lat = dir[2].abs();
     let frost = smoothstep(0.960, 0.975, lat + 0.070 * mask(s + 15, p, 16_000.0, 6));
     if frost > 0.0 {
@@ -337,7 +346,7 @@ fn minmus_ground(planet: &Planet, dir: V, land: &MinmusLand, detail: &mut Detail
     } else if flat > 0.9 {
         // Whichever bed is nearest.
         BEDS.iter().min_by(|a, b| (length(sub(p, scale(a.0, r))) - a.1).total_cmp(&(length(sub(p, scale(b.0, r))) - b.1))).map_or(2, |b| b.2)
-    } else if lat > 0.970 {
+    } else if frost > 0.5 {
         6
     } else if table > 0.35 {
         1
