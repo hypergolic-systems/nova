@@ -1007,7 +1007,7 @@ fn the_small_moons_landforms_are_not_torn() {
 
     let bop = planets::bop::bop();
     let mut walks = bowls(&planets::bop::bop_craters(&bop), bop.radius_m);
-    walks.extend(over(&[(4.6, 92.0), (67.369, 122.361)]));
+    walks.extend(over(&[(4.6, 92.0), (68.429, 116.990), (68.729, 116.990)]));
     for zone in ["Valley", "Ridges", "Pale Crater"] {
         walks.extend(across_the_edge("Bop", zone, 100));
     }
@@ -1055,6 +1055,19 @@ fn every_small_moon_has_ground_to_land_on() {
         let safe = on.iter().filter(|d| steep_over_20_m(&t, **d) < 0.15).count();
         assert!(safe * 2 > on.len(), "{safe} of {} places in {name}'s {ground} can be landed on", on.len());
     }
+}
+
+/// Stock's models stand on this ground. The Kraken's height is fixed, 13 949.7 m
+/// with its foot a little lower; the monolith is set on the ground.
+#[test]
+fn stocks_models_on_the_small_moons_stand_level() {
+    for (name, lat, lon) in [("Bop", 68.429, 116.990), ("Minmus", 23.777, 60.047)] {
+        let t = terrain(name);
+        let steep = steep_over_20_m(&t, direction(lat, lon));
+        assert!(steep < 0.1, "{name}'s model stands on ground as steep as {steep:.2}");
+    }
+    let under = 13_949.7 - terrain("Bop").height(direction(68.429, 116.990));
+    assert!((0.0..3.0).contains(&under), "the Kraken stands {under:.1} m over the ground");
 }
 
 /// Gilly and Bop were never pulled round: whichever way they are seen, their
