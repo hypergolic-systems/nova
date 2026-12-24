@@ -50,6 +50,8 @@ namespace Nova.ViewerCases {
       Run("a pause restarts the clocks", Cases.Pause);
       Run("a game unpaused goes on from what was drawn", ClockCases.Unpause);
       Run("the stream silent for longer than is extrapolated", ClockCases.Silence);
+      Run("the client's process standing makes nothing late afterwards, a late network does", ClockCases.ClientStood);
+      Run("the receive thread knows when it stood", ClockCases.Watch);
       Run("staging: the drawing stands until the split has arrived, and both pieces go on from one instant", ClockCases.StageDecouple);
       Run("staging an engine, or refused: it stands until the answer", ClockCases.StageEngine);
       Run("staging, the channels in any order and snapshots lost", ClockCases.StageOrders);

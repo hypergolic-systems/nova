@@ -18,6 +18,30 @@ namespace Nova.Client.Viewer {
     public static double Now() => Stopwatch.GetTimestamp() * perTick;
   }
 
+  // What the receive thread can say of when a datagram arrived. The whole
+  // process stands now and then (a scene load, a garbage collection: up to
+  // most of a second), and what came meanwhile waits in the socket: found
+  // together afterwards, it looks late and was not. The thread looks at the
+  // socket at least every `Look`; when it has not run for `Stood`, what it
+  // finds before the socket is next empty may have come at any time since it
+  // last ran.
+  public sealed class ReceiveWatch {
+    public const double Look = 0.01, Stood = 0.02;
+    // When it last ran; and since when it stood, until the socket is empty.
+    double ran, stands = double.NaN;
+    public ReceiveWatch(double now) { ran = now; }
+    // The thread runs at `now`.
+    public void Runs(double now) {
+      if (now - ran > Stood && double.IsNaN(stands)) stands = ran;
+      ran = Math.Max(ran, now);
+    }
+    // It found the socket empty: what comes next has not been waiting. Said
+    // before the Runs that follows the look.
+    public void Empty() => stands = double.NaN;
+    // The earliest a datagram read at `at` can have arrived.
+    public double Since(double at) => double.IsNaN(stands) ? at : stands;
+  }
+
   // The client's end of the real-time channel (proto/nova_realtime.proto;
   // design 2026-12-17 server physics §5.4): a UDP socket on the server's
   // real-time port, a thread that receives snapshots and stamps each as it
@@ -71,23 +95,31 @@ namespace Nova.Client.Viewer {
 
     void ReceiveLoop() {
       var buf = new byte[Buffer];
+      var watch = new ReceiveWatch(Clock.Now());
       while (!closed) {
         int n;
         try {
+          bool any = socket.Poll(0, SelectMode.SelectRead);
+          if (!any) {
+            watch.Empty();
+            any = socket.Poll((int)(ReceiveWatch.Look * 1e6), SelectMode.SelectRead);
+          }
+          watch.Runs(Clock.Now());
+          if (!any) continue;
           n = socket.Receive(buf);
         } catch (SocketException) {
-          // A timeout, or the server's port not there yet (an ICMP reply):
-          // keep listening.
+          // The server's port not there yet (an ICMP reply): keep listening.
           if (closed) return;
           continue;
         } catch (ObjectDisposedException) {
           return;
         }
         double at = Clock.Now();
+        watch.Runs(at);
         Snapshot s = Decode(buf, n);
         if (s == null) { Interlocked.Increment(ref malformed); continue; }
         Interlocked.Increment(ref received);
-        inbox.Enqueue(new Arrival(s, at));
+        inbox.Enqueue(new Arrival(s, at, watch.Since(at)));
       }
     }
 
