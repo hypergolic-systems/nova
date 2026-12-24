@@ -116,6 +116,8 @@ static HORNS: LazyLock<Vec<(V, f64, f64)>> = LazyLock::new(|| {
 /// The young crater whose rays are seen from Kerbin's side.
 static WHITE: LazyLock<V> = LazyLock::new(|| direction(-37.0, -62.0));
 const WHITE_M: f64 = 2_600.0;
+/// Where stock's monolith stands: on a spur of a table, kept level round it.
+static MONOLITH: LazyLock<V> = LazyLock::new(|| direction(23.777, 60.047));
 const LAW: CraterLaw = CraterLaw { complex_m: 14_000.0, wear: 0.85 };
 pub fn minmus_craters(planet: &Planet) -> Craters {
     Craters { seed: planet.seed + 20, law: LAW, largest_m: 7_000.0, smallest_m: 900.0, kept: (0.16, 0.16) }
@@ -164,6 +166,7 @@ fn minmus_land(planet: &Planet, dir: V, detail: &mut Detail) -> MinmusLand {
 
     // Tables, in two steps, with bays and outliers.
     let edge = mask_field(s + 3, p, 18_000.0, 5, 0.47) * 1.2 + thick * 0.55 + -0.33;
+    let edge = edge + away_from(p, *MONOLITH, r).step(4_500.0, 700.0) * 0.32;
     let low = cliff(edge.distance(1.0e-5), 330.0, 1_900.0);
     let high = cliff((edge + -0.21).distance(1.0e-5), 260.0, 1_500.0);
     let table = low * dry;
@@ -272,6 +275,7 @@ fn minmus_ground(planet: &Planet, dir: V, land: &MinmusLand, detail: &mut Detail
     let steep = length(shape.g);
     let mut h = shape.v + ribs;
 
+    let level = smoothstep(260.0, 60.0, length(sub(p, scale(*MONOLITH, r))));
     // Chutes down the brinks, and broken ice in them.
     let wear = 0.13 * smoothstep(0.10, 0.45, steep);
     let (cut, slope) = detail.erode(s + 40, p, dir, shape.g, bend, 520.0, 4, wear);
@@ -283,6 +287,7 @@ fn minmus_ground(planet: &Planet, dir: V, land: &MinmusLand, detail: &mut Detail
     h += detail.octaves(s + 13, p, 85.0, cups, 3, 0.5, |n| 1.6 * n.abs() - 0.4);
     let (small, new) = craters(s + 11, dir, r, LAW, 800.0, 12.0, detail, |_, _| 0.10);
     h += small;
+    h += (shape.v - h) * level;
     let lat = dir[2].abs();
     let frost = smoothstep(0.960, 0.975, lat + 0.070 * mask(s + 15, p, 16_000.0, 6));
     if frost > 0.0 {
