@@ -8,7 +8,7 @@
 use std::sync::LazyLock;
 
 use crate::landform::{craters, scattered, CraterLaw, Craters};
-use crate::math::{add, direction, dot, length, mask, mask_field, ranges, scale, smoothstep, sub, unit, warp_field, Detail, Field, V};
+use crate::math::{add, direction, dot, hash, length, mask, mask_field, noise, ranges, scale, smoothstep, sub, unit, warp_field, Detail, Field, V};
 use crate::recipe::{broken_where_steep, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
 
@@ -25,7 +25,7 @@ pub fn pol() -> Planet {
         seed: SEED,
         max_relief_m: 9_000.0,
         dark_rock: false,
-        zones: &["Midlands", "Lowlands", "Highlands", "Poles", "Thickets"],
+        zones: &["Pitted Ground", "Dust Pans", "Great Ridges", "Thickets"],
         palette: [
             // Pollen yellow, orange dust, pale sulphur, the grey green of the
             // ridges, rock, ochre, spines, the floors of pits.
@@ -126,7 +126,7 @@ const LAW: CraterLaw = CraterLaw { complex_m: 60_000.0, wear: 0.50 };
 /// The sponge's pits: the largest, and those between.
 pub fn pol_craters(planet: &Planet) -> [Craters; 2] {
     let large = Craters { seed: planet.seed + 20, law: LAW, largest_m: 6_000.0, smallest_m: 1_700.0, kept: (0.7, 0.7) };
-    [large, Craters { seed: planet.seed + 21, largest_m: 1_700.0, smallest_m: 420.0, kept: (0.75, 0.75), ..large }]
+    [large, Craters { seed: planet.seed + 21, largest_m: 1_700.0, smallest_m: 420.0, kept: (0.55, 0.55), ..large }]
 }
 /// How high the dust lies in the pans.
 const PAN_M: f64 = 480.0;
@@ -154,8 +154,13 @@ fn pol_land(planet: &Planet, dir: V, detail: &mut Detail) -> PolLand {
     detail.omitted_m += 0.34 * ridge.v * (1.0 - w);
     // Lesser buckles between the ridges, and wide low places.
     let wide = mask_field(s + 2, p, 21_000.0, 2, 0.45);
-    let ribs = ranges(s + 3, p, 7_000.0, 3);
-    let mut shape = ridge + wide * 1_500.0 + ribs * (wide.step(-0.35, 0.35) * 760.0 + 300.0) + 560.0;
+    let bowed = warp_field(s + 6, p, 14_000.0, 3_000.0, 1);
+    let ribs = bowed.back(ranges(s + 3, bowed.at, 10_500.0, 2));
+    // Crags on those too, which from afar are only noise.
+    let w = detail.shown(400.0);
+    let ribs = ribs + ribs * ranges(s + 7, p, 2_500.0, 2) * (0.34 * w) + ribs * (0.12 * (1.0 - w));
+    detail.omitted_m += 700.0 * (1.0 - w);
+    let mut shape = ridge + wide * 1_500.0 + ribs * (wide.step(-0.40, 0.20) * 1_780.0 + 640.0) + 300.0;
     let (mut floors, mut fresh) = (0.0f64, 0.0f64);
     let spared = 1.0 - 0.75 * smoothstep(0.45, 0.85, crest);
     for (i, pits) in pol_craters(planet).iter().enumerate() {
@@ -173,15 +178,45 @@ fn pol_land(planet: &Planet, dir: V, detail: &mut Detail) -> PolLand {
     PolLand { shape, crest, pan, floors, fresh, thicket, tone, ribs: ribs.v }
 }
 
-/// Spines of stone up to `tallest_m` high, faceted and sharp, some leaning in
-/// shape though none can overhang; `much` (0 to 1) of all there is room for.
+/// A stem of stone, 0 to 1 high, `q` from the middle of its foot in radii of
+/// it: flaring below and blunt on top, its top bent over to one side, though
+/// none can overhang. `k` makes it unlike the next, and breaks some off.
+fn stem(q: V, dir: V, k: u64) -> f64 {
+    let d2 = dot(q, q);
+    if d2 >= 1.0 {
+        return 0.0;
+    }
+    let bent = [unit(k, 20) - 0.5, unit(k, 21) - 0.5, unit(k, 22) - 0.5];
+    let bent = scale(sub(bent, scale(dir, dot(bent, dir))), 0.9);
+    // Knuckles and flutes, none at the edge.
+    let knobs = 0.34 * noise(k, scale(q, 2.6)) * (1.0 - d2);
+    // The higher, the farther its middle is over.
+    let mut t = 1.0 - d2.sqrt();
+    for _ in 0..3 {
+        t = (1.0 - length(sub(q, scale(bent, t * t)))).max(0.0);
+    }
+    let t = (t + knobs * t).clamp(0.0, 1.0);
+    let up = t * t * (1.9 - 0.9 * t);
+    // Three in ten have lost their top, and what is left ends in a slant.
+    if unit(k, 23) < 0.3 {
+        let end = 0.25 + 0.45 * unit(k, 24) + 0.35 * dot(q, bent);
+        let over = smoothstep(-0.05, 0.05, up - end);
+        return up + (end.min(up) + 0.12 * (up - end).max(0.0) - up) * over;
+    }
+    up
+}
+
+/// Spines of stone up to `tallest_m` high, alone or in clumps; `much` (0 to 1)
+/// of all there is room for, and `small` of those no taller than a house.
 /// How high they stand, and how much of the ground they are.
-fn spines(seed: u64, dir: V, r: f64, tallest_m: f64, sizes: u32, much: f64, detail: &mut Detail) -> (f64, f64) {
+#[allow(clippy::too_many_arguments)]
+fn spines(seed: u64, dir: V, r: f64, tallest_m: f64, sizes: u32, much: f64, small: f64, detail: &mut Detail) -> (f64, f64) {
     let p = scale(dir, r);
     let (mut up, mut stone, mut tall) = (0.0f64, 0.0f64, tallest_m);
     for i in 0..sizes as u64 {
         // How far the widest reaches.
-        let wide = 0.42 * tall;
+        let wide = 0.46 * tall;
+        let much = if tall < 40.0 { much.max(small) } else { much };
         let w = detail.shown(0.7 * wide);
         detail.omitted_m += tall * smoothstep(0.0, 0.05, much) * (1.0 - w);
         if w > 0.0 && much > 0.0 {
@@ -192,21 +227,23 @@ fn spines(seed: u64, dir: V, r: f64, tallest_m: f64, sizes: u32, much: f64, deta
                     return;
                 }
                 let off = sub(p, scale(centre, r));
-                if dot(off, off) >= 1.6 * wide * wide {
+                if dot(off, off) >= 1.7 * wide * wide {
                     return;
                 }
-                let high = tall * (0.40 + 0.60 * unit(k, 4)) * smoothstep(0.0, 0.10, share);
-                let radius_m = wide * (0.62 + 0.38 * unit(k, 5)) * (high / tall).max(0.2).sqrt();
-                let q = scale(off, 1.0 / radius_m);
-                // Six sides, no two as far out.
-                let mut x = 0.80 * length(q);
-                for side in 0..6 {
-                    let n = [unit(k, 20 + 3 * side) - 0.5, unit(k, 21 + 3 * side) - 0.5, unit(k, 22 + 3 * side) - 0.5];
-                    let n = sub(n, scale(dir, dot(n, dir)));
-                    x = x.max(dot(q, n) / length(n).max(0.05) * (1.0 + 0.5 * unit(k, 40 + side)));
+                // Many low, few tall.
+                let tallness = 0.30 + 0.70 * unit(k, 4);
+                let high = tall * tallness * smoothstep(0.0, 0.10, share);
+                let radius_m = wide * (0.50 + 0.45 * unit(k, 5)) * tallness.sqrt();
+                here = here.max(high * stem(scale(off, 1.0 / radius_m), dir, k));
+                // Others grew from the same root.
+                let more = [0, 0, 1, 1, 2, 3][(unit(k, 7) * 5.999) as usize];
+                for j in 0..more {
+                    let way = [unit(k, 30 + 3 * j) - 0.5, unit(k, 31 + 3 * j) - 0.5, unit(k, 32 + 3 * j) - 0.5];
+                    let way = sub(way, scale(dir, dot(way, dir)));
+                    let part = 0.35 + 0.30 * unit(k, 50 + j);
+                    let off = sub(off, scale(way, 0.72 * radius_m / length(way).max(0.05)));
+                    here = here.max(high * (part + 0.1) * stem(scale(off, 1.0 / (part * radius_m)), dir, hash(k, j as i64, 0, 0)));
                 }
-                let t = (1.0 - x).max(0.0);
-                here = here.max(high * t * (0.45 + 0.55 * t));
             });
             up = up.max(w * here);
             stone = stone.max(w * smoothstep(0.03, 0.12, here / tall));
@@ -230,13 +267,15 @@ fn pol_ground(planet: &Planet, dir: V, land: &PolLand, detail: &mut Detail) -> S
     h += small * (0.15 + 0.85 * bare);
     fresh = fresh.max(0.5 * new * bare);
     h += (0.12 + 0.88 * bare) * detail.fbm(s + 12, p, 700.0, 13.0, 9, 0.5);
-    let (up, stone) = spines(s + 60, dir, r, 270.0, 7, 0.62 * thicket + 0.07 * smoothstep(0.55, 0.9, crest) * bare + 0.015 * bare, detail);
+    // Crowds of small ones where the ridges begin to rise.
+    let foot = smoothstep(0.02, 0.15, crest.max(0.7 * ribs - 0.15)) * smoothstep(0.60, 0.35, crest) * smoothstep(-0.10, 0.15, mask(s + 62, p, 2_400.0, 2));
+    let (up, stone) = spines(s + 60, dir, r, 270.0, 7, 0.75 * thicket + 0.07 * smoothstep(0.55, 0.9, crest) * bare + 0.015 * bare, 0.34 * foot * bare, detail);
     h += up;
 
     let frayed = Frayed::at(s + 61, p, 800.0, detail);
     let orange = frayed.edge(smoothstep(0.02, 0.32, tone), 0.5);
     let ochre = frayed.edge(smoothstep(-0.06, -0.34, tone), 0.5);
-    let green = frayed.edge(smoothstep(0.30, 0.95, crest + 0.5 * (ribs - 0.35) + 0.5 * tone), 0.6);
+    let green = frayed.edge(smoothstep(0.30, 0.95, crest + 0.9 * (ribs - 0.30) + 0.5 * tone), 0.6);
     let dust = frayed.edge(pan, 0.4);
     let m = Cover::of(0)
         .lay(1, 0.70 * orange)
@@ -248,13 +287,11 @@ fn pol_ground(planet: &Planet, dir: V, land: &PolLand, detail: &mut Detail) -> S
         .lay(2, 0.62 * dust)
         .lay(6, 0.9 * stone)
         .weights();
-    let zone = if dir[2].abs() > 0.94 {
+    let zone = if thicket > 0.45 {
         3
-    } else if thicket > 0.45 {
-        4
     } else if crest > 0.48 {
         2
-    } else if pan > 0.3 || shape.v < 700.0 {
+    } else if pan > 0.3 {
         1
     } else {
         0
