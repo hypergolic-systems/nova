@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
 use nova_terrain::math::{add, cross, direction, length, lerp, normalize, scale, unit, Detail, V};
-use nova_terrain::planets::{ike, moho};
+use nova_terrain::planets::{dres, ike, moho};
 use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
 
 mod common;
@@ -602,6 +602,14 @@ fn ikes_mountains_and_hollows_are_not_torn() {
     }
     no_tears("Ike", &walks);
 }
+#[test]
+fn dress_canyon_and_troughs_are_not_torn() {
+    let mut walks = across(&[(-5.4, 18.5), (-2.6, 6.5), (-10.4, 31.0), (0.9, -75.7), (-19.0, 71.0), (-60.0, -58.0), (75.0, -25.0)], 50_000.0);
+    for zone in ["Great Canyon", "Southern Troughs", "Lowlands"] {
+        walks.extend(across_the_edge("Dres", zone, 200));
+    }
+    no_tears("Dres", &walks);
+}
 /// Crater middles, and the middles of other places laid out round a point.
 fn middles_too(craters: Vec<V>, others: &[(f64, f64)]) -> Vec<(V, f64, f64, usize)> {
     craters.into_iter().chain(others.iter().map(|a| direction(a.0, a.1))).flat_map(over_the_middle).collect()
@@ -618,6 +626,31 @@ fn middles_of_ikes_round_things_are_not_torn() {
     let ike = ike::ike();
     let middles = crater_middles(&ike::ike_craters(&ike), ike.radius_m, 300);
     no_tears("Ike", &middles_too(middles, &[(25.26, 178.29), (24.86, -83.73), (-13.0, 24.5), (1.0, 164.0), (-9.0, -73.0)]));
+}
+#[test]
+fn middles_of_dress_round_things_are_not_torn() {
+    let dres = dres::dres();
+    let middles = dres::dres_craters(&dres).iter().flat_map(|c| crater_middles(c, dres.radius_m, 300)).collect();
+    no_tears("Dres", &middles_too(middles, &[(0.9, -75.7), (-19.0, 71.0)]));
+}
+/// The holes and heights a player goes to are where the recipes say, each
+/// deeper or higher than anything near it.
+#[test]
+fn the_rock_worlds_sights_stand_out() {
+    let round = |t: &Terrain, d: V, m: f64| -> Vec<f64> {
+        let east = normalize(cross([0.0, 1.0, 0.0], d));
+        let (north, r) = (cross(d, east), t.planet().radius_m);
+        (0..36).map(|k| (k as f64 * 10.0).to_radians().sin_cos()).map(|(s, c)| t.height(normalize(add(d, scale(add(scale(east, s), scale(north, c)), m / r))))).collect()
+    };
+    let (moho, ike, dres) = (terrain("Moho"), terrain("Ike"), terrain("Dres"));
+    for (t, lat, lon, away_m) in [(&moho, 90.0, 0.0, 9_000.0), (&dres, 0.9, -75.7, 15_000.0)] {
+        let d = direction(lat, lon);
+        assert!(round(t, d, away_m).iter().all(|h| *h > t.height(d) + 500.0), "{} at {lat}, {lon} is no hole", t.planet().name);
+    }
+    for (t, lat, lon, away_m) in [(&ike, 25.26, 178.29, 9_000.0), (&dres, -19.0, 71.0, 12_000.0)] {
+        let d = direction(lat, lon);
+        assert!(round(t, d, away_m).iter().all(|h| *h + 500.0 < t.height(d)), "{} at {lat}, {lon} is no height", t.planet().name);
+    }
 }
 /// Every kind of round thing, by itself: its slope comes to nothing at its
 /// middle, where "away from it" has no direction.
