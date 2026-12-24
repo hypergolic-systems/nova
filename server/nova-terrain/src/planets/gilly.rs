@@ -25,7 +25,7 @@ pub fn gilly() -> Planet {
         seed: SEED,
         max_relief_m: 7_700.0,
         dark_rock: false,
-        zones: &["Midlands", "Lowlands", "Highlands", "Dust Ponds", "Grooves"],
+        zones: &["Rubble Slopes", "Bite", "Boulder Crests", "Dust Ponds", "Grooves"],
         palette: [
             // Dust, a pond's fine dust, freshly bared, dark old ground, rock,
             // red dust, boulders, the floors of grooves.
@@ -66,7 +66,10 @@ fn lump(seed: u64, p: V, r: f64) -> (Field, f64) {
     let bite = away_from(p, *BITE, r) + uneven * 1_500.0;
     let hollow = bite.step(11_000.0, 1_500.0);
     let rim = bite.step(12_500.0, 9_200.0) * bite.step(6_200.0, 9_200.0);
-    (head * 4_300.0 + body * 3_500.0 + uneven * 2_700.0 + hollow * -3_300.0 + rim * 420.0 + 1_100.0, hollow.v)
+    // Pinched between the lumps.
+    let neck = (along(*BODY) + along(*HEAD) * -1.0) * 0.5 + 0.06;
+    let neck = neck.step(-0.46, -0.02) * neck.step(0.42, 0.02);
+    (head * 4_000.0 + body * 3_300.0 + neck * -2_400.0 + uneven * 2_300.0 + hollow * -2_900.0 + rim * 420.0 + 2_300.0, hollow.v)
 }
 
 /// Its outline with what is hilly on it.
@@ -253,6 +256,9 @@ fn gilly_ground(planet: &Planet, dir: V, land: &GillyLand, detail: &mut Detail) 
     h += rough * detail.fbm(s + 12, p, 260.0, 5.0, 7, 0.5);
 
     let (up, rock) = boulders(s + 60, dir, r, 130.0, 6, 0.80 * rubble + 0.05 * bare, detail);
+    // One is in sight from nearly anywhere, on the ponds too.
+    let (lone, some) = boulders(s + 80, dir, r, 26.0, 4, 0.28 + 0.10 * bare, detail);
+    let (up, rock) = (up.max(lone), rock.max(some));
     h += up;
     let mut stone = rock;
     let off = sub(p, scale(*BLOCK, r));
@@ -282,7 +288,7 @@ fn gilly_ground(planet: &Planet, dir: V, land: &GillyLand, detail: &mut Detail) 
         3
     } else if grooved > 0.5 {
         4
-    } else if hollow > 0.45 || high < 900.0 {
+    } else if hollow > 0.45 {
         1
     } else if high > 3_100.0 {
         2
