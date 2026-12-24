@@ -307,12 +307,12 @@ fn lookup_body(name: &str) -> Result<StockBody> {
         "jool" => (8, 6_000_000.0),
         "laythe" => (9, 500_000.0),
         "vall" => (10, 300_000.0),
-        "tylo" => (11, 600_000.0),
-        "bop" => (12, 65_000.0),
-        "pol" => (13, 44_000.0),
-        "dres" => (14, 138_000.0),
-        "eeloo" => (15, 210_000.0),
-        "gilly" => (16, 13_000.0),
+        "bop" => (11, 65_000.0),
+        "tylo" => (12, 600_000.0),
+        "gilly" => (13, 13_000.0),
+        "pol" => (14, 44_000.0),
+        "dres" => (15, 138_000.0),
+        "eeloo" => (16, 210_000.0),
         _ => bail!(
             "unknown stock body '{name}' — pass --body-index N with the keplerian subcommand for modded systems"
         ),
