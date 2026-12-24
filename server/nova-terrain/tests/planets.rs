@@ -317,7 +317,9 @@ fn tear(t: &Terrain, middle: V, bearing_deg: f64, step_m: f64, steps: usize) -> 
                 let hm = t.height(at(m));
                 if (hm - ha).abs() > (hb - hm).abs() { (b, hb) = (m, hm) } else { (a, ha) = (m, hm) }
             }
-            if (hb - ha).abs() > TEAR_M {
+            // A cave's opening has a brink: this height is the pit's in it,
+            // and the finest ground a hole (tests/volume.rs).
+            if (hb - ha).abs() > TEAR_M && !t.is_opening(at(a)) && !t.is_opening(at(b)) {
                 let d = at(a);
                 let (lat, lon) = (d[2].asin().to_degrees(), d[1].atan2(d[0]).to_degrees());
                 return Some(format!("{}: torn by {:.2} m at ({lat:.4}, {lon:.4}), {}", t.planet().name, (hb - ha).abs(), t.planet().zones[t.sample(d, 0.0).zone as usize]));
