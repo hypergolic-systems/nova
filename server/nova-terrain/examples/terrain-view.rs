@@ -91,7 +91,7 @@ fn select(t: &Terrain, eye: V, camera: Option<&Camera>, out: &mut Vec<PatchKey>,
     let r = t.planet().radius_m;
     let side = PatchKey::side(key.level) * r;
     let ground = t.sample(key.centre(), side / CELLS as f64);
-    let middle = scale(key.centre(), r + if key.level > 4 { ground.height_m } else { 0.0 });
+    let middle = scale(key.centre(), r + ground.height_m);
     let d = length(sub(middle, eye));
     let most = t.planet().max_relief_m;
     let bound = side * 0.75 + if key.level < 8 { most.max(side * 0.5) } else { side * 0.5 };
@@ -289,7 +289,9 @@ fn draw(t: &Terrain, c: &Camera, sun: V, w: usize, h: usize, a: &Args) -> Vec<V>
                         let n = normalize(std::array::from_fn(|a| mix(&|i| m.normals[i][a] as f64)));
                         let mat: [f32; 8] = std::array::from_fn(|a| mix(&|i| m.material[i][a] as f64) as f32);
                         let up = normalize(m.centre);
-                        let light = dot(n, sun).max(0.0) * smoothstep(-0.05, 0.05, dot(up, sun)) * mix(&|i| lit[i]);
+                        // The planet's own shadow is in `lit`: a small, uneven body has
+                        // ground in the sun beyond where a ball has none.
+                        let light = dot(n, sun).max(0.0) * mix(&|i| lit[i]);
                         let rough = if textured {
                             let f = add(c.forward, add(scale(c.right, (q[0] / w as f64 * 2.0 - 1.0) * c.wide), scale(c.up, (1.0 - q[1] / h as f64 * 2.0) * c.tall)));
                             grain(add(c.at, scale(f, z)), z)
