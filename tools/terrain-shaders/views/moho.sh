@@ -1,5 +1,4 @@
 # Moho from the places of its stock pictures, or near them.
-# Not -90: straight down there is no "ahead" for the Sun to stand beside.
 FOV=48 view moho-globe-a Moho 46 85 0 0 --lat 0.00 --lon -90.00 --alt 400000 --heading 0 --pitch -89.9
 FOV=48 view moho-globe-b Moho 46 85 0 0 --lat 0.00 --lon 90.00 --alt 400000 --heading 0 --pitch -89.9
 FOV=60 view moho-50km-sinkhole Moho 35 70 0 0 --lat 59.41 --lon -89.00 --alt 50000 --heading 0 --pitch -41

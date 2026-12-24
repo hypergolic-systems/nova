@@ -49,10 +49,11 @@ cp "$src/plugins/Nova.Client/build/Mono.CSharp.dll" "$nova/0Mono.CSharp.dll"
 cp "$src/target/x86_64-apple-darwin/release/libnova_terrain_ffi.dylib" "$nova/libNovaTerrain.dylib"
 cp "$src/target/x86_64-apple-darwin/release/nova-server" "$nova/bin/"
 cp "$src/target/terrain-shaders/bundles/macos/nova-terrain" "$nova/"
-# The sea's bundle, the lava's and the caves', where the commit has them.
+# The sea's bundle, the lava's, the caves' and Jool's, where the commit has them.
 if [ -f "$src/tools/terrain-shaders/unity/Assets/Nova/Sea.shader" ]; then cp "$src/target/terrain-shaders/bundles/macos/nova-sea" "$nova/"; fi
 if [ -f "$src/tools/terrain-shaders/unity/Assets/Nova/Lava.shader" ]; then cp "$src/target/terrain-shaders/bundles/macos/nova-lava" "$nova/"; fi
 if [ -f "$src/tools/terrain-shaders/unity/Assets/Nova/CaveGlow.shader" ]; then cp "$src/target/terrain-shaders/bundles/macos/nova-cave" "$nova/"; fi
+if [ -d "$src/tools/gas-giant" ]; then cp "$src/target/gas-giant/bundles/macos/nova-jool" "$nova/"; fi
 cp -R "$src/data" "$nova/Data"
 for d in "$src"/parts/*/; do
   case $(basename "$d") in build | defs | nova_parts | tests) ;; *) cp -R "$d" "$nova/Parts/" ;; esac
