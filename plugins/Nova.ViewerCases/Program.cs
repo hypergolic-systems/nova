@@ -99,6 +99,8 @@ namespace Nova.ViewerCases {
       Run("the globes: a later start makes none that is kept, and is as fine", GlobeCases.Later);
       Run("the globes: one that fails is tried again, and at last a coarser one does", GlobeCases.Failing);
       Run("the globes: failures now and then do not make a planet coarser for good", GlobeCases.Stumbling);
+      Run("the globes: as large as the body, whatever the radius of stock's own", FitCases.Globes);
+      Run("stock's models: over Nova's ground as they were over stock's, and left where that is nearly the same", FitCases.Models);
       Run("Nova's ground: a patch is split by its side and by what it leaves out", PatchCases.Reach);
       Run("Nova's ground: a patch in its parent's shape is the same by every other corner", PatchCases.Coarse);
       Run("Nova's ground: by fewer cells a patch's skirts hang as deep", PatchCases.Skirts);
