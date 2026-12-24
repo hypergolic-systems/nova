@@ -64,6 +64,7 @@ namespace Nova.Client.Viewer {
 
     readonly Socket socket;
     readonly Thread receiver;
+    readonly Func<double> now;
     readonly ConcurrentQueue<Arrival> inbox = new ConcurrentQueue<Arrival>();
     volatile bool closed;
     long malformed, received;
@@ -82,7 +83,10 @@ namespace Nova.Client.Viewer {
     // Open the channel to `server` (the control connection's host, at
     // Welcome.realtime_port) with Welcome.session_key, and tell the server
     // where its snapshots go with a first, empty packet.
-    public Realtime(IPEndPoint server, ulong sessionKey, uint epoch) {
+    // `clock` is what the receive thread reads the time from; a test makes
+    // the thread stand in it.
+    public Realtime(IPEndPoint server, ulong sessionKey, uint epoch, Func<double> clock = null) {
+      now = clock ?? Clock.Now;
       SessionKey = sessionKey;
       this.epoch = epoch;
       socket = new Socket(server.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
@@ -95,7 +99,7 @@ namespace Nova.Client.Viewer {
 
     void ReceiveLoop() {
       var buf = new byte[Buffer];
-      var watch = new ReceiveWatch(Clock.Now());
+      var watch = new ReceiveWatch(now());
       while (!closed) {
         int n;
         try {
@@ -104,7 +108,7 @@ namespace Nova.Client.Viewer {
             watch.Empty();
             any = socket.Poll((int)(ReceiveWatch.Look * 1e6), SelectMode.SelectRead);
           }
-          watch.Runs(Clock.Now());
+          watch.Runs(now());
           if (!any) continue;
           n = socket.Receive(buf);
         } catch (SocketException) {
@@ -114,7 +118,7 @@ namespace Nova.Client.Viewer {
         } catch (ObjectDisposedException) {
           return;
         }
-        double at = Clock.Now();
+        double at = now();
         watch.Runs(at);
         Snapshot s = Decode(buf, n);
         if (s == null) { Interlocked.Increment(ref malformed); continue; }

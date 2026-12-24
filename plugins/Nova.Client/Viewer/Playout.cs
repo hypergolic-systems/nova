@@ -20,7 +20,8 @@ namespace Nova.Client.Viewer {
   //   3 s of each arrival's lateness against the baseline, plus 1 ms. Only
   //   what is surely late counts: a snapshot that waited in the socket while
   //   the client's own process stood (Arrival.Since) is late by no more than
-  //   it was before that.
+  //   it was before that. The Rust twin leaves this rule out: the process it
+  //   runs in loads no scenes, and it is given one arrival time.
   // - Clock: render τ = wall + offset, the offset pulled toward
   //   `baseline − delay` at up to ±2 % of real time with a gain of 2/s, and
   //   snapped to it only when more than 250 ms off.

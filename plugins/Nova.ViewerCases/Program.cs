@@ -91,6 +91,7 @@ namespace Nova.ViewerCases {
       Run("bad datagrams and snapshots are dropped", Cases.Malformed);
       Run("stale epochs, duplicates and out of order", Cases.Order);
       Run("the socket: arrivals stamped, strangers and garbage ignored, packets as specified", Cases.Socket);
+      Run("the socket: what waited in it while the receive thread stood is not said to have come late", Cases.SocketStood);
       Run("the quad lattice: keys, places, the quad a direction is in, seams", TerrainCases.Lattice);
       Run("stock's triangulation of a quad", TerrainCases.Triangles);
       Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
@@ -983,6 +984,61 @@ namespace Nova.ViewerCases {
       if (!p.Observe(Snap(1, 3, Moving(1, Dt, 0)), 0.4) || p.Count != 1 || p.Epoch != 3) return "a new epoch did not replace the old timeline";
       if (p.Observe(Snap(9, 2, Moving(1, 9 * Dt, 0)), 0.5)) return "the old epoch came back";
       return p.Stale == 2 ? null : F("{0} stale", p.Stale);
+    }
+
+    // The receive thread, on a real socket, stands for a moment in the clock
+    // it reads. Each snapshot sent meanwhile is handed on with an earliest
+    // arrival no later than its sending; once the socket has been empty
+    // again, one that comes is at its reading.
+    public static string SocketStood() {
+      using (var server = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+      using (var stands = new ManualResetEventSlim())
+      using (var goOn = new ManualResetEventSlim()) {
+        server.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        server.ReceiveTimeout = 2000;
+        int stand = 0;
+        Func<double> clock = () => {
+          if (Interlocked.Exchange(ref stand, 0) == 1) { stands.Set(); goOn.Wait(5000); }
+          return Clock.Now();
+        };
+        using (var rt = new Realtime((IPEndPoint)server.LocalEndPoint, 1, 4, clock)) {
+          EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+          server.ReceiveFrom(new byte[2048], ref from);
+          ulong tick = 0;
+          Func<double> send = () => {
+            tick++;
+            using (var m = new MemoryStream()) {
+              ProtoBuf.Serializer.Serialize(m, Snap(tick, 4, Moving(1, tick * Dt, 0)));
+              double at = Clock.Now();
+              server.SendTo(m.ToArray(), from);
+              return at;
+            }
+          };
+          var got = new List<Arrival>();
+          Func<int, bool> have = count => {
+            for (int i = 0; i < 400 && got.Count < count; i++) { rt.Drain(got); Thread.Sleep(5); }
+            return got.Count == count;
+          };
+          Interlocked.Exchange(ref stand, 1);
+          if (!stands.Wait(5000)) return "the receive thread never read its clock";
+          var sent = new List<double>();
+          for (int i = 0; i < 5; i++) { sent.Add(send()); Thread.Sleep(20); }
+          goOn.Set();
+          if (!have(5)) return F("{0} snapshots handed on, not 5", got.Count);
+          for (int i = 0; i < 5; i++)
+            if (got[i].Since > sent[i] || got[i].At < sent[i])
+              return F("sent {0} s before it was read, the thread standing, it is said to have come at most {1} s before", got[i].At - sent[i], got[i].At - got[i].Since);
+          // A loaded machine may make the thread stand on its own: not every time.
+          for (int i = 0; i < 20; i++) {
+            Thread.Sleep(50);
+            got.Clear();
+            send();
+            if (!have(1)) return "a snapshot not received";
+            if (got[0].Since == got[0].At) return null;
+          }
+          return "the thread stood once, and nothing is ever on time again";
+        }
+      }
     }
 
     // The socket, on the loopback: a stand-in server's socket sends
