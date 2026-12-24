@@ -7,7 +7,7 @@
 
 use std::sync::LazyLock;
 
-use crate::landform::{away_from, craters, scattered, CraterLaw, Craters};
+use crate::landform::{away_from, block, boulders, craters, CraterLaw, Craters};
 use crate::math::{add, cross, direction, dot, hash, length, mask, mask_field, normalize, ranges, scale, smoothstep, sub, turn, unit, warp_field, Detail, Field, V};
 use crate::recipe::{broken_where_steep, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
@@ -192,51 +192,6 @@ fn gilly_land(planet: &Planet, dir: V, detail: &mut Detail) -> GillyLand {
     let tone = mask(s + 30, p, 6_500.0, 5);
     let rubble = smoothstep(-0.12, 0.28, mask(s + 31, p, 2_600.0, 4) + smoothstep(2_600.0, 5_400.0, high) * 0.45 - 0.22) * (1.0 - pond);
     GillyLand { shape, pond, groove, grooved, hollow, high, fresh, tone, rubble }
-}
-
-/// A block of rock `radius_m` across from its middle, 0 to 1, with flat faces:
-/// `off` is how far a place is from its middle.
-fn block(off: V, radius_m: f64, k: u64) -> f64 {
-    let q = scale(off, 1.0 / radius_m);
-    let mut x = 0.72 * length(q);
-    for i in 0..6 {
-        let n = [unit(k, 20 + 3 * i) - 0.5, unit(k, 21 + 3 * i) - 0.5, unit(k, 22 + 3 * i) - 0.5];
-        x = x.max(dot(q, n) / length(n).max(0.05) * (1.0 + 0.35 * unit(k, 40 + i)));
-    }
-    let lean = 1.0 + 0.45 * dot(q, [unit(k, 50) - 0.5, unit(k, 51) - 0.5, unit(k, 52) - 0.5]);
-    smoothstep(1.0, 0.62, x) * lean
-}
-
-/// Boulders of every size up to `largest_m` across, `much` (0 to 1) of all
-/// there is room for: how high they stand, and how much of the ground they are.
-fn boulders(seed: u64, dir: V, r: f64, largest_m: f64, sizes: u32, much: f64, detail: &mut Detail) -> (f64, f64) {
-    let p = scale(dir, r);
-    let (mut up, mut rock, mut wide) = (0.0f64, 0.0f64, largest_m);
-    for i in 0..sizes as u64 {
-        let w = detail.shown(0.6 * wide);
-        // The tallest there can be of this size.
-        let most = 0.5 * wide * 0.85 * 1.4;
-        detail.omitted_m += most * smoothstep(0.0, 0.05, much) * (1.0 - w);
-        if w > 0.0 && much > 0.0 {
-            let mut here = 0.0f64;
-            scattered(seed + i, dir, r, 2.6 * wide, |centre, k| {
-                // Fewer, not smaller, where there are few: but none cut off.
-                let share = much - 0.9 * unit(k, 3);
-                if share <= 0.0 {
-                    return;
-                }
-                let radius_m = 0.5 * wide * (0.45 + 0.55 * unit(k, 4)) * smoothstep(0.0, 0.08, share);
-                let off = sub(p, scale(centre, r));
-                if dot(off, off) < 1.95 * radius_m * radius_m {
-                    here = here.max(block(off, radius_m, k) * radius_m * (0.45 + 0.40 * unit(k, 5)));
-                }
-            });
-            up += w * here;
-            rock = rock.max(w * smoothstep(0.02, 0.10, here / wide));
-        }
-        wide *= 0.5;
-    }
-    (up, rock)
 }
 
 fn gilly_ground(planet: &Planet, dir: V, land: &GillyLand, detail: &mut Detail) -> Surface {
