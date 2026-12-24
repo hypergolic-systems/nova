@@ -1,14 +1,14 @@
 # Nova's own terrain: findings
 
-Nova can make its own ground for Kerbin, the Mun and Duna, and since then for stock's twelve other
-bodies that have any: one generator, used by the server's physics and by what KSP draws. It is a proof
-of concept, off by default. The owner decided **go** on 2026-12-22, from the first three.
+Nova can make its own ground for every solid body of stock's: one generator, used by the server's
+physics and by what KSP draws. It is a proof of concept, off by default. The owner decided **go** on
+2026-12-22, from the first three: Kerbin, the Mun and Duna. The other twelve came after it: Moho, Eve,
+Gilly, Minmus, Ike, Dres, Laythe, Vall, Tylo, Bop, Pol and Eeloo. Jool has no ground, only Nova's clouds.
 
-Frame times are of commit `ae5ddc3b`, not of the merged `main` itself. The merged plugins differ from
-it only in `NovaClient.cs` (a revert leaves the map); generator and shaders are the same.
-
-The twelve bodies that came after it, the Mohole, Jool's clouds and the globes made only as fine as they
-are seen are in none of those figures: their frame times were not measured.
+Frame times are of commit `ae5ddc3b`, before the twelve. The ground of the first three is the same to the
+bit since; how it is drawn has changed in places (caves, globes, the bed under the sea), and it was not
+measured again. **Frame times on the twelve, in the Mohole, at Jool and with the new globes have not been
+measured on the bench machine.**
 
 ## What was built
 
@@ -21,6 +21,7 @@ are seen are in none of those figures: their frame times were not measured.
 | Edits | `edit.rs` | Crater, mound, flatten; a list on top of the recipe |
 | Lava | `lava/` | A flow on an island volcano, Kerbin 16.996 S, 18.253 W. Solid ground with a moving surface drawn on it; it does not spread or do damage |
 | Globes | `bake.rs` | The planets from afar, baked from the same samples |
+| Jool | `tools/gas-giant`, `GasGiants.cs` | Clouds drawn on its globe, a function of the game's time alone. The server has nothing to do with them |
 | C library | `server/nova-terrain-ffi` | `nt_*`: worker threads, skirts, which patches are hidden, globes, lava meshes |
 | Server | `made_ground.rs`, `ground_edits.rs` | Makes the finest patches ahead of vessels, on the pool |
 | Client | `plugins/Nova.Client/Planet/` | Chooses, uploads and draws patches; sea, lava, globes; switches stock's off |
@@ -48,14 +49,16 @@ How they fit:
 - **The sea is drawn only.** To the server it is flat and solid at sea level.
 - The space centre stands on level ground at 65 m. Island Airfield, Cove and MahiMahi have islands
   made for them.
+- **Stock's models of a fixed height** are moved to Nova's ground: Vall's Vallhenge hung 428 m over it,
+  Tylo's cave lay 1.1 km under. Minmus, Bop, Vall and Tylo have level places made for theirs.
 
 ## The three no-go criteria
 
 ### 1. Interesting terrain within the frame budget: passed
 
-Mountains with ridged peaks, gorges, a lava flow, lakes, islands, terraced craters, a branched
-canyon, dune seas and a cave. Weakest: steppes, volcanoes seen close, and rivers, which are level
-lines of a noise, not drainage: no tributaries, one width throughout.
+(Judged on the first three planets.) Mountains with ridged peaks, gorges, a lava flow, lakes, islands,
+terraced craters, a branched canyon, dune seas and a cave. Weakest: steppes, volcanoes seen close, and
+rivers, which are level lines of a noise, not drainage: no tributaries, one width throughout.
 
 The generator runs on worker threads. On a busy 2018 Threadripper a patch takes about 7 to 18 ms of
 one thread; over the cave about 11 to 21 ms, 33 at the skylight. The worst second of a flight over
@@ -117,6 +120,7 @@ of 63 to 96 ms. A third to a half of Nova's Kerbin mountain view is a lake, stoc
 | **Duna, flat place, 15 m from the craft** | **54.1** | **45.3** | 61 | 48 |
 | **Mun, craft seen from 300 m up** | **56.6** | **52.6** | 60 | 59 |
 | Kerbin mountain, craft seen from 300 m up | 56.7 | 58.2 | 61 | 63 |
+| Duna mountain, 15 m from the craft (five starts of Nova, four of stock) | 37.7 | 39.3 | not kept | not kept |
 
 **Descents** from 5 km, clock running, six a side. "Falling" is KSP's own camera 30 m from the craft,
 without the last 100 to 330 m; "held" is a camera going down at 160 m/s:
@@ -131,15 +135,39 @@ without the last 100 to 330 m; "held" is a camera going down at 160 m/s:
 Where Nova does badly:
 
 - **Beside a craft it is slower than stock by 8 ms on the Mun and 9 ms on Duna**, and by 4 ms with the
-  craft seen from 300 m up on the Mun. That is where a landed player looks. Several craft at once were
-  not measured.
+  craft seen from 300 m up on the Mun. That is where a landed player looks. On Duna's mountain it is 1.6 ms
+  faster. Several craft at once were not measured. The reason is below.
 - **From 20 km it is slower**, by 2.8 ms on the Mun and 1.9 on Duna. At 3 km over the Mun it is level.
 - **A craft falling to the Mun** is worse than stock in the mean and in the 99 %.
 - **Over Kerbin's dearest sea at 300 m a frame of about 145 ms comes every 3 to 4 s**, in all six
-  records, so a record's 99 % is anything from 46 to 144. The cause is not known. The open sea, and the
-  same sea from 2 m, have none. "Dearest" is where the waves are laid on from three sides.
-- **Two of the six held descents over Kerbin had bad frames**: one of 160 ms, and in the other four of
-  126 to 262 within 1.1 s. Not explained.
+  records, so a record's 99 % is anything from 46 to 144. "Dearest" is where the waves are laid on from
+  three sides. It is a wait in the graphics driver, below.
+- **Two of the six held descents over Kerbin had bad frames**: one of 160 ms, very probably the same wait,
+  and in the other four of 126 to 262 within 1.1 s, where about 0.4 s was really lost. That is not
+  explained, and twelve more descents did not bring it back.
+
+**Why beside a craft.** Measured by switching one thing at a time, 15 m from the craft on the Mun and on
+Duna's flat place:
+
+- The gap is the graphics card's work, and it is in the drawing of the ground itself: without shadows
+  Nova's ground costs 7.6 ms more than stock's on the Mun and 11.1 on Duna, most of it by the pixel. (The
+  split into ground, shadow and the rest is partly worked out, good to about 0.5 ms. Some of Duna's is the
+  view: stock's picture there is a fifth sky.)
+- It shows only beside a craft because of the Sun's shadow, which Unity works out for the whole screen.
+  Stock's ground casts shadows, so stock pays 16 to 18 ms for that in every view. Nova's ground casts
+  none and pays 3 to 4 ms, until something near by casts one: a craft in view brings back 12.7 ms. Then
+  both pay the same for shadows, and the dearer ground shows.
+- The craft's own detail, small lights and the depth pass cost next to nothing there.
+- That Duna's mountain is cheaper because its ground is one material, where the flat place blends
+  several, is a guess.
+
+**Why the long frames over the sea.** For 96 % of such a frame the main thread waits for the render thread,
+and that one for a single call that hands the graphics card its commands. Nothing of Nova's runs in it: no
+patch, no upload, no collection of garbage. The frames after it are short, so the five together last as
+long as five ordinary ones and the mean does not feel it. In this view it comes only where a frame takes
+about 42.5 to 44.5 ms: with the sea hidden, without anti-aliasing or in a smaller window it is gone, and a
+larger window brings it to the open sea. Stock has it too, over Duna from 20 km. Why the driver lets its
+queue fill just there is not known, nor whether a player would see it, nor whether other cards do it.
 
 The depth pass (ground laid in depth before it is shaded), on against off in one view, saves 3 to 6 ms
 on the Mun, on Kerbin's mountain at 300 m and on Duna from 20 km, and 0.2 to 1 elsewhere: at the space
@@ -150,8 +178,12 @@ With the terrain off this build costs nothing that can be measured against `main
 (`19321196`): at the space centre 45.4 ms against 44.9 beside the craft, and 63.1 against 62.8 from
 300 m up. Single starts of one build differ by up to 0.9.
 
-Not measured anywhere: Apple's own GPUs, Metal, Direct3D, Windows. Those shaders compile and have
-never been seen drawn, except macOS under OpenGL.
+On an Apple M4 Pro, KSP under OpenGL at 2048 x 1280, one run of an earlier build (`a011ec01`) had medians
+of 7.0 to 12.3 ms at the space centre and 8.3 to 8.5 at a mountain on Kerbin, with single frames of up to
+120. Stock was not measured there, so this compares with nothing.
+
+Not measured anywhere: Metal, Direct3D, Windows. Those shaders compile and have never been seen drawn,
+Jool's and the glow in caves included.
 
 ### 3. Not worse-looking than stock: passed, by the owner's eye
 
@@ -272,10 +304,14 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   to 16 % of such a patch; an ignored test holds the case.
 - **Torn ground.** The rims of archipelago volcanoes are still torn. Mending them lowers the rims 40
   to 190 m and moves the ground under the lava's route.
-- **Camera.** KSP's was seen under Nova's ground on Duna's steep slopes and in the Mun's basins far
-  below the datum. `GroundCamera.cs` now keeps it out; those two places were not tried again.
+- **Camera.** `GroundCamera.cs` keeps KSP's out of Nova's ground, at least 0.6 m over it. In 492 poses
+  about a craft on a mountain of Duna (372) and of the Mun (120), and swung round quickly on both, it was
+  never under. Where it is lifted it can end up to 31 m farther from the craft than asked. The Mun's
+  basins far below the datum, where it was once seen under, were not tried again.
 - **Sea.** No buoyancy: craft stand on it and do not bob.
-- **Cave.** The Mun's is nearly black away from the skylight. Nova takes stock's light off the parts it
+- **Caves.** The Mun's is nearly black away from the skylight, and the Mohole, at the pole, is very dark
+  but for its hot cracks. In the Mohole stock's radar altitude is negative: it is measured from the ground
+  over the cave (read from the code). Nova takes stock's light off the parts it
   simulates and has none of its own yet, so no craft lights a cave. A Unity spot light with the
   figures of stock's lights the walls, tried on a craft in the Mohole. KSP's Sun has
   shadows of strength 0.75, so a quarter of its light comes through any rock and shows faintly on a
@@ -283,20 +319,35 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   that stands 2 degrees up. KSP crashed in the Mun's cave once, with no usable trace; long repeats
   did not.
 - **Lava.** From about 9 km the lake shows a little through nearer rock.
-- **Frame times** beside a craft, from 20 km and over Kerbin's dearest sea: see no-go 2.
+- **Frame times** beside a craft and from 20 km: see no-go 2.
 - **Memory.** An earlier build used about 1 GB more than stock at the main menu.
 - **First start.** A globe is made only as fine as it is seen (`GlobePlan.cs`): 512 pixels round for
   every planet, then 1024, then finer for the one looked at, and the full one made ahead for home and
   the planet flown at. A planet turned to for the first time is coarse for some seconds, and its full
   globe comes 15 to 60 s later; after that it is read from disk. Nearly all of a bake is sampling the
   ground, so its cost goes with the square of the width: a full Kerbin (8192) is 60 coarse globes. The
-  main menu's planets stay stock's. Globes are not given back: each planet looked at keeps up to
-  89 MB of video memory, with no bound. Small graphics cards may need one.
+  main menu's planets stay stock's. As a globe of 8192 pixels arrives (Kerbin, Eve, Laythe, Tylo) one
+  frame takes 39 to 51 ms, by the logs of the development machine. Globes are not given back: each
+  planet looked at keeps up to 89 MB of video memory, with no bound. Small graphics cards may need one.
 - **Reliefs.** Outlines against the sky are still the mesh's. Only Kerbin's grounds meet at frayed
   edges.
-- **Windows.** The library is not built; `client-install` says so.
+- **Windows.** There is no library for it, so it has KSP's planets only; `client-install` says so.
 - **Tests.** Of the KSP scenarios only `camera/nova` turns the terrain on by itself.
-- **Other bodies** keep KSP's ground until they have a recipe (`ADDING_A_PLANET.md`).
+- **The clock after a change of scene.** With Nova's ground `client/scenes` often fails: KSP's clock is
+  behind the server's by more than the 0.5 s it allows. In runs taken in turn on a loaded machine it
+  failed 6 of 7 before the twelve planets (`51bcedb3`) and 4 of 7 with them; the median lag was 0.4 s
+  both times, the largest 0.64 and 0.81. So few runs rule out only a large difference. It is not Nova's
+  ground alone: under load it has failed with KSP's ground too, and before any of this was merged. The
+  likely cause is that KSP's receiving thread stands still while a scene loads, and the client takes the
+  late snapshots for a slow network. Why it stands still is not proven, and a quiet machine was not
+  measured.
+- **Stock's models have no colliders on the server** away from the launch sites, so a craft should pass
+  through Vallhenge, the rock arch of Tylo's cave and the monoliths. Read from the code, not tried. They
+  are put on the ground once in a run of KSP and do not follow a later edit of the ground under them.
+- **Pol and Gilly** from afar have fewer spikes and boulders than from near by: patches far off are too
+  coarse for them.
+- **Other bodies**, those of planet packs, keep KSP's ground until they have a recipe
+  (`ADDING_A_PLANET.md`).
 - **Small and thick-aired bodies.** Whether a patch near by is steep is judged against the up at its
   middle, which is wrong only for the first two or three levels. The sea's bed is seen through water as
   sand of one colour, the planet's own (`SeaLook.Sand`); the haze under water is as thick everywhere.
@@ -316,9 +367,10 @@ was named in them do not open on it.
 Tests:
 
     cargo test --release -p nova-terrain -p nova-terrain-ffi
-    cargo test --release -p nova-server --test generated_ground --test cave --test terrain_edits --test other_ground
+    cargo test --release -p nova-server --test generated_ground --test cave --test mohole --test terrain_edits --test other_ground
     just viewer-cases
     tools/terrain-shaders/build.sh test                 # and sea-test, lava-test
+    tools/gas-giant/build.sh test                       # Jool's clouds
 
 Pictures without KSP, and frame times in it:
 
