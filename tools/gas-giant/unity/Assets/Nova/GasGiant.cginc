@@ -241,7 +241,9 @@ Clouds CloudsAt(float3 p, float3 dx, float3 dy, float3 look, float near, float d
     float2 from = at.at * (TILE_B / TILE_A) + bend * 3.0;
     float level = log2(max(sqrt(length(at.dx) * length(at.dy)) * (TILE_B / TILE_A) * TILE_SIDE, 1.0));
     // Rounded: what is smaller than a couple of hundred metres is no wall of cloud.
-    float puffs = max(level + 0.4, 2.2);
+    // And by the longer way across a pixel, or far edges shimmer as one moves.
+    float longest = log2(max(max(length(at.dx), length(at.dy)) * (TILE_B / TILE_A) * TILE_SIDE, 1.0));
+    float puffs = max(lerp(level, longest, 0.75) + 0.4, 2.2);
     // None where two jets' tiles meet, and none too small to be seen.
     float much = deep * smoothstep(0.0, 0.5, abs(2.0 * w - 1.0)) * (1.0 - smoothstep(3.5, 6.5, level));
     if (much > 0.0) {
@@ -251,7 +253,7 @@ Clouds CloudsAt(float3 p, float3 dx, float3 dy, float3 look, float near, float d
       float through = 1.0, gone = 0.0, stands = 0.0;
       for (int n = 1; n <= STEPS; n++) {
         float down = (float(n) - 0.5) / float(STEPS);
-        float thick = through * clamp((Billow(from + onward * down, puffs) - 1.0 + down) * 4.5 + 0.12, 0.0, 1.0);
+        float thick = through * clamp((Billow(from + onward * down, puffs) - 1.0 + down) * 3.5 + 0.12, 0.0, 1.0);
         gone += thick * down;
         through -= thick;
       }
