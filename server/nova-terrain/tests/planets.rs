@@ -1005,6 +1005,17 @@ fn eves_landforms_are_not_torn() {
     let middles = [(6.0, 2.9), (-25.0, -158.5), (-31.0, -151.5), (19.0, 137.0), (57.0, -165.0), (-56.0, 70.0), (34.0, -68.0), (24.0, -43.0), (49.0, 99.0), (-14.5, 134.5)];
     no_tears("Eve", &middles.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>());
 }
+/// Laythe's rings, its volcanoes and banks, and the edge of its ice.
+#[test]
+fn laythes_landforms_are_not_torn() {
+    for zone in ["Banks", "Volcanoes", "Peaks", "Shores", "Dunes"] {
+        no_tears("Laythe", &in_zone("Laythe", zone, 300));
+        no_tears("Laythe", &across_the_edge("Laythe", zone, 100));
+    }
+    no_tears("Laythe", &round_places(&[(35.3, 160.5), (16.2, -65.5), (34.1, 74.2), (-5.0, 157.5), (-25.0, -109.5)], 30.0));
+    let middles = [(35.3, 160.5), (16.2, -65.5), (34.1, 74.2), (-5.0, 157.5), (-25.0, -109.5), (-17.6, 172.5), (42.3, 153.8), (47.0, -125.0), (15.6, -65.0), (4.0, 107.5)];
+    no_tears("Laythe", &middles.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>());
+}
 /// The mountain Eve is left from is its highest, and its summit crater has
 /// ground to stand on.
 #[test]
@@ -1022,11 +1033,11 @@ fn eves_highest_ground_is_olympus() {
     });
     assert!(level.count() > 0, "nowhere level in the summit crater");
 }
-/// A lake with an island in the middle of it: sea inside, land all the way
-/// round.
+/// A lake with an island in the middle of it, and Laythe's great ring: sea
+/// inside, land all the way round.
 #[test]
 fn round_waters_are_shut_in() {
-    for (name, lat, lon, inside_m, outside_m) in [("Eve", 6.0, 2.9, 100_000.0, 185_000.0)] {
+    for (name, lat, lon, inside_m, outside_m) in [("Eve", 6.0, 2.9, 100_000.0, 185_000.0), ("Laythe", 34.1, 74.2, 24_000.0, 85_000.0)] {
         let t = terrain(name);
         let middle = direction(lat, lon);
         let (east, north) = (normalize([-middle[1], middle[0], 0.0]), cross(middle, normalize([-middle[1], middle[0], 0.0])));
@@ -1038,4 +1049,18 @@ fn round_waters_are_shut_in() {
         assert!(spread(400_000).filter(|d| dot(*d, middle) > (inside_m / t.planet().radius_m).cos()).filter(|d| t.height(*d) < 0.0).count() > 0, "{name}: dry");
     }
     assert!(terrain("Eve").height(direction(6.0, 2.9)) > 0.0, "no island in Eve's round lake");
+}
+/// Laythe is an ocean: its empty side has no land, and its poles are under
+/// level ice that stands a little out of the water.
+#[test]
+fn laythe_is_an_ocean_with_ice_at_its_poles() {
+    let t = terrain("Laythe");
+    let empty = direction(9.0, 15.5);
+    for d in spread(100_000) {
+        let h = t.height(d);
+        assert!(dot(d, empty) < 38f64.to_radians().cos() || h < 0.0, "land in Degrasse Sea");
+        assert!(d[2].abs() < 87f64.to_radians().sin() || (0.0..30.0).contains(&h), "{h} m at the pole");
+    }
+    let sea = spread(20_000).filter(|d| t.height(*d) < 0.0).count();
+    assert!(sea > 16_000, "{sea} of 20000 places are sea");
 }
