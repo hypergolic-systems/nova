@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use nova_terrain::landform::{scattered, CraterLaw, Craters, Volcano};
-use nova_terrain::math::{add, cross, direction, length, lerp, normalize, scale, unit, Detail, V};
+use nova_terrain::math::{add, cross, direction, dot, length, lerp, normalize, scale, unit, Detail, V};
 use nova_terrain::{recipe, PatchKey, Terrain, CELLS};
 
 mod common;
@@ -978,4 +978,64 @@ fn far_off_a_range_has_as_much_dark_rock_and_snow_as_near_by() {
         println!("{what}: {near:.4} of the ground near by, {far:.4} from afar");
         assert!((far / near - 1.0).abs() < 0.3, "{what}: {near:.4} of the ground near by, {far:.4} from afar");
     }
+}
+
+/// Walks of 6 km outward over the ground round a planet's drawn landmarks, out
+/// to where each stops being asked about.
+fn round_places(places: &[(f64, f64)], reach_deg: f64) -> Vec<(V, f64, f64, usize)> {
+    let mut walks = Vec::new();
+    for (i, &(lat, lon)) in places.iter().enumerate() {
+        for k in 0..24 {
+            let (out, bearing) = (reach_deg * (k as f64 + 0.5) / 24.0, (i * 24 + k) as f64 * 2.399_963);
+            let d = direction((lat + out * bearing.cos()).clamp(-89.0, 89.0), lon + out * bearing.sin() / lat.to_radians().cos());
+            walks.push((d, 90.0 - bearing.to_degrees(), 5.0, 1_200));
+        }
+    }
+    walks
+}
+/// Eve's belts, its rift, its domes and rings, and the edges of its highlands.
+#[test]
+fn eves_landforms_are_not_torn() {
+    for zone in ["Folded Mountains", "Great Rift", "Domes", "Shield Volcano", "Crater"] {
+        no_tears("Eve", &in_zone("Eve", zone, 300));
+        no_tears("Eve", &across_the_edge("Eve", zone, 80));
+    }
+    no_tears("Eve", &across_the_edge("Eve", "Highlands", 200));
+    no_tears("Eve", &round_places(&[(6.0, 2.9), (-20.0, 113.0), (-25.0, -158.5), (-13.0, -34.0), (34.0, -68.0)], 24.0));
+    let middles = [(6.0, 2.9), (-25.0, -158.5), (-31.0, -151.5), (19.0, 137.0), (57.0, -165.0), (-56.0, 70.0), (34.0, -68.0), (24.0, -43.0), (49.0, 99.0), (-14.5, 134.5)];
+    no_tears("Eve", &middles.iter().flat_map(|a| over_the_middle(direction(a.0, a.1))).collect::<Vec<_>>());
+}
+/// The mountain Eve is left from is its highest, and its summit crater has
+/// ground to stand on.
+#[test]
+fn eves_highest_ground_is_olympus() {
+    let t = terrain("Eve");
+    let olympus = direction(-25.0, -158.5);
+    let near = |d: &V| dot(*d, olympus) > (150_000.0 / t.planet().radius_m).cos();
+    let highest = |on: bool| spread(150_000).filter(|d| near(d) == on).map(|d| t.height(d)).fold(f64::MIN, f64::max);
+    assert!(highest(true) > highest(false), "{} m on Olympus, {} m elsewhere", highest(true), highest(false));
+    let level = spread(4_000_000).filter(|d| dot(*d, olympus) > (9_000.0 / t.planet().radius_m).cos()).filter(|d| {
+        let e = normalize([-d[1], d[0], 0.0]);
+        let step = |a: V, m: f64| t.height(normalize(add(*d, scale(a, m / t.planet().radius_m))));
+        let h = t.height(*d);
+        [e, scale(e, -1.0), cross(*d, e), scale(cross(*d, e), -1.0)].iter().all(|a| (step(*a, 20.0) - h).abs() < 20.0 * 0.12)
+    });
+    assert!(level.count() > 0, "nowhere level in the summit crater");
+}
+/// A lake with an island in the middle of it: sea inside, land all the way
+/// round.
+#[test]
+fn round_waters_are_shut_in() {
+    for (name, lat, lon, inside_m, outside_m) in [("Eve", 6.0, 2.9, 100_000.0, 185_000.0)] {
+        let t = terrain(name);
+        let middle = direction(lat, lon);
+        let (east, north) = (normalize([-middle[1], middle[0], 0.0]), cross(middle, normalize([-middle[1], middle[0], 0.0])));
+        for k in 0..72 {
+            let (s, c) = (k as f64 * 5f64).to_radians().sin_cos();
+            let out = |m: f64| normalize(add(middle, scale(add(scale(east, s), scale(north, c)), m / t.planet().radius_m)));
+            assert!((0..400).any(|i| t.height(out(lerp(inside_m, outside_m, i as f64 / 400.0))) > 0.0), "{name}: open to {} degrees", k * 5);
+        }
+        assert!(spread(400_000).filter(|d| dot(*d, middle) > (inside_m / t.planet().radius_m).cos()).filter(|d| t.height(*d) < 0.0).count() > 0, "{name}: dry");
+    }
+    assert!(terrain("Eve").height(direction(6.0, 2.9)) > 0.0, "no island in Eve's round lake");
 }

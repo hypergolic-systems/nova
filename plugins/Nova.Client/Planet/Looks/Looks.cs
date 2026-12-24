@@ -9,6 +9,7 @@ namespace Nova.Client.Planet {
       Kerbin(),
       Mun(),
       Duna(),
+      Eve(),
     };
 
     // Null for a planet nobody has given one.
