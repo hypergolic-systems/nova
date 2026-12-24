@@ -12,6 +12,10 @@ namespace Nova.Client.Planet {
       Moho(),
       Ike(),
       Dres(),
+      Minmus(),
+      Gilly(),
+      Bop(),
+      Pol(),
     };
 
     // Null for a planet nobody has given one.

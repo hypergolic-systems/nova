@@ -23,6 +23,10 @@ planets! {
     moho,
     ike,
     dres,
+    minmus,
+    gilly,
+    bop,
+    pol,
 }
 
 pub fn by_name(name: &str) -> Option<Planet> {
