@@ -193,7 +193,7 @@ fn laythe_land(planet: &Planet, dir: V, _: &mut Detail) -> LaytheLand {
     let ragged = mask_field(s + 1, p, 92_000.0, 7, 0.55);
     let bent = warp_field(s + 4, p, 130_000.0, 34_000.0, 2);
     let drawn = normalize(bent.at);
-    let mut inland = bent.back(ISLANDS.inside(drawn, r, 22_000.0)) + ragged * 72_000.0 + -4_000.0;
+    let mut inland = bent.back(ISLANDS.inside(drawn, r, 22_000.0, 260_000.0)) + ragged * 72_000.0 + -4_000.0;
     let mut ringed = Field::flat(0.0);
     let mut bay = false;
     for (i, ring) in RINGS.iter().enumerate() {

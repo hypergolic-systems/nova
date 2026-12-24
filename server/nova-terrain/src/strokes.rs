@@ -22,12 +22,14 @@ impl Stroke {
         // A stroke is straight, and the planet bulges over it.
         let off = scale(sub(dir, normalize(add(self.from, scale(self.along, along.v.clamp(0.0, 1.0))))), r);
         // Rounded over its middle line.
-        const ROUND_M: f64 = 800.0;
         let d = (dot(off, off) + ROUND_M * ROUND_M).sqrt();
         let wide = along.step(0.0, 1.0) * (self.wide_m.1 - self.wide_m.0) + self.wide_m.0;
         (wide - Field { v: d - ROUND_M, g: scale(off, 1.0 / d) }, along)
     }
 }
+
+/// How round a stroke is over its middle line, m.
+const ROUND_M: f64 = 800.0;
 
 /// Any number of lines, each through places (latitude, longitude, half its
 /// width there in km).
@@ -46,13 +48,14 @@ impl Strokes {
             .collect(),
         )
     }
-    /// Metres inside the outline of them all, below 0 outside; they run into
-    /// each other over `join_m`. Continuous, and its slope too, however far
-    /// out it is asked for.
-    pub fn inside(&self, dir: V, r: f64, join_m: f64) -> Field {
-        self.0.iter().fold(Field::flat(-1e6), |sum, s| {
+    /// Metres inside the outline of them all, below 0 outside, and from
+    /// `far_m` outside no less; they run into each other over `join_m`.
+    /// Continuous, and its slope too. The nearer `far_m`, the fewer strokes
+    /// need a look.
+    pub fn inside(&self, dir: V, r: f64, join_m: f64, far_m: f64) -> Field {
+        self.0.iter().fold(Field::flat(-far_m), |sum, s| {
             // Farther than this it cannot tell.
-            let near = s.wide_m.0.max(s.wide_m.1) - sum.v + join_m;
+            let near = s.wide_m.0.max(s.wide_m.1) + ROUND_M - sum.v + join_m;
             // (Half as long, and a little for its bend.)
             let (middle, reach) = (sub(dir, s.middle), near / r + 0.55 / s.per.sqrt());
             if reach > 0.0 && dot(middle, middle) < reach * reach { sum.over(s.inside(dir, r).0, join_m) } else { sum }
@@ -81,6 +84,11 @@ impl Belt {
     pub fn up(&self, at: &Warped, r: f64, bent: Field) -> Option<(Field, f64, f64)> {
         let p = at.at;
         let wide = self.stroke.wide_m.0.max(self.stroke.wide_m.1);
+        // (Half as long, and a little for its bend.)
+        let (middle, reach) = (sub(scale(p, 1.0 / r), self.stroke.middle), 2.2 * wide / r + 0.6 / self.stroke.per.sqrt());
+        if dot(middle, middle) > reach * reach {
+            return None;
+        }
         let (inside, along) = self.stroke.inside(normalize(p), r);
         if inside.v < -1.0 * wide {
             return None;

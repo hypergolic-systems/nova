@@ -993,10 +993,10 @@ fn round_places(places: &[(f64, f64)], reach_deg: f64) -> Vec<(V, f64, f64, usiz
     }
     walks
 }
-/// Eve's belts, its rift, its domes and rings, and the edges of its highlands.
+/// Eve's belts, its rift, its domes and rings, the crust of its plains, and the edges of its highlands.
 #[test]
 fn eves_landforms_are_not_torn() {
-    for zone in ["Folded Mountains", "Great Rift", "Domes", "Shield Volcano", "Crater"] {
+    for zone in ["Folded Mountains", "Great Rift", "Domes", "Shield Volcano", "Crater", "Lava Plains"] {
         no_tears("Eve", &in_zone("Eve", zone, 300));
         no_tears("Eve", &across_the_edge("Eve", zone, 80));
     }

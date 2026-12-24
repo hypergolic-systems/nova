@@ -19,7 +19,7 @@
 use std::sync::LazyLock;
 
 use crate::landform::{away_from, scattered, CraterLaw, Craters, Volcano};
-use crate::math::{direction, dot, length, lerp, mask, mask_field, noise_field, normalize, ranges, scale, smoothstep, unit, warp, warp_field, Detail, Field, Highest, V};
+use crate::math::{cross, direction, dot, length, lerp, mask, mask_field, noise, noise_field, normalize, ranges, scale, smoothstep, sub, unit, warp, warp_field, Detail, Field, Highest, V};
 use crate::recipe::{broken_where_steep, dunes, land, surfaces, Cover, Frayed, DUNE_WIND};
 use crate::sample::{Air, Planet, Sea, Surface};
 use crate::strokes::{folds, Belt, Strokes};
@@ -38,11 +38,11 @@ pub fn eve() -> Planet {
         palette: [
             // Dust on the plains, dark lava, sand, the highlands' weathered
             // ground, rock, frost, the strand, the youngest lava.
-            [0.088, 0.047, 0.126],
-            [0.038, 0.023, 0.055],
-            [0.152, 0.082, 0.142],
-            [0.122, 0.067, 0.112],
-            [0.076, 0.050, 0.088],
+            [0.066, 0.036, 0.092],
+            [0.041, 0.024, 0.056],
+            [0.086, 0.048, 0.100],
+            [0.079, 0.045, 0.090],
+            [0.064, 0.042, 0.075],
             [0.500, 0.395, 0.580],
             [0.138, 0.084, 0.162],
             [0.024, 0.016, 0.036],
@@ -215,7 +215,7 @@ fn eve_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
 land! {
     /// Eve before its gullies and all that is smaller.
-    EveLand { inland, high, folded, bend, pooled, crater, fresh, floor, lava, rift, cracks, domes, erg, hard, rolling, dusty, mottled, flows, pale, lie_m }
+    EveLand { inland, high, folded, bend, pooled, crater, fresh, floor, lava, rift, cracks, domes, erg, hard, rolling, dusty, mottled, flows, pale, lie_m, wide_v, wide_m, mid_v, mid_m, toe_v, toe_m }
 }
 
 fn eve_land(planet: &Planet, dir: V, _: &mut Detail) -> EveLand {
@@ -227,7 +227,7 @@ fn eve_land(planet: &Planet, dir: V, _: &mut Detail) -> EveLand {
     // Outlines drawn by hand are bent, or they would look it.
     let bent = warp_field(s + 4, p, 290_000.0, 105_000.0, 2);
     let drawn = normalize(bent.at);
-    let sea = bent.back(EVE_SEAS.inside(drawn, r, 60_000.0));
+    let sea = bent.back(EVE_SEAS.inside(drawn, r, 60_000.0, 560_000.0));
     let inland = sea * -1.0 + ragged * 215_000.0;
     let lake = away_from(p, *EVE_LAKE, r) + ragged * 26_000.0;
     let ashore = inland.step(-30_000.0, 30_000.0);
@@ -237,7 +237,7 @@ fn eve_land(planet: &Planet, dir: V, _: &mut Detail) -> EveLand {
         inland.step(0.0, 9_000.0) * 110.0 + inland.step(5_000.0, 260_000.0) * 620.0
     };
     if inland.v < 0.0 {
-        let isles = bent.back(EVE_ISLES.inside(drawn, r, 30_000.0)) + ragged * 90_000.0;
+        let isles = bent.back(EVE_ISLES.inside(drawn, r, 30_000.0, 160_000.0)) + ragged * 90_000.0;
         let isles = isles.step(-20_000.0, 45_000.0) * inland.step(0.0, -14_000.0);
         if isles.v > 0.0 {
             let top = ranges(s + 5, p, 33_000.0, 4) * 2_500.0 + mask_field(s + 6, p, 120_000.0, 4, 0.55) * 2_600.0 + -1_350.0;
@@ -253,7 +253,7 @@ fn eve_land(planet: &Planet, dir: V, _: &mut Detail) -> EveLand {
 
     // Old highlands: plateaus with steep sides, creased two ways, the lowest
     // of the creases filled with lava and level.
-    let plateau = bent.back(EVE_HIGHLANDS.inside(drawn, r, 45_000.0)) + ragged * 190_000.0 + basins * 16_000.0;
+    let plateau = bent.back(EVE_HIGHLANDS.inside(drawn, r, 45_000.0, 270_000.0)) + ragged * 190_000.0 + basins * 16_000.0;
     let high = plateau.step(-6_000.0, 24_000.0);
     let (mut bend, mut folded, mut pooled) = (0.0, 0.0, 0.0);
     if high.v > 0.0 {
@@ -278,7 +278,7 @@ fn eve_land(planet: &Planet, dir: V, _: &mut Detail) -> EveLand {
 
     // The great rift: terraced walls between raised shoulders.
     let mut rift = 0.0;
-    let trough = EVE_RIFT.inside(dir, r, 6_000.0);
+    let trough = EVE_RIFT.inside(dir, r, 6_000.0, 150_000.0);
     const BITE_M: f64 = 17_000.0;
     if trough.v > -110_000.0 - BITE_M {
         let mut inside = trough + mask_field(s + 20, p, 52_000.0, 6, 0.58) * BITE_M;
@@ -376,23 +376,94 @@ fn eve_land(planet: &Planet, dir: V, _: &mut Detail) -> EveLand {
 
     // Slowly changing numbers for what is laid on it.
     let hard = smoothstep(0.02, 0.20, mask(s + 50, p, 120_000.0, 3)) * (1.0 - floor);
-    let dusty = mask(s + 52, warp(s + 53, p, 110_000.0, 45_000.0, 2), 260_000.0, 4);
+    let bent_way = warp(s + 53, p, 170_000.0, 55_000.0, 1);
+    let dusty = mask(s + 52, bent_way, 620_000.0, 4);
     let mottled = mask(s + 54, p, 24_000.0, 4);
-    let erg = if plain > 0.0 { smoothstep(0.10, 0.20, mask(s + 55, warp(s + 56, p, 60_000.0, 20_000.0, 1), 170_000.0, 4)) * smoothstep(1_700.0, 900.0, h.v) * plain * smoothstep(3_000.0, 16_000.0, inland.v) * (1.0 - domes) } else { 0.0 };
-    let flows = if ashore.v > 0.0 { mask(s + 57, warp(s + 58, p, 70_000.0, 34_000.0, 2), 300_000.0, 6) } else { 0.0 };
+    let erg = if plain > 0.0 { smoothstep(0.12, 0.22, mask(s + 55, bent_way, 380_000.0, 5)) * smoothstep(1_700.0, 900.0, h.v) * plain * smoothstep(3_000.0, 16_000.0, inland.v) * (1.0 - domes) } else { 0.0 };
+    let flows = if ashore.v > 0.0 { mask(s + 57, bent_way, 640_000.0, 5) } else { 0.0 };
     let pale = if h.v > 2_500.0 { mask(s + 59, p, 34_000.0, 4) } else { 0.0 };
     let lie_m = if rift > 0.0 { 120.0 * mask(s + 22, p, 8_000.0, 3) } else { 0.0 };
-    EveLand { shape: h, inland: inland.v, high: high.v, folded, bend, pooled, crater, fresh, floor, lava, rift, cracks, domes, erg, hard, rolling: rolling.v, dusty, mottled, flows, pale, lie_m }
+    // Where the flows' fronts are: how high in its mask a place is, and how far
+    // behind the front.
+    let mut flow = [(0.0, 0.0); 3];
+    if ashore.v > 0.0 {
+        for (i, &(wide_m, _, octaves)) in FLOWS.iter().enumerate() {
+            let f = mask_field(s + 80 + 3 * i as u64, p, wide_m, octaves, 0.55);
+            flow[i] = (f.v, f.distance(0.25 / wide_m).v);
+        }
+    }
+    let [(wide_v, wide_m), (mid_v, mid_m), (toe_v, toe_m)] = flow;
+    EveLand { shape: h, inland: inland.v, high: high.v, folded, bend, pooled, crater, fresh, floor, lava, rift, cracks, domes, erg, hard, rolling: rolling.v, dusty, mottled, flows, pale, lie_m, wide_v, wide_m, mid_v, mid_m, toe_v, toe_m }
 }
 
 /// How many sizes of lava flow lie over each other on the plains: how far
-/// across, m, and how high their fronts stand.
-const FLOWS: [(f64, f64); 2] = [(15_000.0, 46.0), (5_200.0, 22.0)];
+/// across, m, how high their fronts stand, and how ragged they are.
+const FLOWS: [(f64, f64, u32); 3] = [(15_000.0, 46.0, 4), (5_200.0, 22.0, 4), (1_100.0, 6.5, 3)];
+
+/// The crust of a lava plain near by, m high, and how much of it is bare rock.
+/// Sheets that stayed smooth lie between ground that broke while it set:
+/// ridges pushed up and split along their crests, slabs that settled apart
+/// with cracks between, and blocks carried on the flow. `lava` is how much of
+/// the place is a plain.
+fn crust(s: u64, dir: V, r: f64, p: V, lava: f64, detail: &mut Detail) -> (f64, f64) {
+    const RIDGE_M: f64 = 4.5;
+    const SLAB_M: f64 = 1.5;
+    const BLOCK_M: f64 = 6.0;
+    let w = detail.shown(12.0);
+    detail.omitted_m += lava * (RIDGE_M + 2.0 * SLAB_M + BLOCK_M) * (1.0 - w);
+    if w <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let broken = |p: V| noise(s, scale(p, 1.0 / 460.0));
+    let there = broken(p);
+    let rough = smoothstep(-0.02, 0.28, there);
+    // About how far the nearest line is on which a noise is zero, m, and on
+    // which side.
+    let line = |k: u64, wide_m: f64| {
+        let n = noise_field(s + k, scale(p, 1.0 / wide_m));
+        n.map(n.v, 1.0 / wide_m).distance(0.35 / wide_m).v
+    };
+    // A ridge runs along such a line for some way and dies out.
+    let uneven = noise(s + 6, scale(p, 1.0 / 37.0));
+    let ridge = (line(1, 170.0) + 13.0 * uneven).abs();
+    let runs = smoothstep(-0.05, 0.22, noise(s + 2, scale(p, 1.0 / 390.0)));
+    let up = smoothstep(15.0, 2.5, ridge) * smoothstep(-0.55, 0.35, uneven);
+    let mut h = RIDGE_M * runs * up * (1.0 - 0.45 * smoothstep(4.0, 0.0, ridge));
+    let mut bare = 0.8 * runs * up;
+    if rough > 0.0 {
+        for (k, wide_m) in [(3, 58.0), (4, 31.0)] {
+            let d = line(k, wide_m);
+            h += rough * SLAB_M * (smoothstep(-2.0, 2.0, d) - 0.5 - 0.5 * smoothstep(3.0, 0.0, d.abs()));
+            bare = bare.max(0.7 * rough * smoothstep(5.0, 1.0, d.abs()));
+        }
+    }
+    let mut block = 0.0f64;
+    // (One reaches some way out of the ground it belongs to.)
+    if there > -0.12 {
+        scattered(s + 5, dir, r, 27.0, |centre, k| {
+            if unit(k, 2) > 0.40 || unit(k, 2) > 0.40 * smoothstep(-0.02, 0.28, broken(scale(centre, r))) {
+                return;
+            }
+            // Boxes with worn corners, sunk a little and leaning.
+            let wide_m = 3.6 + 5.4 * unit(k, 3) * unit(k, 4);
+            let off = sub(p, scale(centre, r));
+            let east = normalize(cross(centre, [0.36, 0.48, 0.8]));
+            let north = cross(centre, east);
+            let (sin, cos) = libm::sincos(std::f64::consts::TAU * unit(k, 5));
+            let (x, y) = (dot(off, east), dot(off, north));
+            let (x, y) = ((x * cos + y * sin) / wide_m, (y * cos - x * sin) / (wide_m * (0.6 + 0.4 * unit(k, 6))));
+            let out = (x * x * x * x + y * y * y * y).sqrt().sqrt();
+            block = block.max(smoothstep(1.12, 0.78, out) * (0.45 + 0.35 * unit(k, 7)) * wide_m * (1.0 + 0.25 * x));
+        });
+    }
+    h += block.min(BLOCK_M);
+    (w * lava * h, w * lava * bare.max(smoothstep(0.3, 1.2, block)))
+}
 
 fn eve_ground(planet: &Planet, dir: V, land: &EveLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let EveLand { shape, inland, high, folded, bend, pooled, crater, fresh, floor, lava, rift, cracks, domes, erg, hard, rolling, dusty, mottled, flows, pale, .. } = *land;
+    let EveLand { shape, inland, high, folded, bend, pooled, crater, fresh, floor, lava, rift, cracks, domes, erg, hard, rolling, dusty, mottled, flows, pale, wide_v, wide_m, mid_v, mid_m, toe_v, toe_m, .. } = *land;
     let mut h = shape.v;
     let dry = smoothstep(-90.0, 5.0, shape.v);
     let lies = smoothstep(0.30, 0.10, length(shape.g));
@@ -416,21 +487,26 @@ fn eve_ground(planet: &Planet, dir: V, land: &EveLand, detail: &mut Detail) -> S
 
     // Lava plains: flow over flow, each with a blunt front.
     let runny = dry * (1.0 - 0.75 * high) * (1.0 - folded) * (1.0 - erg) * lies * (1.0 - smoothstep(0.0, 0.3, rift)) * (1.0 - 0.8 * domes) * smoothstep(0.0, 6_000.0, inland);
-    let mut young = 0.0;
+    let (mut young, mut bare) = (0.0, 0.0);
     if runny > 0.0 {
-        for (i, &(wide_m, tall_m)) in FLOWS.iter().enumerate() {
-            let i = i as u64;
-            let f = mask_field(s + 80 + 3 * i, p, wide_m, 5, 0.55);
-            let front = f.distance(0.25 / wide_m);
-            // A front some 70 m deep, and behind it the flow sags a little.
-            let w = detail.shown(150.0);
+        let flow = [(wide_v, wide_m), (mid_v, mid_m), (toe_v, toe_m)];
+        for (i, (&(_, tall_m, _), (v, behind_m))) in FLOWS.iter().zip(flow).enumerate() {
+            // A front half as deep again as it is high, and behind it the flow
+            // sags a little.
+            let deep_m = 1.5 * tall_m;
+            let w = detail.shown(2.2 * deep_m);
             detail.omitted_m += runny * tall_m * (1.0 - w);
-            let on = lerp(smoothstep(-0.02, 0.02, f.v), smoothstep(-70.0, 0.0, front.v), w);
-            h += runny * tall_m * (on * (1.0 - 0.25 * smoothstep(0.0, 900.0, front.v)) - 0.4);
+            // Toes of lava, where the front is low.
+            let behind_m = if i == 2 && w > 0.0 { behind_m + 22.0 * noise(s + 89, scale(p, 1.0 / 64.0)) } else { behind_m };
+            let on = lerp(smoothstep(-0.02, 0.02, v), smoothstep(-deep_m, 0.0, behind_m), w);
+            h += runny * tall_m * (on * (1.0 - 0.25 * smoothstep(0.0, 13.0 * deep_m, behind_m)) - 0.4);
             // Which flows are young enough to be dark is the wide mask's to say.
-            let dark = smoothstep(-0.10, 0.14, flows + 0.45 * f.v);
-            young = lerp(young, 0.25 + 0.75 * dark, on * [0.85, 0.7][i as usize]);
+            let dark = smoothstep(-0.10, 0.14, flows + 0.45 * v);
+            young = lerp(young, 0.25 + 0.75 * dark, on * [0.85, 0.7, 0.25][i]);
         }
+        let (up, rock) = crust(s + 110, dir, r, p, runny, detail);
+        h += up;
+        bare = rock;
     }
     // Cracks round and across a dome's flat top.
     if cracks > 0.0 {
@@ -491,7 +567,7 @@ fn eve_ground(planet: &Planet, dir: V, land: &EveLand, detail: &mut Detail) -> S
         .lay(3, 0.55 * fresh * (1.0 - floor))
         .lay(1, 0.8 * floor)
         .lay(2, 0.92 * sand)
-        .lay(4, rock)
+        .lay(4, rock.max(0.85 * bare))
         .lay(5, frost)
         .lay(6, shore)
         .weights();
