@@ -108,7 +108,10 @@ namespace Nova.Client.Planet {
       if (Native.nt_volumes(g.Ground.Handle, out Native.Volume cave, 1) == 0) return;
       g.Tree.Cave = new Node { Key = new PatchKey(Native.CaveFace, 0, 0, 0) };
       var mouth = new Vector3d(cave.OpeningX, cave.OpeningZ, cave.OpeningY);
-      g.Tree.Mouth = V(mouth * g.Ground.Radius(mouth));
+      // As high as the ground beside it: at the mouth that is the pit's floor.
+      Vector3d aside = Vector3d.Cross(mouth, Math.Abs(mouth.y) < 0.9 ? Vector3d.up : Vector3d.right).normalized;
+      Vector3d beside = (mouth + aside * (1.3 * cave.OpeningM / g.Ground.Info.Radius)).normalized;
+      g.Tree.Mouth = V(mouth * g.Ground.Radius(beside));
       g.Tree.MouthM = cave.OpeningM;
       g.Openings = Native.Openings(g.Ground.Handle);
       g.Tree.SetOpenings(g.Openings, null);
