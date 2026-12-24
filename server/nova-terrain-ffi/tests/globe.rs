@@ -225,3 +225,24 @@ fn bad_arguments_are_refused() {
         nt_globe_free(std::ptr::null_mut());
     }
 }
+
+/// A bake beside the ground being built ends, and gives the same globe. (That
+/// it makes way is `queue.rs`'s to test.)
+#[test]
+fn a_bake_beside_the_ground_ends_the_same() {
+    const W: u32 = 512;
+    let name = CString::new("Mun").unwrap();
+    let handle = unsafe { nt_open(name.as_ptr(), 1) };
+    // More patches than one thread builds meanwhile.
+    for i in 0..4000 {
+        assert!(unsafe { nt_request(handle, NtKey { face: 0, level: 6, x: i % 64, y: i / 64 }, 1.0) });
+    }
+    let beside = globe("Mun", W, None);
+    unsafe { nt_close(handle) };
+    let alone = globe("Mun", W, None);
+    assert!(maps(unsafe { &*beside }) == maps(unsafe { &*alone }));
+    unsafe {
+        nt_globe_free(beside);
+        nt_globe_free(alone);
+    }
+}

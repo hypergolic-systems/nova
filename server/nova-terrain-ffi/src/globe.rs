@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use nova_terrain::bake::{fingerprint, srgb};
 use nova_terrain::{recipe, GlobeMaps, Planet, Terrain};
 
-use crate::queue::stand_back;
+use crate::queue::{make_way, stand_back};
 use crate::guard;
 
 /// What a kept globe has to have been made by: the planet, and what this file
@@ -72,7 +72,8 @@ struct Globe {
 /// 16384), or read it back from the directory `keep` (null: nowhere) if it was
 /// made there by this version of the planet. Seconds of work on `threads`
 /// threads (0: the library's choice): call it on a thread of its own, which
-/// it puts below the game's. Its colours are in BC7, or, for a graphics card
+/// it puts below the game's, and which works a quarter of the time while
+/// patches are being built. Its colours are in BC7, or, for a graphics card
 /// without that, in DXT5 (`dxt5` not 0), whose greys are a little green or
 /// purple. A globe that cannot be kept is given all the same. Null for no such
 /// planet or a bad width, and soon after the number at `stop` (null: none) is
@@ -84,7 +85,12 @@ struct Globe {
 #[no_mangle]
 pub unsafe extern "C" fn nt_globe(planet: *const c_char, width: u32, threads: u32, dxt5: u32, keep: *const c_char, stop: *const u32) -> *mut NtGlobe {
     let stop = stop.cast::<AtomicU32>().as_ref();
-    let stop = move || stop.is_some_and(|s| s.load(Ordering::Relaxed) != 0);
+    let stopped = move || stop.is_some_and(|s| s.load(Ordering::Relaxed) != 0);
+    // Asked for every row, by each thread: there it makes way too.
+    let stop = move || {
+        make_way(&stopped);
+        stopped()
+    };
     guard(std::ptr::null_mut(), || {
         let Some(planet) = text(planet).and_then(recipe::by_name) else { return std::ptr::null_mut() };
         if !width.is_power_of_two() || !(256..=16384).contains(&width) {

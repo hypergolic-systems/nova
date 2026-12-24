@@ -219,8 +219,13 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   once, with no usable trace; long repeats did not.
 - **Lava.** From about 9 km the lake shows a little through nearer rock.
 - **Memory.** An earlier build used about 1 GB more than stock at the main menu.
-- **First start.** Baking the globes took about 2 min 45 s on the bench machine; after that they are
-  read from disk. The main menu's planets stay stock's.
+- **First start.** A globe is made only as fine as it is seen (`GlobePlan.cs`): 512 pixels round for
+  every planet, then 1024, then finer for the one looked at, and the full one made ahead for home and
+  the planet flown at. A planet turned to for the first time is coarse for some seconds, and its full
+  globe comes 15 to 60 s later; after that it is read from disk. Nearly all of a bake is sampling the
+  ground, so its cost goes with the square of the width: a full Kerbin (8192) is 60 coarse globes. The
+  main menu's planets stay stock's. Globes are not given back: each planet looked at keeps up to
+  89 MB of video memory, with no bound. Small graphics cards may need one.
 - **Reliefs.** Outlines against the sky are still the mesh's. Only Kerbin's grounds meet at frayed
   edges.
 - **Windows.** The library is not built; `client-install` says so.

@@ -92,6 +92,13 @@ namespace Nova.ViewerCases {
       Run("the quad lattice: keys, places, the quad a direction is in, seams", TerrainCases.Lattice);
       Run("stock's triangulation of a quad", TerrainCases.Triangles);
       Run("a ray from the centre meets a quad where its triangles are", TerrainCases.Ray);
+      Run("the globes: something for every planet first, then what is looked at, then what will be", GlobeCases.Order);
+      Run("the globes: as fine as they are seen, and no finer unless they soon will be", GlobeCases.Enough);
+      Run("the globes: a player who turns to another planet does not wait for the last", GlobeCases.Turning);
+      Run("the globes: a planet arrived at does not stay coarse while its full one is made ready", GlobeCases.Arriving);
+      Run("the globes: a later start makes none that is kept, and is as fine", GlobeCases.Later);
+      Run("the globes: one that fails is tried again, and at last a coarser one does", GlobeCases.Failing);
+      Run("the globes: failures now and then do not make a planet coarser for good", GlobeCases.Stumbling);
       Run("Nova's ground: a patch is split by its side and by what it leaves out", PatchCases.Reach);
       Run("Nova's ground: a patch in its parent's shape is the same by every other corner", PatchCases.Coarse);
       Run("Nova's ground: by fewer cells a patch's skirts hang as deep", PatchCases.Skirts);
