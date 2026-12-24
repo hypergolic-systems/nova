@@ -208,6 +208,12 @@ float3 Paint(Clouds c) {
   return paint * max(1.0 + c.height * 0.62, 0.15);
 }
 
+// The mist at the deck's top: from an eye in it, whose up makes this cosine with
+// the Sun, along a line of slope m.
+float3 Mist(float cosine, float m) {
+  return lerp(_Middle.rgb, _Light.rgb, 0.45) * Sunlit(cosine) * (0.30 + 0.55 * max(cosine, 0.0)) * lerp(0.75, 1.0, smoothstep(-0.3, 0.6, m));
+}
+
 // Whether a line of sight ends in cloud; else it goes on through the haze.
 bool Decked(float3 eye, float3 look) {
   float deck = 1.0 + _Heights.x, r = length(eye), high = r - deck, b = dot(look, eye);
@@ -241,6 +247,8 @@ float4 GasGiant(float3 eye, float3 look, float3 lookX, float3 lookY) {
     float gloom = exp(-deep / 0.0042);
     float3 murk = lerp(_Middle.rgb, _Dark.rgb, 1.0 - gloom) * (0.75 + 0.12 * _Warm.rgb);
     float3 fog = murk * light * (0.09 + 0.55 * gloom) * (0.62 + 0.38 * m);
+    // Out of the mist, on the way down, with no step.
+    fog = lerp(fog, Mist(cosine, m) * _Sun.w, exp(-deep / 0.0010));
     float slope = max(abs(dot(look, hit)), 0.02);
     float3 dx = (lookX - look * dot(look, lookX)) * far, dy = (lookY - look * dot(look, lookY)) * far;
     dx -= look * (dot(dx, hit) / dot(look, hit)); dy -= look * (dot(dy, hit) / dot(look, hit));
@@ -313,7 +321,7 @@ float4 GasGiant(float3 eye, float3 look, float3 lookX, float3 lookY) {
   float phase = 0.80 + 0.20 * toward * toward + 0.55 * pow(max(toward, 0.0), 24.0) ;
   float3 lamp = Sunlit(cosine) * lerp(0.30, 1.0, smoothstep(-0.05, 0.6, cosine));
   float white = exp(-mist);
-  float3 mistColour = lerp(_Middle.rgb, _Light.rgb, 0.45) * Sunlit(dot(over, sun)) * (0.30 + 0.55 * max(dot(over, sun), 0.0)) * lerp(0.75, 1.0, smoothstep(-0.3, 0.6, m));
+  float3 mistColour = Mist(dot(over, sun), m);
   // The mist lies on the deck, under the haze, but for an eye that is in it.
   float3 glow = _Glow.rgb * lamp * phase * (1.0 - left);
   float3 leftOver = exp(-min(before, float3(40.0, 40.0, 40.0)));

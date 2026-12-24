@@ -9,11 +9,11 @@ namespace Nova.Client.Planet {
     // The deck's top, the haze's scale height, the mist's over the deck, the
     // thin cloud's height over it.
     public Vector4 Heights = new Vector4(0.00833f, 0.0042f, 0.0006f, 0.0020f);
-    public Color Dark = new Color(0.034f, 0.085f, 0.020f, 1f);
-    public Color Middle = new Color(0.120f, 0.225f, 0.046f, 1f);
-    public Color Light = new Color(0.310f, 0.440f, 0.135f, 1f);
+    public Color Dark = new Color(0.039f, 0.098f, 0.022f, 1f);
+    public Color Middle = new Color(0.106f, 0.218f, 0.042f, 1f);
+    public Color Light = new Color(0.226f, 0.374f, 0.094f, 1f);
     // What a cloud of the greatest warmth is multiplied by, less one, twice over.
-    public Vector4 Warm = new Vector4(1.10f, -0.10f, -0.50f, 0f);
+    public Vector4 Warm = new Vector4(0.90f, -0.08f, -0.45f, 0f);
     // What the haze takes straight down, by colour; the mist's.
     public Vector4 Haze = new Vector4(0.045f, 0.060f, 0.085f, 0.30f);
     public Color Glow = new Color(0.200f, 0.370f, 0.130f, 1f);
