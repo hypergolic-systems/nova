@@ -16,7 +16,7 @@ namespace Nova.Client.Planet {
     public Vector4 Warm = new Vector4(0.90f, -0.08f, -0.45f, 0f);
     // What the haze takes straight down, by colour; the mist's.
     public Vector4 Haze = new Vector4(0.045f, 0.060f, 0.085f, 0.30f);
-    public Color Glow = new Color(0.200f, 0.370f, 0.130f, 1f);
+    public Color Glow = new Color(0.215f, 0.370f, 0.105f, 1f);
 
     public void Wear(Material m) {
       m.SetVector("_Heights", Heights);

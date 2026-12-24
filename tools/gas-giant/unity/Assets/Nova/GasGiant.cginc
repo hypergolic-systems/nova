@@ -289,11 +289,11 @@ float4 GasGiant(float3 eye, float3 look, float3 lookX, float3 lookY) {
     cosine = dot(p, sun);
     float day = max(cosine, 0.0), open = Unshaded(p);
     // Cloud is no matt ball: flatter in the middle, darker to the limb.
-    float lit = pow(day + 0.004, 0.82) * pow(out_ + 0.03, 0.10) * open;
+    float lit = pow(day + 0.004, 0.96) * 1.04 * pow(out_ + 0.03, 0.10) * open;
     lit *= clamp(1.0 - c.relief * (1.7 + 0.3 * (1.0 - day)), 0.30, 1.8);
     lit *= 1.0 - 0.42 * smoothstep(0.05, 0.42, c.shade);
     colour = Paint(c);
-    float veil = 0.34 * smoothstep(0.06, 0.40, c.wisp);
+    float veil = 0.30 * smoothstep(0.06, 0.40, c.wisp);
     colour = lerp(colour * lit, _Light.rgb * 1.05 * pow(day + 0.004, 0.8) * open, veil);
     // Light from the sky about, and what seeps round the edge of the night.
     float3 dusk = Sunlit(cosine);
