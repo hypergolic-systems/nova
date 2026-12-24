@@ -36,10 +36,12 @@ unity() { # method, and the editor's own arguments
   # An old "finished" must not count.
   rm -f "$log"
   rsync -a --delete --exclude /Library --exclude /Bundles --exclude /Temp --exclude /Logs \
-    --exclude '*.meta' --exclude '/Assets/Nova/*.asset' "$here/unity/" "$project/"
+    --exclude '*.meta' --exclude '/Assets/Nova/*.asset' --exclude /Assets/Client "$here/unity/" "$project/"
   # The client's own: what the shaders are drawn with and tested against.
-  mkdir -p "$project/Assets/Client"
-  cp "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/ReliefFrame,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes,Planet/Air}.cs "$root"/plugins/Nova.Client/Planet/Looks/*.cs "$project/Assets/Client/"
+  rm -rf "$out/client"
+  mkdir -p "$out/client" "$project/Assets/Client"
+  cp -p "$root"/plugins/Nova.Client/{Viewer/Math,Planet/PatchTree,Planet/ReliefFrame,Planet/GroundChanges,Planet/SeaWaves,Planet/LavaFlow,Planet/LavaMeshes,Planet/Air}.cs "$root"/plugins/Nova.Client/Planet/Looks/*.cs "$out/client/"
+  rsync -a --delete --exclude '*.meta' "$out/client/" "$project/Assets/Client/"
   LD_LIBRARY_PATH="$unity_libs" DISPLAY="${DISPLAY:-:1}" /usr/bin/unity --no-banner --non-interactive run "$project" \
     --editor-version 2019.4.18f1 --timeout 1500 --log-file "$log" --no-tail -- "$@" -executeMethod "$method" || rc=$?
   grep -E '^NOVA|error CS|[Ss]hader error' "$log" | awk '!seen[$0]++' || true

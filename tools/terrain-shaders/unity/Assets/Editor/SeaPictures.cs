@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using Nova.Client.Planet;
 using UnityEngine;
 
 // Draws the coasts build.sh exported (sea-views.sh), ground and sea. A line

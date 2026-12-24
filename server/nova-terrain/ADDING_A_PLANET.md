@@ -57,7 +57,7 @@ cargo build --release -p nova-terrain --examples
 target/release/examples/terrain-view look Gilly -o tmp/gilly    # 5 to 30 s: globes, maps, and near, middle and far views
 target/release/examples/terrain-view view Gilly --lat .. --lon .. --alt .. -o tmp/x.png   # look prints the views it took
 target/release/examples/terrain-view find|bench Gilly          # rugged places; milliseconds a patch
-tools/terrain-shaders/build.sh draw <views>                     # the real shader, in Unity; under flock /tmp/nova-gfx-ksp.lock
+tools/terrain-shaders/build.sh draw <views>                     # the real shader, in Unity; under flock /tmp/nova-gfx-ksp.lock (sea-draw for a sea, under a sky that is always blue)
 ```
 
 ## What it must pass
