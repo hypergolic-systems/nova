@@ -73,7 +73,7 @@ static FACES: LazyLock<Vec<(V, f64, f64)>> = LazyLock::new(|| {
         (-27.0, 159.0, 13_300.0, 0.0),
         (44.0, 82.0, 11_400.0, 0.0),
         (39.0, 128.0, 12_600.0, 0.0),
-        (68.0, 122.0, 13_600.0, 0.0),
+        (68.4, 117.0, 12_300.0, 0.0),
         (74.0, 25.0, 12_900.0, 0.0),
         (46.0, 60.0, 14_600.0, 0.0),
         (-74.0, -170.0, 9_800.0, 0.0),
@@ -116,9 +116,12 @@ static FLOORS: LazyLock<Vec<(V, f64)>> = LazyLock::new(|| {
 const FLOOR_M: f64 = 11_000.0;
 static PALE: LazyLock<V> = LazyLock::new(|| direction(4.6, 92.0));
 const PALE_M: f64 = 5_200.0;
-/// Where stock's dead Kraken lies, and it needs a level place to lie on.
-static SHELF: LazyLock<V> = LazyLock::new(|| direction(67.369, 122.361));
-static SHELF_M: LazyLock<f64> = LazyLock::new(|| faces(SEED, scale(*SHELF, RADIUS_M), RADIUS_M).0.v + 150.0);
+/// Where stock's dead Kraken lies. Stock puts it 13 949.7 m up whatever the
+/// ground, its middle a little above stock's ground: so the shelf is there.
+static SHELF: LazyLock<V> = LazyLock::new(|| direction(68.429, 116.990));
+const SHELF_M: f64 = 13_948.2;
+/// Older bones, a walk to the north of it.
+static BONES: LazyLock<V> = LazyLock::new(|| direction(68.729, 116.990));
 const LAW: CraterLaw = CraterLaw { complex_m: 90_000.0, wear: 0.75 };
 /// The great old craters, and those since.
 pub fn bop_craters(planet: &Planet) -> [Craters; 2] {
@@ -196,7 +199,7 @@ fn bop_land(planet: &Planet, dir: V, detail: &mut Detail) -> BopLand {
         shape = shape.over(level, 260.0);
     }
     let yard = away_from(p, *SHELF, r).step(3_200.0, 1_300.0);
-    shape = shape.towards(Field::flat(*SHELF_M), yard);
+    shape = shape.towards(Field::flat(SHELF_M), yard);
 
     let (young, mut fresh, floor) = since.at(dir, r, detail, |_, _| 0.55);
     // Few have hit what fell last.
@@ -261,12 +264,12 @@ fn boulders(seed: u64, dir: V, r: f64, largest_m: f64, sizes: u32, much: f64, de
 /// What is left of something, half buried on the shelf: a row of ribs in pairs
 /// along a bent spine, 0 to 1.
 fn ribs(p: V, r: f64) -> f64 {
-    let off = sub(p, scale(*SHELF, r));
+    let off = sub(p, scale(*BONES, r));
     if dot(off, off) > 320.0 * 320.0 {
         return 0.0;
     }
-    let east = normalize([-SHELF[1], SHELF[0], 0.0]);
-    let (x, y) = (dot(off, east), dot(off, cross(*SHELF, east)));
+    let east = normalize([-BONES[1], BONES[0], 0.0]);
+    let (x, y) = (dot(off, east), dot(off, cross(*BONES, east)));
     let y = y - 0.0011 * x * x;
     let along = smoothstep(210.0, 130.0, x.abs());
     // The spine shows here and there.
@@ -307,6 +310,9 @@ fn bop_ground(planet: &Planet, dir: V, land: &BopLand, detail: &mut Detail) -> S
     let w = detail.shown(12.0);
     h += 6.0 * w * bones;
     detail.omitted_m += 6.0 * (1.0 - w) * shelf;
+    // Quite level under the Kraken.
+    let under = smoothstep(260.0, 60.0, length(sub(p, scale(*SHELF, r))));
+    h += (SHELF_M - h) * under;
 
     let frayed = Frayed::at(s + 60, p, 1_100.0, detail);
     let dark = frayed.edge(smoothstep(-0.02, -0.28, tone), 0.5);
