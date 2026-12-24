@@ -18,7 +18,7 @@
 mod globe;
 mod hidden;
 mod lava;
-mod mesh;
+pub mod mesh;
 mod queue;
 pub mod relief;
 

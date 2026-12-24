@@ -24,7 +24,7 @@ public static class SeaPictures {
       Func<Vector3> v3 = () => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
       int count = r.ReadInt32();
       float radius = r.ReadSingle();
-      Vector3 up = v3(), ahead = v3();
+      Vector3 up = v3(), ahead = v3(), level = v3();
       var palette = new Vector4[8];
       for (int i = 0; i < 8; i++) palette[i] = v3();
       using (var s = new Scene(Looks.Of(planet), palette)) {
@@ -58,10 +58,9 @@ public static class SeaPictures {
             all.Add(new KeyValuePair<Mesh, object[]>(mesh, new object[] { at, offset, up4 }));
           }
           foreach (var kv in all) sea.Over(kv.Key, (Vector3)kv.Value[0], (Vector3)kv.Value[1], (Vector4)kv.Value[2], r.ReadSingle(), 0);
-          var level = Vector3.ProjectOnPlane(ahead, up).normalized;
           var toSun = Quaternion.AngleAxis(bearing, up) * level * Mathf.Cos(high * Mathf.Deg2Rad) + up * Mathf.Sin(high * Mathf.Deg2Rad);
           s.sun.transform.rotation = Quaternion.LookRotation(-toSun, up);
-          s.camera.transform.rotation = Quaternion.LookRotation(ahead, up);
+          s.camera.transform.rotation = Quaternion.LookRotation(ahead, up * Vector3.Dot(ahead, level) - level * Vector3.Dot(ahead, up));
           s.camera.fieldOfView = 60;
           s.camera.nearClipPlane = Mathf.Max(0.3f, nearest * 0.4f);
           s.camera.farClipPlane = farthest * 1.1f;

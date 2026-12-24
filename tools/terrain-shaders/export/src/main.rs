@@ -6,9 +6,11 @@
 //! Axes are Unity's: body (x, y, z north) becomes (x, z, y), which what is
 //! north to the eye stays so: triangles anticlockwise from the sky still are,
 //! and Unity's front is clockwise, so their order is reversed.
+//! Each patch is the mesh the client draws, skirts and all.
 //! Positions are about the camera, as KSP's are about its floating origin.
 use nova_terrain::math::{add, cross, direction, dot, length, normalize, scale, sub, V};
 use nova_terrain::{recipe, PatchKey, Terrain};
+use nova_terrain_ffi::mesh::{build, Indices, Job, WHOLE};
 
 const PERIOD: f64 = 12_500.0;
 
@@ -47,7 +49,9 @@ fn main() {
     let east = normalize([-up[1], up[0], 0.0]);
     let north = cross(up, east);
     let (hd, pt) = (number("--heading", 0.0).to_radians(), number("--pitch", -12.0).to_radians());
-    let ahead = add(scale(add(scale(north, hd.cos()), scale(east, hd.sin())), pt.cos()), scale(up, pt.sin()));
+    // Which way it looks across the ground, also when it looks straight down.
+    let level = add(scale(north, hd.cos()), scale(east, hd.sin()));
+    let ahead = add(scale(level, pt.cos()), scale(up, pt.sin()));
 
     let mut keys = Vec::new();
     (0..6).for_each(|f| select(&t, eye, ahead, &mut keys, PatchKey::root(f)));
@@ -56,7 +60,7 @@ fn main() {
     std::thread::scope(|s| {
         for _ in 0..12 {
             s.spawn(|| while let Some(k) = keys.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                let p = t.patch(*k);
+                let p = build(&t, Job::Patch(*k));
                 done.lock().unwrap().push((*k, p));
             });
         }
@@ -70,22 +74,23 @@ fn main() {
     out.extend((planet.radius_m as f32).to_le_bytes());
     v3(&mut out, up);
     v3(&mut out, ahead);
+    v3(&mut out, level);
     planet.palette.iter().flatten().for_each(|c| out.extend(c.to_le_bytes()));
     for (_, p) in &patches {
         v3(&mut out, sub(p.centre, eye));
         v3(&mut out, p.centre.map(|c| c.rem_euclid(PERIOD)));
         v3(&mut out, normalize(p.centre));
         out.extend((length(p.centre) as f32).to_le_bytes());
-        out.extend((p.positions.len() as i32).to_le_bytes());
-        out.extend((p.triangles.len() as i32 * 3).to_le_bytes());
-        for i in 0..p.positions.len() {
-            let at = p.positions[i].map(f64::from);
-            v3(&mut out, at);
-            v3(&mut out, p.normals[i].map(f64::from));
-            v3(&mut out, sub(p.morph[i].map(f64::from), at));
-            p.material[i].iter().for_each(|c| out.extend(c.to_le_bytes()));
+        out.extend((p.vertices.len() as i32).to_le_bytes());
+        out.extend((p.indices.len() as i32).to_le_bytes());
+        for v in &p.vertices {
+            [v.position, v.normal, v.morph].iter().flatten().for_each(|c| out.extend(c.to_le_bytes()));
+            v.material.iter().for_each(|w| out.extend((*w as f32 / WHOLE as f32).to_le_bytes()));
         }
-        p.triangles.iter().flat_map(|t| [t[0], t[2], t[1]]).for_each(|i| out.extend((i as i32).to_le_bytes()));
+        match &p.indices {
+            Indices::Short(all) => all.iter().for_each(|i| out.extend((*i as i32).to_le_bytes())),
+            Indices::Long(all) => all.iter().for_each(|i| out.extend((*i as i32).to_le_bytes())),
+        }
     }
     // For the sea: each centre above its level, which the sum of its three
     // coordinates is too coarse to give in single precision.
@@ -93,12 +98,10 @@ fn main() {
     // For the lava: where the eye is, each patch's figures (none: 0), and the
     // streams' nodes, as nova-terrain-ffi gives both.
     eye.iter().for_each(|c| out.extend(c.to_le_bytes()));
-    for (k, _) in &patches {
-        let lava = t.patch_lava(*k);
-        out.extend((lava.is_some() as i32).to_le_bytes());
-        for v in lava.iter().flatten() {
-            v3(&mut out, v.flow.map(f64::from));
-            [v.speed_m_s, v.along_m, v.travel_s, v.across_m, v.edge_m, v.share, v.crust, v.parents_edge_m, v.parents_share].iter().for_each(|c| out.extend(c.to_le_bytes()));
+    for (_, p) in &patches {
+        out.extend((p.lava.is_some() as i32).to_le_bytes());
+        for v in p.lava.iter().flat_map(|l| &l.vertices) {
+            v.flow.iter().chain(&[v.speed_m_s, v.along_m, v.travel_s, v.across_m, v.edge_m, v.share, v.crust, v.parents_edge_m, v.parents_share]).for_each(|c| out.extend(c.to_le_bytes()));
         }
     }
     let live: Vec<_> = t.lava().map_or(&[][..], |l| l.streams()).iter().filter(|s| s.age == nova_terrain::lava::Age::Live).collect();
