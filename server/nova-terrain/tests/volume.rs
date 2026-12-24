@@ -4,17 +4,30 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use nova_terrain::math::{add, cross, dot, length, normalize, scale, sub, V};
-use nova_terrain::{recipe, Edit, EditShape, PatchKey, PatchMesh, Terrain, CELLS};
+use nova_terrain::{recipe, Edit, EditShape, PatchKey, PatchMesh, Terrain, BORDER, CELLS, INNER, TEXELS};
 
 const N: usize = CELLS + 1;
 
 fn mun(edits: Vec<Edit>) -> Terrain {
     Terrain::new(recipe::mun(), edits)
 }
+fn moho(edits: Vec<Edit>) -> Terrain {
+    Terrain::new(recipe::by_name("Moho").unwrap(), edits)
+}
+/// The planets with a volume, each with one.
+const CAVES: [(&str, fn(Vec<Edit>) -> Terrain); 2] = [("Mun", mun), ("Moho", moho)];
+/// The planets in turn, and what each failed at together.
+fn each_cave(check: impl Fn(&str, fn(Vec<Edit>) -> Terrain) + Sync) {
+    let failed: Vec<&str> = std::thread::scope(|s| {
+        let all: Vec<_> = CAVES.into_iter().map(|(name, on)| (name, s.spawn({ let check = &check; move || check(name, on) }))).collect();
+        all.into_iter().filter_map(|(name, h)| h.join().is_err().then_some(name)).collect()
+    });
+    assert!(failed.is_empty(), "{failed:?}");
+}
 fn world(m: &PatchMesh, i: u32) -> V {
     std::array::from_fn(|k| m.centre[k] + m.positions[i as usize][k] as f64)
 }
-/// East, north and up from the middle of the skylight, on the plain.
+/// East, north and up from the middle of the opening, on the ground beside it.
 struct Frame {
     up: V,
     east: V,
@@ -25,8 +38,8 @@ impl Frame {
     fn new(t: &Terrain) -> Frame {
         let up = t.volumes()[0].opening;
         let east = normalize([-up[1], up[0], 0.0]);
-        // The plain beside the skylight, not the floor below it.
-        let beside = normalize(add(up, scale(east, 90.0 / t.planet().radius_m)));
+        // The ground beside the opening, not the floor below it.
+        let beside = normalize(add(up, scale(east, 1.3 * t.volumes()[0].opening_m / t.planet().radius_m)));
         Frame { up, east, north: cross(up, east), r: t.planet().radius_m + t.height(beside) }
     }
     fn at(&self, p: V) -> V {
@@ -113,7 +126,7 @@ fn check_rim(t: &Terrain) -> usize {
 
 #[test]
 fn the_rim_has_no_gap() {
-    assert!(check_rim(&mun(vec![])) > 60);
+    each_cave(|_, on| assert!(check_rim(&on(vec![])) > 60));
 }
 
 #[test]
@@ -208,14 +221,14 @@ fn check_mesh(t: &Terrain, what: &str) {
         asked += 1;
         wrong += (!t.is_open(add(middle, scale(n, 1.0)), 0.0) || t.is_open(sub(middle, scale(n, 1.0)), 0.0)) as usize;
         // With the margin a server would allow, never in the rock.
-        refused += !t.is_open(add(middle, scale(n, 0.5)), 1.5) as usize;
+        refused += !t.is_open(add(middle, scale(n, 0.5)), v.margin_m()) as usize;
     }
     let beyond = (0..m.positions.len()).filter(|i| length(sub(world(&m, *i as u32), v.centre)) >= v.half_m).count();
     println!("{what}: {wrong} of {asked} triangles a metre off, {refused} refused, {beyond} vertices beyond, longest edge {longest:.1} m");
     assert_eq!(refused, 0, "{what}: air is taken for rock");
     assert!(wrong * 50 < asked, "{what}: {wrong} of {asked} triangles are a metre off");
     assert_eq!(beyond, 0, "{what}: vertices farther than half_m");
-    assert!(longest < 4.0 * v.cell_m, "{what}: an edge {longest} m long");
+    assert!(longest < 4.0 * v.widest_cell_m(), "{what}: an edge {longest} m long");
     for (n, w) in m.normals.iter().zip(&m.material) {
         assert!((n.iter().map(|c| c * c).sum::<f32>() - 1.0).abs() < 1e-3);
         let sum: f32 = w.iter().sum();
@@ -244,27 +257,27 @@ fn at_the_skylight(t: &Terrain) -> Vec<(&'static str, Edit, bool)> {
 
 #[test]
 fn the_mesh_is_the_edge_of_open_space() {
-    check_mesh(&mun(vec![]), "bare");
+    each_cave(|name, on| check_mesh(&on(vec![]), name));
 }
 
 #[test]
 fn the_mesh_is_the_edge_of_open_space_on_changed_ground() {
-    let bare = mun(vec![]);
-    let failed: Vec<&str> = std::thread::scope(|s| {
-        let all: Vec<_> = at_the_skylight(&bare).into_iter().map(|(what, e, _)| (what, s.spawn({ let t = mun(vec![e]); move || check_mesh(&t, what) }))).collect();
-        all.into_iter().filter_map(|(what, h)| h.join().is_err().then_some(what)).collect()
+    each_cave(|name, on| {
+        for (what, e, _) in at_the_skylight(&on(vec![])) {
+            check_mesh(&on(vec![e]), &format!("{name}, {what}"));
+        }
     });
-    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]
 fn the_rim_has_no_gap_on_changed_ground() {
-    let bare = mun(vec![]);
+    each_cave(|_, on| {
+    let bare = on(vec![]);
     let f = Frame::new(&bare);
     let failed: Vec<String> = at_the_skylight(&bare)
         .into_iter()
         .filter_map(|(what, e, buries)| {
-            let t = mun(vec![e]);
+            let t = on(vec![e]);
             let edges = std::panic::catch_unwind(|| check_rim(&t)).map_err(|_| what.to_string());
             match edges {
                 Err(e) => Some(e),
@@ -273,13 +286,14 @@ fn the_rim_has_no_gap_on_changed_ground() {
                 // Buried, it is ground like any other: nobody is told of an
                 // opening, and the height is the hill's.
                 _ if buries && finest_round(&bare, 330.0).iter().any(|k| t.meets_opening(*k)) => Some(format!("{what}: told of an opening")),
-                _ if buries && t.height(f.up) < bare.height(normalize(f.at([90.0, 0.0, 0.0]))) + 60.0 => Some(format!("{what}: height {}", t.height(f.up))),
+                _ if buries && t.height(f.up) < bare.height(normalize(f.at([1.3 * bare.volumes()[0].opening_m, 0.0, 0.0]))) + 60.0 => Some(format!("{what}: height {}", t.height(f.up))),
                 _ if buries && t.is_open(scale(f.up, t.planet().radius_m + t.height(f.up) - 5.0), 0.0) => Some(format!("{what}: open under the hill")),
                 _ => None,
             }
         })
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
+    });
 }
 
 /// What a level leaves out of the ground round the skylight is counted,
@@ -357,12 +371,13 @@ fn in_the_cave_is_not_above_it_and_not_in_the_rock() {
 
 #[test]
 fn a_volume_is_the_same_on_any_thread() {
-    let t = mun(vec![]);
-    let here = t.volume_mesh(0);
-    std::thread::scope(|s| {
-        for h in (0..3).map(|_| s.spawn(|| mun(vec![]).volume_mesh(0))).collect::<Vec<_>>() {
-            assert!(h.join().unwrap() == here);
-        }
+    each_cave(|_, on| {
+        let here = on(vec![]).volume_mesh(0);
+        std::thread::scope(|s| {
+            for h in (0..3).map(|_| s.spawn(|| on(vec![]).volume_mesh(0))).collect::<Vec<_>>() {
+                assert!(h.join().unwrap() == here);
+            }
+        });
     });
 }
 
@@ -380,11 +395,62 @@ fn from_afar_the_opening_is_a_pit() {
         assert!((-80.0..-40.0).contains(&(lowest - plain)), "{} m deep at level {level}", plain - lowest);
         assert!(t.meets_opening(k));
     }
-    check_omitted(&t, &f, "bare");
     let k = PatchKey::containing(f.up, 3);
     assert!(t.patch(k).error_m > 40.0);
+    for (name, on) in CAVES {
+        let t = on(vec![]);
+        check_omitted(&t, &Frame::new(&t), name);
+    }
 }
 
+#[test]
+fn from_afar_a_deep_caves_opening_is_in_shadow() {
+    // The ground takes no shadow, so a pit's wall would stand in full sun
+    // until the cave with its dark walls takes its place.
+    let t = moho(vec![]);
+    let v = &t.volumes()[0];
+    let near = |p: V| length(sub(normalize(p), v.opening)) * t.planet().radius_m;
+    let (mut seen, mut reliefs) = (0, 0);
+    for level in (1..t.planet().max_level).rev().take_while(|l| t.spacing(*l) < v.opening_m / 2.0) {
+        let k = PatchKey::containing(v.opening, level);
+        for x in [k.x - 1, k.x] {
+            for y in [k.y - 1, k.y] {
+                let k = PatchKey { x, y, ..k };
+                let (m, parent) = (t.patch(k), t.patch(k.parent().unwrap()));
+                for i in 0..m.positions.len() {
+                    let p = world(&m, i as u32);
+                    if near(p) < 0.6 * v.opening_m {
+                        let (n, up) = (m.normals[i].map(f64::from), normalize(p));
+                        let level = length(sub(n, scale(up, dot(n, up))));
+                        assert!(level <= 0.25, "{k:?} {i}: a low sun lights {level} of the pit's wall");
+                        assert!(m.material[i][nova_terrain::ROCK] > 0.99, "{k:?} {i}: a hole is not dusty");
+                        seen += 1;
+                    }
+                }
+                // What is drawn from afar is the relief, laid over it.
+                if t.has_relief(k.level) {
+                    let step = CELLS as f64 / INNER as f64;
+                    for (i, r) in t.relief(k).iter().enumerate() {
+                        let cell = |i: usize| (i as f64 + 0.5 - BORDER as f64) * step;
+                        if near(k.between(cell(i % TEXELS), cell(i / TEXELS))) < 0.6 * v.opening_m {
+                            let lean = r.lean[0].hypot(r.lean[1]);
+                            assert!(lean <= 0.26, "{k:?}: a low sun lights {lean} of the relief's wall");
+                            assert!(r.rock > 0.99, "{k:?}: a hole is not dusty");
+                            reliefs += 1;
+                        }
+                    }
+                }
+                // And it turns into its parent's with no jump in the light.
+                let (ox, oy) = ((k.x % 2) as usize * CELLS / 2, (k.y % 2) as usize * CELLS / 2);
+                for (j, i) in (0..N).step_by(2).flat_map(|j| (0..N).step_by(2).map(move |i| (j, i))) {
+                    let (n, own) = (m.morph_normals[j * N + i], parent.normals[(oy + j / 2) * N + ox + i / 2]);
+                    assert!(length(sub(n.map(f64::from), own.map(f64::from))) < 1e-3, "{k:?} ({i}, {j})");
+                }
+            }
+        }
+    }
+    assert!(seen > 0 && reliefs > 0);
+}
 #[test]
 fn digging_into_the_cave_opens_it() {
     let t = mun(vec![]);
@@ -406,14 +472,18 @@ fn digging_into_the_cave_opens_it() {
 
 #[test]
 fn only_what_is_over_the_cave_is_told_of_it() {
+    for (_, on) in CAVES {
+        let t = on(vec![]);
+        let f = Frame::new(&t);
+        for level in 0..=t.planet().max_level {
+            let k = PatchKey::containing(f.up, level);
+            assert!(t.volumes_under(k) == [0] && t.meets_opening(k));
+            let other = PatchKey::containing(scale(f.up, -1.0), level);
+            assert!(t.volumes_under(other).is_empty() && !t.meets_opening(other));
+        }
+    }
     let t = mun(vec![]);
     let f = Frame::new(&t);
-    for level in 0..=t.planet().max_level {
-        let k = PatchKey::containing(f.up, level);
-        assert!(t.volumes_under(k) == [0] && t.meets_opening(k));
-        let other = PatchKey::containing(scale(f.up, -1.0), level);
-        assert!(t.volumes_under(other).is_empty() && !t.meets_opening(other));
-    }
     let along = PatchKey::containing(normalize(f.at([150.0, 0.0, 0.0])), t.planet().max_level);
     assert!(t.volumes_under(along) == [0] && !t.meets_opening(along), "over the tube, clear of the skylight");
     assert!(Terrain::new(recipe::kerbin(), vec![]).volumes().is_empty());
@@ -454,4 +524,143 @@ fn a_camera_stays_in_the_cave_with_what_it_looks_at() {
     assert!(stopped > 50 && out > 5, "{stopped} stopped, {out} out through the skylight");
     // On the plain nothing keeps it.
     assert_eq!(t.open_way(f.at([0.0, 200.0, 5.0]), f.at([0.0, 230.0, -20.0]), CLEAR), 1.0);
+}
+
+// ---- The Mohole ----
+
+/// Metres in the Mohole's own directions (`planets::mohole`: its x is where
+/// `Frame` has north), up from its mouth's middle.
+fn mohole(t: &Terrain, p: V) -> V {
+    let f = Frame::new(t);
+    f.at([-p[1], p[0], p[2]])
+}
+/// Whether something `clear_m` round gets from `from` to within 10 m of `to`,
+/// never nearer to any rock, on a lattice of `step`; or how near it gets.
+fn way_through(t: &Terrain, clear_m: f64, step: f64, from: V, to: V) -> Result<(), f64> {
+    // Many places say so of themselves; of the others, all that is round
+    // them is looked at.
+    let round: Vec<V> = (0..60).map(|i| { let z = 1.0 - (i as f64 + 0.5) / 30.0; let (s, c) = (i as f64 * 2.399_963).sin_cos(); let r = (1.0 - z * z).sqrt(); [r * c, r * s, z] }).collect();
+    let open = |p: V| if p[2] < -30.0 { t.air_m(mohole(t, p)) > 0.0 } else { t.is_open(mohole(t, p), 0.0) };
+    let clear = |at: V| t.air_m(mohole(t, at)) > clear_m || [0.0, 1.0, 0.6].iter().all(|part| round.iter().all(|w| open(add(at, scale(*w, part * clear_m)))));
+    let far = |c: [i32; 3]| length(sub(c.map(|c| c as f64 * step), to));
+    let start = from.map(|x| (x / step).round() as i32);
+    assert!(clear(start.map(|c| c as f64 * step)), "{from:?} is too near the rock");
+    let mut seen = HashSet::from([start]);
+    // Nearest first, to the decimetre.
+    let mut next = std::collections::BTreeSet::from([((10.0 * far(start)) as i64, start)]);
+    let mut nearest = f64::MAX;
+    while let Some((_, c)) = next.pop_first() {
+        nearest = nearest.min(far(c));
+        if nearest < 10.0 {
+            return Ok(());
+        }
+        for (a, d) in [(0, 1), (0, -1), (1, 1), (1, -1), (2, 1), (2, -1)] {
+            let mut to = c;
+            to[a] += d;
+            // Down the hole, not over the ground round it.
+            let over = to[2] >= 0 && to[0].abs().max(to[1].abs()) as f64 * step > 80.0;
+            if to[2] as f64 * step <= 60.0 && !over && seen.insert(to) && clear(to.map(|c| c as f64 * step)) {
+                next.insert(((10.0 * far(to)) as i64, to));
+            }
+        }
+    }
+    Err(nearest)
+}
+
+/// A lander comes down from the sky to the chamber's floor and goes round by
+/// the passages: by ways found by something as wide as is said, never by a
+/// point.
+#[test]
+fn a_lander_reaches_the_moholes_floor_and_goes_round_by_its_passages() {
+    let t = moho(vec![]);
+    let way = |clear_m, step, from, to| way_through(&t, clear_m, step, from, to);
+    // The passages, end to end; the first leaves a ledge half way down.
+    const SKY: V = [0.0, 0.0, 60.0];
+    const LEDGE: V = [48.0, -40.0, -388.0];
+    const HALL: V = [180.0, -50.0, -690.0];
+    for (what, clear_m, step, from, to) in [
+        ("the way down to the floor", 35.0, 5.0, SKY, [40.0, -20.0, -735.0]),
+        ("the way down to the ledge", 12.0, 5.0, SKY, LEDGE),
+        ("the way round", 12.0, 3.0, LEDGE, HALL),
+        ("the way to the room", 12.0, 3.0, [-105.0, -15.0, -755.0], [-282.0, 116.0, -757.0]),
+    ] {
+        assert_eq!(way(clear_m, step, from, to), Ok(()), "{what} is not {} m wide", 2.0 * clear_m);
+    }
+}
+
+/// The height of the first rock under a place, over the mouth.
+fn floor_under(t: &Terrain, x: f64, y: f64, from: f64) -> f64 {
+    let at = |z: f64| mohole(t, [x, y, z]);
+    assert!(t.is_open(at(from), 0.0), "{x}, {y}, {from}");
+    (0..4_000).map(|k| from - 0.25 * k as f64).find(|z| !t.is_open(at(*z), 0.0)).unwrap()
+}
+
+#[test]
+fn there_is_room_to_land_in_the_mohole_and_on_its_ledges() {
+    let t = moho(vec![]);
+    let level = |x: f64, y: f64, from: f64, round: f64| {
+        let z: Vec<f64> = (0..17).map(|k| { let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos(); let r = if k == 0 { 0.0 } else if k > 8 { round } else { 0.5 * round }; floor_under(&t, x + r * c, y + r * s, from) }).collect();
+        z.iter().fold(f64::MIN, |a, b| a.max(*b)) - z.iter().fold(f64::MAX, |a, b| a.min(*b))
+    };
+    // Eight metres round, and no more up and down than a lander's legs take.
+    let mut stand = 0;
+    for x in (-100..=180).step_by(20) {
+        for y in (-110..=60).step_by(17) {
+            let (x, y) = (x as f64, y as f64);
+            if (0..8).all(|k| { let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos(); (0..3).all(|k| t.is_open(mohole(&t, [x + 12.0 * c, y + 12.0 * s, -745.0 + 12.0 * k as f64]), -1.0)) }) {
+                stand += (level(x, y, -745.0, 8.0) < 1.2) as i32;
+            }
+        }
+    }
+    assert!(stand >= 15, "{stand} places to stand on its floor");
+    for (what, from, below) in [("first", -240.0, -275.0), ("second", -395.0, -430.0)] {
+        let some = (0..64).filter(|k| {
+            let (s, c) = (*k as f64 * 0.0982).sin_cos();
+            let (x, y) = if what == "first" { (58.0 * c, 58.0 * s) } else { (20.0 + 58.0 * c, -12.0 + 58.0 * s) };
+            (0..8).all(|k| { let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos(); t.is_open(mohole(&t, [x + 6.0 * c, y + 6.0 * s, from]), -1.0) && floor_under(&t, x + 5.0 * c, y + 5.0 * s, from) > below }) && level(x, y, from, 4.0) < 1.5
+        }).count();
+        assert!(some > 0, "nowhere to stand on the {what} ledge");
+    }
+}
+
+/// Its walls overhang: from most of what lies round the chamber's middle and
+/// on a ledge no sky is over.
+#[test]
+fn the_moholes_walls_overhang() {
+    let t = moho(vec![]);
+    let roofed = |x: f64, y: f64, z: f64| (0..200).any(|k| !t.is_open(mohole(&t, [x, y, z + 5.0 * k as f64]), 0.0));
+    let round = |r: f64, z: f64| (0..24).filter(|k| { let (s, c) = (*k as f64 * 0.2618).sin_cos(); roofed(r * c, r * s, z) }).count();
+    assert!(round(60.0, -245.0) > 20 && !roofed(0.0, 0.0, -200.0));
+    assert!(round(110.0, -730.0) > 20);
+}
+
+/// It glows where the rock is hot and near there, and is dark by the mouth;
+/// no other ground says anything of it.
+#[test]
+fn only_a_hot_volume_glows() {
+    for (name, on) in CAVES {
+        let t = on(vec![]);
+        let m = t.volume_mesh(0);
+        assert!(t.patch(PatchKey::containing(t.volumes()[0].opening, t.planet().max_level)).glow.is_empty());
+        if name == "Mun" {
+            assert!(m.glow.is_empty());
+            continue;
+        }
+        assert_eq!(m.glow.len(), m.positions.len());
+        assert!(m.glow.iter().flatten().all(|g| (0.0..=1.0).contains(g)));
+        let up = t.volumes()[0].opening;
+        let mouth = Frame::new(&t).r;
+        let (mut deep, mut hot) = (0, 0);
+        for (i, [heat, light]) in m.glow.iter().enumerate() {
+            let z = dot(world(&m, i as u32), up) - mouth;
+            if z > -200.0 {
+                assert!(*heat == 0.0 && *light < 0.05, "{heat} hot, {light} lit at {z} m");
+            }
+            if z < -600.0 {
+                deep += 1;
+                hot += (*heat > 0.3) as usize;
+            }
+        }
+        assert!(hot * 50 > deep && hot * 4 < deep, "{hot} of {deep} vertices of the chamber are hot");
+    }
 }

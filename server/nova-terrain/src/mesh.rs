@@ -1,8 +1,9 @@
 //! A patch of the surface as triangles.
 
-use crate::math::{add, cross, dot, length, scale, sub, V};
-use crate::sample::{Sample, Terrain, MATERIALS};
-use crate::volume::{corner_kept, Rim};
+use crate::math::{add, cross, dot, length, normalize, scale, sub, V};
+use crate::math::Detail;
+use crate::sample::{Sample, Terrain, MATERIALS, ROCK};
+use crate::volume::{corner_kept, Rim, Volume};
 use crate::sphere::{PatchKey, CELLS};
 
 const N: usize = CELLS + 1;
@@ -25,6 +26,9 @@ pub struct PatchMesh {
     /// The parent's normal there, between its vertices as a renderer has it
     /// (so not of length one).
     pub morph_normals: Vec<[f32; 3]>,
+    /// Of each vertex of a volume with hot rock, how hot it is and how much
+    /// of the light of what is hot comes to it, 0 to 1. Else empty.
+    pub glow: Vec<[f32; 2]>,
     /// Anticlockwise seen from the sky.
     pub triangles: Vec<[u32; 3]>,
     /// The farthest vertex from the centre, m.
@@ -46,7 +50,11 @@ impl Terrain {
         let holed = finest && self.volumes.iter().any(|v| v.is_under(key));
         let ground = |dir: V| {
             let (s, recipe) = self.surface_and_recipe(dir, spacing);
-            (if finest { s } else { self.pit(dir, spacing, s) }, recipe)
+            let mut s = if finest { s } else { self.pit(dir, spacing, s) };
+            if !finest && self.mouth(dir, spacing).is_some_and(|rock| rock < 0.0) {
+                s.material = std::array::from_fn(|m| if m == ROCK { 1.0 } else { 0.0 });
+            }
+            (s, recipe)
         };
         let place = |dir: V, s: &Sample| scale(dir, r + s.height_m);
         let centre = {
@@ -120,6 +128,7 @@ impl Terrain {
                 let n = cross(sub(ring[k + M], ring[k - M]), sub(ring[k + 1], ring[k - 1]));
                 let l = length(n);
                 let n = if l > 0.0 { scale(n, 1.0 / l) } else { key.centre() };
+                let n = if finest { n } else { self.shaded(n, key.direction(i as i64, j as i64), spacing) };
                 debug_assert!(dot(n, add(p, centre)) > 0.0);
                 normals.push(single(n));
             }
@@ -152,7 +161,7 @@ impl Terrain {
                 }
             }
         }
-        PatchMesh { centre, morph, morph_normals, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
+        PatchMesh { centre, glow: Vec::new(), morph, morph_normals, positions, normals, material, triangles, bounds_m: bounds as f32, error_m: error as f32 }
     }
 
     /// How far below each vertex of a patch's four sides (`y` along x = 0 and
@@ -220,8 +229,43 @@ impl Terrain {
                     hang[k + 1] = hang[k + 1].max(under);
                 }
             }
-            hang.map(|d| (spacing + 3.0 * left_out).max(d + 0.25 * spacing) as f32)
+            let mut hang = hang.map(|d| (spacing + 3.0 * left_out).max(d + 0.25 * spacing));
+            // In a cave under it a skirt would be seen: it ends in the roof.
+            // (A patch coarser than these is not drawn over one that is near;
+            // and beside a shallow one no skirt is long enough.)
+            if key.level + 1 >= self.planet().max_level && self.volumes_under(key).iter().any(|i| self.volumes()[*i].is_deep()) {
+                for (k, hang) in hang.iter_mut().enumerate() {
+                    let p = add(mesh.centre, mesh.positions[vertex(k)].map(|c| c as f64));
+                    let roof = self.roof_m(normalize(p), length(p) - r, *hang);
+                    if *hang > roof + 1.0 {
+                        *hang = roof.max(spacing);
+                    }
+                }
+            }
+            hang.map(|d| d as f32)
         })
+    }
+
+    /// Where a coarse patch shows a deep volume's opening as a pit, or a
+    /// normal is made across the pit's edge: about how far inside rock the
+    /// ground is, below zero in the opening.
+    pub(crate) fn mouth(&self, dir: V, spacing: f64) -> Option<f64> {
+        let shown = Detail::new(spacing);
+        let at = |v: &&Volume| v.is_deep() && v.near(scale(dir, self.planet().radius_m)) && shown.shown(v.opening_m) > 0.0;
+        let v = self.volumes().iter().find(at)?;
+        let rock = v.rock(scale(dir, self.planet().radius_m + self.surface(dir, 0.0).height_m));
+        // It is no more than twice the distance to the edge.
+        (rock < 2.0 * spacing).then_some(rock)
+    }
+    /// A normal for light. The ground takes no shadow, so a pit's wall would
+    /// stand in the full light of a low Sun where the cave it stands for is
+    /// dark: it leans a quarter as much, about what KSP's shadows let through.
+    pub(crate) fn shaded(&self, n: V, dir: V, spacing: f64) -> V {
+        if self.mouth(dir, spacing).is_none() {
+            return n;
+        }
+        let lean = sub(n, scale(dir, dot(n, dir)));
+        normalize(add(dir, scale(lean, 0.25)))
     }
 
     fn morph(&self, key: PatchKey, centre: V, positions: &[[f32; 3]], normals: &[[f32; 3]]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
@@ -246,7 +290,8 @@ impl Terrain {
             // As the parent's own are made.
             let n = cross(sub(coarse[k + H], coarse[k - H]), sub(coarse[k + 1], coarse[k - 1]));
             let l = length(n);
-            if l > 0.0 { scale(n, 1.0 / l) } else { key.centre() }
+            let n = if l > 0.0 { scale(n, 1.0 / l) } else { key.centre() };
+            self.shaded(n, key.direction(2 * i as i64, 2 * j as i64), spacing)
         };
         let mid = |a: V, b: V| scale(add(a, b), 0.5);
         let (mut places, mut leans) = (Vec::with_capacity(N * N), Vec::with_capacity(N * N));

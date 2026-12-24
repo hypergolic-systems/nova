@@ -96,7 +96,10 @@ impl Terrain {
             let dir = grid.direction((k % M) as f64, (k / M) as f64);
             let mut detail = Detail::new(grid.spacing_m);
             detail.omitted_m = omitted_m;
-            let s = self.pit(dir, spacing, self.finish(dir, made, detail).0);
+            let mut s = self.pit(dir, spacing, self.finish(dir, made, detail).0);
+            if self.mouth(dir, spacing).is_some_and(|rock| rock < 0.0) {
+                s.material = std::array::from_fn(|m| if m == ROCK { 1.0 } else { 0.0 });
+            }
             places.push(sub(scale(dir, planet.radius_m + s.height_m), centre));
             material.push(s.material);
         }
@@ -111,6 +114,8 @@ impl Terrain {
                 let steep = smoothstep(BARE[0], BARE[1], upright);
                 let dark = if planet.dark_rock { m[DARK_ROCK] } else { 0.0 };
                 let bare = steep as f32 * (1.0 - dark);
+                // Rock is as dark as it is steep, but lit as if in shadow.
+                let n = self.shaded(n, grid.direction(i as f64, j as f64), spacing);
                 out.push(Texel { lean: [dot(n, x) as f32, dot(n, y) as f32], colour: planet.colour_by(m, upright, steep), rock: (m[ROCK] + dark) * (1.0 - bare) + bare });
             }
         }

@@ -13,7 +13,7 @@ A gap is marked **[TO FILL]** where a timing of the merged build is still due.
 | Generator | `server/nova-terrain` | Pure and deterministic, f64, `libm` only. A planet is a Rust function over noise and landforms (`planets/`, one file each, on what `recipe.rs` and `landform.rs` share), not data. Gives height, materials, zone, and `omitted_m`: what the chosen spacing leaves out |
 | Patches | `mesh.rs` | A quadtree on a cube sphere; 32 x 32 cells a patch, finest cells 1.2 to 1.9 m |
 | Reliefs | `relief.rs` | For drawing only: a patch's slopes and ground types at 3.75 times its mesh's fineness, two textures of 128 x 128 (43.7 KB a patch), laid over it by `Relief.cginc` |
-| Cave | `volume.rs` | One, on the Mun at 5.25 N, 31.5 E: a skylight and a tube, one mesh of 149,000 triangles |
+| Caves | `volume.rs` | Two, one mesh each. On the Mun at 5.25 N, 31.5 E a skylight and a tube, 149,000 triangles. On Moho the Mohole (`planets/mohole.rs`): from the bench at the foot of its funnel three bells down to a chamber 780 m under it, with a passage round and a small room; 174,000. The least way down is 70 m wide, and the passages 24 m |
 | Edits | `edit.rs` | Crater, mound, flatten; a list on top of the recipe |
 | Lava | `lava/` | A flow on an island volcano, Kerbin 16.996 S, 18.253 W. Solid ground with a moving surface drawn on it; it does not spread or do damage |
 | Globes | `bake.rs` | The planets from afar, baked from the same samples |
@@ -215,8 +215,13 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
 - **Camera.** KSP's can go under Nova's ground on Duna's steep slopes and in the Mun's basins far
   below the datum.
 - **Sea.** No buoyancy: craft stand on it and do not bob.
-- **Cave.** Nearly black away from the skylight; craft lights were not tried. KSP crashed there
-  once, with no usable trace; long repeats did not.
+- **Cave.** The Mun's is nearly black away from the skylight. Nova takes stock's light off the parts it
+  simulates and has none of its own yet, so no craft lights a cave. A Unity spot light with the
+  figures of stock's lights the walls, tried on a craft in the Mohole. KSP's Sun has
+  shadows of strength 0.75, so a quarter of its light comes through any rock and shows faintly on a
+  cave's walls. The ground casts no shadow at all: the Mohole's funnel is lit on one side by a Sun
+  that stands 2 degrees up. KSP crashed in the Mun's cave once, with no usable trace; long repeats
+  did not.
 - **Lava.** From about 9 km the lake shows a little through nearer rock.
 - **Memory.** An earlier build used about 1 GB more than stock at the main menu.
 - **First start.** A globe is made only as fine as it is seen (`GlobePlan.cs`): 512 pixels round for

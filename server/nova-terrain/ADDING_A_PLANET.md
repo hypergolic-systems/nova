@@ -49,6 +49,20 @@ airless ground. For another, add its name to the end of `GroundLayer.cs` and
 own (its functions are at hand there). Names are `CamelCase` in C#, `snake_case` in Python. Never write
 a number: they follow from the list. A layer costs about 2.7 MB of video memory on every planet.
 
+## A cave
+
+A height has no overhangs; a cave is a volume: a `Site` in `SITES` (`volume.rs`), which says where it is, the box its
+air is within, how wide its opening is and its `Shape`. That is `rock` (how far a place is inside the rock, below zero
+in its air) and `column` (where to look for air at all). `planets/mohole.rs` is the larger example.
+
+- `rock` must never say more than twice the distance to the nearest wall, below or above zero: the mesh, the physics
+  and the foretold impacts step by it. `volume.rs` tests that of a deep volume. A wall that is left out ("too far to
+  matter") is the usual way to break it.
+- Below `lower` the cells are twice as wide. Keep what is narrow above it.
+- `heat` says where the rock is hot; the client draws cracks and their light there, and nothing else lights a cave.
+- Everything in `tests/volume.rs` that loops over `CAVES` is asked of yours too: add it there, with a way through
+  as wide as you say it is.
+
 ## Looking at it
 
 ```

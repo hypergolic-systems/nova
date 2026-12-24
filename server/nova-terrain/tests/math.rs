@@ -173,3 +173,31 @@ fn a_crease_is_filled_only_where_it_is() {
     gradient_agrees("over", |p| mask_field(5, p, 40.0, 3, 0.5).over(mask_field(6, p, 30.0, 3, 0.5), 0.2), 40.0);
     gradient_agrees("rounded", |p| mask_field(5, p, 40.0, 3, 0.5).rounded(0.1), 40.0);
 }
+
+/// The server and KSP make the same ground on different machines, so nothing
+/// here may ask `std` for what it takes from the platform: `libm` has it.
+#[test]
+fn no_function_is_the_platforms_own() {
+    const THEIRS: [&str; 28] = [
+        "hypot", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sin_cos", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "exp2", "exp_m1", "ln", "ln_1p", "log", "log2",
+        "log10", "powf", "powi", "cbrt", "gamma", "ln_gamma",
+    ];
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+            if f.is_dir() { files(&f, out) } else { out.push(f) }
+        }
+    }
+    let mut all = Vec::new();
+    files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+    assert!(!all.is_empty());
+    let mut found = Vec::new();
+    for f in all {
+        for (i, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+            let code = line.split("//").next().unwrap();
+            if THEIRS.iter().any(|n| [format!(".{n}("), format!("f64::{n}"), format!("f32::{n}")].iter().any(|c| code.contains(c.as_str()))) {
+                found.push(format!("{}:{}: {}", f.display(), i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "libm's instead:\n{}", found.join("\n"));
+}

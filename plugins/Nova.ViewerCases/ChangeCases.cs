@@ -381,6 +381,28 @@ namespace Nova.ViewerCases {
       return Say(opened + " of " + frames + " frames with the cave open");
     }
 
+    // An eye that comes down on a cave at 150 m/s, 50 frames a second, whose
+    // mesh takes 3 s: it is there as soon as the eye is near enough to see
+    // the cave, and until then nothing is taken to be missing for it.
+    public static string CaveAhead() {
+      Vec3 mouth = Direction(0, 0);
+      foreach (double wide in new[] { 40.0, 95.0, 300.0 }) {
+        var ground = new Ground(2, mouth, l => new List<PatchKey> { Cube.Containing(mouth, Finest) }) { CaveTakes = 150 };
+        ground.Tree.MouthM = wide;
+        double near = PatchTree.CaveWithin(wide), height = near * PatchTree.CaveAhead + 2000;
+        Check(near >= 2000 && near >= 25 * wide, "a cave " + wide + " m wide becomes a pit " + near + " m off");
+        for (int i = 0; i < 200; i++) ground.Frame(Above(0, 0, height));
+        Check(ground.Tree.Settled && !ground.Tree.Cave.Built, "from " + height + " m the cave is made already, or waited for");
+        for (; height > 100; height -= 3) {
+          ground.Frame(Above(0, 0, height));
+          ground.Judge();
+          if (height < near - 3) Check(ground.Tree.Cave.Built, height + " m over a cave " + wide + " m wide, and it is not made");
+        }
+        Check(ground.Tree.Opened, "the cave is a pit from near");
+      }
+      return Say("ready before it is near");
+    }
+
     // The finest patches a tunnel under the plain is open within: its
     // skylight, and wherever it was dug into.
     static List<PatchKey> Dug(List<Disc> edits) {

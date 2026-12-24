@@ -57,7 +57,7 @@ namespace Nova.Client.Planet {
       public Material Material;
       // A patch's materials: the ground and its depth, and its depth alone
       // once it has faded but still hides the sea beneath it.
-      public Material[] Drawing, Hiding;
+      public Material[] Drawing, Hiding, Glowing;
       public readonly Dictionary<PatchKey, Node> Asked = new Dictionary<PatchKey, Node>();
       // The reliefs asked for.
       public readonly Dictionary<PatchKey, Node> Reliefs = new Dictionary<PatchKey, Node>();
@@ -249,6 +249,7 @@ namespace Nova.Client.Planet {
           Tree = new PatchTree(g.Info.Radius, g.Info.MaxRelief, g.Info.MaxLevel, () => new Node()),
         };
         made.Drawing = GroundMaterial.Drawing(made.Material);
+        made.Glowing = CaveGlow.Drawing(made.Drawing);
         made.Hiding = made.Drawing.Length > 1 ? new[] { made.Drawing[1] } : made.Drawing;
         Sea.Add(g, made.Material);
         Lava.Add(g, made.Material);
@@ -516,7 +517,7 @@ namespace Nova.Client.Planet {
       // Never judged: what is seen of it is under the ground.
       if (tree.Opened) {
         Patch p = ((Node)tree.Cave).Patch;
-        PatchPool.Draw(p, drawn);
+        PatchPool.Draw(p, p.Glows && opacity > 0f ? globe.Glowing : drawn);
         PatchPool.Show(p, true);
         p.Kept = frame;
         shown.Add(p);

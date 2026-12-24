@@ -19,4 +19,5 @@ built_bundles() { # linux, macos or windows
         plugins/Nova.Client/Planet/Looks/GroundLayer.cs $(ls -d "$shaders/layers" 2>/dev/null)
     built "$dir/nova-sea" "$shaders/build.sh sea" "$shaders"/unity/Assets/Nova/{Sea.shader,Sea.cginc,SeaWaves.shader}
     built "$dir/nova-lava" "$shaders/build.sh lava" "$shaders"/unity/Assets/Nova/Lava* "$shaders/unity/Assets/Editor/LavaCrust.shader"
+    built "$dir/nova-cave" "$shaders/build.sh cave" "$shaders"/unity/Assets/Nova/CaveGlow.shader
 }

@@ -124,6 +124,7 @@ namespace Nova.ViewerCases {
       Run("Nova's ground: what hides behind what is judged again when the ground changes under a still eye", ChangeCases.Judged);
       Run("Nova's ground: where triangles are cut away for a cave there is none over the eye", GridCases.Cut);
       Run("Nova's ground: a cave and its opening are drawn together or not at all", ChangeCases.Cave);
+      Run("Nova's ground: a cave's mesh is made before one comes near", ChangeCases.CaveAhead);
       Run("Nova's ground: a change at the cave is drawn whenever the camera comes there", ChangeCases.Arrivals);
       Run("Nova's ground: no change at the cave waits for ever", ChangeCases.Jumps);
       Run("the sea: waves of the order of a metre, dying down toward the shore", SeaCases.Bounds);

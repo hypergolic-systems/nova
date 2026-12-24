@@ -220,3 +220,22 @@ fn the_same_bits_on_any_number_of_threads() {
         assert!(t.bake(256, 1) == t.bake(256, 7));
     }
 }
+
+/// Once told to stop, each thread ends at its next row, whichever map it is
+/// at: it is asked once more, and so is the whole.
+#[test]
+fn a_bake_stops_where_it_is_told_to() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const THREADS: usize = 4;
+    let t = Terrain::new(recipe::mun(), Vec::new());
+    // Rows to ask at: one a row of each of the two maps, and more.
+    let asked = AtomicUsize::new(0);
+    assert!(t.bake_unless(256, THREADS, &|| { asked.fetch_add(1, Ordering::Relaxed); false }).is_some());
+    let whole = asked.into_inner();
+    for at in [0, 1, whole / 4, whole / 2 + THREADS, whole - 1] {
+        let asked = AtomicUsize::new(0);
+        assert!(t.bake_unless(256, THREADS, &|| asked.fetch_add(1, Ordering::Relaxed) >= at).is_none(), "told at {at} of {whole}");
+        let after = asked.into_inner() - at;
+        assert!(after <= THREADS + 1, "asked {after} times more, told at {at} of {whole}");
+    }
+}
