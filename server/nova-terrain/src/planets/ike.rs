@@ -30,14 +30,14 @@ pub fn ike() -> Planet {
         palette: [
             // Grey ground, the dark band, Duna's dust, dark ground, rock,
             // rubble, pale crests, dust on grey.
-            [0.090, 0.089, 0.090],
+            [0.108, 0.107, 0.108],
             [0.019, 0.019, 0.021],
             [0.112, 0.086, 0.074],
             [0.042, 0.041, 0.042],
             [0.100, 0.097, 0.096],
             [0.070, 0.068, 0.067],
-            [0.200, 0.198, 0.196],
-            [0.094, 0.086, 0.082],
+            [0.250, 0.248, 0.246],
+            [0.104, 0.097, 0.093],
         ],
         surface: ike_surface,
         surfaces: |planet, grid| surfaces(planet, grid, ike_land, ike_ground),
