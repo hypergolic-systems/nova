@@ -991,7 +991,7 @@ fn the_small_moons_landforms_are_not_torn() {
     let mut walks = bowls(&[planets::minmus::minmus_craters(&minmus)], minmus.radius_m);
     // Horns, the white crater, and a bed's middle.
     walks.extend(over(&[(-11.5, -4.5), (-24.5, 18.5), (-12.0, -90.5), (13.5, -101.0), (20.5, -178.0), (14.0, -46.5), (-37.0, -62.0), (-9.0, -9.0)]));
-    for zone in ["Great Flats", "Greater Flats", "Lesser Flats", "Highlands", "Ice Horns", "White Crater"] {
+    for zone in ["Great Flats", "Greater Flats", "Lesser Flats", "Tables", "Ice Horns", "White Crater"] {
         walks.extend(across_the_edge("Minmus", zone, 60));
     }
     no_tears("Minmus", &walks);
@@ -1008,14 +1008,14 @@ fn the_small_moons_landforms_are_not_torn() {
     let bop = planets::bop::bop();
     let mut walks = bowls(&planets::bop::bop_craters(&bop), bop.radius_m);
     walks.extend(over(&[(4.6, 92.0), (68.429, 116.990), (68.729, 116.990)]));
-    for zone in ["Valley", "Ridges", "Pale Crater"] {
+    for zone in ["Debris Floors", "Ridges", "Pale Crater"] {
         walks.extend(across_the_edge("Bop", zone, 100));
     }
     no_tears("Bop", &walks);
 
     let pol = planets::pol::pol();
     let mut walks = bowls(&planets::pol::pol_craters(&pol), pol.radius_m);
-    for zone in ["Highlands", "Lowlands", "Thickets"] {
+    for zone in ["Great Ridges", "Dust Pans", "Thickets"] {
         walks.extend(across_the_edge("Pol", zone, 100));
     }
     no_tears("Pol", &walks);
@@ -1049,7 +1049,7 @@ fn minmuss_flats_are_level_and_at_one_height() {
 /// However rough a small moon is, some of it is made to land on.
 #[test]
 fn every_small_moon_has_ground_to_land_on() {
-    for (name, ground) in [("Gilly", "Dust Ponds"), ("Bop", "Valley"), ("Pol", "Lowlands")] {
+    for (name, ground) in [("Gilly", "Dust Ponds"), ("Bop", "Debris Floors"), ("Pol", "Dust Pans")] {
         let t = terrain(name);
         let on: Vec<V> = spread(30_000).filter(|d| t.planet().zones[t.sample(*d, 0.0).zone as usize] == ground).collect();
         let safe = on.iter().filter(|d| steep_over_20_m(&t, **d) < 0.15).count();
