@@ -176,23 +176,25 @@ fn a_kept_globe_is_the_one_that_was_made() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A bake that is not wanted any more ends long before it would have, and
-/// keeps nothing.
+/// A bake that is not wanted any more is given up, before it begins or once it
+/// has, and keeps nothing. (How soon: nova-terrain's
+/// `a_bake_stops_where_it_is_told_to`.)
 #[test]
 fn a_bake_can_be_stopped() {
     let dir = std::env::temp_dir().join(format!("nova-globe-stop-{}", std::process::id()));
-    let stop = std::sync::atomic::AtomicU32::new(0);
-    let (made, took) = std::thread::scope(|s| {
-        // Minutes of work.
-        let bake = s.spawn(|| globe_as("Kerbin", 16384, false, Some(dir.to_str().unwrap()), stop.as_ptr()) as usize);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!bake.is_finished());
-        let from = std::time::Instant::now();
+    let keep = Some(dir.to_str().unwrap());
+    let stop = std::sync::atomic::AtomicU32::new(1);
+    assert!(globe_as("Kerbin", 4096, false, keep, stop.as_ptr()).is_null(), "made, though stopped before it began");
+    assert!(!dir.exists(), "stopped, and something is kept");
+    stop.store(0, std::sync::atomic::Ordering::Relaxed);
+    std::thread::scope(|s| {
+        let bake = s.spawn(|| globe_as("Kerbin", 4096, false, keep, stop.as_ptr()) as usize);
+        // It has seconds of work on any machine, and is somewhere in it.
+        std::thread::sleep(std::time::Duration::from_millis(100));
         stop.store(1, std::sync::atomic::Ordering::Relaxed);
-        (bake.join().unwrap(), from.elapsed())
+        assert!(bake.join().unwrap() == 0, "made, though stopped");
     });
-    println!("stopped in {took:?}");
-    assert!(made == 0 && took.as_secs() < 5 && !dir.exists(), "{took:?}");
+    assert!(!dir.exists(), "stopped, and something is kept");
 }
 
 /// For a card without BC7. Its five and six bits a channel lose more.
