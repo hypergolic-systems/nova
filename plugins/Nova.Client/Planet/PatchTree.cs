@@ -110,6 +110,8 @@ namespace Nova.Client.Planet {
     // giving way to its parent, 0 to 1: its relief is its parent's by then,
     // and its own shape is gone before.
     public float Morph, Leaving;
+    // Drawn only until its children are there.
+    public bool Passing;
     // The distance it is split within, m.
     internal double Reach;
     internal int ReachedIn = -2, HiddenIn = -2, SplitIn = -2, ForcedIn = -2, AskedIn = -2, BesideIn = -2;
@@ -390,10 +392,12 @@ namespace Nova.Client.Planet {
       double d = Away(n);
       n.WantedAt = now;
       n.Reach = ReachOf(n, n.Parent);
+      n.Passing = false;
       if (n.Key.Level + 1 == MaxLevel && holed.Contains(n.Key)) { mouths.Add(n); return; }
       bool split = n.Key.Level < MaxLevel
         && (n.Key.Level < 2 || (near && way.Contains(n.Key)) || n.ForcedIn >= frame - 1 || d < n.Reach * (n.SplitIn >= frame - 1 ? JoinMore : 1.0));
-      if (!split || !Prepared(n) | !Besides(n)) Drawn.Add(n);
+      n.Passing = split && !Prepared(n) | !Besides(n);
+      if (!split || n.Passing) Drawn.Add(n);
       else Split(n, d);
     }
 
@@ -420,7 +424,7 @@ namespace Nova.Client.Planet {
     }
 
     // The largest on the screen first, those behind the camera last.
-    float Urgency(PatchNode n) {
+    public float Urgency(PatchNode n) {
       Vec3 v = n.Middle - eye;
       double away = v.Length;
       float p = (float)(n.Side / Math.Max(away, n.Side * 0.1));
