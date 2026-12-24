@@ -237,11 +237,14 @@ impl Drop for Counted {
 pub fn make_way(over: &dyn Fn() -> bool) {
     thread_local!(static SINCE: Cell<Option<Instant>> = const { Cell::new(None) });
     let worked = SINCE.get().map_or(Duration::ZERO, |s| s.elapsed()).min(Duration::from_millis(500));
-    let until = Instant::now() + 3 * worked;
+    let from = Instant::now();
+    let until = from + 3 * worked;
     while BUILDING.load(Ordering::Relaxed) > 0 && Instant::now() < until && !over() {
         std::thread::sleep(Duration::from_millis(2).min(until.saturating_duration_since(Instant::now())));
     }
     SINCE.set(Some(Instant::now()));
+    #[cfg(test)]
+    tests::WAITED.fetch_add(from.elapsed().as_nanos() as u64, Ordering::Relaxed);
 }
 
 /// Puts this thread, and those it starts, below the game's own. On Linux a
@@ -315,4 +318,51 @@ fn make_ground<'a>(shared: &'a Shared, s: MutexGuard<'a, State>) -> MutexGuard<'
     s.making = false;
     shared.work.notify_all();
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use super::*;
+
+    /// For how long threads have made way, ns.
+    pub static WAITED: AtomicU64 = AtomicU64::new(0);
+    /// One test at a time adds to it.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    /// These hold on a machine however busy: a wait is never cut short, only
+    /// drawn out.
+    #[test]
+    fn work_nobody_waits_for_makes_way_for_a_patch_being_built() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _building = Counted::new();
+        make_way(&|| false);
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_millis(30) {
+            std::hint::spin_loop();
+        }
+        let (worked, from) = (from.elapsed(), Instant::now());
+        make_way(&|| false);
+        assert!(from.elapsed() >= 3 * worked.min(Duration::from_millis(500)), "worked {worked:?}, waited {:?}", from.elapsed());
+
+        // Unless it is over.
+        std::thread::sleep(Duration::from_millis(5));
+        let asked = Cell::new(0);
+        make_way(&|| { asked.set(asked.get() + 1); true });
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn a_globe_s_bake_makes_way() {
+        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _building = Counted::new();
+        let before = WAITED.load(Ordering::Relaxed);
+        let globe = unsafe { crate::globe::nt_globe(c"Mun".as_ptr(), 256, 2, 0, std::ptr::null(), std::ptr::null()) };
+        assert!(!globe.is_null());
+        // A bake of this size works for tens of milliseconds at the least.
+        let waited = Duration::from_nanos(WAITED.load(Ordering::Relaxed) - before);
+        assert!(waited > Duration::from_millis(30), "{waited:?}");
+        unsafe { crate::globe::nt_globe_free(globe) };
+    }
 }
