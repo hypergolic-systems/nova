@@ -277,11 +277,12 @@ fn eeloo_land(planet: &Planet, dir: V, detail: &mut Detail) -> EelooLand {
     let bowl = patch.step(-26_000.0, 6_000.0);
     shape = shape + bowl * -2_900.0;
     let soft = smoothstep(-90.0, 90.0, PATCH_M - shape.v) * smoothstep(-14_000.0, -4_000.0, patch.v);
-    if soft > 0.0 {
+    // (The join raises what is a little higher than any that is soft.)
+    if patch.v > -14_000.0 {
         let sea = Field::flat(PATCH_M - 6_000.0 * smoothstep(-6_000.0, -14_000.0, patch.v));
         shape = shape.over(sea, 160.0);
-        bend += 1e-3 * soft;
     }
+    bend += 1e-3 * soft;
     // Mountains float along its western shore.
     let west = smoothstep(-0.02, 0.22, dir[0] + 0.25 * ragged.v);
     let drifted = west * smoothstep(-15_000.0, -5_000.0, patch.v) * smoothstep(17_000.0, 5_000.0, patch.v + 9_000.0 * mask(s + 13, p, 22_000.0, 3));

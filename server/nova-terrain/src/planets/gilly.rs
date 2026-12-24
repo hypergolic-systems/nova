@@ -23,7 +23,7 @@ pub fn gilly() -> Planet {
         sea: None,
         air: None,
         seed: SEED,
-        max_relief_m: 7_700.0,
+        max_relief_m: 8_500.0,
         dark_rock: false,
         zones: &["Rubble Slopes", "Bite", "Boulder Crests", "Dust Ponds", "Grooves"],
         palette: [

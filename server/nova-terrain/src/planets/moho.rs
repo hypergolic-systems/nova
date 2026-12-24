@@ -136,7 +136,8 @@ fn scarps(seed: u64, dir: V, p: V) -> (Field, f64) {
             continue;
         }
         let v = Field { v: dot(p, f.across), g: f.across } + u * u * f.curve;
-        if !(-FACE_M - LOBES_M..BEHIND_M + LOBES_M).contains(&v.v) {
+        // The lobes are from -1.6 to 1.25, and the foot reaches 1.9 faces out.
+        if !(-1.9 * FACE_M - 1.25 * LOBES_M..BEHIND_M + 1.6 * LOBES_M).contains(&v.v) {
             continue;
         }
         // Lobes, blunt before and pinched between.
