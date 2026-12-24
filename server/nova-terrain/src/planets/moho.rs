@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use crate::landform::{away_from, craters, CraterLaw, Craters};
 use crate::math::{cross, direction, dot, length, lerp, mask, mask_field, noise, normalize, ranges, noise_field, scale, smoothstep, sub, warp, warp_field, Detail, Field, Highest, V};
-use crate::planets::path::Path;
+use crate::planets::path::{far_rays, Path};
 use crate::recipe::{self, broken_where_steep, land, surfaces, Cover, Frayed};
 use crate::sample::{Planet, Surface};
 
@@ -31,12 +31,12 @@ pub fn moho() -> Planet {
             // Copper-brown country, dark lava, new ejecta, the darkest and
             // oldest ground, rock, ash, pale upland, hollows.
             [0.158, 0.095, 0.059],
-            [0.058, 0.046, 0.041],
+            [0.050, 0.040, 0.037],
             [0.360, 0.270, 0.200],
-            [0.086, 0.057, 0.042],
+            [0.078, 0.051, 0.037],
             [0.150, 0.102, 0.074],
             [0.270, 0.122, 0.048],
-            [0.208, 0.141, 0.097],
+            [0.245, 0.166, 0.112],
             [0.300, 0.305, 0.305],
         ],
         surface: moho_surface,
@@ -201,7 +201,7 @@ fn moho_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 land! {
     /// Moho with its lava, scarps and all but its small craters. The shape is
     /// as high as the ground, and slopes as it would had no lava come.
-    MohoLand { north, south, flooded, shore, face, canyon, pit, fresh, floors, rayed, broad, patchy, graben }
+    MohoLand { north, south, flooded, shore, face, canyon, pit, fresh, floors, rayed, broad, patchy, tone, lapped, graben }
 }
 
 fn moho_land(planet: &Planet, dir: V, detail: &mut Detail) -> MohoLand {
@@ -249,13 +249,15 @@ fn moho_land(planet: &Planet, dir: V, detail: &mut Detail) -> MohoLand {
     let level = 210.0 + 420.0 * south.v;
     let uneven = if shape.v < level + 1_100.0 { smoothstep(level + 1_100.0, level + 200.0, shape.v) * 700.0 * mask(s + 18, p, 14_000.0, 4) } else { 0.0 };
     let mut h = shape.v + hills + uneven;
-    let (mut flooded, mut shore, mut graben) = (0.0, 0.0, 0.0);
+    let (mut flooded, mut shore, mut graben, mut lapped) = (0.0, 0.0, 0.0, 0.0);
     if shape.v < level + 1_250.0 {
         // Wrinkled as it was squeezed.
         let wrinkle = mask(s + 5, warp(s + 6, p, 34_000.0, 8_000.0, 2), 31_000.0, 3).abs();
         let lava = level + detail.fbm(s + 4, p, 26_000.0, 40.0, 4, 0.5) + 130.0 * smoothstep(0.045, 0.0, wrinkle);
         flooded = smoothstep(-30.0, 110.0, lava - h);
         shore = smoothstep(500.0, 40.0, lava - h);
+        // How far in dust from the shore has come: hardly at all in places.
+        lapped = smoothstep(860.0, 60.0, lava - h);
         let k = (0.5 + (lava - h) / 180.0).clamp(0.0, 1.0);
         h = lerp(h, lava, k) + 90.0 * k * (1.0 - k);
         shape = shape * (1.0 - k);
@@ -316,7 +318,9 @@ fn moho_land(planet: &Planet, dir: V, detail: &mut Detail) -> MohoLand {
     }
     let broad = mask(s + 13, warp(s + 14, p, 80_000.0, 30_000.0, 1), 120_000.0, 4);
     let patchy = mask(s + 17, p, 27_000.0, 4);
-    MohoLand { shape: Field { v: h, g: shape.g }, north: north.v, south: south.v, flooded, shore, face, canyon, pit, fresh, floors, rayed, broad, patchy, graben }
+    // One flow and the next.
+    let tone = mask(s + 19, warp(s + 14, p, 80_000.0, 30_000.0, 1), 52_000.0, 5);
+    MohoLand { shape: Field { v: h, g: shape.g }, north: north.v, south: south.v, flooded, shore, face, canyon, pit, fresh, floors, rayed, broad, patchy, tone, lapped, graben }
 }
 static KNOBS: LazyLock<V> = LazyLock::new(|| direction(-66.0, -92.0));
 
@@ -345,7 +349,7 @@ fn star(seed: u64, p: V, r: f64) -> f64 {
 fn moho_ground(planet: &Planet, dir: V, land: &MohoLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let MohoLand { shape, north, south, flooded, shore, face, canyon, pit, mut fresh, floors, rayed, broad, patchy, graben } = *land;
+    let MohoLand { shape, north, south, flooded, shore, face, canyon, pit, mut fresh, floors, rayed, broad, patchy, tone, lapped, graben } = *land;
     let mut h = shape.v;
     let steep = length(shape.g);
     let wear = 0.11 * smoothstep(0.12, 0.45, steep);
@@ -411,11 +415,15 @@ fn moho_ground(planet: &Planet, dir: V, land: &MohoLand, detail: &mut Detail) ->
     let fray = Frayed::at(s + 90, p, 4_200.0, detail);
     // Dust on dust has no hard edge: that is for lava.
     let soft = |share: f64, much: f64| lerp(share, fray.edge(share, much), 0.35);
-    let pale = soft(smoothstep(0.00, 0.26, broad + 0.35 * patchy + 0.10 * north), 0.5);
+    let pale = soft(smoothstep(-0.04, 0.24, broad + 0.35 * patchy + 0.10 * north), 0.5);
     let dark = soft(smoothstep(-0.02, -0.26, broad + 0.35 * patchy), 0.5) * (1.0 - 0.6 * north);
     let lava = fray.edge(flooded * lerp(1.0, 0.72, shore * smoothstep(-0.1, 0.3, patchy)), 0.6);
     let lava = lava.max(smoothstep(0.75, 1.0, pit)) * (1.0 - 0.35 * graben);
-    let old_lava = lava * smoothstep(-0.05, 0.25, broad + 0.5 * patchy + 0.25 * south);
+    let old_lava = lava * smoothstep(-0.12, 0.16, tone + 0.25 * patchy + 0.15 * south);
+    // Dust from the hills lies on it, far in here and not at all there.
+    let dusted = lava * smoothstep(0.35, 0.95, lapped + 0.9 * tone + 0.35 * patchy) * (1.0 - pit);
+    // And what the last great blows threw out lies on everything.
+    let thrown = MOHO_RAYED.iter().map(|&(centre, radius, seed)| far_rays(seed + 40, dir, r, centre, 34.0 * radius)).fold(0.0, f64::max);
     let bare = smoothstep(0.10, 0.40, steep).max(0.8 * face);
     let m = Cover::of(0)
         .lay(3, 0.75 * dark)
@@ -423,9 +431,10 @@ fn moho_ground(planet: &Planet, dir: V, land: &MohoLand, detail: &mut Detail) ->
         .lay(3, 0.55 * floors)
         .lay(6, 0.7 * bare)
         .lay(1, lava)
-        .lay(3, 0.55 * old_lava)
+        .lay(3, 0.70 * old_lava)
+        .lay(0, 0.62 * dusted)
         .lay(5, 0.92 * ash)
-        .lay(2, 0.80 * fresh)
+        .lay(2, (0.80 * fresh).max(0.42 * thrown))
         .lay(7, 0.80 * hollow)
         .weights();
     let zone = if vent < 26_000.0 {

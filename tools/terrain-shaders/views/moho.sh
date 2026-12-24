@@ -1,6 +1,6 @@
 # Moho from the places of its stock pictures, or near them.
-FOV=48 view moho-globe-a Moho 50 90 0 0 --lat 0.00 --lon -90.00 --alt 400000 --heading 0 --pitch -90
-FOV=48 view moho-globe-b Moho 82 90 0 0 --lat 0.00 --lon 90.00 --alt 400000 --heading 0 --pitch -90
+FOV=48 view moho-globe-a Moho 32 80 0 0 --lat 0.00 --lon -90.00 --alt 400000 --heading 0 --pitch -90
+FOV=48 view moho-globe-b Moho 32 80 0 0 --lat 0.00 --lon 90.00 --alt 400000 --heading 0 --pitch -90
 FOV=60 view moho-50km-sinkhole Moho 35 70 0 0 --lat 59.41 --lon -89.00 --alt 50000 --heading 0 --pitch -41
 FOV=60 view moho-50km-lowlands Moho 54 70 0 0 --lat 6.81 --lon 24.00 --alt 50000 --heading 0 --pitch -41
 FOV=60 view moho-2km-craters Moho 54 70 0 0 --lat -2.81 --lon -51.84 --alt 2500 --heading 335 --pitch -13
