@@ -163,6 +163,10 @@ static PATCH: Places = LazyLock::new(|| places(&[(28.0, 90.0, 74_000.0), (4.0, 8
 static HIGH: Places = LazyLock::new(|| {
     places(&[(44.0, 14.0, 44_000.0), (22.0, 25.0, 56_000.0), (4.0, 26.0, 40_000.0), (7.0, -34.0, 28_000.0), (20.0, -31.0, 20_000.0), (36.0, -42.0, 24_000.0), (-18.5, -85.0, 38_000.0), (-29.0, -63.0, 30_000.0)])
 });
+/// The way the highlands' ranges run.
+static RUN: LazyLock<V> = LazyLock::new(|| crate::math::normalize(sub(direction(42.0, 38.0), direction(2.0, 12.0))));
+/// How much longer than wide they are.
+const LONG: f64 = 2.6;
 static LOW: Places = LazyLock::new(|| {
     places(&[(-52.0, 54.0, 58_000.0), (-62.0, 40.0, 40_000.0), (-38.0, 64.0, 30_000.0), (55.0, 111.0, 26_000.0), (68.0, 118.0, 28_000.0), (57.0, -41.0, 32_000.0), (-58.0, -88.0, 40_000.0), (17.0, -20.0, 17_000.0), (12.0, 163.0, 24_000.0), (-55.0, 160.0, 28_000.0), (71.0, -132.0, 24_000.0), (-4.0, -16.0, 14_000.0)])
 });
@@ -202,7 +206,7 @@ fn eeloo_surface(planet: &Planet, dir: V, detail: &mut Detail) -> Surface {
 
 land! {
     /// Eeloo but for its cells, blades, gullies and all that is smaller.
-    EelooLand { bend, patch_m, soft, drifted, west, high, low, canyon, floor, crack_m, volcano, blades, cap, rows, fresh, floors, broad, fine }
+    EelooLand { bend, patch_m, soft, drifted, west, high, tar, frost_m, low, canyon, floor, crack_m, volcano, blades, cap, rows, fresh, floors, broad, fine }
 }
 
 fn eeloo_land(planet: &Planet, dir: V, detail: &mut Detail) -> EelooLand {
@@ -214,11 +218,26 @@ fn eeloo_land(planet: &Planet, dir: V, detail: &mut Detail) -> EelooLand {
     let mut shape = Field::flat(1_750.0) + swell * 1_250.0;
 
     // The highlands: old, rugged.
-    let high = (within(&HIGH, p, r, 40_000.0) + ragged * 26_000.0).step(-9_000.0, 13_000.0);
+    let inside = within(&HIGH, p, r, 40_000.0) + ragged * 26_000.0;
+    let high = inside.step(-9_000.0, 13_000.0);
+    // The tar is blown about: it thins out past the hills, and in them.
+    let tar = smoothstep(-24_000.0, 22_000.0, inside.v + 16_000.0 * mask(s + 18, p, 38_000.0, 4));
+    let mut frost_m = -4_000.0;
     if high.v > 0.0 {
-        let (ridge, ridge_bend) = bent_ranges(s + 3, p, 15_000.0, 5);
-        shape = shape + high * (ridge * 2_000.0 + 650.0);
-        bend += high.v * ridge_bend * 2_000.0;
+        // Long ranges side by side, some high and some low.
+        let bent = warp_field(s + 19, p, 60_000.0, 11_000.0, 2);
+        let squeeze = |v: V| add(v, scale(*RUN, (1.0 / LONG - 1.0) * dot(v, *RUN)));
+        let (ridge, ridge_bend) = bent_ranges(s + 3, squeeze(bent.at), 17_000.0, 5);
+        let ridge = bent.back(Field { v: ridge.v, g: squeeze(ridge.g) });
+        let tall = mask_field(s + 17, p, 58_000.0, 3, 0.5).step(-0.32, 0.36) * 0.75 + 0.25;
+        // And across them their spurs.
+        let (spurs, spurs_bend) = bent_ranges(s + 29, p, 9_500.0, 4);
+        let up = high * tall * (ridge * 2_200.0 + spurs * (ridge * 0.8 + 0.2) * 1_250.0 + 650.0);
+        shape = shape + up;
+        bend += high.v * tall.v * (ridge_bend * 2_200.0 + spurs_bend * 1_250.0);
+        // Frost lies lower toward the pole, and on the side away from the Sun.
+        let away = dot(ridge.g, [0.0, 0.0, -dir[2].signum()]) * 2_500.0 * tall.v;
+        frost_m = up.v - 2_700.0 + 2_700.0 * dir[2] * dir[2] + 1_500.0 * away.clamp(-0.5, 0.5);
     }
     // The lowlands: hollows filled with what came off the rest.
     let low = (within(&LOW, p, r, 40_000.0) + ragged * 34_000.0).step(-4_000.0, 9_000.0);
@@ -276,13 +295,13 @@ fn eeloo_land(planet: &Planet, dir: V, detail: &mut Detail) -> EelooLand {
     let rows = 2.3 * p[2] + 7_000.0 * mask(s + 14, p, 30_000.0, 4);
     let broad = mask(s + 9, p, 70_000.0, 5);
     let fine = mask(s + 15, p, 12_000.0, 5);
-    EelooLand { shape, bend, patch_m: patch.v, soft, drifted, west, high: high.v, low: low.v, canyon, floor, crack_m, volcano, blades, cap, rows, fresh, floors, broad, fine }
+    EelooLand { shape, bend, patch_m: patch.v, soft, drifted, west, high: high.v, tar, frost_m, low: low.v, canyon, floor, crack_m, volcano, blades, cap, rows, fresh, floors, broad, fine }
 }
 
 fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) -> Surface {
     let (s, r) = (planet.seed, planet.radius_m);
     let p = scale(dir, r);
-    let EelooLand { shape, bend, soft, drifted, high, low, canyon, floor, crack_m, volcano, blades, cap, rows, fresh, floors, broad, fine, .. } = *land;
+    let EelooLand { shape, bend, soft, drifted, high, tar, frost_m, low, canyon, floor, crack_m, volcano, blades, cap, rows, fresh, floors, broad, fine, .. } = *land;
     let mut h = shape.v;
     let calm = 1.0 - soft;
 
@@ -372,8 +391,10 @@ fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) 
     let steep = length(slope);
     let pale = edge.edge(smoothstep(-0.12, 0.30, broad), 0.9);
     let brown = edge.edge(smoothstep(1_500.0, 700.0, shape.v + 1_500.0 * broad + 600.0 * fine) * calm, 0.7);
-    // Frost lies on the summits of the dark country.
-    let summit = smoothstep(3_300.0, 4_150.0, shape.v + 900.0 * fine) * smoothstep(0.9, 0.4, steep);
+    // Frost lies along the ranges of the dark country: whole on their crests,
+    // a dusting far down their sides.
+    let frost = frost_m + 700.0 * fine;
+    let frost = (0.72 * smoothstep(-100.0, 900.0, frost) + 0.20 * smoothstep(-1_300.0, 200.0, frost)) * smoothstep(1.0, 0.5, steep);
     let m = Cover::of(0)
         .lay(2, 0.34 * pale)
         .lay(6, 0.45 * edge.edge(smoothstep(0.02, 0.35, -broad), 0.9))
@@ -381,8 +402,9 @@ fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) 
         .lay(3, 0.45 * stain.clamp(0.0, 1.0))
         .lay(1, 0.60 * seam)
         .lay(3, 0.60 * smoothstep(9_000.0, 600.0, crack_m + 9_000.0 * fine) * calm)
-        .lay(5, 0.86 * edge.edge(high, 0.8))
-        .lay(2, 0.88 * high * summit)
+        .lay(3, 0.70 * smoothstep(0.0, 0.45, tar))
+        .lay(5, 0.84 * edge.edge(smoothstep(0.18, 0.95, tar), 0.5))
+        .lay(2, high * frost)
         .lay(1, 0.86 * edge.edge(low, 0.7))
         .lay(3, 0.45 * low * smoothstep(0.0, 0.3, fine))
         .lay(2, 0.45 * cap)
