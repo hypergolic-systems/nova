@@ -1,0 +1,35 @@
+# Views of the planet: preview.py's and Unity's (build.sh draw).
+# name, then latitude, longitude, altitude (m), heading, pitch, field; the
+# Sun's latitude and longitude; time (s)
+globe-full 5 0 24e6 0 -90 32 3 25 0
+globe-b 5 150 24e6 0 -90 32 3 175 0
+globe-c -8 -100 24e6 0 -90 32 3 -80 0
+globe-half 0 60 24e6 0 -90 32 0 148 0
+globe-crescent 0 60 24e6 0 -90 32 0 200 0
+globe-storm -12 50 7e6 0 -90 50 3 80 0
+globe-later 5 0 24e6 0 -90 32 3 25 1e9
+pole 88 0 20e6 0 -90 36 5 60 0
+pole-south -75 0 9e6 0 -90 50 -8 40 0
+far 5 0 4e8 0 -90 8 3 60 0
+orbit-210 5 0 210e3 60 -18 60 0 45 0
+orbit-210-down 5 0 210e3 0 -60 60 0 45 0
+orbit-210-storm -32 60 210e3 0 -28 60 0 100 0
+orbit-210-dusk 5 0 210e3 90 -14 60 0 86 0
+orbit-210-night 5 0 210e3 90 -14 60 0 130 0
+orbit-1000 5 0 1000e3 60 -30 60 0 45 0
+orbit-pole 86 0 400e3 0 -35 60 8 0 0
+air-150 5 0 150e3 60 -8 60 0 50 0
+air-100 5 0 100e3 60 -8 60 0 50 0
+air-100-sunset 5 0 100e3 90 -2 60 0 88 0
+air-70 5 0 70e3 60 -8 60 0 50 0
+air-70-down 5 0 70e3 60 -60 60 0 50 0
+air-60 5 0 60e3 60 -8 60 0 50 0
+air-52 5 0 52e3 60 -8 60 0 50 0
+air-50.5-down 5 0 50.5e3 60 -60 60 0 50 0
+air-49 5 0 49e3 60 -8 60 0 50 0
+air-45 5 0 45e3 60 -8 60 0 50 0
+air-45-up 5 0 45e3 60 40 60 0 50 0
+air-30 5 0 30e3 60 -8 60 0 50 0
+air-30-up 5 0 30e3 60 40 60 0 50 0
+air-5 5 0 5e3 60 -8 60 0 50 0
+air-5-down 5 0 5e3 60 -60 60 0 50 0

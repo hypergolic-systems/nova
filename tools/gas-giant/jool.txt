@@ -1,0 +1,77 @@
+# Jool's winds, belts and storms: read by the bake (bake/), and by the client
+# from the bundle (GasGiant.cs), so that the clouds drift in the strips they
+# were painted in. Latitudes and longitudes in degrees, north and east. The
+# belts lie about where stock's do.
+
+# The jets, south to north: latitude, and speed over the turning planet, m/s,
+# east positive. The clouds about a jet go with it whole; between two they go
+# over from one to the other. The first and the last are the polar caps'.
+jet -90 -9
+jet -72 21
+jet -58 -16
+jet -45 33
+jet -35 -24
+jet -24 41
+jet -12 -52
+jet 4 104
+jet 13 58
+jet 22.5 -46
+jet 32 64
+jet 43 -21
+jet 54 29
+jet 66 -14
+jet 79 16
+jet 90 -7
+
+# Belts (dark) and zones (light), south to north, up to a latitude: tone from
+# 0 (dark) to 1, turbulence from 0 to 1, warmth (0.5 being neither), and how
+# many degrees its northern edge takes.
+belt -80 0.40 0.6 0.38 4
+belt -70 0.56 0.6 0.44 3
+belt -58 0.50 0.8 0.45 2
+belt -45 0.66 0.7 0.50 1.6
+belt -39 0.26 0.7 0.52 1.0
+belt -34 0.42 0.6 0.52 1.2
+belt -24 0.16 0.9 0.50 1.2
+belt -12 0.80 0.4 0.58 0.9
+belt -7 0.30 0.8 0.60 2.4
+belt 4 0.14 0.9 0.55 0.8
+belt 10 0.76 0.35 0.57 1.0
+belt 13 0.40 0.6 0.60 1.2
+belt 22.5 0.90 0.3 0.60 1.1
+belt 27 0.34 0.8 0.56 1.6
+belt 34 0.10 0.9 0.48 2.2
+belt 43 0.28 0.8 0.46 1.8
+belt 54 0.52 0.7 0.50 2.0
+belt 66 0.68 0.6 0.47 2.6
+belt 78 0.52 0.6 0.43 4
+belt 90 0.38 0.6 0.38 4
+
+# Strips in which storms drift together, up to a latitude, m/s. No storm
+# reaches over a strip's edge.
+storms -61 9
+storms -40 -8
+storms -27 14
+storms -4 -17
+storms 38 11
+storms 90 -5
+
+# Storms: latitude, longitude, half their length and height in degrees of
+# latitude, tone, warmth, turns wound up, wake (0 to 1).
+storm -18.2 62 10.5 5.1 0.22 0.34 1.6 1
+storm -51 -24 3.4 2.3 0.84 0.52 1.3 0.4
+storm -52 12 2.6 1.9 0.80 0.52 1.3 0.3
+storm -50.6 71 3.7 2.4 0.86 0.52 1.4 0.4
+storm -51.8 109 2.3 1.7 0.78 0.52 1.2 0.2
+storm -51.2 -121 3.0 2.1 0.84 0.52 1.3 0.4
+storm -71 40 3.2 2.4 0.72 0.46 1.3 0.3
+storm -72 -140 2.8 2.1 0.70 0.46 1.3 0.3
+storm -32.6 -60 2.4 1.4 0.52 0.52 1.0 0.2
+storm -32.4 131 2.0 1.2 0.50 0.52 1.0 0.2
+storm 30.5 -52 3.6 2.0 0.42 0.50 1.3 0.4
+storm 30.9 19 4.2 2.2 0.46 0.50 1.4 0.4
+storm 30.2 92 2.4 1.5 0.38 0.50 1.2 0.2
+storm 61.5 -100 3.6 2.4 0.86 0.48 1.3 0.4
+storm 60.5 8 3.0 2.1 0.42 0.42 1.3 0.4
+storm 61.8 87 3.9 2.6 0.84 0.48 1.4 0.4
+storm 60.8 165 2.4 1.8 0.80 0.48 1.2 0.2

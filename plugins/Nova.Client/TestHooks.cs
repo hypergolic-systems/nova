@@ -68,6 +68,8 @@ namespace Nova.Client {
         // Nova's globes in scaled space (on=true) or stock's (on=false), and
         // how each was made.
         case "globes": return Planet.Globes.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
+        // Nova's Jool (on=true) or stock's (on=false).
+        case "gas_giant": return Planet.GasGiants.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
         // Every frame judged for ground that ought to be drawn and is not,
         // from `on=true` until `on=false`; answers what was found so far.
         case "planet_watch": return Planet.PlanetView.HookWatch(Text(args, "on", "true") == "true", Text(args, "reset", "false") == "true");

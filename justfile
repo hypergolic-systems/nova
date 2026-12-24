@@ -485,6 +485,8 @@ client-install ksp_path: client-build client-waterfall-build parts-build
         cp "$terrain" "$nova/libNovaTerrain.$library"
         cp "$terrain_ground" target/terrain-shaders/bundles/$platform/nova-{sea,lava} "$nova/"
         echo "The ground's textures: $terrain_look"
+        if [ -f target/gas-giant/bundles/$platform/nova-jool ]; then cp target/gas-giant/bundles/$platform/nova-jool "$nova/"
+        else echo "warning: Jool stays stock's: tools/gas-giant/build.sh makes Nova's" >&2; fi
     fi
     # Mono's C# evaluator, for development commands only (DevEval.cs).
     cp plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
@@ -581,8 +583,10 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
         echo "  the ground's textures: $terrain_look"
         put "$sea" "$nova/nova-sea"
         put "$lava" "$nova/nova-lava"
+        if [ -f target/gas-giant/bundles/macos/nova-jool ]; then put target/gas-giant/bundles/macos/nova-jool "$nova/nova-jool"
+        else echo "warning: Jool stays stock's: tools/gas-giant/build.sh makes Nova's" >&2; fi
     else
-        for f in libNovaTerrain.dylib nova-terrain nova-sea nova-lava; do
+        for f in libNovaTerrain.dylib nova-terrain nova-sea nova-lava nova-jool; do
             [ ! -e "$nova/$f" ] || { rm -f "$nova/$f"; echo "  removed $nova/$f (an earlier build's)"; }
         done
     fi

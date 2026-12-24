@@ -181,6 +181,7 @@ case "${1:-bundles}" in
     else echo "generated; the scanned ones need external/nova-assets, and another build"; fi > "$out/bundles/ground.txt"
     sea_bundles
     lava_bundles
+    "$here/../gas-giant/build.sh" # Jool's
     ls -l "$out"/bundles/*/nova-terrain
     ;;
   test)
