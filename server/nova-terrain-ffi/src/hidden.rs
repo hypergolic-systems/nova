@@ -183,7 +183,7 @@ pub fn hidden<'a>(grid: &mut Grid, radius_m: f64, eye: [f64; 3], about: f64, kno
             }
         }
     }
-    let known = (known - axes.about).clamp(0.0, FARTHEST.asin()).sin();
+    let known = libm::sin((known - axes.about).clamp(0.0, libm::asin(FARTHEST)));
     let edges: [f64; STEPS + 1] = std::array::from_fn(|k| distance(k) * first);
     let steps = edges[1..].iter().take_while(|&&e| e <= known).count();
     for a in 0..AROUND {

@@ -960,6 +960,7 @@ name = "nova-terrain-ffi"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "libm",
  "nova-terrain",
 ]
 
