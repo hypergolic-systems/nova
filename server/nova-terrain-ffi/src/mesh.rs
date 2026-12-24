@@ -25,12 +25,17 @@ pub struct Vertex {
     /// TEXCOORD2: from the vertex to where the parent patch's surface has it.
     pub morph: [f32; 3],
     /// TEXCOORD3: half the way from the normal to the parent patch's there,
-    /// of [`LEAN`]; the fourth is nothing.
+    /// of [`LEAN`]; the fourth is nothing. A cave has no parent patch: where
+    /// it has hot rock (`PatchMesh::glow`) these are how hot the rock is, how
+    /// much of its light falls there, nothing, and [`GLOWS`].
     pub lean: [i8; 4],
 }
 
 /// A lean of one: Unity's SNorm8.
 pub const LEAN: f32 = 127.0;
+
+/// In the fourth of [`Vertex::lean`], for each vertex of a cave with hot rock.
+pub const GLOWS: i8 = 127;
 
 /// Something to build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -113,6 +118,7 @@ pub fn build(terrain: &Terrain, job: Job) -> Built {
         Job::Relief(key) => return Built { relief: Some(relief(terrain, key)), ..Built::failed(job) },
     };
 
+    let glow = |v: f32| (v.clamp(0.0, 1.0) * LEAN).round() as i8;
     let vertex = |i: usize| {
         let (n, parents) = (mesh.normals[i], mesh.morph_normals[i]);
         let lean = swap(std::array::from_fn(|c| (parents[c] - n[c]) * 0.5)).map(|c| (c * LEAN).round() as i8);
@@ -121,7 +127,7 @@ pub fn build(terrain: &Terrain, job: Job) -> Built {
             normal: swap(n),
             material: mesh.material[i].map(|w| (w * WHOLE as f32).round() as u8),
             morph: swap(std::array::from_fn(|c| mesh.morph[i][c] - mesh.positions[i][c])),
-            lean: [lean[0], lean[1], lean[2], 0],
+            lean: mesh.glow.get(i).map_or([lean[0], lean[1], lean[2], 0], |g| [glow(g[0]), glow(g[1]), 0, GLOWS]),
         }
     };
     let mut vertices: Vec<Vertex> = (0..mesh.positions.len()).map(vertex).collect();

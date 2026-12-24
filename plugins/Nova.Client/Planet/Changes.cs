@@ -109,6 +109,7 @@ namespace Nova.Client.Planet {
       g.Tree.Cave = new Node { Key = new PatchKey(Native.CaveFace, 0, 0, 0) };
       var mouth = new Vector3d(cave.OpeningX, cave.OpeningZ, cave.OpeningY);
       g.Tree.Mouth = V(mouth * g.Ground.Radius(mouth));
+      g.Tree.MouthM = cave.OpeningM;
       g.Openings = Native.Openings(g.Ground.Handle);
       g.Tree.SetOpenings(g.Openings, null);
     }

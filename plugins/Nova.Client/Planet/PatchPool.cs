@@ -29,6 +29,8 @@ namespace Nova.Client.Planet {
     public Water Water;
     public Molten Molten;
     public Material[] Drawn;
+    // A cave with hot rock (CaveGlow.cs).
+    public bool Glows;
     // What the library tells hidden patches by (Native.Hidden), its own memory.
     public System.IntPtr Outline;
     // What is laid over it (Reliefs.cs), or null: its own or a coarser
@@ -136,6 +138,7 @@ namespace Nova.Client.Planet {
         Sea.Fill(p, ref view, material);
         Lava.Fill(p, ref view, material);
       }
+      p.Glows = !empty && view.Key.Face == Native.CaveFace && CaveGlow.Has(view.Vertices);
       p.Drawn = null;
       p.Transform.SetParent(parent, false);
       p.Morph = -1f;

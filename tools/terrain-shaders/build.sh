@@ -14,6 +14,7 @@
 #   build.sh sea        the sea's three bundles alone (bundles makes them too)
 #   build.sh sea-test, sea-draw    as test and draw, for the sea
 #   build.sh lava, lava-test, lava-draw    and for the lava
+#   build.sh cave       the glow in caves (bundles makes it too)
 #
 # Bundles: target/terrain-shaders/bundles/{linux,macos,windows}/nova-terrain,
 # each holding "Terrain" (Shader), "Albedo" and "Normal" (Texture2DArray).
@@ -134,6 +135,12 @@ lava_bundles() {
     install -D "$project/Bundles/lava-$p/nova-lava" "$out/bundles/$p/nova-lava"
   done
 }
+cave_bundles() {
+  unity CaveBuild.Bundles -nographics
+  for p in linux macos windows; do
+    install -D "$project/Bundles/cave-$p/nova-cave" "$out/bundles/$p/nova-cave"
+  done
+}
 lava_view() { # as sea_view
   local name=$1 set="$2 $3 0 $4 1280 720 $5"
   shift 5
@@ -143,6 +150,7 @@ lava_view() { # as sea_view
 }
 
 case "${1:-bundles}" in
+  cave) cave_bundles ;;
   lava) lava_bundles ;;
   lava-test) lava_skin; unity LavaBuild.Test -force-glcore ;;
   lava-draw) # and the names of those to draw, else all
@@ -181,6 +189,7 @@ case "${1:-bundles}" in
     else echo "generated; the scanned ones need external/nova-assets, and another build"; fi > "$out/bundles/ground.txt"
     sea_bundles
     lava_bundles
+    cave_bundles
     ls -l "$out"/bundles/*/nova-terrain
     ;;
   test)
@@ -211,5 +220,5 @@ case "${1:-bundles}" in
     done
     ls -l "$out"/bundles-scans/*/nova-terrain
     ;;
-  *) sed -n '2,16p' "$0"; exit 2 ;;
+  *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

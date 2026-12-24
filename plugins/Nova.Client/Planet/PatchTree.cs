@@ -153,9 +153,12 @@ namespace Nova.Client.Planet {
     // A patch's reach is no more than this share of its parent's: it is then
     // drawn in its own shape before it is split, and the swap is unseen.
     public const double UnderParentAt = 0.6;
-    // A cave is one, and not a pit, within this distance of its opening, m.
-    // (The Mun's is 70 m across: 2 degrees.)
-    public const double CaveAt = 2000.0;
+    // A cave is one, and not a pit, within this distance of its opening, m;
+    // of a wide one within so many times its width: 2 degrees.
+    public const double CaveAt = 2000.0, CaveAtWidths = 29.0;
+    public static double CaveWithin(double openingM) => Math.Max(CaveAt, CaveAtWidths * openingM);
+    // Its mesh, which takes seconds, is asked for from so many times farther.
+    public const double CaveAhead = 4.0;
     // The textures repeat this often, m (Terrain.shader).
     public const double TexturePeriodM = 12500.0;
 
@@ -189,6 +192,7 @@ namespace Nova.Client.Planet {
     // and whether the last Select has it drawn.
     public PatchNode Cave;
     public Vec3 Mouth;
+    public double MouthM;
     public bool Opened;
     bool near;
     // Those above the opening's patches, which are split near the cave: of
@@ -284,10 +288,13 @@ namespace Nova.Client.Planet {
         else { Whole = Settled = false; if (!n.Failed && !n.Fresh) Want(n, 1e9f); }
       }
       Opened = false;
-      near = Cave != null && holed.Count > 0 && !Cave.Failed && (eye - Mouth).Length < CaveAt * (near ? JoinMore : 1.0);
+      near = Cave != null && holed.Count > 0 && !Cave.Failed && (eye - Mouth).Length < CaveWithin(MouthM) * (near ? JoinMore : 1.0);
       if (near && !Cave.Built) {
         Settled = false;
         if (!Cave.Fresh) Want(Cave, 1e6f);
+      } else if (Cave != null && !Cave.Built && !Cave.Fresh && !Cave.Failed && (eye - Mouth).Length < CaveWithin(MouthM) * CaveAhead) {
+        // After all that is to be seen now: nothing waits for it.
+        Want(Cave, 0f);
       }
       // Level by level, so that what is reached of the coarser ones is known.
       while (next.Count > 0) {
