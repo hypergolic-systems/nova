@@ -1,10 +1,12 @@
 //! The patches asked for, the threads that build them and the meshes built.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nova_terrain::{Edit, Terrain};
 
@@ -213,6 +215,35 @@ impl Drop for Queue {
     }
 }
 
+/// How many patches are being built, of any planet.
+static BUILDING: AtomicUsize = AtomicUsize::new(0);
+struct Counted;
+impl Counted {
+    fn new() -> Counted {
+        BUILDING.fetch_add(1, Ordering::Relaxed);
+        Counted
+    }
+}
+impl Drop for Counted {
+    fn drop(&mut self) {
+        BUILDING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Makes way for the ground, in work nobody waits for: called again and again
+/// by a thread doing that, it takes three times as long as the thread worked
+/// since the last call, or until no patch is being built. So the work slows to
+/// a quarter while there is ground to make, and never stops.
+pub fn make_way(over: &dyn Fn() -> bool) {
+    thread_local!(static SINCE: Cell<Option<Instant>> = const { Cell::new(None) });
+    let worked = SINCE.get().map_or(Duration::ZERO, |s| s.elapsed()).min(Duration::from_millis(500));
+    let until = Instant::now() + 3 * worked;
+    while BUILDING.load(Ordering::Relaxed) > 0 && Instant::now() < until && !over() {
+        std::thread::sleep(Duration::from_millis(2).min(until.saturating_duration_since(Instant::now())));
+    }
+    SINCE.set(Some(Instant::now()));
+}
+
 /// Puts this thread, and those it starts, below the game's own. On Linux a
 /// thread's own; elsewhere the scheduler is left to it (POSIX's nice would be
 /// the whole process's).
@@ -254,7 +285,9 @@ fn work(shared: &Shared) {
             }
         };
         let start = Instant::now();
+        let counted = Counted::new();
         let mut made = catch_unwind(AssertUnwindSafe(|| build(&terrain, key))).unwrap_or_else(|_| Built::failed(key));
+        drop(counted);
         made.build_ms = start.elapsed().as_secs_f32() * 1e3;
         let mut s = shared.state();
         s.building.remove(&key);
