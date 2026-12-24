@@ -282,13 +282,18 @@ pub fn in_cave(t: &Terrain, x: f64, off: f64) -> InCave {
     InCave { dir, plain_m, floor_m, along }
 }
 
-/// The fixture's bodies and Moho, as stock has it.
+/// The fixture's bodies and Moho, as stock has it and where KSP has it: with
+/// the number that the fixture, which the server has until KSP reports, gives
+/// another planet.
 pub fn bodies_with_moho() -> nova_sim::Ephemeris {
+    use nova_sim::fixtures::ids;
     let mut bodies = nova_sim::fixtures::kerbol_bodies();
-    let mut moho = bodies.iter().find(|b| b.name == "Mun").unwrap().clone();
-    moho.id = nova_sim::BodyId(bodies.len() as u32);
+    let last = nova_sim::BodyId(bodies.len() as u32);
+    let mut moho = bodies.iter().find(|b| b.id == ids::MUN).unwrap().clone();
+    bodies.iter_mut().find(|b| b.id == ids::DUNA).unwrap().id = last;
+    moho.id = ids::DUNA;
     moho.name = "Moho".into();
-    moho.parent = Some(nova_sim::fixtures::ids::SUN);
+    moho.parent = Some(ids::SUN);
     (moho.mu, moho.radius, moho.soi_radius) = (1.6860938e11, 250_000.0, 9_646_663.0);
     moho.rotation = nova_sim::BodyRotation { rotates: true, period_seconds: 1_210_000.0, ..Default::default() };
     moho.orbit = Some(nova_sim::OrbitalElements::circular(5_263_138_304.0));
