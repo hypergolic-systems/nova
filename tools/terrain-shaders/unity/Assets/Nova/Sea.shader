@@ -30,6 +30,8 @@
 //   _Deep, _Shallow   the water's colour as seen (gamma), in full sun: over
 //               deep and shallow ground, as the globe has them
 //               (nova_terrain::bake), and _Clear, clear water close to.
+//   _Sand       the bed clear water is taken to lie on, as seen: the ground's
+//               strand, so that its colour is right through the water.
 //   _Sky        the sky it mirrors, against KSP's over Kerbin, which the
 //               shader knows by the Sun's height.
 //   _NearEnds   float  the far plane of the nearer of KSP's two cameras,
@@ -74,6 +76,7 @@ Shader "Nova/Sea" {
     _Deep ("Deep water", Color) = (0.046,0.117,0.214,1)
     _Shallow ("Shallows", Color) = (0.100,0.243,0.349,1)
     _Clear ("Clear shallows, close to", Color) = (0.16,0.50,0.52,1)
+    _Sand ("Bed under clear water", Color) = (0.50,0.46,0.38,1)
     _Sky ("Sky, against Kerbin's", Color) = (1,1,1,1)
     _NearEnds ("Where the near camera's picture ends", Float) = 0
     _Sun ("Toward the Sun", Vector) = (0,0,0,0)

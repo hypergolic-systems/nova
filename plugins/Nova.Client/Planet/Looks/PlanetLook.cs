@@ -51,16 +51,19 @@ namespace Nova.Client.Planet {
     public Color Deep, Shallows;
     // Clear water close to, over a shallow bed.
     public Color Clear;
+    // The bed under it: the recipe's strand (material 6), as seen.
+    public Color Sand = new Color(0.50f, 0.46f, 0.38f);
     // The sky it mirrors, against Kerbin's, which is white here.
     public Color Sky = Color.white;
 
-    static readonly int DeepId = Shader.PropertyToID("_Deep"), ShallowId = Shader.PropertyToID("_Shallow"), ClearId = Shader.PropertyToID("_Clear"), SkyId = Shader.PropertyToID("_Sky");
+    static readonly int DeepId = Shader.PropertyToID("_Deep"), ShallowId = Shader.PropertyToID("_Shallow"), ClearId = Shader.PropertyToID("_Clear"), SandId = Shader.PropertyToID("_Sand"), SkyId = Shader.PropertyToID("_Sky");
 
     // On the sea's material (Sea.shader).
     public void Wear(Material sea) {
       sea.SetColor(DeepId, Deep);
       sea.SetColor(ShallowId, Shallows);
       sea.SetColor(ClearId, Clear);
+      sea.SetColor(SandId, Sand);
       sea.SetColor(SkyId, Sky);
     }
   }

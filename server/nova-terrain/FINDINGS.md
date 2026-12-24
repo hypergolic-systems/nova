@@ -228,7 +228,7 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
 - **Other bodies** keep KSP's ground until they have a recipe (`ADDING_A_PLANET.md`).
 - **Small and thick-aired bodies.** Whether a patch near by is steep is judged against the up at its
   middle, which is wrong only for the first two or three levels. The sea's bed is seen through water as
-  sand of one colour, and the haze under water is as thick everywhere: neither goes by planet.
+  sand of one colour, the planet's own (`SeaLook.Sand`); the haze under water is as thick everywhere.
 
 ## Turning it on
 
