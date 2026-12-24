@@ -454,15 +454,19 @@ namespace Nova.Client {
         r => { if (r.Status != P.Status.StatusOk) Tell("Quickload failed: " + r.Message); });
 
     // The pause menu's revert. Stock counts on reloading the flight scene to
-    // close its menu and unpause; the server's revert reconciles the scene
-    // KSP has, so the menu is closed here as stock closes it (PauseMenu.Close,
-    // which unpauses: Patches.cs 38 asks the server too). Left open, the game
-    // stays paused, with the vessel drawn where it was rebuilt.
+    // close its menu, unpause and leave the map; the server's revert
+    // reconciles the scene KSP has, so the menu is closed here as stock closes
+    // it (PauseMenu.Close, which unpauses: Patches.cs 38 asks the server too),
+    // and then the map. Left open, the game stays paused, with the vessel drawn
+    // where it was rebuilt. A quickload leaves the map as the player has it.
     public void RevertToLaunch() =>
       Send("revert_to_launch", new P.Command { RevertToLaunch = new P.RevertToLaunch() },
         r => {
           if (r.Status != P.Status.StatusOk) Tell("Cannot revert: " + r.Message);
-          else if (PauseMenu.exists && PauseMenu.isOpen) PauseMenu.Close();
+          else {
+            if (PauseMenu.exists && PauseMenu.isOpen) PauseMenu.Close();
+            if (HighLogic.LoadedSceneIsFlight && MapView.MapIsEnabled) MapView.ExitMapView();
+          }
         });
 
     public void RevertToEditor() =>

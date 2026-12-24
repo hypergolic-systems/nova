@@ -46,7 +46,7 @@ namespace Nova.Client.Planet {
     static Vector4 V(Vec3 v, double w) => new Vector4((float)v.X, (float)v.Y, (float)v.Z, (float)w);
 
     // What the shader wants of a patch's relief, or that it has none.
-    public static void Lay(MaterialPropertyBlock block, Patch p, float morph) {
+    public static void Lay(MaterialPropertyBlock block, Patch p, float leaving) {
       if (p.Relief == null) { block.SetVector(XId, Vector4.zero); return; }
       block.SetTexture(ColourId, p.Relief.colour);
       block.SetTexture(LeanId, p.Relief.lean);
@@ -55,14 +55,14 @@ namespace Nova.Client.Planet {
       block.SetVector(WId, V(p.Over.W, 1.0));
       block.SetVector(XId, V(p.Over.X, p.ReliefShare));
       // Its parent's, about, by the time it is drawn in its parent's shape.
-      block.SetVector(YId, V(p.Over.Y, Mathf.Max(p.ReliefIsOwn ? morph : 0f, p.ReliefBlur)));
+      block.SetVector(YId, V(p.Over.Y, Mathf.Max(p.ReliefIsOwn ? leaving : 0f, p.ReliefBlur)));
     }
   }
 
-  // Reliefs are asked for once a patch is drawn, and made after every mesh
-  // that is wanted. Until a patch has its own it wears that of the nearest
-  // coarser patch that has one, so that ground come closer to is never plainer
-  // than it was.
+  // Reliefs are asked for once a patch is drawn that is to stay, and
+  // made after every mesh that is wanted. Until a patch has its own it
+  // wears that of a coarser patch which is no coarser than its own mesh, so
+  // that ground come closer to is not plainer than it was (ReliefChoice).
   sealed partial class PlanetView {
     // Of a frame, on making textures, ms; one at least.
     const double ReliefBudgetMs = 1.0;
@@ -72,6 +72,10 @@ namespace Nova.Client.Planet {
     internal static bool ReliefsOff;
 
     readonly List<PatchKey> unwanted = new List<PatchKey>();
+    static readonly Func<PatchNode, bool> hasRelief = n => ((Node)n).Relief != null;
+    // The patches drawn that are not yet as they are to be: with their own
+    // relief, and all of it.
+    int reliefsDue;
 
     void CollectReliefs(Globe of) {
       double start = clock.Elapsed.TotalMilliseconds, spent = 0.0;
@@ -97,14 +101,21 @@ namespace Nova.Client.Planet {
     void LayReliefs(Globe g) {
       double start = clock.Elapsed.TotalMilliseconds;
       PatchTree tree = g.Tree;
+      reliefsDue = 0;
       for (int i = 0; i < tree.Drawn.Count; i++) {
         if (hidden[i] != 0) continue;
         var n = (Node)tree.Drawn[i];
-        Node own = n;
-        while (own.Key.Level + 2 > tree.MaxLevel) own = (Node)own.Parent;
-        // Water hides what is under it.
-        if (!n.Deep) Ask(g, own);
-        Wear(n.Patch, own, n.Morph);
+        var own = (Node)ReliefChoice.Own(n, tree.MaxLevel);
+        var worn = ReliefsOff ? null : (Node)ReliefChoice.Worn(n, tree.MaxLevel, hasRelief);
+        // Water hides what is under it, and ground that is only drawn until
+        // finer is there would be gone before its relief: the time is the
+        // finer's.
+        if (!n.Deep && !n.Passing) {
+          Ask(g, own);
+          if (worn == null && own.ReliefAsked && ReliefChoice.Meanwhile(n, tree.MaxLevel) is Node m) Ask(g, m);
+        }
+        bool whole = Wear(n.Patch, worn, n);
+        if (!whole || !n.Deep && (n.Passing || own.ReliefAsked)) reliefsDue++;
       }
       if (frame % 10 == 0) CancelReliefs(g, all: false);
       figures.ReliefLayMs += clock.Elapsed.TotalMilliseconds - start;
@@ -113,12 +124,12 @@ namespace Nova.Client.Planet {
     void Ask(Globe g, Node n) {
       if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null) return;
       n.ReliefWantedIn = frame;
-      if (n.ReliefOf == n.Meshes || n.ReliefAsked && frame % 10 != 0) return;
+      // The queue is told again now and then: the camera moves.
+      if (n.ReliefAsked ? frame % 10 != 0 : n.ReliefOf == n.Meshes) return;
       n.ReliefAsked = true;
       g.Reliefs[n.Key] = n;
       n.ReliefOf = n.Meshes;
-      // Those that cover most of the picture first.
-      Native.nt_request_relief(g.Ground.Handle, n.Key, (float)(n.Side / Math.Max(1.0, (V(n.Middle) - eye).magnitude)));
+      Native.nt_request_relief(g.Ground.Handle, n.Key, g.Tree.Urgency(n));
     }
 
     // Those asked for that nothing drawn wants any more.
@@ -134,29 +145,39 @@ namespace Nova.Client.Planet {
       }
     }
 
-    void Wear(Patch p, Node from, float morph) {
-      Node n = from;
-      while (n != null && n.Relief == null) n = (Node)n.Parent;
-      Relief r = ReliefsOff ? null : n?.Relief;
+    // Whether it has come out in full.
+    bool Wear(Patch p, Node from, Node of) {
+      Relief r = from?.Relief;
       if (r != p.Relief) {
-        // A finer one comes out of a coarser one, one out of nothing.
-        bool had = p.Relief != null;
+        Relief had = p.Relief;
         p.Relief = r;
         if (r != null) {
           p.Over = new ReliefFrame(r.Key, V(p.Centre));
           p.ReliefIsOwn = p.Level == r.Key.Level;
-          p.ReliefShare = had ? 1f : 0f;
-          p.ReliefBlur = had ? 1f : 0f;
+          // A finer one comes out of a coarser one, one out of nothing.
+          p.ReliefShare = had != null ? p.ReliefShare : 0f;
+          p.ReliefBlur = had != null ? Mathf.Max(0, (int)r.Key.Level - (int)had.Key.Level) : 0f;
         }
         p.Morph = -1f;
       }
-      if (r != null && (p.ReliefShare < 1f || p.ReliefBlur > 0f)) {
+      if (r != null && p.ShownIn == frame) {
+        // It takes the place of its parent, which wore the same, or of its
+        // children, or it was out of sight: nobody sees it change.
+        Patch over = ((Node)of.Parent)?.Patch;
+        bool same = over != null && over.Relief == r && over.Kept >= frame - 1;
+        p.ReliefShare = same ? over.ReliefShare : 1f;
+        p.ReliefBlur = same ? over.ReliefBlur : 0f;
+        p.Morph = -1f;
+      }
+      bool whole = r == null || p.ReliefShare >= 1f && p.ReliefBlur <= 0f;
+      if (!whole) {
         float step = Time.unscaledDeltaTime / ReliefFadeS;
         p.ReliefShare = Mathf.Min(1f, p.ReliefShare + step);
         p.ReliefBlur = Mathf.Max(0f, p.ReliefBlur - step);
         p.Morph = -1f;
       }
-      if (p.Morph < 0f) PatchPool.SetMorph(p, morph);
+      if (p.Morph < 0f) PatchPool.SetMorph(p, of.Morph, of.Leaving);
+      return whole;
     }
 
     static void DropRelief(Globe g, Node n) {

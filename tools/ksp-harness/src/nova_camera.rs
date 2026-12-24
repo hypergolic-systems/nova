@@ -245,7 +245,9 @@ fn judge_follows(ctx: &mut Ctx, what: &str, all: &[Value]) {
 
 /// The camera with a craft that lives, frame by frame: every hold, and every
 /// step the camera makes that the craft does not. One is allowed on the way
-/// back after a hold, a share of the way that is left.
+/// back after a hold, a share of the way that is left. A craft that loses parts
+/// has its centre somewhere else at once, a metre back in a frame at times; it
+/// went on as it did the frame before, and the camera with it.
 fn judge_stays(ctx: &mut Ctx, what: &str, all: &[Value]) {
     let late = held_for_nothing(all);
     ctx.metric(&format!("{what}_frames_held_for_nothing"), late);
@@ -257,7 +259,12 @@ fn judge_stays(ctx: &mut Ctx, what: &str, all: &[Value]) {
     for (i, pair) in all.windows(2).enumerate() {
         let (last, x) = (&pair[0], &pair[1]);
         let (now, dt) = (f(&x["real"]), f(&x["dt"]));
-        let jump = dist(vec3(&x["camera"]), vec3(&last["camera"])) - dist(craft(x), craft(last));
+        let ut = |x: &Value| f(&x["ut"]);
+        let went_on = match i.checked_sub(1).map(|b| &all[b]) {
+            Some(before) if ut(last) > ut(before) => dist(craft(last), craft(before)) * (ut(x) - ut(last)) / (ut(last) - ut(before)),
+            _ => 0.0,
+        };
+        let jump = dist(vec3(&x["camera"]), vec3(&last["camera"])) - dist(craft(x), craft(last)).max(went_on);
         let to_go = dist(vec3(&last["pivot"]), craft(x));
         largest = largest.max(jump);
         over = over.max(jump - (1.0 - 0.5f64.powf(dt / HALF_LIFE_S)) * to_go);
