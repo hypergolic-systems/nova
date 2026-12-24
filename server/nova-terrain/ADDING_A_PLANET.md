@@ -99,6 +99,8 @@ use `land!` and `surfaces`, which work the wide part out at every fourth place.
 - A gate ("too far to matter") must lie past the reach of everything behind it, smooth joins included.
 - Everything a coarse spacing leaves out goes into `omitted_m`; patches are split and hidden by it.
 - Shares that change slowly are a wash of colour: give them an edge (`Frayed`).
+- Ground broken into pieces (rafts, blocks, polygons, columns) is `landform::piece`'s to look up. A search of the 27
+  cells about a place misses the nearest middle now and then, and leaves a cliff there. Boulders are `landform::boulders`.
 - Lengths copied from a large planet do not fit a small one: scale landforms with the radius. On Gilly a
   crater of 5 km is a third of the body. Mask wavelengths near the radius make its shape.
 - A height is measured outward from the centre, so there are no overhangs, and a steep small body
