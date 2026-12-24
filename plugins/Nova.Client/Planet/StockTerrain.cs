@@ -26,6 +26,11 @@ namespace Nova.Client.Planet {
   //      and the pad would hang metres up with its legs folded: so for the
   //      length of that call the ground round it has one.
   //
+  //  T6. PQSCity.Orientate puts most of stock's models on the ground, but
+  //      some at a height of their own, made for stock's ground (Tylo's
+  //      cave, Vall's ring of stones): those are moved up or down by what
+  //      Nova's ground differs there.
+  //
   // Stock's flight camera, which finds its ground by such rays too, is
   // GroundCamera's.
   //
@@ -38,11 +43,43 @@ namespace Nova.Client.Planet {
       static bool Prepare() => NovaTerrain.On;
       static bool Prefix(PQS __instance, PQS.VertexBuildData data) {
         NovaTerrain.Ground ground = NovaTerrain.Of(__instance);
-        if (ground == null) return true;
+        if (ground == null || asStock) return true;
         // Stock's own quads are building, not StockQuads' stand-in.
         if (data.buildQuad != null && data.buildQuad.gameObject.activeSelf) return true;
         data.vertHeight = ground.Radius(data.directionFromCenter);
         return false;
+      }
+    }
+
+    // Set while T6 asks for the height of stock's own ground.
+    static bool asStock;
+
+    [HarmonyPatch(typeof(PQSCity), nameof(PQSCity.Orientate))]
+    static class FixedModel {
+      // Less than this is left: the ground was made to the model's height
+      // (Bop's, under the Kraken), or is stock's (the space centre's).
+      const double LeastM = 10;
+      static readonly HashSet<PQSCity> Moved = new HashSet<PQSCity>();
+      // As stock asks for a model it does put on the ground: the ground's
+      // mods answer though no quad is being built.
+      static readonly System.Reflection.MethodInfo SurfaceHeight = AccessTools.Method(typeof(PQS), "GetSurfaceHeight", new[] { typeof(Vector3d), typeof(bool) });
+      static double Height(PQS sphere, Vector3d up) => (double)SurfaceHeight.Invoke(sphere, new object[] { up, true });
+
+      static bool Prepare() => NovaTerrain.On;
+      // Stock allows no height to be asked for (allowReposition) until the
+      // sphere is set up. The offset is moved once and for good, for every
+      // later call starts from it.
+      static void Prefix(PQSCity __instance, bool allowReposition) {
+        PQSCity city = __instance;
+        if (!allowReposition || !city.repositionToSphere || city.repositionToSphereSurface) return;
+        if (city.sphere == null || NovaTerrain.Of(city.sphere) == null || !Moved.Add(city)) return;
+        Vector3d up = ((Vector3d)city.repositionRadial).normalized;
+        double nova = Height(city.sphere, up), stock;
+        asStock = true;
+        try { stock = Height(city.sphere, up); } finally { asStock = false; }
+        if (System.Math.Abs(nova - stock) < LeastM) return;
+        city.repositionRadiusOffset += nova - stock;
+        Log.Info(city.sphere.name + "'s " + city.name + " moved " + (nova - stock).ToString("F0") + " m up, to Nova's ground");
       }
     }
 
