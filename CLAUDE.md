@@ -321,7 +321,7 @@ plugins/                # KSP mods (C#, .NET Framework 4.8)
                         #   terrain quads built by its rule anywhere), PartMeshes.cs
                         #   (each part's mesh assembly, for the server's aerodynamics), TestHooks.cs
                         #   Planet/: Nova's own planets drawn (NOVA_TERRAIN=nova): PatchTree and PatchPool (the
-                        #   ground's patches), Judgement (what may be hidden), GroundChanges (edits), Globe (from
+                        #   ground's patches), Judgement (what may be hidden), CraftShadow, ShadowMaps and ShadowFit (the Sun's shadow of craft, from maps of their own; Unity's near buildings, in caves and with more than three craft), GroundChanges (edits), Globe (from
                         #   afar), Sea, Lava, StockTerrain (stock's switched off), Watch (holes in the drawn ground)
   Nova.Client.Waterfall/  # Waterfall's engine, RCS, gimbal and air controllers fed from the server (Bridge.cs, Controllers.cs);
                         #   separate so Nova.Client loads, and refuses, without Waterfall

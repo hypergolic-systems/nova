@@ -8,7 +8,7 @@ using UnityEngine.Rendering;
 
 // What build.sh runs in the editor. A failure of any kind ends it with 1.
 public static class Build {
-  public const string ShaderPath = "Assets/Nova/Terrain.shader", DepthPath = "Assets/Nova/TerrainDepth.shader";
+  public const string ShaderPath = "Assets/Nova/Terrain.shader", DepthPath = "Assets/Nova/TerrainDepth.shader", CraftPath = "Assets/Nova/CraftShadow.shader", ScreenPath = "Assets/Nova/ScreenShadow.shader";
   const string AlbedoPath = "Assets/Nova/Albedo.asset", NormalPath = "Assets/Nova/Normal.asset", NoisePath = "Assets/Nova/Noise.asset";
   const string BundleName = "nova-terrain";
 
@@ -100,13 +100,13 @@ public static class Build {
     Directory.CreateDirectory(output);
     var one = new AssetBundleBuild {
       assetBundleName = BundleName,
-      assetNames = new[] { ShaderPath, DepthPath, AlbedoPath, NormalPath, NoisePath },
-      addressableNames = new[] { "Terrain", "TerrainDepth", "Albedo", "Normal", "Noise" }
+      assetNames = new[] { ShaderPath, DepthPath, CraftPath, ScreenPath, AlbedoPath, NormalPath, NoisePath },
+      addressableNames = new[] { "Terrain", "TerrainDepth", "CraftShadow", "ScreenShadow", "Albedo", "Normal", "Noise" }
     };
     var done = BuildPipeline.BuildAssetBundles(output, new[] { one },
       BuildAssetBundleOptions.ForceRebuildAssetBundle | BuildAssetBundleOptions.StrictMode | BuildAssetBundleOptions.ChunkBasedCompression, target);
     if (done == null) throw new Exception("no bundle for " + target);
-    foreach (var path in new[] { ShaderPath, DepthPath }) foreach (var m in ShaderUtil.GetShaderMessages(AssetDatabase.LoadAssetAtPath<Shader>(path))) {
+    foreach (var path in new[] { ShaderPath, DepthPath, CraftPath, ScreenPath }) foreach (var m in ShaderUtil.GetShaderMessages(AssetDatabase.LoadAssetAtPath<Shader>(path))) {
       Debug.Log("NOVA message [" + m.platform + "] " + m.severity + ": " + m.message + " (" + m.file + ":" + m.line + ")");
       if (m.severity == ShaderCompilerMessageSeverity.Error) throw new Exception("the shader does not compile");
     }

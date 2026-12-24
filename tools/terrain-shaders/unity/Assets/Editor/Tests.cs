@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Nova.Client.Planet;
+using Nova.Client.Viewer;
 using UnityEngine;
 
 // What the shader promises, on made-up ground.
@@ -117,6 +119,8 @@ public static class Tests {
     Near_ground_hides_far_ground_from_the_far_camera();
     Plain_ground_has_the_same_colour();
     Ground_casts_and_receives_shadow();
+    Craft_throw_the_shadow_unity_gives_them();
+    A_craft_s_shadow_crosses_the_join_of_the_cameras();
     Lamps_light_the_ground();
     Ground_is_dark_when_the_sun_is_down();
     A_peak_sees_the_sun_longer();
@@ -519,6 +523,93 @@ public static class Tests {
       var open = Mean(s.Shoot(W, W)).g;
       Check("ground casts and receives shadow", shaded < 0.6f * open, shaded + " in shadow, " + open + " with shadows off");
     }
+  }
+
+  // A pillar and a ball in the air over hills, as craft, seen from `from`. Their
+  // shadow from Unity, and from maps of their own as the client makes them
+  // (ShadowMaps.cs): `seen` is called with each to take its picture.
+  static void With_craft(Quaternion sun, Vector3 from, Action<Scene, bool> seen) {
+    using (var s = Lit()) {
+      s.sun.transform.rotation = sun;
+      s.sun.shadowStrength = 0.8f;
+      s.sun.shadowNormalBias = 0;
+      var ground = s.Patch(Ground(0, 0, 60, Hills, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+      ground.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+      s.Fading(ground);
+      ground.gameObject.layer = 15;
+      Func<PrimitiveType, Vector3, Vector3, GameObject> thing = (kind, at, size) => {
+        var g = GameObject.CreatePrimitive(kind);
+        g.transform.SetParent(s.root.transform, false);
+        g.transform.position = at; g.transform.localScale = size;
+        return g;
+      };
+      thing(PrimitiveType.Cylinder, new Vector3(0, 4, 0), new Vector3(2, 3, 2));
+      thing(PrimitiveType.Sphere, new Vector3(9, 9, 4), new Vector3(3, 3, 3));
+      Look(s, from, new Vector3(3, 2, 2));
+      QualitySettings.shadowDistance = 150;
+      seen(s, false);
+      var maps = new ShadowMaps(s.root.transform, s.craftShadow);
+      maps.Maps.Add(new ShadowFit.Map(new Vec3(0, 4, 0), 10, 4));
+      maps.Maps.Add(new ShadowFit.Map(new Vec3(9, 9, 4), 10, 2));
+      Camera.CameraCallback aim = c => { if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000); };
+      Camera.onPreCull += aim;
+      Vector3 way = -s.sun.transform.forward;
+      try {
+        ground.receiveShadows = false;
+        s.ground.shader.maximumLOD = 300;
+        s.sun.shadowCustomResolution = 64;
+        UnityEngine.Rendering.GraphicsSettings.SetCustomShader(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, s.screenShadow);
+        UnityEngine.Rendering.GraphicsSettings.SetShaderMode(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, UnityEngine.Rendering.BuiltinShaderMode.UseCustom);
+        Shader.SetGlobalVector("_NovaScreen", new Vector4(way.x, way.y, way.z, 1));
+        maps.Make(~(1 << 15));
+        for (int i = 0; i < maps.Maps.Count; i++) maps.Eye(i).Render();
+        seen(s, true);
+      } finally {
+        Camera.onPreCull -= aim;
+        s.ground.shader.maximumLOD = 600;
+        UnityEngine.Rendering.GraphicsSettings.SetShaderMode(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, UnityEngine.Rendering.BuiltinShaderMode.UseBuiltin);
+        Shader.SetGlobalVector("_NovaScreen", Vector4.zero);
+        maps.Stop();
+        QualitySettings.shadowDistance = 2000;
+      }
+    }
+  }
+
+  static void Craft_throw_the_shadow_unity_gives_them() {
+    foreach (float height in new[] { 60f, 25f, 6f }) {
+      Texture2D unitys = null, none = null, own = null;
+      With_craft(Quaternion.Euler(height, 100, 0), new Vector3(-6, 14, -22), (s, ours) => {
+        if (ours) { own = s.Shoot(2 * W, 2 * W); return; }
+        unitys = s.Shoot(2 * W, 2 * W);
+        s.sun.shadows = LightShadows.None;
+        none = s.Shoot(2 * W, 2 * W);
+        s.sun.shadows = LightShadows.Soft;
+      });
+      if (Environment.GetEnvironmentVariable("NOVA_VIEWS") != null) {
+        Directory.CreateDirectory(Environment.GetEnvironmentVariable("NOVA_VIEWS"));
+        File.WriteAllBytes(Environment.GetEnvironmentVariable("NOVA_VIEWS") + "/craft-shadow-" + height + "-unity.png", unitys.EncodeToPNG());
+        File.WriteAllBytes(Environment.GetEnvironmentVariable("NOVA_VIEWS") + "/craft-shadow-" + height + "-own.png", own.EncodeToPNG());
+      }
+      Color32[] a = unitys.GetPixels32(), b = own.GetPixels32(), c = none.GetPixels32();
+      int both = 0, one = 0;
+      for (int i = 0; i < a.Length; i++) {
+        bool inA = c[i].g > 40 && a[i].g < 0.7f * c[i].g, inB = c[i].g > 40 && b[i].g < 0.7f * c[i].g;
+        if (inA && inB) both++; else if (inA != inB) one++;
+      }
+      Check("craft throw the shadow Unity gives them, the Sun " + height + " degrees up", both > 1000 && one < 0.12f * both, both + " pixels in both shadows, " + one + " in one of them");
+    }
+  }
+
+  // KSP's two cameras: the shadow goes on from the one's picture to the other's.
+  static void A_craft_s_shadow_crosses_the_join_of_the_cameras() {
+    With_craft(Quaternion.Euler(25, 100, 0), new Vector3(-250, 160, -270), (s, ours) => {
+      if (!ours) return;
+      s.camera.fieldOfView = 5;
+      Texture2D far, whole, near;
+      s.KspShoot(W, W, out far, out whole, out near);
+      var d = Apart(whole, s.Shoot(W, W));
+      Check("a craft's shadow is the same through KSP's two cameras as through one", d[0] < 0.2f, "apart by " + d[0] + " of 255 in the mean, " + d[1] + " at worst");
+    });
   }
 
   static void Lamps_light_the_ground() {

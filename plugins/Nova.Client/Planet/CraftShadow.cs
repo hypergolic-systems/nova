@@ -1,0 +1,275 @@
+using System.Collections.Generic;
+using Nova.Client.Viewer;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Nova.Client.Planet {
+
+  // The Sun's shadow of craft on Nova's ground. Unity makes one shadow for the
+  // whole screen: it draws the depth of all the ground again, and works out
+  // the shadow of every pixel, for a shadow a few metres across. In its place
+  // each craft near has a map of its own, fitted to it, drawn from the Sun by
+  // a camera of ours. The ground looks only at those (NovaTerrain.cginc), and
+  // so do the craft, whose shadow Unity still collects on the screen, by a
+  // shader of ours (ScreenShadow.shader); Unity's own map of the Sun must be
+  // there for that, but nothing is taken from it, and it is made tiny.
+  //
+  // A map stands still about its craft, wherever the camera is, so the edges
+  // of a shadow do not crawl.
+  //
+  // Only craft are drawn into the maps. Where something else near throws a
+  // shadow, buildings or the walls of a cave, Unity's shadow is used for all,
+  // as in stock; and where there are many craft, for which it costs no more
+  // than for one.
+  //
+  // After PlanetView (10000), whose patches it looks through.
+  [DefaultExecutionOrder(10001)]
+  sealed class CraftShadow : MonoBehaviour {
+    // KSP's layers: 15 local scenery, the ground among it.
+    const int Scenery = 15;
+    // How often what casts is measured, and what stands about is looked for, s.
+    const float MeasureEvery = 0.25f, LookEvery = 1f;
+    // The parts of a craft are looked through again at least this often, s.
+    const float RenderersEvery = 5f;
+    // Something this many times its own size away throws no shadow here
+    // unless the Sun is within a degree of the horizon.
+    const float Reach = 60f;
+    // A craft this many times its size away is a pixel or two, and gets no map.
+    const float Seen = 500f;
+    // Unity's shadow stays this long after there were too many craft for maps
+    // of their own, s: pieces of one come and go.
+    const float CrowdedFor = 3f;
+    // Unity's own map of the Sun, while nothing is taken from it.
+    const int Tiny = 64;
+
+    static Shader caster, screen;
+    static CraftShadow instance;
+    // Test hook: never.
+    static bool off;
+
+    static readonly int ScreenId = Shader.PropertyToID("_NovaScreen");
+
+    sealed class Craft {
+      public Vessel Vessel;
+      public readonly List<Renderer> Renderers = new List<Renderer>();
+      public int Parts = -1;
+      public float Looked, Measured = float.MinValue;
+      // The middle of its map, on the craft, and the map's half width, m.
+      public Vector3 Middle;
+      public double Width, Reach;
+      public bool Here;
+    }
+    readonly Dictionary<Vessel, Craft> craft = new Dictionary<Vessel, Craft>();
+    readonly List<Vessel> gone = new List<Vessel>();
+    readonly List<ShadowFit.Map> each = new List<ShadowFit.Map>();
+    readonly List<Renderer> found = new List<Renderer>();
+    readonly Collider[] about = new Collider[256];
+    ShadowMaps maps;
+    bool on, among;
+    string why = "";
+    float looked = float.MinValue, crowded = float.MinValue;
+    Light sun;
+    // The Sun's own setting, while a camera is drawn without its shadow.
+    LightShadows? kept;
+
+    // The two shaders, from the ground's bundle.
+    public static string Problem(AssetBundle bundle) {
+      caster = bundle.LoadAsset<Shader>("CraftShadow");
+      screen = bundle.LoadAsset<Shader>("ScreenShadow");
+      return caster != null && screen != null ? null : "not whole";
+    }
+
+    public static void Install(GameObject on) {
+      if (!NovaTerrain.On || instance != null || caster == null) return;
+      if (!caster.isSupported || !screen.isSupported || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.Shadowmap)) {
+        Log.Info("terrain: craft have Unity's shadow: this graphics card cannot draw them maps of their own");
+        return;
+      }
+      instance = on.AddComponent<CraftShadow>();
+    }
+
+    void OnEnable() { Camera.onPreCull += BeforeCulling; Camera.onPreRender += BeforeDrawing; Camera.onPostRender += AfterDrawing; }
+    void OnDisable() { Camera.onPreCull -= BeforeCulling; Camera.onPreRender -= BeforeDrawing; Camera.onPostRender -= AfterDrawing; Restore(); Turn(false); }
+
+    void LateUpdate() {
+      Restore();
+      PlanetView view = PlanetView.Instance;
+      if (MapView.MapIsEnabled && on) return;
+      why = Why(view);
+      if (why == null) {
+        if (maps == null) maps = new ShadowMaps(transform, caster);
+        if (!Fit()) crowded = Time.realtimeSinceStartup;
+        if (Time.realtimeSinceStartup - crowded < CrowdedFor) why = "there are too many craft";
+      }
+      Turn(why == null);
+      if (view != null) foreach (Patch p in view.Shown) PatchPool.Receive(p, !on);
+      if (on) maps.Make(FlightCamera.fetch.mainCamera.cullingMask & ~(1 << Scenery));
+    }
+
+    // Why the shadow is Unity's, or null.
+    string Why(PlanetView view) {
+      if (off) return "switched off";
+      if (!HighLogic.LoadedSceneIsFlight || FlightCamera.fetch == null || view == null || view.Shown.Count == 0) {
+        looked = crowded = float.MinValue;
+        craft.Clear();
+        return "no ground is drawn in flight";
+      }
+      sun = Sun.Instance != null ? Sun.Instance.sunLight : null;
+      if (sun == null || !sun.isActiveAndEnabled || sun.shadows == LightShadows.None || QualitySettings.shadows == ShadowQuality.Disable) return "the Sun throws no shadows";
+      Vector3 eye = FlightCamera.fetch.mainCamera.transform.position;
+      float far = QualitySettings.shadowDistance;
+      foreach (Patch p in view.Shown) if (p.Cave && p.Renderer.bounds.SqrDistance(eye) < far * far) return "a cave is near";
+      if (Time.realtimeSinceStartup - looked > LookEvery) {
+        looked = Time.realtimeSinceStartup;
+        among = Among(eye, far);
+      }
+      return among ? "something stands near" : null;
+    }
+
+    // Whether something that is no craft may throw a shadow here: buildings,
+    // found by their colliders. Nova's ground has none.
+    bool Among(Vector3 eye, float far) {
+      int n = Physics.OverlapSphereNonAlloc(eye, far, about, 1 << Scenery, QueryTriggerInteraction.Ignore);
+      if (n == about.Length) return true;
+      for (int i = 0; i < n; i++) {
+        Bounds b = about[i].bounds;
+        about[i] = null;
+        // What there is to see goes a little farther than it went away.
+        float reach = Reach * b.extents.magnitude * (among ? 1.1f : 1f);
+        if (b.SqrDistance(eye) < reach * reach) return true;
+      }
+      return false;
+    }
+
+    void Turn(bool to) {
+      if (on == to) return;
+      on = to;
+      // The ground without a shadow pass is not in the depth Unity collects by.
+      GroundMaterial.Cast(!on);
+      if (on) GraphicsSettings.SetCustomShader(BuiltinShaderType.ScreenSpaceShadows, screen);
+      GraphicsSettings.SetShaderMode(BuiltinShaderType.ScreenSpaceShadows, on ? BuiltinShaderMode.UseCustom : BuiltinShaderMode.UseBuiltin);
+      if (sun != null) sun.shadowCustomResolution = on ? Tiny : -1;
+      if (on) return;
+      Shader.SetGlobalVector(ScreenId, Vector4.zero);
+      maps?.Stop();
+    }
+
+    // The maps this frame's craft need; false if they need more than there are.
+    bool Fit() {
+      foreach (Craft c in craft.Values) c.Here = false;
+      each.Clear();
+      Vessel flown = FlightGlobals.ActiveVessel;
+      if (flown != null) Add(flown);
+      foreach (Vessel v in FlightGlobals.VesselsLoaded) if (v != flown) Add(v);
+      gone.Clear();
+      foreach (var c in craft) if (!c.Value.Here) gone.Add(c.Key);
+      foreach (Vessel v in gone) craft.Remove(v);
+      return ShadowFit.Maps(each, ShadowMaps.Most, maps.Maps);
+    }
+
+    void Add(Vessel v) {
+      if (v == null || v.rootPart == null || v.parts == null) return;
+      if (!craft.TryGetValue(v, out Craft c)) craft[v] = c = new Craft { Vessel = v };
+      c.Here = true;
+      float now = Time.realtimeSinceStartup;
+      if (c.Parts != v.parts.Count || now - c.Looked > RenderersEvery) {
+        c.Parts = v.parts.Count;
+        c.Looked = now;
+        c.Measured = float.MinValue;
+        c.Renderers.Clear();
+        foreach (Part p in v.parts) {
+          if (p == null) continue;
+          p.GetComponentsInChildren(false, found);
+          foreach (Renderer r in found) if (r.shadowCastingMode != ShadowCastingMode.Off && r.gameObject.layer != Scenery && (r is MeshRenderer || r is SkinnedMeshRenderer) && r.sharedMaterial != null && r.sharedMaterial.GetTag("RenderType", false) != "Transparent") c.Renderers.Add(r);
+        }
+        found.Clear();
+      }
+      if (now - c.Measured > MeasureEvery) {
+        c.Measured = now;
+        Measure(c);
+      }
+      if (c.Width <= 0) return;
+      Vector3 at = Frame(c).TransformPoint(c.Middle);
+      if (v == FlightGlobals.ActiveVessel || (at - FlightCamera.fetch.mainCamera.transform.position).magnitude < Seen * c.Reach) each.Add(new ShadowFit.Map(V(at), c.Width, c.Reach));
+    }
+
+    static Transform Frame(Craft c) => c.Vessel.rootPart.transform;
+
+    static void Measure(Craft c) {
+      var all = new Bounds();
+      bool any = false;
+      foreach (Renderer r in c.Renderers) {
+        if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+        if (any) all.Encapsulate(r.bounds); else { all = r.bounds; any = true; }
+      }
+      if (!any) { c.Width = 0; return; }
+      Vector3 held = Frame(c).TransformPoint(c.Middle);
+      c.Reach = Reaches(c, held);
+      // Its middle stays where it is on the craft as long as its map does.
+      if (c.Width > 0 && ShadowFit.Width(c.Reach, c.Width) == c.Width) return;
+      c.Middle = Frame(c).InverseTransformPoint(all.center);
+      c.Reach = Reaches(c, all.center);
+      c.Width = ShadowFit.Width(c.Reach, 0);
+    }
+
+    static double Reaches(Craft c, Vector3 from) {
+      float reach = 0f;
+      foreach (Renderer r in c.Renderers) {
+        if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+        Bounds b = r.bounds;
+        reach = Mathf.Max(reach, (b.center - from).magnitude + b.extents.magnitude);
+      }
+      return reach;
+    }
+
+    static Vec3 V(Vector3 v) => new Vec3(v.x, v.y, v.z);
+
+    // The last moment before a frame is drawn: the Sun and all craft are where
+    // they will be drawn.
+    void BeforeCulling(Camera c) {
+      if (!on || sun == null) return;
+      if (IsFar(c)) {
+        kept = sun.shadows;
+        sun.shadows = LightShadows.None;
+      }
+      if (maps == null || c != maps.First) return;
+      CelestialBody body = FlightGlobals.currentMainBody;
+      maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance);
+    }
+
+    // KSP draws what is beyond 400 m with a camera of its own, where it has
+    // two. Unity would collect a whole screen's shadow for it too, and
+    // nothing takes it: the ground has the maps, and craft that far are a few
+    // pixels large. So for that camera the Sun throws none.
+    static bool IsFar(Camera c) {
+      if (FlightCamera.fetch == null || c.nearClipPlane < 100f) return false;
+      foreach (Camera f in FlightCamera.fetch.cameras) if (f == c) return true;
+      return false;
+    }
+    void AfterDrawing(Camera c) { if (kept != null && IsFar(c)) Restore(); }
+    void Restore() {
+      if (kept != null && sun != null) sun.shadows = kept.Value;
+      kept = null;
+    }
+
+    // The flight's own cameras take the Sun's shadow from the maps; any other,
+    // the inside of a craft among them, has Unity's.
+    void BeforeDrawing(Camera c) {
+      if (!on || sun == null) return;
+      bool flight = false;
+      if (FlightCamera.fetch != null) foreach (Camera f in FlightCamera.fetch.cameras) flight |= f == c;
+      Vector3 way = -sun.transform.forward;
+      Shader.SetGlobalVector(ScreenId, new Vector4(way.x, way.y, way.z, flight ? 1f : 0f));
+    }
+
+    // TEST HOOK ONLY (op=craft_shadow): what it does, and switched off for the
+    // comparison.
+    internal static object Hook(bool? wanted) {
+      if (instance == null) return null;
+      if (wanted != null) off = !wanted.Value;
+      var widths = new List<object>();
+      if (instance.on) foreach (ShadowFit.Map m in instance.maps.Maps) widths.Add(System.Math.Round(m.Width, 2) + " wide, reach " + System.Math.Round(m.Reach, 2));
+      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["craft"] = instance.craft.Count };
+    }
+  }
+}

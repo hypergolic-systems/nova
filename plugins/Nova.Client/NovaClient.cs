@@ -83,6 +83,7 @@ namespace Nova.Client {
       gameObject.AddComponent<ViewerDriver>();
       gameObject.AddComponent<StressGauges>();
       Planet.PlanetView.Install(gameObject);
+      Planet.CraftShadow.Install(gameObject);
       Planet.Globes.Install(gameObject, dataDirectory);
       Planet.GasGiants.Install(gameObject);
       // TEST HOOKS ONLY: the harness driver's flight_ready, for a viewer

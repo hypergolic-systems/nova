@@ -75,6 +75,8 @@ namespace Nova.Client {
         case "globes": return Planet.Globes.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
         // Nova's Jool (on=true) or stock's (on=false).
         case "gas_giant": return Planet.GasGiants.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
+        // The shadows of craft from maps of their own (on=true) or Unity's.
+        case "craft_shadow": return Planet.CraftShadow.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
         // Every frame judged for ground that ought to be drawn and is not,
         // from `on=true` until `on=false`; answers what was found so far.
         case "planet_watch": return Planet.PlanetView.HookWatch(Text(args, "on", "true") == "true", Text(args, "reset", "false") == "true");

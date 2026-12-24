@@ -1,0 +1,119 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Nova.Client.Planet {
+
+  // The craft's shadow maps as Unity has them: a camera for each, that looks
+  // along the Sun's light, and one texture for all (CraftShadow.cginc says what
+  // the shaders are told). CraftShadow.cs says what of, and when. No KSP here:
+  // the shaders' tests draw with it (tools/terrain-shaders).
+  public sealed class ShadowMaps {
+    public const int Most = 3;
+    // A map's side, texels: more where one is wider than this, m. A texel is
+    // then 2 cm on small craft, and a shadow's edge five of them.
+    const int Fine = 2048, Plain = 1024;
+    const double Wide = 15;
+
+    static readonly int MapId = Shader.PropertyToID("_NovaShadowMap"), ToId = Shader.PropertyToID("_NovaShadowTo"), TileId = Shader.PropertyToID("_NovaShadowTile"),
+      ReachId = Shader.PropertyToID("_NovaShadowReach"), ShadowId = Shader.PropertyToID("_NovaShadow"), EndId = Shader.PropertyToID("_NovaShadowEnd");
+
+    readonly Transform parent;
+    readonly Shader caster;
+    readonly Camera[] eyes = new Camera[Most];
+    readonly Matrix4x4[] to = new Matrix4x4[Most];
+    readonly Vector4[] tiles = new Vector4[Most], reaches = new Vector4[Most];
+    RenderTexture texture;
+    int texels;
+
+    // To be filled, then `Make`.
+    public readonly List<ShadowFit.Map> Maps = new List<ShadowFit.Map>();
+    // The camera drawn first: the last moment for `Aim` is before it is.
+    public Camera First => eyes[0];
+    public Camera Eye(int i) => eyes[i];
+
+    public ShadowMaps(Transform parent, Shader caster) { this.parent = parent; this.caster = caster; }
+
+    // A camera for each of `Maps`, that draws what is on `layers`, and room.
+    public void Make(int layers) {
+      int wide = Maps.Count > 1 ? 2 : 1, high = Maps.Count > 2 ? 2 : 1;
+      texels = Maps.Exists(m => m.Width > Wide) ? Fine : Plain;
+      if (texture == null || texture.width != wide * texels || texture.height != high * texels) {
+        Free();
+        // 16 bits: a map is a craft deep. 24 cost a weak card 2 ms more.
+        texture = new RenderTexture(wide * texels, high * texels, 16, RenderTextureFormat.Shadowmap) { name = "Nova's shadows of craft", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+        texture.Create();
+        Shader.SetGlobalTexture(MapId, texture);
+      }
+      for (int i = 0; i < Most; i++) {
+        Camera c = eyes[i];
+        if (i >= Maps.Count) { if (c != null) c.enabled = false; continue; }
+        if (c == null) c = eyes[i] = New(i);
+        c.enabled = true;
+        c.cullingMask = layers;
+        c.targetTexture = texture;
+        var tile = new Rect(i % 2 / (float)wide, i / 2 / (float)high, 1f / wide, 1f / high);
+        c.rect = tile;
+        tiles[i] = new Vector4(tile.x, tile.y, tile.width, tile.height);
+      }
+      Shader.SetGlobalVectorArray(TileId, tiles);
+    }
+
+    Camera New(int i) {
+      var o = new GameObject("Nova shadow of craft " + i);
+      o.transform.SetParent(parent, false);
+      Camera c = o.AddComponent<Camera>();
+      c.orthographic = true;
+      c.aspect = 1f;
+      c.clearFlags = CameraClearFlags.Depth;
+      c.renderingPath = RenderingPath.Forward;
+      c.allowHDR = c.allowMSAA = false;
+      c.useOcclusionCulling = false;
+      c.depthTextureMode = DepthTextureMode.None;
+      // Before all of KSP's.
+      c.depth = -100 + i;
+      c.SetReplacementShader(caster, "RenderType");
+      return c;
+    }
+
+    // Everything is where it will be drawn. `axis` holds the maps' own turn
+    // about the light: not the camera's, or they would turn with it. From
+    // `far` m of the camera there is no shadow.
+    public void Aim(Light sun, Vector3 axis, bool soft, float far) {
+      Vector3 along = sun.transform.forward;
+      if (Mathf.Abs(Vector3.Dot(axis, along)) > 0.99f) axis = Mathf.Abs(along.x) < 0.9f ? Vector3.right : Vector3.up;
+      Quaternion turned = Quaternion.LookRotation(along, axis);
+      var half = new Vector3(0.5f, 0.5f, 0.5f);
+      for (int i = 0; i < Maps.Count; i++) {
+        ShadowFit.Map m = Maps[i];
+        float w = (float)m.Width, reach = Mathf.Min((float)(m.Reach * ShadowFit.Room) / (2f * w), 0.5f - 4f / texels);
+        reaches[i] = new Vector4(reach * reach, 0f, 0f, 0f);
+        Camera eye = eyes[i];
+        eye.orthographicSize = w;
+        eye.nearClipPlane = 0f;
+        eye.farClipPlane = 2f * w;
+        eye.transform.SetPositionAndRotation(new Vector3((float)m.At.X, (float)m.At.Y, (float)m.At.Z) - along * w, turned);
+        to[i] = Matrix4x4.TRS(half, Quaternion.identity, half) * eye.projectionMatrix * eye.worldToCameraMatrix;
+      }
+      Shader.SetGlobalMatrixArray(ToId, to);
+      Shader.SetGlobalVectorArray(ReachId, reaches);
+      Shader.SetGlobalVector(ShadowId, new Vector4(Maps.Count, sun.shadowStrength, 1f / texels, soft ? 1f : 0f));
+      Shader.SetGlobalVector(EndId, new Vector4(0.8f * far, far, 0f, 0f));
+    }
+
+    public void Stop() {
+      Maps.Clear();
+      Shader.SetGlobalVector(ShadowId, Vector4.zero);
+      foreach (Camera c in eyes) if (c != null) c.enabled = false;
+      Free();
+    }
+
+    void Free() {
+      if (texture == null) return;
+      foreach (Camera c in eyes) if (c != null) c.targetTexture = null;
+      texture.Release();
+      Object.DestroyImmediate(texture);
+      texture = null;
+    }
+  }
+}
