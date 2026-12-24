@@ -395,6 +395,9 @@ fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) 
     // a dusting far down their sides.
     let frost = frost_m + 700.0 * fine;
     let frost = (0.72 * smoothstep(-100.0, 900.0, frost) + 0.20 * smoothstep(-1_300.0, 200.0, frost)) * smoothstep(1.0, 0.5, steep);
+    // Tar and brown dust thin out at their edges, with only some of it in
+    // patches: they were blown there.
+    let thinning = |share: f64| lerp(share, edge.edge(share, 1.0), 0.35);
     let m = Cover::of(0)
         .lay(2, 0.34 * pale)
         .lay(6, 0.45 * edge.edge(smoothstep(0.02, 0.35, -broad), 0.9))
@@ -403,9 +406,9 @@ fn eeloo_ground(planet: &Planet, dir: V, land: &EelooLand, detail: &mut Detail) 
         .lay(1, 0.60 * seam)
         .lay(3, 0.60 * smoothstep(9_000.0, 600.0, crack_m + 9_000.0 * fine) * calm)
         .lay(3, 0.70 * smoothstep(0.0, 0.45, tar))
-        .lay(5, 0.84 * edge.edge(smoothstep(0.18, 0.95, tar), 0.5))
+        .lay(5, 0.84 * thinning(smoothstep(0.15, 1.0, tar)))
         .lay(2, high * frost)
-        .lay(1, 0.86 * edge.edge(low, 0.7))
+        .lay(1, 0.86 * thinning(low))
         .lay(3, 0.45 * low * smoothstep(0.0, 0.3, fine))
         .lay(2, 0.45 * cap)
         .lay(3, 0.55 * blades * smoothstep(0.1, -0.2, fine))
