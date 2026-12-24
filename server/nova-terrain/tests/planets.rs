@@ -625,10 +625,53 @@ fn middles_of_other_round_things_are_not_torn() {
 fn across(places: &[(f64, f64)], wide_m: f64) -> Vec<(V, f64, f64, usize)> {
     places.iter().flat_map(|&(lat, lon)| (0..24).map(move |k| (direction(lat, lon), 3.0 + k as f64 * 7.5, 8.0, (wide_m / 8.0) as usize))).collect()
 }
+/// Walks round a place at each of these distances from it, m: 72 short ones
+/// that touch the circle, end to end. Walks through the middle run along what
+/// is laid out like spokes and never cross from one spoke to the next.
+fn round_about(name: &str, places: &[(f64, f64)], out_m: &[f64]) -> Vec<(V, f64, f64, usize)> {
+    let r = terrain(name).planet().radius_m;
+    let mut walks = Vec::new();
+    for middle in places.iter().map(|a| direction(a.0, a.1)) {
+        let east = normalize(cross(if middle[2].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] }, middle));
+        let north = cross(middle, east);
+        for &out in out_m {
+            let steps = (out * std::f64::consts::TAU / 72.0 / 4.0).ceil() as usize + 2;
+            for k in 0..72 {
+                let (s, c) = (k as f64 * 5.0).to_radians().sin_cos();
+                let at = normalize(add(middle, scale(add(scale(east, c), scale(north, s)), (out / r).tan())));
+                let on = add(scale(east, -s), scale(north, c));
+                // As `tear` counts bearings: from the north there.
+                let here = normalize(cross([0.0, 0.0, 1.0], at));
+                walks.push((at, dot(on, here).atan2(dot(on, cross(at, here))).to_degrees(), 4.0, steps));
+            }
+        }
+    }
+    walks
+}
+/// Spokes elsewhere: gullies down volcanoes, rays, lobes.
+#[test]
+fn nothing_is_torn_between_one_spoke_and_the_next() {
+    let round: [(&str, &[(f64, f64)]); 8] = [
+        ("Kerbin", &[(11.0, -92.0), (24.0, 31.0), (-33.0, 118.0), (47.0, -20.0)]),
+        ("Mun", &[(-43.0, -11.0), (9.0, -20.0), (12.0, -14.0), (-54.0, 172.0)]),
+        ("Duna", &[(3.0, -112.0), (19.0, -134.0), (25.0, 147.0), (90.0, 0.0)]),
+        ("Dres", &[(0.9, -75.7), (-19.0, 71.0)]),
+        ("Tylo", &[(-20.0, -28.0), (-36.0, 166.0), (77.0, 150.0), (3.0, -20.0)]),
+        ("Eeloo", &[(23.8, -52.3), (-33.0, 6.0), (4.0, 86.0), (31.0, 61.5)]),
+        ("Eve", &[(-25.0, -158.5), (6.0, 2.9), (19.0, 137.0), (-56.0, 70.0)]),
+        ("Laythe", &[(-17.6, 172.5), (42.3, 153.8), (47.0, -125.0), (34.1, 74.2)]),
+    ];
+    for (name, places) in round {
+        no_tears(name, &round_about(name, places, &[700.0, 2_000.0, 5_000.0, 11_000.0, 24_000.0]));
+    }
+}
 /// The holes at the pole and north of the west, the canyon, the rayed craters
-/// and the star of cracks.
+/// and the star of cracks, whose arms begin 5 km from its middle.
 #[test]
 fn mohos_sights_are_not_torn() {
+    no_tears("Moho", &round_about("Moho", &[(24.7, 25.2)], &[5_200.0, 5_500.0, 6_500.0, 7_500.0, 10_000.0, 20_000.0, 40_000.0, 58_000.0]));
+    no_tears("Moho", &round_about("Moho", &[(90.0, 0.0)], &[150.0, 400.0, 800.0, 1_600.0, 2_800.0, 6_000.0]));
+    no_tears("Moho", &round_about("Moho", &[(76.6, -88.8), (0.5, -53.0), (-37.0, 104.0), (46.0, -37.0)], &[2_000.0, 6_000.0, 12_000.0, 20_000.0, 30_000.0]));
     let mut walks = across(&[(90.0, 0.0), (76.6, -88.8)], 80_000.0);
     walks.extend(across(&[(-33.5, -139.5), (-41.0, -141.5), (-47.0, -141.5)], 40_000.0));
     walks.extend(across(&[(0.5, -53.0), (-37.0, 104.0), (46.0, -37.0), (24.7, 25.2), (-66.0, -92.0)], 60_000.0));
