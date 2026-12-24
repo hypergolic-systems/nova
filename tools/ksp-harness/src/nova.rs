@@ -361,6 +361,13 @@ pub(crate) fn server_log_lines(ctx: &mut Ctx) -> Result<usize> {
     Ok(std::fs::read_to_string(path).map(|t| t.lines().count()).unwrap_or(0))
 }
 
+/// The line of the server log this KSP's own server began at: the KSPs run on
+/// an install one after another write to one log.
+fn server_log_start(ctx: &mut Ctx) -> Result<usize> {
+    let lines = server_log_since(ctx, 0)?;
+    lines.iter().rposition(|l| l.contains(" started: listening on ")).ok_or_else(|| anyhow!("the server log does not say that a server started"))
+}
+
 /// What every scenario ends with: neither side complained.
 pub(crate) fn finish(ctx: &mut Ctx, log_from: usize, warnings_before: f64) -> Result<()> {
     finish_expecting(ctx, log_from, warnings_before, &[])
@@ -2021,7 +2028,8 @@ fn missing_part(ctx: &mut Ctx) -> Result<()> {
     // Nova's), without the extra one.
     let defined = defined_parts(&ctx.ksp.ksp_dir.join("GameData/Nova/Data/Parts"))?.into_values().collect::<BTreeSet<_>>().len();
     ctx.check(simulated == defined && !s["simulated_parts"].as_array().is_some_and(|a| a.iter().any(|p| p == MISSING_PART)), "the parts the install has definitions for, which KSP does have, are simulated; the missing one is not")?;
-    let problems = server_log_problems(ctx, 0)?;
+    let from = server_log_start(ctx)?;
+    let problems = server_log_problems(ctx, from)?;
     for p in &problems {
         println!("    server log: {p}");
     }
@@ -2107,7 +2115,8 @@ fn full_install(ctx: &mut Ctx) -> Result<()> {
         .collect();
     ctx.check(unexplained.is_empty() && warnings.len() == elsewhere.len(), format!("the server's {} warnings are one for each definition of a part this install does not have, and nothing else ({unexplained:?})", warnings.len()))?;
     ctx.check(f(&s["warnings"]) == warnings.len() as f64 && s["errors"] == 0, "the mod logged each as a warning, once, and no error")?;
-    let problems = server_log_problems(ctx, 0)?;
+    let from = server_log_start(ctx)?;
+    let problems = server_log_problems(ctx, from)?;
     let other: Vec<&String> = problems.iter().filter(|p| !(p.contains("\"WARN\"") && p.contains("which KSP did not load"))).collect();
     for p in &other {
         println!("    server log: {p}");
