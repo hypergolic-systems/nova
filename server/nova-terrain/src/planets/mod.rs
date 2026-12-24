@@ -3,6 +3,8 @@
 
 use crate::sample::Planet;
 
+mod path;
+
 macro_rules! planets {
     ($($name:ident,)*) => {
         $(pub mod $name;)*
@@ -17,6 +19,7 @@ planets! {
     kerbin,
     mun,
     duna,
+    moho,
 }
 
 pub fn by_name(name: &str) -> Option<Planet> {
