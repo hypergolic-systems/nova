@@ -68,6 +68,7 @@ namespace Nova.Client.Planet {
       public MeshFilter Filter;
       // Drawn in its place near the planet.
       public GlobeAir Near;
+      public ScaledSpaceFader Fader;
       // The baked mesh, whose radius is 1000, against the body in the units
       // of the globe's transform. Those are stock's meshes', and stock's are
       // of radius 1000 for some bodies and about 100 for others (Vall, Bop,
@@ -128,7 +129,28 @@ namespace Nova.Client.Planet {
         if (PlanetView.Covers(fader.celestialBody)) fader.r.enabled = false;
         return;
       }
-      if (FlightGlobals.currentMainBody != fader.celestialBody || MapView.MapIsEnabled) { g.Near.Show(false); return; }
+      g.Fader = fader;
+      if (FlightGlobals.currentMainBody != fader.celestialBody || MapView.MapIsEnabled) g.Near.Show(false);
+      else Behind(g);
+    }
+
+    // The same once more, when it is known how much of the ground this frame
+    // has: stock's fader runs before that, and one frame would have the last
+    // one's globe, or none behind a ground that lets it be seen.
+    public static void Follow(CelestialBody body) {
+      if (instance != null && body != null && !MapView.MapIsEnabled && FlightGlobals.currentMainBody == body && instance.globes.TryGetValue(body, out Globe g) && g.Fader != null && g.Fader.r != null) Behind(g);
+    }
+
+    // TEST HOOKS ONLY (op=planet_watch): whether what is drawn of a globe is
+    // not what belongs behind `ground` of the ground.
+    public static bool Astray(CelestialBody body, float ground) {
+      if (instance == null || !instance.globes.TryGetValue(body, out Globe g) || g.Fader == null) return false;
+      double size = ground >= 1f ? 0.0 : GlobeFade.Size(ground, g.Near.HasAir);
+      return g.Renderer.enabled || Math.Abs(g.Near.Drawn - size) > 1e-6;
+    }
+
+    static void Behind(Globe g) {
+      ScaledSpaceFader fader = g.Fader;
       float ground = PlanetView.Opacity(fader.celestialBody);
       double air = PlanetView.AirOver(fader.celestialBody);
       bool behind = ground >= 1f, near = !behind && (ground > 0f || air > 0.0);

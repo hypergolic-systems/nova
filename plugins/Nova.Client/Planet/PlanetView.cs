@@ -174,6 +174,7 @@ namespace Nova.Client.Planet {
         if (at != ground) Open(at, camera);
         foreach (Globe g in globes) if (g != globe) Idle(g);
         if (ground != null && !MapView.MapIsEnabled) Draw(camera, memory);
+        if (camera != null && FlightGlobals.fetch != null) Globes.Follow(FlightGlobals.currentMainBody);
         foreach (Globe g in globes) if (g.Changes.Renews(g != globe || !MapView.MapIsEnabled)) Lava.Renew(g.Ground);
         Lava.Draw(camera);
       } catch (Exception) {

@@ -59,6 +59,9 @@ namespace Nova.Client.Planet {
       aired = new[] { look, air };
     }
 
+    // TEST HOOKS ONLY: whether it is drawn, and how large; the globe's is 1.
+    public double Drawn => renderer.enabled ? renderer.transform.localScale.x : 0.0;
+
     // In the globe's place, or not. `size`: the globe's is 1; `much`: how much
     // of the air, 0 to 1.
     public void Show(bool on, double size = 1.0, double much = 0.0) {
