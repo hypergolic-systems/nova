@@ -1019,6 +1019,10 @@ namespace Nova.ViewerCases {
             for (int i = 0; i < 400 && got.Count < count; i++) { rt.Drain(got); Thread.Sleep(5); }
             return got.Count == count;
           };
+          // One through first: the thread has begun, and looks at the socket.
+          send();
+          if (!have(1)) return "a snapshot not received";
+          got.Clear();
           Interlocked.Exchange(ref stand, 1);
           if (!stands.Wait(5000)) return "the receive thread never read its clock";
           var sent = new List<double>();
