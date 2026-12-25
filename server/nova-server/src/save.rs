@@ -321,6 +321,12 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 }),
                 ..Default::default()
             })
+            .zip(&v.parts)
+            .map(|(state, p)| match &p.unknown_state {
+                // What every part has is its own; the rest is as it was read.
+                Some(read) => pb::PartState { id: state.id, tank_volume: state.tank_volume, battery: state.battery, activated: state.activated, ..(**read).clone() },
+                None => state,
+            })
             .collect(),
         flight: Some(pb::FlightState {
             main_throttle: v.throttle as f32,
@@ -389,7 +395,7 @@ pub fn to_proto(world: &World) -> pb::SaveFile {
             .iter()
             .flat_map(|(body, edits)| edits.iter().map(|e| pb::TerrainEdit { body: *body, edit: e.to_bytes().to_vec() }))
             .collect(),
-        nova_terrain: world.nova_terrain,
+        nova_terrain: Some(world.nova_terrain),
         kept_apart: world
             .kept_apart
             .iter()
@@ -735,8 +741,10 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
         let has_antenna = def.as_deref().is_some_and(|d| d.antenna.is_some());
         let saved_ant = st.and_then(|s| s.antenna.as_ref());
         let evaporator_on = def.as_deref().is_some_and(|d| d.evaporator.is_some()) && st.and_then(|s| s.evaporator.as_ref()).is_some_and(|e| e.on);
+        let unknown_state = if def.is_none() { st.cloned().map(Box::new) } else { None };
         parts.push(Part {
             id: ps.id,
+            unknown_state,
             parent,
             name: ps.part_name.clone(),
             def,
@@ -959,8 +967,15 @@ pub fn from_proto(file: &pb::SaveFile) -> Result<World, SaveError> {
     from_proto_with(Catalog::builtin(), file)
 }
 
+/// Whether a save was made on Nova's ground (or KSP's). It is the last thing
+/// a save says: one that does not is not whole.
+fn ground_of(file: &pb::SaveFile) -> Result<bool, SaveError> {
+    file.nova_terrain.ok_or_else(|| SaveError::Invalid("it does not say which ground it was made on: it is cut short, or older than this Nova can open".to_string()))
+}
+
 /// The world a save holds. Parts and resources are resolved against
-/// `catalog`; a part it does not know is kept, inert and massless.
+/// `catalog`; a part it does not know is kept, inert and massless, with
+/// what the save says of its state (`Part::unknown_state`).
 pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, SaveError> {
     let ut = file.universal_time;
     if !(0.0..=crate::core::MAX_UT).contains(&ut) {
@@ -971,7 +986,7 @@ pub fn from_proto_with(catalog: &Catalog, file: &pb::SaveFile) -> Result<World, 
     world.ut = ut;
     world.clock_anchor = (finite(file.clock_anchor_ut, "clock anchor")?, file.clock_anchor_ticks);
     world.scene = scene_from_i32(game.scene);
-    world.nova_terrain = file.nova_terrain;
+    world.nova_terrain = ground_of(file)?;
     // The ground kept: each quad a mesh (whether it is of its body's
     // lattice the physics' checks do not ask again: it was checked when
     // KSP sent it).
@@ -1103,14 +1118,10 @@ pub fn decode_with(catalog: &Catalog, bytes: &[u8]) -> Result<World, SaveError> 
 /// KSP's: every way into a game goes through here, and a world of the other
 /// ground is refused, whatever is in it.
 pub fn decode_on(catalog: &Catalog, bytes: &[u8], nova_terrain: bool) -> Result<World, SaveError> {
-    // No bytes at all are a message of defaults, KSP's ground among them: a
-    // file cut to nothing says nothing of its ground.
-    if bytes.is_empty() {
-        return invalid("the file is empty".to_string());
-    }
     let file = pb::SaveFile::decode(bytes).map_err(SaveError::Decode)?;
-    if file.nova_terrain != nova_terrain {
-        return Err(SaveError::OtherGround { nova: file.nova_terrain });
+    let nova = ground_of(&file)?;
+    if nova != nova_terrain {
+        return Err(SaveError::OtherGround { nova });
     }
     from_proto_with(catalog, &file)
 }
@@ -1144,24 +1155,44 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     result.map_err(SaveError::Io)
 }
 
-/// What follows a file's whole name when it has been set aside, before a
-/// number. The name then ends in no extension the server looks for, so the
-/// file is never listed, opened or written to again.
-const ASIDE: &str = ".unreadable-";
+/// Why a file is set aside: what its new name says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aside {
+    /// This server cannot open it.
+    Unreadable,
+    /// A sound file of another game's.
+    Old,
+}
 
-/// Whether `file` is the name [`set_aside`] gives a file of `extension`.
-pub fn is_aside(file: &str, extension: &str) -> bool {
-    file.rsplit_once(ASIDE).is_some_and(|(name, n)| name.ends_with(&format!(".{extension}")) && n.parse::<u32>().is_ok())
+impl Aside {
+    /// What follows the file's whole name, before a number. The name then
+    /// ends in no extension the server looks for, so the file is never
+    /// opened or written to again under it.
+    fn suffix(self) -> &'static str {
+        match self {
+            Aside::Unreadable => ".unreadable-",
+            Aside::Old => ".old-",
+        }
+    }
+}
+
+/// The number at the end of the name [`set_aside`] gives a file of
+/// `extension`; none if `file` is not one.
+pub fn aside_number(file: &str, extension: &str) -> Option<u32> {
+    [Aside::Unreadable, Aside::Old].iter().find_map(|why| {
+        let (name, n) = file.rsplit_once(why.suffix())?;
+        name.ends_with(&format!(".{extension}")).then(|| n.parse().ok())?
+    })
 }
 
 /// Keep the file at `path` under a new name beside it (the first number
 /// free), replacing nothing: that name. On an error it is where it was.
-pub fn set_aside(path: &Path) -> std::io::Result<String> {
+pub fn set_aside(path: &Path, why: Aside) -> std::io::Result<String> {
     let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
     // A look first, so that a missing file claims no name.
     let is_dir = fs::symlink_metadata(path)?.is_dir();
     for n in 1..=u32::MAX {
-        let kept = format!("{name}{ASIDE}{n}");
+        let kept = format!("{name}{}{n}", why.suffix());
         let to = path.with_file_name(&kept);
         // The name is claimed before the rename, which would replace a file
         // there: made anew, it is nobody else's.
@@ -1457,6 +1488,45 @@ mod tests {
         for cut in (0..bytes.len()).step_by(7) {
             let _ = decode(&bytes[..cut]);
         }
+    }
+
+    /// The ground is the file's to say, and the last thing it says: one cut
+    /// short is damaged, never the other ground's.
+    #[test]
+    fn a_save_cut_short_is_of_no_ground() {
+        for nova in [false, true] {
+            let mut w = world();
+            w.nova_terrain = nova;
+            let bytes = encode(&w);
+            for on in [false, true] {
+                assert_eq!(decode_on(Catalog::builtin(), &bytes, on).is_ok(), on == nova, "made on Nova's {nova}, opened on it {on}");
+                for cut in 0..bytes.len() {
+                    let e = decode_on(Catalog::builtin(), &bytes[..cut], on).expect_err("cut short");
+                    assert!(!matches!(e, SaveError::OtherGround { .. }), "{cut} of {} bytes: {e}", bytes.len());
+                }
+            }
+        }
+    }
+
+    /// A part whose definition is gone does nothing, but what it held is the
+    /// player's, for the day the definition is back.
+    #[test]
+    fn a_part_without_its_definition_keeps_its_state() {
+        let mut before = to_proto(&world());
+        for v in &mut before.vessels {
+            for p in &mut v.structure.as_mut().unwrap().parts {
+                p.part_name = format!("gone-{}", p.part_name);
+            }
+        }
+        // Kerbals sit in parts with seats: a save with one in a part
+        // without is refused, not opened.
+        for k in &mut before.crew {
+            (k.state, k.assigned_part_id, k.assigned_vessel_id) = (0, 0, 0);
+        }
+        let after = to_proto(&from_proto(&before).unwrap());
+        let states = |f: &pb::SaveFile| f.vessels.iter().map(|v| v.state.clone().unwrap().parts).collect::<Vec<_>>();
+        assert!(states(&before).iter().flatten().any(|p| p.engine.is_some_and(|e| e.active)), "an engine burns in it");
+        assert_eq!(states(&after), states(&before));
     }
 
     #[test]

@@ -143,18 +143,9 @@ namespace Nova.Client {
       }
     }
 
-    // ---- What the server tells the player --------------------------------
-
-    readonly List<object> notices = new List<object>();
     // Why the server holds its own warp below what the player asked for
     // (proto/nova_control.proto, WarpLimit). The server lowers its own
     // rate; stock's display follows the snapshots (Viewer/Puppet.cs).
     P.WarpLimit warpLimit;
-
-    void OnNotice(P.Notice notice) {
-      Log.Info("notice: " + notice.Text);
-      notices.Add(new Dictionary<string, object> { ["text"] = notice.Text, ["ut"] = HighLogic.LoadedSceneHasPlanetarium ? Planetarium.GetUniversalTime() : 0.0, ["scene"] = HighLogic.LoadedScene.ToString() });
-      if (HighLogic.LoadedSceneIsGame) ScreenMessages.PostScreenMessage(notice.Text, 8f, ScreenMessageStyle.UPPER_CENTER);
-    }
   }
 }

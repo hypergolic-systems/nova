@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use nova_server::catalog::{AttachNode, NodeKind};
 use nova_server::defs::NodeSet;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const ALL: &[Scenario] = &[
@@ -108,6 +108,11 @@ pub const ALL: &[Scenario] = &[
         name: "failures/missing-part",
         about: "(with NOVA_DEFINITIONS pointing at definitions with one more file, for a part KSP does not have) the definition is reported as a warning naming the part and the file, on both sides, and the game goes on: the craft launches",
         ..Scenario::ksp(Needs { env: &[], own_ksp: true, before: Before::MissingPartDefinitions, ..Needs::PRUNED }, missing_part)
+    },
+    Scenario {
+        name: "failures/damaged-save",
+        about: "a saved game that does not open: Start Game starts a new one, and the player has a dialog on the screen, until they close it, that names the files the old game and its quicksave are kept as; the game can be played under it",
+        ..Scenario::ksp(Needs { env: &[], own_ksp: true, ..Needs::PRUNED }, damaged_save)
     },
     Scenario {
         name: "full/install",
@@ -2282,6 +2287,62 @@ fn no_terrain(ctx: &mut Ctx) -> Result<()> {
 
 fn other_ground(ctx: &mut Ctx) -> Result<()> {
     ground_refused(ctx, &["NOVA_TERRAIN is not set", "--terrain ksp"], &["NOVA_TERRAIN=ksp", "--terrain ksp", "without"])
+}
+
+/// The files of the server's saves directory that hold exactly `bytes`.
+fn saves_holding(saves: &Path, bytes: &[u8]) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(saves)? {
+        let entry = entry?;
+        if std::fs::read(entry.path()).is_ok_and(|b| b == bytes) {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn damaged_save(ctx: &mut Ctx) -> Result<()> {
+    const DIALOG: &str = "Nothing of the old one was deleted";
+    let shown = |ctx: &mut Ctx| -> Result<Option<String>> {
+        let screen = nova(ctx, "on_screen", json!({}))?;
+        Ok(screen["dialogs"].as_array().and_then(|a| a.iter().filter_map(Value::as_str).find(|t| t.contains(DIALOG)).map(str::to_string)))
+    };
+    ready(ctx)?;
+    // Another run's are of no interest, and would only add to the names.
+    let saves = ctx.ksp.ksp_dir.join("NovaData/saves");
+    let _ = std::fs::remove_dir_all(&saves);
+    std::fs::create_dir_all(&saves)?;
+    let (game, quick) = (b"\xff\xffnot a save".as_slice(), b"\xff\xffnor this".as_slice());
+    std::fs::write(saves.join("persistent.nvs"), game)?;
+    std::fs::write(saves.join("quicksave.nvs"), quick)?;
+
+    ctx.step("Start Game, as the main menu's button does it");
+    nova(ctx, "start_game", json!({}))?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    wait_status(ctx, "the space centre's desired world to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > 0.0)?;
+    let text = shown(ctx)?.unwrap_or_default();
+    ctx.check(!text.is_empty(), format!("the player has the news before them in the space centre: {text:?}"))?;
+    for (what, bytes) in [("game", game), ("quicksave", quick)] {
+        let kept = saves_holding(&saves, bytes)?;
+        ctx.check(kept.len() == 1 && text.contains(&kept[0]), format!("the old {what} is kept, and the dialog names its file: {kept:?}"))?;
+    }
+    std::thread::sleep(Duration::from_secs(10));
+    let up = shown(ctx)?;
+    ctx.check(up.is_some(), "it does not go away by itself")?;
+
+    ctx.step("a launch with the dialog still up");
+    command_ok(ctx, "launch", "launch", json!({"craft": "slice"}))?;
+    ctx.wait(&["scene==FLIGHT", "transitioning==false", "flight_ready==true"], 240)?;
+    let up = shown(ctx)?;
+    ctx.check(up.is_some(), "it is still there in flight")?;
+    nova(ctx, "dismiss_dialogs", json!({}))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let up = shown(ctx)?;
+    ctx.check(up.is_none(), "closed, it is gone")?;
+    command_ok(ctx, "request_scene", "request_scene", json!({"scene": "SPACECENTER"}))?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    let up = shown(ctx)?;
+    ctx.check(up.is_none(), "and does not come back in the next scene")
 }
 
 fn server_lost(ctx: &mut Ctx) -> Result<()> {

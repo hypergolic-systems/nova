@@ -75,6 +75,9 @@ pub const QUICKSAVE: &str = "quicksave";
 /// on scene changes and exit, and resumed when entering the game from the main
 /// menu if present. Proper named saves are tracked in issue #137.
 pub const PERSISTENT: &str = "persistent";
+/// The saves that are of the game being played, and no other's: a new game
+/// takes their places, and keeps the old game's aside.
+const GAME_SAVES: [&str; 2] = [PERSISTENT, QUICKSAVE];
 
 /// The latest UT the clock reaches, seconds: about 3,000 years. Beyond it
 /// absolute times are too coarse to place events.
@@ -943,12 +946,29 @@ pub struct Core {
     /// What a restored core's first input, the load, reads in place of the
     /// file ([`Core::restore`]).
     held_save: Option<HeldSave>,
-    /// The saves this server has opened or written, by name, and their
-    /// files' stamps then ([`Core::save_opens`]).
-    openable_saves: BTreeMap<String, save::Stamp>,
+    /// The saves of the game being played: those this server has loaded or
+    /// written, by name, and their files' stamps then
+    /// ([`Core::is_own_save`]).
+    own_saves: BTreeMap<String, save::Stamp>,
     /// The replay's tracer (`nova-server replay --trace`): absent in a live
     /// server. Write-only: nothing the core does reads it.
     trace: Option<Box<Tracer>>,
+}
+
+/// No new game: the old one's files cannot be kept ([`Core::keep_old_game`]).
+fn cannot_keep((path, e): &(PathBuf, std::io::Error)) -> Outcome {
+    Outcome::new(
+        cp::Status::Refused,
+        format!(
+            "A new game would take the place of {}, which could not be kept under another name first ({e}). Nothing has been changed. Try again, or move the file away yourself.",
+            path.display()
+        ),
+    )
+}
+
+/// How the player gets a sound save kept aside back.
+fn how_to_go_back(file: &str) -> String {
+    format!("To go back to it: with KSP at its main menu, put {file} in the place of persistent.nvs (keep that one too, if you want the game it holds) and start the game.")
 }
 
 /// What a restored core's load reads in place of the file: the bytes the
@@ -1084,7 +1104,7 @@ impl Core {
             editor_aero: None,
             out: Output::default(),
             held_save: None,
-            openable_saves: BTreeMap::new(),
+            own_saves: BTreeMap::new(),
         }
     }
 
@@ -1125,14 +1145,14 @@ impl Core {
     /// game entered with no save to resume, or with one that did not open),
     /// which is carried too.
     fn begin_journal(&mut self, kind: crate::journal::pj::LoadKind, save: Vec<u8>, keeps_world: bool) {
-        let saves = self.saves_for_journal();
+        let saves = self.saves_for_journal(false);
         self.begin_journal_with(kind, save, keeps_world, saves);
     }
 
     /// The files a header is to carry of the saves directory, when
-    /// recording.
-    fn saves_for_journal(&mut self) -> Vec<crate::journal::pj::SaveFileCarried> {
-        if self.cfg.journal { self.save_files_carried() } else { Vec::new() }
+    /// recording ([`Core::save_files_carried`]).
+    fn saves_for_journal(&self, new_game: bool) -> Vec<crate::journal::pj::SaveFileCarried> {
+        if self.cfg.journal { self.save_files_carried(new_game) } else { Vec::new() }
     }
 
     /// [`Core::begin_journal`], with the `saves` directory as it was before
@@ -2110,11 +2130,20 @@ impl Core {
             .collect()
     }
 
-    /// Tell the player something, now: on the control client's screen and
-    /// in the log.
+    /// Tell the player something: on the control client's screen, for a
+    /// while, and in the log.
     fn notice(&mut self, text: String) {
+        self.tell(text, false);
+    }
+
+    /// Tell the player something they must close to be rid of.
+    fn must_read(&mut self, text: String) {
+        self.tell(text, true);
+    }
+
+    fn tell(&mut self, text: String, must_read: bool) {
         log::info!(target: "notice", "{text}");
-        self.send_control(cp::server_to_client::Kind::Notice(cp::Notice { text }));
+        self.send_control(cp::server_to_client::Kind::Notice(cp::Notice { text, must_read }));
     }
 
     /// The launch site's body, which the editor's craft is analysed over.
@@ -2708,59 +2737,163 @@ impl Core {
         self.save_dir().join(format!("{name}.nvs"))
     }
 
-    /// Whether the save of this name may be written over: there is none, or
-    /// this server can open it; else why it cannot. A file is decoded the
-    /// first time, and after that only when it is not as this server last
-    /// opened or wrote it, which its size and time tell: a save made again
-    /// and again costs one look at the file system more, and a file another
-    /// program has put there is still noticed.
-    fn save_opens(&mut self, name: &str) -> Result<(), save::SaveError> {
-        let path = self.save_path(name);
-        // Before the read: a change after it is then seen the next time.
-        let stamp = save::stamp(&path);
-        if stamp.is_some() && self.openable_saves.get(name) == Some(&stamp) {
-            return Ok(());
-        }
-        self.openable_saves.remove(name);
-        match std::fs::read(&path) {
-            Ok(bytes) => save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain).map(|_| ())?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(save::SaveError::Io(e)),
-        }
-        self.openable_saves.insert(name.to_string(), stamp);
-        Ok(())
+    /// Every file in the saves directory, in name order.
+    fn save_files(&self) -> Vec<String> {
+        let mut files: Vec<String> = match std::fs::read_dir(self.save_dir()) {
+            Ok(dir) => dir.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
+            Err(_) => Vec::new(),
+        };
+        files.sort();
+        files
     }
 
-    /// Make way for the save of this name: a file there that this server
-    /// cannot open is set aside and the player told; the other ground's is
-    /// a sound game, and is not replaced. `Err`: nothing may be written.
-    /// (What the player is told holds no path: a replay's is another.)
-    fn make_way_for_save(&mut self, name: &str) -> Result<(), Outcome> {
-        let Err(why) = self.save_opens(name) else { return Ok(()) };
-        let path = self.save_path(name);
-        if let save::SaveError::OtherGround { nova } = why {
-            log::warn!(target: "save", "{} is not written over: {why}", path.display());
-            let made = if nova { "Nova's" } else { "KSP's" };
-            return Err(Outcome::new(
-                cp::Status::Refused,
-                format!("The game was not saved: {name}.nvs in Nova's saves folder is a game made on {made} terrain, which this one would replace. Move that file away to save here."),
-            ));
+    /// Whether anything is there under this save's name.
+    fn save_exists(&self, name: &str) -> bool {
+        // (A look that fails is not a save that is not there.)
+        !matches!(std::fs::symlink_metadata(self.save_path(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    /// Whether the file of this name is as this server last loaded or wrote
+    /// it, which its size and time tell. That costs one look at the file
+    /// system: an ordinary save opens nothing, and a file another program
+    /// has put there is noticed.
+    fn is_own_save(&self, name: &str) -> bool {
+        let stamp = save::stamp(&self.save_path(name));
+        stamp.is_some() && self.own_saves.get(name) == Some(&stamp)
+    }
+
+    /// Why this server cannot open the save of this name; nothing is wrong
+    /// with one that is not there.
+    fn save_opens(&self, name: &str) -> Result<(), save::SaveError> {
+        match std::fs::read(self.save_path(name)) {
+            Ok(bytes) => save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain).map(|_| ()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(save::SaveError::Io(e)),
         }
-        log::error!(target: "save", "{} cannot be opened: {why}", path.display());
-        match save::set_aside(&path) {
+    }
+
+    /// Make way for the save of this name. A file this server cannot open is
+    /// set aside and the player told; so is a sound `persistent` that is not
+    /// this game's own, which nobody asked to have replaced (a save the
+    /// player asks for by name does replace a sound one). The other ground's
+    /// is not touched. `Err`: nothing may be written, and why. (What the
+    /// player is told in play holds no path: a replay's is another.)
+    fn make_way_for_save(&mut self, name: &str) -> Result<(), Outcome> {
+        if self.is_own_save(name) || !self.save_exists(name) {
+            return Ok(());
+        }
+        let path = self.save_path(name);
+        let (aside, what) = match self.save_opens(name) {
+            Ok(()) if name == PERSISTENT => (save::Aside::Old, "was not written by the game you are playing"),
+            Ok(()) => return Ok(()),
+            Err(why @ save::SaveError::OtherGround { nova }) => {
+                log::warn!(target: "save", "{} is not written over: {why}", path.display());
+                let made = if nova { "Nova's" } else { "KSP's" };
+                return Err(Outcome::new(
+                    cp::Status::Refused,
+                    format!("The game was not saved: {name}.nvs in Nova's saves folder is a game made on {made} terrain, which this one would replace. Move that file away, then save again (a quicksave, or any change of scene)."),
+                ));
+            }
+            Err(why) => {
+                log::error!(target: "save", "{} cannot be opened: {why}", path.display());
+                (save::Aside::Unreadable, "could not be opened")
+            }
+        };
+        match save::set_aside(&path, aside) {
             Ok(kept) => {
                 log::warn!(target: "save", "{} is kept as {kept}", path.display());
-                self.notice(format!("The save {name}.nvs could not be opened, so it was not replaced: it is kept as {kept} in Nova's saves folder."));
+                let mut text = format!("The save {name}.nvs {what}. It was not replaced: it is kept as {kept} in Nova's saves folder, and your game is saved beside it.");
+                if aside == save::Aside::Old {
+                    text.push_str(&format!("\n\n{}", how_to_go_back(&kept)));
+                }
+                self.must_read(text);
                 Ok(())
             }
             Err(e) => {
                 log::error!(target: "save", "{} cannot be set aside: {e}", path.display());
                 Err(Outcome::new(
                     cp::Status::Refused,
-                    format!("The game was not saved: {name}.nvs in Nova's saves folder cannot be opened, and it could not be kept under another name ({e})."),
+                    format!("The game was not saved: {name}.nvs in Nova's saves folder {what}, and it could not be kept under another name to make room ({e}). Move that file away, then save again (a quicksave, or any change of scene)."),
                 ))
             }
         }
+    }
+
+    /// A new game begins: keep the saves of the one before it aside, which
+    /// its own would replace. What the player is to be told, if there were
+    /// any. `Err`: one cannot be kept (its file, and why), and all are where
+    /// they were.
+    fn keep_old_game(&mut self) -> Result<Option<String>, (PathBuf, std::io::Error)> {
+        // Each with what is said of it, and whether this server opens it.
+        let mut kept: Vec<(&str, String, &str, bool)> = Vec::new();
+        for name in GAME_SAVES {
+            if !self.save_exists(name) {
+                continue;
+            }
+            let path = self.save_path(name);
+            let (aside, state, opens) = match self.save_opens(name) {
+                Ok(()) => (save::Aside::Old, "is kept as", true),
+                // As sound a game, but not one to go back to from here.
+                Err(save::SaveError::OtherGround { nova: true }) => (save::Aside::Old, "was made on Nova's terrain, and is kept as", false),
+                Err(save::SaveError::OtherGround { nova: false }) => (save::Aside::Old, "was made on KSP's terrain, and is kept as", false),
+                Err(why) => {
+                    log::error!(target: "save", "{} cannot be opened: {why}", path.display());
+                    (save::Aside::Unreadable, "could not be opened, and is kept as", false)
+                }
+            };
+            match save::set_aside(&path, aside) {
+                Ok(file) => {
+                    log::info!(target: "save", "a new game: {} is kept as {file}", path.display());
+                    kept.push((name, file, state, opens));
+                }
+                Err(e) => {
+                    log::error!(target: "save", "{} cannot be set aside: {e}", path.display());
+                    for (name, file, ..) in kept {
+                        if let Err(e) = std::fs::rename(self.save_dir().join(&file), self.save_path(name)) {
+                            log::error!(target: "save", "{file} could not be given its name back: {e}");
+                        }
+                    }
+                    return Err((path, e));
+                }
+            }
+        }
+        if kept.is_empty() {
+            return Ok(None);
+        }
+        let mut text = "A new game was started. Nothing of the old one was deleted; in Nova's saves folder:".to_string();
+        for (name, file, state, _) in &kept {
+            let what = if *name == PERSISTENT { "The saved game" } else { "Its quicksave" };
+            text.push_str(&format!("\n\n{what} {state} {file}."));
+        }
+        // The later of the two states first.
+        if let Some((_, file, ..)) = kept.iter().find(|(.., opens)| *opens) {
+            text.push_str(&format!("\n\n{}", how_to_go_back(file)));
+        }
+        Ok(Some(text))
+    }
+
+    /// What the player who enters a game and finds none is told of those
+    /// kept aside before, the last kept first.
+    fn games_kept_before(&self) -> Option<String> {
+        const SHOWN: usize = 4;
+        let mut kept: Vec<(u32, String)> = self.save_files().into_iter().filter(|f| f.starts_with("persistent.nvs.")).filter_map(|f| Some((save::aside_number(&f, "nvs")?, f))).collect();
+        kept.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        if kept.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = kept.iter().take(SHOWN).map(|(_, f)| f.as_str()).collect();
+        let more = if kept.len() > SHOWN { format!(" (and {} more)", kept.len() - SHOWN) } else { String::new() };
+        Some(format!(
+            "There was no saved game (persistent.nvs), so a new one was started. Games kept aside earlier are still in Nova's saves folder: {}{more}.\n\nTo go back to one: with KSP at its main menu, put it in the place of persistent.nvs and start the game. One marked unreadable opens only in a Nova that can read it.",
+            names.join(", ")
+        ))
+    }
+
+    /// Why no vessel is put into a world nobody has entered: there is a game
+    /// to resume, which entering it does (`op_request_scene`).
+    fn game_to_enter_first(&self) -> Option<Outcome> {
+        (!self.in_game && GAME_SAVES.iter().any(|name| self.save_exists(name)))
+            .then(|| Outcome::new(cp::Status::Refused, "There is a saved game: enter it from the main menu first."))
     }
 
     /// The one way a save is written. It never replaces a file this server
@@ -2780,12 +2913,15 @@ impl Core {
         match save::write_atomic(&path, &save::encode(&self.world)) {
             Ok(()) => {
                 log::info!(target: "save", "saved {} at UT {:.3}", path.display(), self.world.ut);
-                self.openable_saves.insert(name.to_string(), save::stamp(&path));
+                self.own_saves.insert(name.to_string(), save::stamp(&path));
                 Outcome::ok()
             }
             Err(e) => {
                 log::error!(target: "save", "saving {} failed: {e}", path.display());
-                Outcome::new(cp::Status::Internal, format!("could not save: {e}"))
+                Outcome::new(
+                    cp::Status::Internal,
+                    format!("The game was not saved: {name}.nvs could not be written in Nova's saves folder ({e}). See that the disk has room and the folder can be written to, then save again (a quicksave, or any change of scene)."),
+                )
             }
         }
     }
@@ -2800,7 +2936,7 @@ impl Core {
         // game is not being saved is told.
         let outcome = self.write_save(PERSISTENT);
         if outcome.status != cp::Status::Ok {
-            self.notice(outcome.message);
+            self.must_read(format!("{}\n\nWhat has happened since the last save is lost if KSP is closed before that.", outcome.message));
         }
     }
 
@@ -2811,6 +2947,10 @@ impl Core {
     fn op_save(&mut self, name: &str, origin: Origin) {
         if !save::valid_name(name) {
             self.reply(origin, Outcome::new(cp::Status::InvalidArgument, "save names are letters, digits, spaces, - and _"));
+            return;
+        }
+        if !self.in_game {
+            self.reply(origin, Outcome::new(cp::Status::Refused, "There is no game to save: none has been entered."));
             return;
         }
         let outcome = self.write_save(name);
@@ -2826,7 +2966,7 @@ impl Core {
         match self.read_save(&path).and_then(|bytes| Ok((save::decode_on(&self.catalog, &bytes, self.cfg.nova_terrain)?, bytes))) {
             Ok((world, bytes)) => {
                 log::info!(target: "save", "loaded {} (UT {:.3}, {} vessels)", path.display(), world.ut, world.vessels.len());
-                self.openable_saves.insert(name.to_string(), stamp);
+                self.own_saves.insert(name.to_string(), stamp);
                 let kind = if name == QUICKSAVE { crate::journal::pj::LoadKind::Quickload } else { crate::journal::pj::LoadKind::Load };
                 self.begin_journal(kind, bytes, false);
                 self.replace_world(world);
@@ -2917,15 +3057,17 @@ impl Core {
     /// The player asked for a scene; the server grants it with EnterScene
     /// and the desired world for it.
     fn op_request_scene(&mut self, scene: Scene) -> Outcome {
-        // Leaving the initial main menu into a game scene for the first time
-        // on this server resumes the single persistent save if it exists, or
-        // starts fresh (issue #137 tracks proper named saves).
-        let mut damaged_persistent = false;
+        // Leaving the main menu into a game scene for the first time on this
+        // server resumes the single persistent save if it exists, or starts
+        // fresh (issue #137 tracks proper named saves). Later the game goes
+        // on, unless the save is no longer the one this server left there:
+        // the player has put another in its place, and enters that.
         // Entering with nothing resumed still begins a journal (the world it
         // keeps carried): as a new game when there is no save, as a resume
         // of the bytes that did not open when it is damaged.
         let mut fresh_start = None;
-        if !self.in_game && self.world.scene == Scene::MainMenu && scene != Scene::MainMenu {
+        let replaced = self.in_game && (self.held_save.is_some() || (self.save_exists(PERSISTENT) && !self.is_own_save(PERSISTENT)));
+        if (!self.in_game || replaced) && self.world.scene == Scene::MainMenu && scene != Scene::MainMenu {
             if let Some(why) = self.refusal() {
                 return Outcome::new(cp::Status::Refused, why);
             }
@@ -2937,7 +3079,7 @@ impl Core {
                     if scene == Scene::Flight && !world.vessels.contains_key(&world.active_vessel) {
                         return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
                     }
-                    self.openable_saves.insert(PERSISTENT.to_string(), stamp);
+                    self.own_saves.insert(PERSISTENT.to_string(), stamp);
                     self.begin_journal(crate::journal::pj::LoadKind::Resume, bytes, false);
                     log::info!(
                         target: "save",
@@ -2952,6 +3094,10 @@ impl Core {
                     self.replace_world(world);
                     return Outcome::ok();
                 }
+                // Nothing to enter in the place of the game there is; what
+                // does not open is set aside as that one is saved.
+                Err(save::SaveError::Io(e)) if replaced && e.kind() == std::io::ErrorKind::NotFound => {}
+                Ok((Err(save::SaveError::Decode(_) | save::SaveError::Invalid(_)), _)) if replaced => {}
                 Err(save::SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                     fresh_start = Some((crate::journal::pj::LoadKind::NewGame, Vec::new()));
                 }
@@ -2972,8 +3118,7 @@ impl Core {
                     return Outcome::new(cp::Status::Refused, format!("{e}\n\nTo start a new game instead, move the folder {} away.", saves.display()));
                 }
                 Ok((Err(e), bytes)) => {
-                    log::error!(target: "save", "could not load {}: {e}", path.display());
-                    damaged_persistent = true;
+                    log::error!(target: "save", "could not load {}: {e}; starting a fresh game", path.display());
                     fresh_start = Some((crate::journal::pj::LoadKind::Resume, bytes));
                 }
             }
@@ -2981,29 +3126,18 @@ impl Core {
         if scene == Scene::Flight && !self.world.vessels.contains_key(&self.world.active_vessel) {
             return Outcome::new(cp::Status::Refused, "there is no vessel to fly");
         }
-        let mut kept_as = None;
+        let mut news = None;
         if let Some((kind, bytes)) = fresh_start {
             // What the journal carries is what a replay is to find.
-            let saves = self.saves_for_journal();
-            if damaged_persistent {
-                let path = self.save_path(PERSISTENT);
-                match save::set_aside(&path) {
-                    Ok(kept) => {
-                        log::warn!(target: "save", "{} is kept as {kept}; starting a fresh game", path.display());
-                        kept_as = Some(kept);
-                    }
-                    Err(e) => {
-                        log::error!(target: "save", "{} cannot be set aside: {e}", path.display());
-                        return Outcome::new(
-                            cp::Status::Refused,
-                            format!(
-                                "Your game in {} could not be opened, and it could not be kept under another name to make room for a new one ({e}). Nothing has been changed. Try again, or move the file away to start a new game.",
-                                path.display()
-                            ),
-                        );
-                    }
-                }
-            }
+            let saves = self.saves_for_journal(true);
+            let before = if kind == crate::journal::pj::LoadKind::NewGame { self.games_kept_before() } else { None };
+            news = match self.keep_old_game() {
+                Ok(kept) => match (before, kept) {
+                    (Some(before), Some(kept)) => Some(format!("{before}\n\n{kept}")),
+                    (before, kept) => before.or(kept),
+                },
+                Err(cannot) => return cannot_keep(&cannot),
+            };
             self.begin_journal_with(kind, bytes, true, saves);
         }
         let entering = !self.in_game && scene != Scene::MainMenu;
@@ -3025,8 +3159,8 @@ impl Core {
         }
         self.reset_bubble();
         self.send_desired_world(true);
-        if let Some(kept) = kept_as {
-            self.notice(format!("Your previous game could not be opened, so a new one was started. The old save was not deleted: it is kept as {kept} in Nova's saves folder."));
+        if let Some(news) = news {
+            self.must_read(news);
         }
         if entering || changed {
             self.save_persistent();
@@ -3223,6 +3357,9 @@ impl Core {
     fn op_dev_place(&mut self, place: &cp::DevPlace) -> Outcome {
         if !(self.cfg.dev || self.cfg.dev_commands) {
             return Outcome::new(cp::Status::Refused, "development commands are off: start nova-server with --dev-commands");
+        }
+        if let Some(refused) = self.game_to_enter_first() {
+            return refused;
         }
         // The craft: a named fixture, or with no name the document open in
         // the editor, as `Launch` takes it.
@@ -4370,12 +4507,20 @@ impl Core {
             Op::NewGame(_) | Op::LoadGame(_) | Op::Launch(_) if self.refusal().is_some() => {
                 Outcome::new(cp::Status::Refused, self.refusal().unwrap_or_default())
             }
-            Op::NewGame(g) => {
-                self.begin_journal(crate::journal::pj::LoadKind::NewGame, Vec::new(), false);
+            Op::NewGame(g) => 'new_game: {
+                let saves = self.saves_for_journal(true);
+                let news = match self.keep_old_game() {
+                    Ok(news) => news,
+                    Err(cannot) => break 'new_game cannot_keep(&cannot),
+                };
+                self.begin_journal_with(crate::journal::pj::LoadKind::NewGame, Vec::new(), false, saves);
                 self.launch_snapshot = None;
                 self.prelaunch_snapshot = None;
                 let title = if g.title.is_empty() { "Nova" } else { g.title.as_str() };
                 self.replace_world(World::new_game(title));
+                if let Some(news) = news {
+                    self.must_read(news);
+                }
                 self.save_persistent();
                 Outcome::ok()
             }
@@ -4666,10 +4811,10 @@ impl Core {
         // craft file is small, and saved when the player says so.
         if let Err(why) = self.craft_file_opens(&path) {
             log::error!(target: "craft", "{} cannot be opened: {why}", path.display());
-            match save::set_aside(&path) {
+            match save::set_aside(&path, save::Aside::Unreadable) {
                 Ok(kept) => {
                     log::warn!(target: "craft", "{} is kept as {kept}", path.display());
-                    self.notice(format!("There was already a file for a craft named {name}, which could not be opened. It was not replaced: it is kept as {kept} in Nova's crafts folder."));
+                    self.must_read(format!("There was already a file for a craft named {name}, which could not be opened. It was not replaced: it is kept as {kept} in Nova's crafts folder."));
                 }
                 Err(e) => {
                     log::error!(target: "craft", "{} cannot be set aside: {e}", path.display());
@@ -5085,6 +5230,9 @@ impl Core {
     /// and go to flight: the one way a vessel is launched, for `Launch` and
     /// `LaunchMission`. Nothing changes unless it is launched.
     fn launch_def(&mut self, craft: catalog::CraftDef, site: &str, crew: &[(usize, u32, String)]) -> Outcome {
+        if let Some(refused) = self.game_to_enter_first() {
+            return refused;
+        }
         if let Some(site) = self.catalog.site(site) {
             self.physics.add_site_pad(&self.bodies, site);
         }

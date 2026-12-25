@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 46;
+  PROTOCOL_VERSION_CURRENT = 47;
 }
 
 // ---------------------------------------------------------------------------
@@ -1788,9 +1788,15 @@ message WarpLimit {
   double max_rate = 3;
 }
 
-// Something the player should be told of, now: shown on screen and logged.
+// Something the player should be told of: shown on screen and logged. One
+// that comes while no scene of a game is up (the news of what was found on
+// entering one is sent before KSP has left its main menu) is held and shown
+// in the next.
 message Notice {
   string text = 1;
+  // Too much hangs on it to pass by: a dialog the player closes, not a
+  // message that fades.
+  bool must_read = 2;
 }
 
 // The server has separated a vessel in two at one joint: a decoupler staged

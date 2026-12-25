@@ -586,6 +586,9 @@ fn corrupt_persistent_replays() {
             std::fs::copy(f.path(), session::saves_dir(s).join(f.file_name())).unwrap();
         }
         corrupt(s, b"\xff\xffnot a save");
+        // The old game's quicksave, which opens, is kept too, and said.
+        let quick = nova_server::save::encode(&nova_server::world::World::new_game("Old"));
+        std::fs::write(session::saves_dir(s).join("quicksave.nvs"), quick).unwrap();
         s.command(space_centre());
         let (first, second) = (told(&earlier), told(s));
         assert!(!first.is_empty() && !second.is_empty(), "the player is told");
@@ -596,6 +599,37 @@ fn corrupt_persistent_replays() {
     });
     assert_eq!(kinds(&journals), [pj::LoadKind::Resume]);
     assert!(matches!(&journals[0][0].kind, Some(pj::record::Kind::Header(h)) if h.save == b"\xff\xffnot a save"), "the bytes read");
+}
+
+/// A new game over an old one, and a save the player put in the place of the
+/// server's while KSP was at its main menu, replay: what is kept aside and
+/// said, and the game entered.
+#[test]
+fn a_game_in_the_place_of_another_replays() {
+    let scene = |scene: cp::Scene| cp::command::Op::RequestScene(cp::RequestScene { scene: scene as i32 });
+    let mut backup = nova_server::world::World::new_game("Backup");
+    backup.ut = 1234.0;
+    let backup = nova_server::save::encode(&backup);
+    let journals = record_and_replay("journal-in-the-place", builtin, |s| {
+        let saves = session::saves_dir(s);
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(saves.join("persistent.nvs"), &backup).unwrap();
+        std::fs::write(saves.join("quicksave.nvs"), b"\xff\xffnot a save").unwrap();
+        new_game(s);
+        assert!(!told(s).is_empty(), "the player is told");
+        s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+        s.command(scene(cp::Scene::MainMenu));
+        std::fs::write(saves.join("persistent.nvs"), &backup).unwrap();
+        s.command(scene(cp::Scene::SpaceCenter));
+        assert_eq!(s.core.ut(), 1234.0);
+        launch_dart(s);
+        tick_for(s, 1.0);
+        // Another in its place in play, as another game is loaded.
+        std::fs::write(saves.join("persistent.nvs"), &backup).unwrap();
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        assert!(!told(s).is_empty());
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Resume, pj::LoadKind::Quickload]);
 }
 
 /// What a save finds in the way of it is replayed too: a file that does not

@@ -98,9 +98,11 @@ message SaveFile {
   // then in id order.
   repeated TerrainEdit terrain_edits = 15;
   // nova-server: the world was made on the ground of Nova's own planets
-  // (nova-server --terrain nova), not KSP's. It opens over the ground it was
-  // made on only.
-  bool nova_terrain = 16;
+  // (nova-server --terrain nova), or on KSP's. It opens over the ground it
+  // was made on only. Always written: a file that says neither is damaged.
+  // Fields are written in the order of their numbers: keep this the last, so
+  // that a file cut short anywhere has lost it.
+  optional bool nova_terrain = 16;
 }
 
 // A change to a body's ground (nova-terrain's `Edit`), as the 49 bytes

@@ -61,6 +61,32 @@ fn ask(s: &mut Session, op: Op) -> cp::CommandResult {
     result(s.control(cp::client_to_server::Kind::Command(cp::Command { id, op: Some(op) })))
 }
 
+fn main_menu() -> Op {
+    Op::RequestScene(cp::RequestScene { scene: cp::Scene::MainMenu as i32 })
+}
+
+fn put(s: &Session, file: &str, bytes: &[u8]) {
+    std::fs::write(saves_dir(s).join(file), bytes).unwrap();
+}
+
+/// The one thing the player must close to go on, in answer to the last
+/// input.
+fn must_read(s: &Session) -> String {
+    let told: Vec<String> = s
+        .outs
+        .last()
+        .unwrap()
+        .control
+        .iter()
+        .filter_map(|(_, m)| match &m.kind {
+            Some(cp::server_to_client::Kind::Notice(n)) if n.must_read => Some(n.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    told[0].clone()
+}
+
 /// What the player was told in answer to the last input.
 fn notices(s: &Session) -> Vec<String> {
     let told = |m: &cp::ServerToClient| match &m.kind {
@@ -185,46 +211,202 @@ fn a_damaged_save_that_cannot_be_kept_is_left_where_it_is() {
     assert_eq!(holding(&dir, DAMAGED), ["persistent.nvs"]);
 }
 
-/// A game come to by a way that never looked at the save does not cost the
-/// player the one there.
+/// Development commands and a launch are no way into a new game past the one
+/// there is to resume, whatever is the matter with it.
 #[test]
-fn a_game_begun_past_a_refusal_does_not_replace_the_save() {
-    // The other ground's: never replaced, and the player told why not.
-    let mut s = at_menu("past-other-ground");
-    let dir = saves_dir(&s);
-    let old = a_save(true, 1234.0);
-    std::fs::write(dir.join("persistent.nvs"), &old).unwrap();
-    assert_eq!(ask(&mut s, space_centre()).status, cp::Status::Refused as i32);
-    s.command(dev_place());
-    s.command(space_centre());
-    let told = notices(&s);
-    assert!(told.iter().any(|t| t.contains("persistent.nvs") && t.contains("not saved")), "{told:?}");
-    goodbye(&mut s);
-    assert_eq!(holding(&dir, &old), ["persistent.nvs"]);
-
-    // One that could not be read, and one that does not open, with no resume
-    // tried: kept beside the new game's.
-    for unread in [true, false] {
-        let mut s = at_menu(&format!("past-{unread}"));
+fn no_game_begins_from_the_menu_beside_a_saved_one() {
+    for (what, file, bytes) in [
+        ("sound", "persistent.nvs", a_save(false, 1234.0)),
+        ("other-ground", "persistent.nvs", a_save(true, 1234.0)),
+        ("damaged", "persistent.nvs", DAMAGED.to_vec()),
+        ("quicksave", "quicksave.nvs", a_save(false, 1234.0)),
+    ] {
+        let mut s = at_menu(&format!("beside-{what}"));
         let dir = saves_dir(&s);
-        let persistent = dir.join("persistent.nvs");
-        if unread {
-            std::fs::create_dir(&persistent).unwrap();
-            std::fs::write(persistent.join("inside"), DAMAGED).unwrap();
-            assert_eq!(ask(&mut s, space_centre()).status, cp::Status::Refused as i32);
-        } else {
-            std::fs::write(&persistent, DAMAGED).unwrap();
+        put(&s, file, &bytes);
+        for op in [dev_place(), Op::Launch(cp::Launch { craft: "dart".into(), ..Default::default() })] {
+            let r = ask(&mut s, op);
+            assert_eq!(r.status, cp::Status::Refused as i32, "{what}: {}", r.message);
         }
-        s.command(dev_place());
         goodbye(&mut s);
-        assert!(opens(&s, "persistent.nvs"), "the game is saved");
-        if unread {
-            let kept = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).expect("what was there is kept");
-            assert_eq!(std::fs::read(kept.join("inside")).unwrap(), DAMAGED);
-        } else {
-            assert_eq!(holding(&dir, DAMAGED).len(), 1);
-        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{what}");
+        assert_eq!(holding(&dir, &bytes), [file], "{what}");
     }
+}
+
+/// With no game there is nothing to save, and a save there is not replaced
+/// by nothing.
+#[test]
+fn nothing_is_saved_before_a_game_is_entered() {
+    let mut s = at_menu("nothing-to-save");
+    let old = a_save(false, 1234.0);
+    put(&s, "quicksave.nvs", &old);
+    for op in [quicksave(), Op::SaveAs(cp::SaveAs { name: "mine".into() }), Op::SaveAs(cp::SaveAs { name: "persistent".into() })] {
+        let r = ask(&mut s, op);
+        assert_eq!(r.status, cp::Status::Refused as i32, "{}", r.message);
+    }
+    assert_eq!(std::fs::read_dir(saves_dir(&s)).unwrap().count(), 1);
+    assert_eq!(holding(&saves_dir(&s), &old), ["quicksave.nvs"]);
+}
+
+/// A new game asked for takes the old one's place, which is kept.
+#[test]
+fn a_new_game_keeps_the_old_one() {
+    for nova_terrain in [false, true] {
+        let mut s = at_menu(&format!("new-game-{nova_terrain}"));
+        let dir = saves_dir(&s);
+        let (persistent, quick) = (a_save(nova_terrain, 1234.0), a_save(nova_terrain, 1000.0));
+        put(&s, "persistent.nvs", &persistent);
+        put(&s, "quicksave.nvs", &quick);
+        s.command(Op::NewGame(cp::NewGame::default()));
+        let told = must_read(&s);
+        s.command(quicksave());
+        for bytes in [&persistent, &quick] {
+            let kept = holding(&dir, bytes);
+            assert_eq!(kept.len(), 1);
+            assert!(told.contains(&kept[0]), "{told}");
+        }
+        // Only a game this server opens is one to go back to from here.
+        assert_eq!(told.contains("place of persistent.nvs"), !nova_terrain, "{told}");
+        assert!(opens(&s, "persistent.nvs") && opens(&s, "quicksave.nvs"));
+    }
+}
+
+/// The game that did not open leaves a quicksave that does: the new game's
+/// first quicksave does not cost the player it, and what the player is told
+/// to do brings it back, on the same server or another.
+#[test]
+fn the_old_games_quicksave_is_kept_and_can_be_gone_back_to() {
+    for same_server in [true, false] {
+        let mut s = at_menu(&format!("old-quicksave-{same_server}"));
+        let dir = saves_dir(&s);
+        let quick = a_save(false, 1234.0);
+        put(&s, "persistent.nvs", DAMAGED);
+        put(&s, "quicksave.nvs", &quick);
+        s.command(space_centre());
+        let told = must_read(&s);
+        s.command(quicksave());
+        let kept = holding(&dir, &quick);
+        assert_eq!(kept.len(), 1, "the old quicksave is kept");
+        assert!(told.contains(&kept[0]) && told.contains(&holding(&dir, DAMAGED)[0]), "{told}");
+        // "with KSP at its main menu, put it in the place of persistent.nvs
+        // and start the game"
+        assert!(told.contains("main menu") && told.contains("place of persistent.nvs"), "{told}");
+        s.command(main_menu());
+        let mut s = if same_server {
+            s
+        } else {
+            goodbye(&mut s);
+            let next = at_menu("old-quicksave-next");
+            for e in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap()) {
+                std::fs::copy(e.path(), saves_dir(&next).join(e.file_name())).unwrap();
+            }
+            next
+        };
+        std::fs::rename(saves_dir(&s).join(&kept[0]), saves_dir(&s).join("persistent.nvs")).unwrap();
+        s.command(space_centre());
+        assert_eq!(s.core.ut(), 1234.0, "the old game goes on from its quicksave");
+    }
+    // One that does not open either is kept, and nothing promised of it.
+    let mut s = at_menu("old-quicksave-damaged");
+    put(&s, "persistent.nvs", DAMAGED);
+    put(&s, "quicksave.nvs", b"\xff\xffquick");
+    s.command(space_centre());
+    let told = must_read(&s);
+    assert!(told.contains(&holding(&saves_dir(&s), b"\xff\xffquick")[0]), "{told}");
+    assert!(!told.contains("place of persistent.nvs"), "{told}");
+}
+
+/// The player puts a backup in the place of the save while KSP is at its
+/// main menu, the server still running: that is the game entered.
+#[test]
+fn a_save_put_there_at_the_main_menu_is_the_game_entered() {
+    let mut s = at_menu("backup");
+    let dir = saves_dir(&s);
+    s.command(space_centre());
+    s.command(main_menu());
+    let epoch = s.core.epoch();
+    s.command(space_centre());
+    assert_eq!(s.core.epoch(), epoch, "its own save is not read again");
+    s.command(main_menu());
+    put(&s, "persistent.nvs", &a_save(false, 1234.0));
+    s.command(space_centre());
+    assert_eq!(s.core.ut(), 1234.0);
+    assert_ne!(s.core.epoch(), epoch, "another timeline");
+
+    // The other ground's is refused as at the first entry.
+    s.command(main_menu());
+    let other = a_save(true, 1000.0);
+    put(&s, "persistent.nvs", &other);
+    assert_eq!(ask(&mut s, space_centre()).status, cp::Status::Refused as i32);
+    assert_eq!(holding(&dir, &other), ["persistent.nvs"]);
+
+    // One that does not open is kept, and the game there is goes on.
+    put(&s, "persistent.nvs", DAMAGED);
+    let epoch = s.core.epoch();
+    s.command(space_centre());
+    assert_eq!(s.core.epoch(), epoch);
+    assert!(must_read(&s).contains(&holding(&dir, DAMAGED)[0]));
+}
+
+/// The server saves a game by itself over its own file only.
+#[test]
+fn an_automatic_save_does_not_replace_a_save_put_there_in_play() {
+    let mut s = at_menu("in-play");
+    let dir = saves_dir(&s);
+    s.command(space_centre());
+    let backup = a_save(false, 1234.0);
+    put(&s, "persistent.nvs", &backup);
+    s.command(main_menu());
+    let kept = holding(&dir, &backup);
+    assert_eq!(kept.len(), 1, "it is kept");
+    let told = must_read(&s);
+    assert!(told.contains(&kept[0]), "{told}");
+
+    let other = a_save(true, 1000.0);
+    put(&s, "persistent.nvs", &other);
+    goodbye(&mut s);
+    assert_eq!(holding(&dir, &other), ["persistent.nvs"], "the other ground's is not touched");
+}
+
+/// A game that is not being saved is not something to find out later: what
+/// was not saved, and what to do.
+#[cfg(unix)]
+#[test]
+fn a_failed_automatic_save_says_what_and_what_to_do() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = at_menu("autosave-fails");
+    let dir = saves_dir(&s);
+    s.command(space_centre());
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let may_write_anyway = std::fs::write(dir.join("probe"), b"").is_ok();
+    s.command(Op::RequestScene(cp::RequestScene { scene: cp::Scene::Editor as i32 }));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if may_write_anyway {
+        return; // root
+    }
+    let told = must_read(&s);
+    for part in ["game was not saved", "persistent.nvs", "since", "disk", "quicksave"] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+}
+
+/// The game is gone and a kept one is there: the player who has forgotten
+/// the first message is told where.
+#[test]
+fn entering_with_no_save_names_the_games_kept_aside() {
+    let mut s = at_menu("kept-before");
+    put(&s, "persistent.nvs", DAMAGED);
+    s.command(space_centre());
+    let mut next = at_menu("kept-before-next");
+    let kept = holding(&saves_dir(&s), DAMAGED)[0].clone();
+    std::fs::copy(saves_dir(&s).join(&kept), saves_dir(&next).join(&kept)).unwrap();
+    next.command(space_centre());
+    assert!(must_read(&next).contains(&kept));
+    // With nothing kept there is nothing to say.
+    let mut first = at_menu("kept-none");
+    first.command(space_centre());
+    assert!(notices(&first).is_empty());
 }
 
 /// Quicksaves and named saves are no different.
@@ -233,6 +415,10 @@ fn a_save_asked_for_does_not_replace_one_that_does_not_open() {
     let mut s = at_menu("asked-for");
     let dir = saves_dir(&s);
     s.command(space_centre());
+    // A save asked for replaces a sound one, as it says.
+    std::fs::write(dir.join("quicksave.nvs"), a_save(false, 1234.0)).unwrap();
+    s.command(quicksave());
+    assert!(notices(&s).is_empty());
     for (file, op) in [("quicksave.nvs", quicksave()), ("mine.nvs", Op::SaveAs(cp::SaveAs { name: "mine".into() }))] {
         let damaged = [DAMAGED, file.as_bytes()].concat();
         std::fs::write(dir.join(file), &damaged).unwrap();

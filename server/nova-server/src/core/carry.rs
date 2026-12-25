@@ -34,11 +34,14 @@
 //!   hold a file saved after the load. Replay writes them into its own data
 //!   directory, with their modification times, before its first input
 //!   (`journal::replay`).
-//! - in the same way, the files in the saves directory that a later save
-//!   would find in its way (`Carried.saves`, [`Core::save_files_carried`]):
-//!   what `write_save` does about them, and tells the player, is then the
-//!   same in the replay's own directory. That a file is there which this
-//!   server can open changes no output, so it is not carried.
+//! - in the same way, the files in the saves directory that the load or a
+//!   later save would find in its way (`Carried.saves`,
+//!   [`Core::save_files_carried`]): what is done about them, and the player
+//!   told, is then the same in the replay's own directory. That any other
+//!   save is there changes no output, so it is not carried. What another
+//!   program does to the files after the load is no input, and is not
+//!   replayed; but a save it puts in the place of `persistent` begins a
+//!   journal of its own when it is entered.
 //!
 //! Not carried:
 //! - `cfg`: the header's `config`; `catalog`: its `catalog`; `bodies`: from
@@ -69,8 +72,9 @@
 //! - `ground_changes`: dropped by a load, and there are none before a game.
 //! - `aero`: models kept by what they were built from; a rebuild is the
 //!   same bits (the spec's choice).
-//! - `openable_saves`: which files need no second look, which changes what
-//!   a save costs and never what it does; each is looked at again.
+//! - `own_saves`: of the files, not of the simulation. A save of the
+//!   server's own is not in the replay's directory, and one that is not its
+//!   own is carried there and is not the replay's own either.
 //! - `held_save`: a restored core's, consumed by its first input.
 //! - `journal_file`: the network layer's (`set_journal_file`), named on
 //!   Status only; a replay records no journal.
@@ -205,7 +209,7 @@ impl Core {
             .into_iter()
             .filter_map(|path| {
                 let file = path.file_name()?.to_string_lossy().into_owned();
-                let bytes = if save::is_aside(&file, "nvc") {
+                let bytes = if save::aside_number(&file, "nvc").is_some() {
                     Vec::new()
                 } else if path.extension().is_some_and(|x| x == "nvc") {
                     std::fs::read(&path).unwrap_or_else(|_| DOES_NOT_OPEN.to_vec())
@@ -222,22 +226,22 @@ impl Core {
             .collect()
     }
 
-    /// The files in the saves directory a save would find in its way, in
-    /// name order (see the module).
-    pub(super) fn save_files_carried(&mut self) -> Vec<pj::SaveFileCarried> {
-        let mut files: Vec<String> = match std::fs::read_dir(self.save_dir()) {
-            Ok(dir) => dir.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
-            Err(_) => Vec::new(),
-        };
-        files.sort();
-        files
+    /// The files in the saves directory the load or a save would find in its
+    /// way, in name order (see the module). `new_game`: the load begins one,
+    /// which keeps the old game's aside whatever they are.
+    pub(super) fn save_files_carried(&self, new_game: bool) -> Vec<pj::SaveFileCarried> {
+        self.save_files()
             .into_iter()
             .filter_map(|file| {
-                if save::is_aside(&file, "nvs") {
+                if save::aside_number(&file, "nvs").is_some() {
                     return Some(pj::SaveFileCarried { file, bytes: Vec::new() });
                 }
                 let name = file.strip_suffix(".nvs").filter(|n| save::valid_name(n))?;
-                self.save_opens(name).err()?;
+                let moved = new_game && GAME_SAVES.contains(&name);
+                let in_the_way = !self.is_own_save(name) && (name == PERSISTENT || self.save_opens(name).is_err());
+                if !(moved || in_the_way) {
+                    return None;
+                }
                 let bytes = std::fs::read(self.save_path(name)).unwrap_or_else(|_| DOES_NOT_OPEN.to_vec());
                 Some(pj::SaveFileCarried { file, bytes })
             })

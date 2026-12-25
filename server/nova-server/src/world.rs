@@ -385,6 +385,10 @@ pub struct Part {
     /// What the catalogue says this part is; `None` if it does not know the
     /// name (then the part has no mass and does nothing).
     pub def: Option<Arc<PartDef>>,
+    /// For a part with no `def`: its state as the save it was loaded from
+    /// has it, saved again as it was, so that nothing is lost by the time
+    /// the definition is back.
+    pub unknown_state: Option<Box<nova_proto::save::PartState>>,
     /// Rest pose and attachment, carried for the client.
     pub placement: Placement,
     pub tanks: Vec<Tank>,
@@ -1817,6 +1821,7 @@ impl World {
                     empty: false,
                 }),
                 // Its age counts from its first moment in flight.
+                unknown_state: None,
                 rtg_since: pd.rtg_half_life.map(|_| ut),
                 // It starts cold (THERM-4).
                 rtg_heat: pd.rtg_heat.as_ref().map(|_| Level::constant(ut, 0.0)),

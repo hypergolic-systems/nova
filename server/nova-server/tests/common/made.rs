@@ -36,7 +36,7 @@ impl Rig {
 
     pub fn open(data_dir: PathBuf, workers: usize) -> Rig {
         let mut rig = Rig::bare(data_dir, workers, true, true);
-        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        rig.begin();
         rig
     }
 
@@ -44,8 +44,16 @@ impl Rig {
     pub fn with_moho(data_dir: PathBuf, workers: usize) -> Rig {
         let mut rig = Rig::bare(data_dir, workers, true, true);
         rig.command(cp::command::Op::ReportInstall(install_with_moho(Catalog::builtin())));
-        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        rig.begin();
         rig
+    }
+
+    /// A new game, but over another server's quicksave: that is there to be
+    /// loaded, and a new game would keep it aside.
+    fn begin(&mut self) {
+        if !self.core.data_dir().join("saves/quicksave.nvs").exists() {
+            self.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        }
     }
 
     /// A server and its client in the main menu, with no game.

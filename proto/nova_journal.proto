@@ -213,10 +213,11 @@ message Carried {
   // One that could not be read is carried as bytes that do not open, one
   // set aside (save::set_aside) as its name alone.
   repeated CraftFileCarried crafts = 50;
-  // The files in `<data dir>/saves` that a save asked for later would find
-  // in its way, as they were at the load: those the server cannot open, and
-  // those set aside, whose names are taken. A replay writes them as it does
-  // the crafts; every other save is simply absent there.
+  // The files in `<data dir>/saves` that the load, or a save after it, finds
+  // in its way, as they were before the load: those the server cannot open,
+  // a `persistent` that is not its own, the old game's when a new one
+  // begins, and those set aside, whose names are taken. A replay writes them
+  // as it does the crafts; every other save is simply absent there.
   repeated SaveFileCarried saves = 60;
 }
 

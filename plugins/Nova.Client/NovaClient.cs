@@ -834,6 +834,7 @@ namespace Nova.Client {
       ShowFailure();
       ReportInstall();
       Converge();
+      ShowNotices();
       SyncEditor();
       PollEditorState();
       KeepStockFlightUiHidden();

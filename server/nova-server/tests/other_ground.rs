@@ -87,6 +87,8 @@ fn a_world_is_refused_over_the_other_ground() {
         assert!(other.recorder.as_ref().unwrap().sink.journals.is_empty(), "and no journal begins");
 
         other.command(Op::NewGame(cp::NewGame::default()));
+        // The new game kept the old one's quicksave aside.
+        std::fs::copy(saves_dir(&made).join("quicksave.nvs"), saves_dir(&other).join("quicksave.nvs")).unwrap();
         launch(&mut other);
         let playing = nova_server::save::encode(other.core.world());
         assert_refused(&ask(&mut other, Op::Quickload(cp::Quickload::default())), nova, "quickloaded");

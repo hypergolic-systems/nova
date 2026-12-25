@@ -103,7 +103,11 @@ impl Rig {
         rig.control(cp::client_to_server::Kind::Hello(cp::Hello { protocol: cp::PROTOCOL, ..Default::default() }));
         rig.feed(Input::TopicOpened(UI));
         rig.feed(Input::Topic(UI, tp::ClientMessage { kind: Some(tp::client_message::Kind::Hello(tp::Hello { protocol: tp::PROTOCOL, ..Default::default() })) }));
-        rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        // Over another server's quicksave there is that to load, which a
+        // new game would keep aside.
+        if !rig.core.data_dir().join("saves/quicksave.nvs").exists() {
+            rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
+        }
         rig.command(cp::command::Op::ReportPartGeometry(geometry()));
         rig
     }

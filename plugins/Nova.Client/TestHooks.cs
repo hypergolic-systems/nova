@@ -377,6 +377,24 @@ namespace Nova.Client {
         // ---- The world beyond the flight scene ------------------------------
         case "ksp_vessels": return HookKspVessels();
         case "tracking": return HookTracking();
+        // What the player has before them now, in stock's own objects: the
+        // text of each popup dialog, and the messages on the screen.
+        case "on_screen": {
+          var dialogs = new List<object>();
+          foreach (PopupDialog dialog in UnityEngine.Object.FindObjectsOfType<PopupDialog>()) {
+            var text = new List<string>();
+            foreach (TMPro.TextMeshProUGUI t in dialog.GetComponentsInChildren<TMPro.TextMeshProUGUI>())
+              if (t.isActiveAndEnabled) text.Add(t.text);
+            dialogs.Add(string.Join("\n", text.ToArray()));
+          }
+          var messages = new List<object>();
+          if (ScreenMessages.Instance != null)
+            foreach (ScreenMessage m in ScreenMessages.Instance.ActiveMessages)
+              if (m.textInstance != null && m.textInstance.isActiveAndEnabled) messages.Add(m.textInstance.text.text);
+          return new Dictionary<string, object> { ["dialogs"] = dialogs, ["messages"] = messages };
+        }
+        // The main menu's Start Game.
+        case "start_game": EnterGame(); return true;
         case "notices": return new List<object>(notices.ToArray());
         // What is holding stock's controls (time warp among them) locked.
         case "input_locks": {
