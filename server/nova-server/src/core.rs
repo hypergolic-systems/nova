@@ -2877,7 +2877,9 @@ impl Core {
                 // takes its place.
                 Ok((Err(e @ save::SaveError::OtherGround { .. }), _)) => {
                     log::warn!(target: "save", "{} is refused: {e}", path.display());
-                    return Outcome::new(cp::Status::Refused, format!("{e}\n\nTo start a new game instead, move the file {} away.", path.display()));
+                    // The whole folder: the new game would write its quicksave over the old one's.
+                    let saves = path.parent().unwrap_or(&path);
+                    return Outcome::new(cp::Status::Refused, format!("{e}\n\nTo start a new game instead, move the folder {} away.", saves.display()));
                 }
                 Ok((Err(e), bytes)) => {
                     log::error!(target: "save", "could not load {}: {e}; starting a fresh game", path.display());

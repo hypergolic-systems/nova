@@ -45,8 +45,12 @@ fn ask(s: &mut Session, op: Op) -> cp::CommandResult {
 /// It says which ground the world is of, and the setting that opens it.
 fn assert_refused(r: &cp::CommandResult, made_on_nova: bool, what: &str) {
     assert_eq!(r.status, cp::Status::Refused as i32, "{what}: {}", r.message);
-    let (whose, setting) = if made_on_nova { ("made on Nova's terrain", "unset NOVA_TERRAIN") } else { ("made on KSP's terrain", "NOVA_TERRAIN=ksp") };
-    assert!(r.message.contains(whose) && r.message.contains(setting), "{what}: {}", r.message);
+    // KSP's setting, and that of a server started by hand, which may have
+    // been given either as the variable or as the option.
+    let says: &[&str] = if made_on_nova { &["made on Nova's terrain", "without NOVA_TERRAIN in", "without NOVA_TERRAIN and --terrain"] } else { &["made on KSP's terrain", "with NOVA_TERRAIN=ksp in", "with --terrain ksp"] };
+    for part in says {
+        assert!(r.message.contains(part), "{what}: {part}: {}", r.message);
+    }
 }
 
 /// By every way in, whether or not anything stands on its ground, and
@@ -94,6 +98,43 @@ fn a_world_is_refused_over_the_other_ground() {
         assert_eq!(same.core.world().vessels.len(), landed as usize);
         same.command(Op::Quickload(cp::Quickload::default()));
         same.command(Op::LoadGame(cp::LoadGame { name: "kept".into() }));
+    }
+}
+
+/// The refusal's advice, followed to the letter, starts a new game and costs
+/// the player nothing of the old one, whatever is saved in the new.
+#[test]
+fn the_way_to_a_new_game_keeps_every_save_of_the_other_ground() {
+    for nova in [false, true] {
+        let mut made = server(&format!("other-ground-advice-{nova}-made"), nova);
+        made.command(Op::NewGame(cp::NewGame::default()));
+        made.command(Op::Quicksave(cp::Quicksave::default()));
+        made.command(Op::SaveAs(cp::SaveAs { name: "kept".into() }));
+        made.command(Op::SaveAs(cp::SaveAs { name: "persistent".into() }));
+        let mut s = server(&format!("other-ground-advice-{nova}"), !nova);
+        let dir = saves_dir(&s);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in std::fs::read_dir(saves_dir(&made)).unwrap() {
+            let f = f.unwrap();
+            std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        }
+        let refusal = ask(&mut s, space_centre()).message;
+        let moved = refusal.split("move the folder ").nth(1).and_then(|r| r.strip_suffix(" away.")).unwrap_or_else(|| panic!("no folder to move: {refusal}"));
+        let old = dir.with_file_name("old-saves");
+        std::fs::rename(moved, &old).unwrap();
+
+        s.command(space_centre());
+        launch(&mut s);
+        for op in [Op::Quicksave(cp::Quicksave::default()), Op::SaveAs(cp::SaveAs { name: "kept".into() })] {
+            s.command(op);
+        }
+        s.core.save_persistent();
+        for name in ["persistent.nvs", "quicksave.nvs", "kept.nvs"] {
+            assert_eq!(std::fs::read(old.join(name)).unwrap(), std::fs::read(saves_dir(&made).join(name)).unwrap(), "{name} is as it was");
+            assert!(dir.join(name).is_file(), "the new game has its own {name}");
+        }
+        s.command(Op::Quickload(cp::Quickload::default()));
+        assert_eq!(s.core.world().vessels.len(), 1, "and it is the new game's");
     }
 }
 
