@@ -2301,6 +2301,27 @@ fn saves_holding(saves: &Path, bytes: &[u8]) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// The server's saves directory of an install this harness made, and of no
+/// other: what is in another's is somebody's games.
+fn harness_saves(ksp_dir: &Path) -> Result<PathBuf> {
+    if !ksp_dir.join(crate::clone::MARKER).is_file() {
+        bail!("{} is not an install the harness made: this scenario puts damaged saves in the place of its games", ksp_dir.display());
+    }
+    let saves = ksp_dir.join("NovaData/saves");
+    std::fs::create_dir_all(&saves)?;
+    Ok(saves)
+}
+
+/// Move what is at `path`, if anything is, to a free name beside it.
+fn keep_aside(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let to = (1..).map(|n| PathBuf::from(format!("{}.harness-{n}", path.display()))).find(|p| !p.exists()).context("no free name")?;
+    std::fs::rename(path, to)?;
+    Ok(())
+}
+
 fn damaged_save(ctx: &mut Ctx) -> Result<()> {
     const DIALOG: &str = "Nothing of the old one was deleted";
     let shown = |ctx: &mut Ctx| -> Result<Option<String>> {
@@ -2308,13 +2329,14 @@ fn damaged_save(ctx: &mut Ctx) -> Result<()> {
         Ok(screen["dialogs"].as_array().and_then(|a| a.iter().filter_map(Value::as_str).find(|t| t.contains(DIALOG)).map(str::to_string)))
     };
     ready(ctx)?;
-    // Another run's are of no interest, and would only add to the names.
-    let saves = ctx.ksp.ksp_dir.join("NovaData/saves");
-    let _ = std::fs::remove_dir_all(&saves);
-    std::fs::create_dir_all(&saves)?;
-    let (game, quick) = (b"\xff\xffnot a save".as_slice(), b"\xff\xffnor this".as_slice());
-    std::fs::write(saves.join("persistent.nvs"), game)?;
-    std::fs::write(saves.join("quicksave.nvs"), quick)?;
+    let saves = harness_saves(&ctx.ksp.ksp_dir)?;
+    // This run's own bytes: what an earlier one left is not taken for them.
+    let run = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let (game, quick) = (format!("not a save {run}").into_bytes(), format!("nor this {run}").into_bytes());
+    for (file, bytes) in [("persistent.nvs", &game), ("quicksave.nvs", &quick)] {
+        keep_aside(&saves.join(file))?;
+        std::fs::write(saves.join(file), bytes)?;
+    }
 
     ctx.step("Start Game, as the main menu's button does it");
     nova(ctx, "start_game", json!({}))?;
@@ -2322,10 +2344,12 @@ fn damaged_save(ctx: &mut Ctx) -> Result<()> {
     wait_status(ctx, "the space centre's desired world to be applied", 30, |s| s["desired_applied"] == true && f(&s["epoch"]) > 0.0)?;
     let text = shown(ctx)?.unwrap_or_default();
     ctx.check(!text.is_empty(), format!("the player has the news before them in the space centre: {text:?}"))?;
-    for (what, bytes) in [("game", game), ("quicksave", quick)] {
+    for (what, bytes) in [("game", &game), ("quicksave", &quick)] {
         let kept = saves_holding(&saves, bytes)?;
         ctx.check(kept.len() == 1 && text.contains(&kept[0]), format!("the old {what} is kept, and the dialog names its file: {kept:?}"))?;
     }
+    let modal = nova(ctx, "on_screen", json!({}))?["modal"].clone();
+    ctx.check(modal == false, "it locks none of the game's controls")?;
     std::thread::sleep(Duration::from_secs(10));
     let up = shown(ctx)?;
     ctx.check(up.is_some(), "it does not go away by itself")?;
@@ -2342,7 +2366,11 @@ fn damaged_save(ctx: &mut Ctx) -> Result<()> {
     command_ok(ctx, "request_scene", "request_scene", json!({"scene": "SPACECENTER"}))?;
     ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
     let up = shown(ctx)?;
-    ctx.check(up.is_none(), "and does not come back in the next scene")
+    ctx.check(up.is_none(), "and does not come back in the next scene")?;
+    for file in saves_holding(&saves, &game)?.into_iter().chain(saves_holding(&saves, &quick)?) {
+        std::fs::remove_file(saves.join(file))?;
+    }
+    Ok(())
 }
 
 fn server_lost(ctx: &mut Ctx) -> Result<()> {

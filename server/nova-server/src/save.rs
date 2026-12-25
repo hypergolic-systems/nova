@@ -1188,9 +1188,35 @@ pub fn aside_number(file: &str, extension: &str) -> Option<u32> {
 /// Keep the file at `path` under a new name beside it (the first number
 /// free), replacing nothing: that name. On an error it is where it was.
 pub fn set_aside(path: &Path, why: Aside) -> std::io::Result<String> {
-    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
     // A look first, so that a missing file claims no name.
     let is_dir = fs::symlink_metadata(path)?.is_dir();
+    let (kept, to) = claim_beside(path, why, is_dir)?;
+    match fs::rename(path, &to) {
+        Ok(()) => Ok(kept),
+        Err(e) => {
+            let _ = if is_dir { fs::remove_dir(&to) } else { fs::remove_file(&to) };
+            Err(e)
+        }
+    }
+}
+
+/// Write a save under a name beside `path`, as [`set_aside`] names the file
+/// there, which stays as it is: that name.
+pub fn write_beside(path: &Path, why: Aside, bytes: &[u8]) -> Result<String, SaveError> {
+    fs::create_dir_all(path.parent().unwrap_or(Path::new(""))).map_err(SaveError::Io)?;
+    let (kept, to) = claim_beside(path, why, false).map_err(SaveError::Io)?;
+    match write_atomic(&to, bytes) {
+        Ok(()) => Ok(kept),
+        Err(e) => {
+            let _ = fs::remove_file(&to);
+            Err(e)
+        }
+    }
+}
+
+/// The first free name beside `path`, taken by an empty file (or directory).
+fn claim_beside(path: &Path, why: Aside, is_dir: bool) -> std::io::Result<(String, std::path::PathBuf)> {
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
     for n in 1..=u32::MAX {
         let kept = format!("{name}{}{n}", why.suffix());
         let to = path.with_file_name(&kept);
@@ -1198,17 +1224,10 @@ pub fn set_aside(path: &Path, why: Aside) -> std::io::Result<String> {
         // there: made anew, it is nobody else's.
         let claimed = if is_dir { fs::create_dir(&to) } else { fs::File::create_new(&to).map(drop) };
         match claimed {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Ok(()) => return Ok((kept, to)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
-        return match fs::rename(path, &to) {
-            Ok(()) => Ok(kept),
-            Err(e) => {
-                let _ = if is_dir { fs::remove_dir(&to) } else { fs::remove_file(&to) };
-                Err(e)
-            }
-        };
     }
     Err(std::io::ErrorKind::AlreadyExists.into())
 }

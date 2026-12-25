@@ -163,6 +163,11 @@ fn supply_limited(v: &Vessel, roster: &[world::Kerbal], ut: f64) -> bool {
     })
 }
 
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).into()
+}
+
 /// The real-time channel's session key for the `n`th Welcome of this
 /// server: from its instance (random at each start) and token, so that
 /// nobody who cannot read the Welcome can guess it, and the same inputs
@@ -950,6 +955,10 @@ pub struct Core {
     /// written, by name, and their files' stamps then
     /// ([`Core::is_own_save`]).
     own_saves: BTreeMap<String, save::Stamp>,
+    /// The game as it was last saved without being asked for, by the hash
+    /// of its save: whether it is safe as it stands
+    /// ([`Core::leave_the_save_put_there`]). `None` from a load on.
+    saved_as: Option<[u8; 32]>,
     /// The replay's tracer (`nova-server replay --trace`): absent in a live
     /// server. Write-only: nothing the core does reads it.
     trace: Option<Box<Tracer>>,
@@ -1105,6 +1114,7 @@ impl Core {
             out: Output::default(),
             held_save: None,
             own_saves: BTreeMap::new(),
+            saved_as: None,
         }
     }
 
@@ -2639,6 +2649,7 @@ impl Core {
         // stays, with what the new one brings.
         let kept = std::mem::take(&mut self.world.terrain);
         self.world = world;
+        self.saved_as = None;
         self.ground_changes.clear();
         self.follow_edits();
         for (k, q) in kept {
@@ -2896,22 +2907,30 @@ impl Core {
             .then(|| Outcome::new(cp::Status::Refused, "There is a saved game: enter it from the main menu first."))
     }
 
-    /// The one way a save is written. It never replaces a file this server
+    /// The game's save as it stands: the whole world at one UT.
+    fn encode_save(&mut self) -> Vec<u8> {
+        self.change_ground(true);
+        self.catch_up();
+        self.solve_dirty();
+        self.world.settle(&self.bodies);
+        self.physics.prune_terrain(&mut self.world, &self.bodies);
+        save::encode(&self.world)
+    }
+
+    /// The one way a save is written in its place. It never replaces a file this server
     /// could not open ([`Core::make_way_for_save`]), however the game being
     /// saved was come to.
     fn write_save(&mut self, name: &str) -> Outcome {
         if let Err(refused) = self.make_way_for_save(name) {
             return refused;
         }
-        // A save is the whole world at one UT.
-        self.change_ground(true);
-        self.catch_up();
-        self.solve_dirty();
-        self.world.settle(&self.bodies);
-        self.physics.prune_terrain(&mut self.world, &self.bodies);
+        let bytes = self.encode_save();
         let path = self.save_path(name);
-        match save::write_atomic(&path, &save::encode(&self.world)) {
+        match save::write_atomic(&path, &bytes) {
             Ok(()) => {
+                if name == PERSISTENT {
+                    self.saved_as = Some(sha256(&bytes));
+                }
                 log::info!(target: "save", "saved {} at UT {:.3}", path.display(), self.world.ut);
                 self.own_saves.insert(name.to_string(), save::stamp(&path));
                 Outcome::ok()
@@ -2929,9 +2948,50 @@ impl Core {
     /// Write the single persistent save (`persistent.nvs`) if a game has been
     /// entered or loaded on this server. Replaced by named saves in issue #137.
     pub fn save_persistent(&mut self) {
-        if !self.in_game {
-            return;
+        if self.in_game && !(self.world.scene == Scene::MainMenu && self.leave_the_save_put_there()) {
+            self.autosave();
         }
+    }
+
+    /// With KSP at its main menu, a sound `persistent` that is not the
+    /// server's is the game the player is about to enter, in this session
+    /// or the next: it stays, and nothing is saved over it. The game that
+    /// was being played was saved on the way to the menu, in the place the
+    /// player has put the other; if it was not, or has changed since, it is
+    /// kept under another name. Whether there is such a file.
+    fn leave_the_save_put_there(&mut self) -> bool {
+        if self.is_own_save(PERSISTENT) || !self.save_exists(PERSISTENT) || !matches!(self.save_opens(PERSISTENT), Ok(()) | Err(save::SaveError::OtherGround { .. })) {
+            return false;
+        }
+        let path = self.save_path(PERSISTENT);
+        log::info!(target: "save", "{} was put there by another program, and is left as it is", path.display());
+        let bytes = self.encode_save();
+        let hash = sha256(&bytes);
+        if self.saved_as == Some(hash) {
+            return true;
+        }
+        match save::write_beside(&path, save::Aside::Old, &bytes) {
+            Ok(kept) => {
+                log::info!(target: "save", "the game that was being played is kept as {kept}");
+                self.saved_as = Some(hash);
+                self.must_read(format!(
+                    "The save persistent.nvs was not written by the game you were playing, and was left as it is. The game you were playing is kept as {kept} in Nova's saves folder.\n\n{}",
+                    how_to_go_back(&kept)
+                ));
+            }
+            Err(e) => {
+                log::error!(target: "save", "the game that was being played could not be kept beside {}: {e}", path.display());
+                self.must_read(format!(
+                    "The game you were playing was not saved: persistent.nvs in Nova's saves folder is another game, which was left as it is, and yours could not be written beside it ({e}). See that the disk has room and the folder can be written to; it is tried again when KSP is closed."
+                ));
+            }
+        }
+        true
+    }
+
+    /// Save the game being played, or the one that has just taken its
+    /// place, as `persistent`.
+    fn autosave(&mut self) {
         // Nobody asked for this one, so nobody is answered: a player whose
         // game is not being saved is told.
         let outcome = self.write_save(PERSISTENT);
@@ -2971,7 +3031,7 @@ impl Core {
                 self.begin_journal(kind, bytes, false);
                 self.replace_world(world);
                 if name != PERSISTENT {
-                    self.save_persistent();
+                    self.autosave();
                 }
                 Outcome::ok()
             }
@@ -3016,7 +3076,7 @@ impl Core {
                     world.terrain.entry(*k).or_insert_with(|| q.clone());
                 }
                 self.replace_world(world);
-                self.save_persistent();
+                self.autosave();
                 Outcome::ok()
             }
             Err(e @ save::SaveError::OtherGround { .. }) => Outcome::new(cp::Status::Refused, e.to_string()),
@@ -3105,6 +3165,12 @@ impl Core {
                 // well open: no fresh game takes its place.
                 Err(e) => {
                     log::error!(target: "save", "could not read {}: {e}", path.display());
+                    if replaced {
+                        return Outcome::new(
+                            cp::Status::Refused,
+                            format!("{} is no longer the save of the game you were playing, and could not be read ({e}). Nothing has been changed. Try again, or go on with the game you were playing: move that file away and start the game.", path.display()),
+                        );
+                    }
                     return Outcome::new(
                         cp::Status::Refused,
                         format!("Your game could not be read from {} ({e}). Nothing has been changed. Try again; if it goes on, see that the file can be read.", path.display()),
@@ -3113,6 +3179,9 @@ impl Core {
                 // Nor for this one: it is sound.
                 Ok((Err(e @ save::SaveError::OtherGround { .. }), _)) => {
                     log::warn!(target: "save", "{} is refused: {e}", path.display());
+                    if replaced {
+                        return Outcome::new(cp::Status::Refused, format!("{e}\n\nTo go on with the game you were playing instead, move the file {} away and start the game.", path.display()));
+                    }
                     // The whole folder: the new game would write its quicksave over the old one's.
                     let saves = path.parent().unwrap_or(&path);
                     return Outcome::new(cp::Status::Refused, format!("{e}\n\nTo start a new game instead, move the folder {} away.", saves.display()));
@@ -3163,7 +3232,7 @@ impl Core {
             self.must_read(news);
         }
         if entering || changed {
-            self.save_persistent();
+            self.autosave();
         }
         Outcome::ok()
     }
@@ -4521,7 +4590,7 @@ impl Core {
                 if let Some(news) = news {
                     self.must_read(news);
                 }
-                self.save_persistent();
+                self.autosave();
                 Outcome::ok()
             }
             Op::LoadGame(g) => {

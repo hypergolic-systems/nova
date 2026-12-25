@@ -37,12 +37,13 @@ namespace Nova.Client {
       }
     }
 
-    // It takes no input lock and does not pause the game, and it outlives
-    // the scene: it goes when the player closes it.
+    // Not modal: a modal dialog of stock's locks the UI (UI_DIALOGS) while
+    // it is up. This one takes no input lock and does not pause the game,
+    // and it outlives the scene: it goes when the player closes it.
     void ShowNoticeDialog(string text) {
       unread = noticeDialog != null ? unread + "\n\n" + text : text;
       // Stock closes the one of the same name.
-      noticeDialog = PopupDialog.SpawnPopupDialog(new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), "NovaNotice", "Nova", unread, "OK", true, HighLogic.UISkin);
+      noticeDialog = PopupDialog.SpawnPopupDialog(new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), "NovaNotice", "Nova", unread, "OK", true, HighLogic.UISkin, isModal: false);
     }
   }
 }

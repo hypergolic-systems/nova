@@ -75,6 +75,8 @@
 //! - `own_saves`: of the files, not of the simulation. A save of the
 //!   server's own is not in the replay's directory, and one that is not its
 //!   own is carried there and is not the replay's own either.
+//! - `saved_as`: of the game before a load, which drops it; there is none
+//!   before a game.
 //! - `held_save`: a restored core's, consumed by its first input.
 //! - `journal_file`: the network layer's (`set_journal_file`), named on
 //!   Status only; a replay records no journal.

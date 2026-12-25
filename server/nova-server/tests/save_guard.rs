@@ -297,11 +297,7 @@ fn the_old_games_quicksave_is_kept_and_can_be_gone_back_to() {
             s
         } else {
             goodbye(&mut s);
-            let next = at_menu("old-quicksave-next");
-            for e in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap()) {
-                std::fs::copy(e.path(), saves_dir(&next).join(e.file_name())).unwrap();
-            }
-            next
+            next_server(&s, "old-quicksave-next")
         };
         std::fs::rename(saves_dir(&s).join(&kept[0]), saves_dir(&s).join("persistent.nvs")).unwrap();
         s.command(space_centre());
@@ -338,8 +334,23 @@ fn a_save_put_there_at_the_main_menu_is_the_game_entered() {
     s.command(main_menu());
     let other = a_save(true, 1000.0);
     put(&s, "persistent.nvs", &other);
-    assert_eq!(ask(&mut s, space_centre()).status, cp::Status::Refused as i32);
+    let r = ask(&mut s, space_centre());
+    assert_eq!(r.status, cp::Status::Refused as i32);
     assert_eq!(holding(&dir, &other), ["persistent.nvs"]);
+    // Moved away, as the answer says, there is no new game: the one there
+    // was goes on.
+    assert!(!r.message.contains("new game") && r.message.contains("the game you were playing"), "{}", r.message);
+    std::fs::remove_file(dir.join("persistent.nvs")).unwrap();
+    // So too for one that cannot be read.
+    std::fs::create_dir(dir.join("persistent.nvs")).unwrap();
+    let r = ask(&mut s, space_centre());
+    assert_eq!(r.status, cp::Status::Refused as i32);
+    assert!(!r.message.contains("Your game could not") && r.message.contains("the game you were playing"), "{}", r.message);
+    std::fs::remove_dir(dir.join("persistent.nvs")).unwrap();
+    let epoch = s.core.epoch();
+    s.command(space_centre());
+    assert_eq!((s.core.epoch(), s.core.ut()), (epoch, 1234.0));
+    s.command(main_menu());
 
     // One that does not open is kept, and the game there is goes on.
     put(&s, "persistent.nvs", DAMAGED);
@@ -347,6 +358,60 @@ fn a_save_put_there_at_the_main_menu_is_the_game_entered() {
     s.command(space_centre());
     assert_eq!(s.core.epoch(), epoch);
     assert!(must_read(&s).contains(&holding(&dir, DAMAGED)[0]));
+}
+
+/// A server started anew on the saves of another.
+fn next_server(s: &Session, name: &str) -> Session {
+    let next = at_menu(name);
+    for e in std::fs::read_dir(saves_dir(s)).unwrap().map(|e| e.unwrap()) {
+        std::fs::copy(e.path(), saves_dir(&next).join(e.file_name())).unwrap();
+    }
+    next
+}
+
+/// The same backup, but KSP is closed (or its connection drops) before the
+/// player starts the game: the next session enters it.
+#[test]
+fn a_save_put_there_at_the_main_menu_is_the_next_sessions_game() {
+    let backup = a_save(false, 1234.0);
+    for dropped in [false, true] {
+        let mut s = at_menu(&format!("backup-closed-{dropped}"));
+        s.command(space_centre());
+        s.command(main_menu());
+        put(&s, "persistent.nvs", &backup);
+        if dropped {
+            s.feed(Input::ControlClosed(common::session::KSP));
+            s.core.save_persistent();
+        } else {
+            goodbye(&mut s);
+        }
+        assert_eq!(holding(&saves_dir(&s), &backup), ["persistent.nvs"], "dropped: {dropped}");
+        // The game that was left was saved on the way to the menu, over
+        // which the player put this one: there is no more of it to keep.
+        assert_eq!(std::fs::read_dir(saves_dir(&s)).unwrap().count(), 1);
+        let mut next = next_server(&s, &format!("backup-closed-{dropped}-next"));
+        next.command(space_centre());
+        assert_eq!(next.core.ut(), 1234.0, "dropped: {dropped}");
+    }
+}
+
+/// The game being played was never saved as it stands (here a vessel was put
+/// into it at the menu): it is kept too, once, beside the one put there.
+#[test]
+fn a_game_not_saved_on_the_way_to_the_menu_is_kept_beside_the_one_put_there() {
+    let mut s = at_menu("backup-unsaved");
+    s.command(space_centre());
+    s.command(main_menu());
+    s.command(dev_place());
+    let backup = a_save(false, 1234.0);
+    put(&s, "persistent.nvs", &backup);
+    goodbye(&mut s);
+    s.core.save_persistent();
+    assert_eq!(holding(&saves_dir(&s), &backup), ["persistent.nvs"]);
+    let others: Vec<String> = std::fs::read_dir(saves_dir(&s)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|f| f != "persistent.nvs").collect();
+    assert_eq!(others, ["persistent.nvs.old-1"]);
+    let kept = nova_server::save::read_with(s.core.catalog(), &saves_dir(&s).join(&others[0])).unwrap();
+    assert_eq!(kept.vessels.len(), 1, "the game with the vessel in it");
 }
 
 /// The server saves a game by itself over its own file only.

@@ -391,7 +391,7 @@ namespace Nova.Client {
           if (ScreenMessages.Instance != null)
             foreach (ScreenMessage m in ScreenMessages.Instance.ActiveMessages)
               if (m.textInstance != null && m.textInstance.isActiveAndEnabled) messages.Add(m.textInstance.text.text);
-          return new Dictionary<string, object> { ["dialogs"] = dialogs, ["messages"] = messages };
+          return new Dictionary<string, object> { ["dialogs"] = dialogs, ["messages"] = messages, ["modal"] = InputLockManager.GetControlLock("UIMasterController:ModalDialog") != ControlTypes.None };
         }
         // The main menu's Start Game.
         case "start_game": EnterGame(); return true;
