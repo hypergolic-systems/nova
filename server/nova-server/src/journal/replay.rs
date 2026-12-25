@@ -16,7 +16,7 @@ impl Replay {
     /// A replay of `records`: the first must be the header, every other an
     /// input. The core runs on `cfg` (a replay's own data directory:
     /// [`super::recorded_config`] gives the recorded one on another), whose
-    /// saves and craft files are emptied and given the header's craft files
+    /// saves and craft files are emptied and given the header's files
     /// ([`prepare_data_dir`]): never give it a directory whose files matter.
     pub fn open(records: Vec<pj::Record>, cfg: Config) -> Result<Replay, String> {
         let mut records = records.into_iter();
@@ -36,8 +36,8 @@ impl Replay {
             super::input_from_proto(r)?;
         }
         inputs.reverse();
-        let crafts = header.carried.as_ref().map_or(&[][..], |c| &c.crafts[..]);
-        prepare_data_dir(&cfg.data_dir, crafts)?;
+        let (crafts, saves) = header.carried.as_ref().map_or((&[][..], &[][..]), |c| (&c.crafts[..], &c.saves[..]));
+        prepare_data_dir(&cfg.data_dir, crafts, saves)?;
         let core = Core::restore(cfg, &header)?;
         Ok(Replay { core, inputs, now: 0.0 })
     }
@@ -72,12 +72,13 @@ impl Replay {
 }
 
 /// Make `dir` the data directory the journal began in, as far as the core
-/// reads it after a load: no saves (`saves/`: persistent, quicksave, named
-/// saves; a load's bytes are the header's, and what is read later was
+/// reads it after a load: of the saves (`saves/`: persistent, quicksave,
+/// named saves) only those the header carried, which a save would find in
+/// its way (a load's bytes are the header's, and what is read later was
 /// written in the replay), and exactly the craft files the header carried,
 /// each with its modification time (which the craft list shows). An earlier
 /// replay into the same directory leaves nothing that changes this one.
-pub fn prepare_data_dir(dir: &std::path::Path, crafts: &[pj::CraftFileCarried]) -> Result<(), String> {
+pub fn prepare_data_dir(dir: &std::path::Path, crafts: &[pj::CraftFileCarried], saves: &[pj::SaveFileCarried]) -> Result<(), String> {
     for sub in ["saves", "crafts"] {
         let path = dir.join(sub);
         match std::fs::remove_dir_all(&path) {
@@ -86,22 +87,27 @@ pub fn prepare_data_dir(dir: &std::path::Path, crafts: &[pj::CraftFileCarried]) 
             Err(e) => return Err(format!("cannot empty {}: {e}", path.display())),
         }
     }
-    if crafts.is_empty() {
-        return Ok(());
+    for s in saves {
+        write_carried(&dir.join("saves"), &s.file, &s.bytes)?;
     }
-    let craft_dir = dir.join("crafts");
-    std::fs::create_dir_all(&craft_dir).map_err(|e| format!("cannot make {}: {e}", craft_dir.display()))?;
     for c in crafts {
-        // A name, never a path: nothing is written outside crafts/.
-        let name = std::path::Path::new(&c.file);
-        if name.components().count() != 1 || !matches!(name.components().next(), Some(std::path::Component::Normal(_))) {
-            return Err(format!("the craft file {:?} carried is not a file name", c.file));
-        }
-        let path = craft_dir.join(name);
-        let file = std::fs::File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        std::io::Write::write_all(&mut &file, &c.bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let (path, file) = write_carried(&dir.join("crafts"), &c.file, &c.bytes)?;
         let modified = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(u64::try_from(c.modified_unix_ns).unwrap_or(0));
         file.set_modified(modified).map_err(|e| format!("cannot date {}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// Write a file a header carried into `dir`, by its name.
+fn write_carried(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(std::path::PathBuf, std::fs::File), String> {
+    // A name, never a path: nothing is written outside `dir`.
+    let file_name = std::path::Path::new(name);
+    if file_name.components().count() != 1 || !matches!(file_name.components().next(), Some(std::path::Component::Normal(_))) {
+        return Err(format!("the file {name:?} carried is not a file name"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let path = dir.join(file_name);
+    let file = std::fs::File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    std::io::Write::write_all(&mut &file, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok((path, file))
 }

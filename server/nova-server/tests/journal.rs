@@ -553,25 +553,80 @@ fn fresh_entry_replays() {
     drop(replay);
 }
 
-/// A corrupt persistent save: the game starts fresh with a notice, and the
-/// journal (RESUME) carries the bytes that could not be read, so that the
-/// replay gives the notice too.
+/// What a command's answer told the player.
+fn told(s: &Session) -> Vec<String> {
+    let notice = |m: &cp::ServerToClient| match &m.kind {
+        Some(cp::server_to_client::Kind::Notice(n)) => Some(n.text.clone()),
+        _ => None,
+    };
+    s.outs.last().unwrap().control.iter().filter_map(|(_, m)| notice(m)).collect()
+}
+
+/// A corrupt persistent save: the game starts fresh with a notice naming
+/// the file it was kept as, and the journal (RESUME) carries the bytes that
+/// did not open and the names already taken beside them, so that the replay,
+/// in a directory of its own, gives the same notice.
 #[test]
 fn corrupt_persistent_replays() {
+    let space_centre = || cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 });
+    let corrupt = |s: &Session, bytes: &[u8]| {
+        let saves = session::saves_dir(s);
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(saves.join("persistent.nvs"), bytes).unwrap();
+    };
+    // An earlier server kept a save there under the first name.
+    let mut earlier = Session::new_journaled("journal-corrupt-persistent-earlier", builtin(), 1);
+    corrupt(&earlier, b"\xff\xffan older one");
+    earlier.command(space_centre());
+    let kept_before: Vec<_> = std::fs::read_dir(session::saves_dir(&earlier)).unwrap().map(|e| e.unwrap()).collect();
     let journals = record_and_replay("journal-corrupt-persistent", builtin, |s| {
         idle_at_menu(s);
-        let saves = s.core.data_dir().join("saves");
-        std::fs::create_dir_all(&saves).unwrap();
-        std::fs::write(saves.join("persistent.nvs"), b"\xff\xffnot a save").unwrap();
-        s.command(cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 }));
-        let noticed = s.outs.last().unwrap().control.iter().any(|(_, m)| matches!(&m.kind, Some(cp::server_to_client::Kind::Notice(_))));
-        assert!(noticed, "the player is told the save could not be loaded");
+        std::fs::create_dir_all(session::saves_dir(s)).unwrap();
+        for f in &kept_before {
+            std::fs::copy(f.path(), session::saves_dir(s).join(f.file_name())).unwrap();
+        }
+        corrupt(s, b"\xff\xffnot a save");
+        s.command(space_centre());
+        let (first, second) = (told(&earlier), told(s));
+        assert!(!first.is_empty() && !second.is_empty(), "the player is told");
+        assert_ne!(first, second, "each is kept under its own name");
         assert_new_games_kerbals(s);
         launch_dart(s);
         tick_for(s, 1.0);
     });
     assert_eq!(kinds(&journals), [pj::LoadKind::Resume]);
     assert!(matches!(&journals[0][0].kind, Some(pj::record::Kind::Header(h)) if h.save == b"\xff\xffnot a save"), "the bytes read");
+}
+
+/// What a save finds in the way of it is replayed too: a file that does not
+/// open is kept and the player told, the other ground's is not replaced,
+/// a craft file that does not open is kept.
+#[test]
+fn files_in_the_way_of_a_save_replay() {
+    let mut other = nova_server::world::World::new_game("Other");
+    other.nova_terrain = true;
+    let other = nova_server::save::encode(&other);
+    let journals = record_and_replay("journal-files-in-the-way", builtin, |s| {
+        let (saves, crafts) = (s.core.data_dir().join("saves"), s.core.data_dir().join("crafts"));
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::create_dir_all(&crafts).unwrap();
+        // One that cannot even be read (reading a directory fails).
+        std::fs::create_dir(saves.join("unread.nvs")).unwrap();
+        std::fs::write(saves.join("quicksave.nvs"), b"\xff\xffnot a save").unwrap();
+        std::fs::write(saves.join("other.nvs"), &other).unwrap();
+        std::fs::write(crafts.join("Doc.nvc"), b"\xff\xffnot a craft").unwrap();
+        idle_at_menu(s);
+        session::build(s, "Doc", &[("probeCore", None)]);
+        for _ in 0..2 {
+            s.command(cp::command::Op::SaveCraft(cp::SaveCraft { name: "Doc".into() }));
+            s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+            s.command(cp::command::Op::SaveAs(cp::SaveAs { name: "unread".into() }));
+            assert_eq!(s.status(cp::command::Op::SaveAs(cp::SaveAs { name: "other".into() })), cp::Status::Refused);
+        }
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        assert_eq!(s.status(cp::command::Op::SaveAs(cp::SaveAs { name: "other".into() })), cp::Status::Refused);
+    });
+    assert_eq!(kinds(&journals), [pj::LoadKind::NewGame, pj::LoadKind::Quickload]);
 }
 
 // ---- The replay's tracer ------------------------------------------------

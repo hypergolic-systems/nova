@@ -1103,6 +1103,11 @@ pub fn decode_with(catalog: &Catalog, bytes: &[u8]) -> Result<World, SaveError> 
 /// KSP's: every way into a game goes through here, and a world of the other
 /// ground is refused, whatever is in it.
 pub fn decode_on(catalog: &Catalog, bytes: &[u8], nova_terrain: bool) -> Result<World, SaveError> {
+    // No bytes at all are a message of defaults, KSP's ground among them: a
+    // file cut to nothing says nothing of its ground.
+    if bytes.is_empty() {
+        return invalid("the file is empty".to_string());
+    }
     let file = pb::SaveFile::decode(bytes).map_err(SaveError::Decode)?;
     if file.nova_terrain != nova_terrain {
         return Err(SaveError::OtherGround { nova: file.nova_terrain });
@@ -1137,6 +1142,53 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
         let _ = fs::remove_file(&tmp);
     }
     result.map_err(SaveError::Io)
+}
+
+/// What follows a file's whole name when it has been set aside, before a
+/// number. The name then ends in no extension the server looks for, so the
+/// file is never listed, opened or written to again.
+const ASIDE: &str = ".unreadable-";
+
+/// Whether `file` is the name [`set_aside`] gives a file of `extension`.
+pub fn is_aside(file: &str, extension: &str) -> bool {
+    file.rsplit_once(ASIDE).is_some_and(|(name, n)| name.ends_with(&format!(".{extension}")) && n.parse::<u32>().is_ok())
+}
+
+/// Keep the file at `path` under a new name beside it (the first number
+/// free), replacing nothing: that name. On an error it is where it was.
+pub fn set_aside(path: &Path) -> std::io::Result<String> {
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
+    // A look first, so that a missing file claims no name.
+    let is_dir = fs::symlink_metadata(path)?.is_dir();
+    for n in 1..=u32::MAX {
+        let kept = format!("{name}{ASIDE}{n}");
+        let to = path.with_file_name(&kept);
+        // The name is claimed before the rename, which would replace a file
+        // there: made anew, it is nobody else's.
+        let claimed = if is_dir { fs::create_dir(&to) } else { fs::File::create_new(&to).map(drop) };
+        match claimed {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        return match fs::rename(path, &to) {
+            Ok(()) => Ok(kept),
+            Err(e) => {
+                let _ = if is_dir { fs::remove_dir(&to) } else { fs::remove_file(&to) };
+                Err(e)
+            }
+        };
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// What tells whether a file has been written since: its size and time.
+/// `None` where the file system does not say.
+pub type Stamp = Option<(u64, std::time::SystemTime)>;
+
+pub fn stamp(path: &Path) -> Stamp {
+    let m = fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
 }
 
 pub fn read(path: &Path) -> Result<World, SaveError> {

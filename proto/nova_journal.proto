@@ -205,12 +205,26 @@ message Carried {
   repeated LastPayloads last_payloads = 47;
   nova.topics.AeroCondition aero_condition = 48;
   // The world itself (save bytes), for a start that keeps it: a game
-  // entered with no save to resume, or with one that could not be read.
+  // entered with no save to resume, or with one that did not open.
   optional bytes world = 49;
   // The craft files (`<data dir>/crafts/*.nvc`) as they were at the load:
   // a replay writes them into its own data directory before its first
   // input, so a craft saved before the load opens the same.
+  // One that could not be read is carried as bytes that do not open, one
+  // set aside (save::set_aside) as its name alone.
   repeated CraftFileCarried crafts = 50;
+  // The files in `<data dir>/saves` that a save asked for later would find
+  // in its way, as they were at the load: those the server cannot open, and
+  // those set aside, whose names are taken. A replay writes them as it does
+  // the crafts; every other save is simply absent there.
+  repeated SaveFileCarried saves = 60;
+}
+
+message SaveFileCarried {
+  string file = 1;  // the file's name in saves/
+  // What it holds; for one that could not be read, bytes that do not open;
+  // for one set aside, nothing.
+  bytes bytes = 2;
 }
 
 message CraftFileCarried {

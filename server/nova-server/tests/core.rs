@@ -309,7 +309,8 @@ fn persistent_save_auto_saves_and_resumes_from_main_menu() {
     assert!(c2.world().vessels[&id].on_rails(), "resumed into SpaceCenter puts vessels on rails");
 
     // Corrupt persistent.nvs: entering from MainMenu warns and starts fresh
-    // rather than leaving the player stuck on the menu.
+    // rather than leaving the player stuck on the menu (the corrupt file is
+    // kept: tests/save_guard.rs).
     std::fs::write(dir.join("saves/persistent.nvs"), b"not a valid save").unwrap();
     let mut c3 = make(&dir);
     let out = c3.handle(0.1, command(1, cp::command::Op::RequestScene(cp::RequestScene { scene: cp::Scene::SpaceCenter as i32 })));

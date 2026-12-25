@@ -24,7 +24,7 @@
 //!   `launch_setup`, `launch_roster`, `last_payloads`, `aero_condition`;
 //! - of `world`, its `terrain`, which a load merges into the new world's;
 //!   and the whole world (`Carried.world`) for a start that keeps it: a
-//!   game entered with no save to resume, or one that could not be read.
+//!   game entered with no save to resume, or one that did not open.
 //! - not a field but the data directory's craft files (`Carried.crafts`,
 //!   [`Core::craft_files_carried`]): what `OpenCraft` and the craft list
 //!   read after the load. They are read here, in the core, which already
@@ -34,6 +34,11 @@
 //!   hold a file saved after the load. Replay writes them into its own data
 //!   directory, with their modification times, before its first input
 //!   (`journal::replay`).
+//! - in the same way, the files in the saves directory that a later save
+//!   would find in its way (`Carried.saves`, [`Core::save_files_carried`]):
+//!   what `write_save` does about them, and tells the player, is then the
+//!   same in the replay's own directory. That a file is there which this
+//!   server can open changes no output, so it is not carried.
 //!
 //! Not carried:
 //! - `cfg`: the header's `config`; `catalog`: its `catalog`; `bodies`: from
@@ -64,6 +69,8 @@
 //! - `ground_changes`: dropped by a load, and there are none before a game.
 //! - `aero`: models kept by what they were built from; a rebuild is the
 //!   same bits (the spec's choice).
+//! - `openable_saves`: which files need no second look, which changes what
+//!   a save costs and never what it does; each is looked at again.
 //! - `held_save`: a restored core's, consumed by its first input.
 //! - `journal_file`: the network layer's (`set_journal_file`), named on
 //!   Status only; a replay records no journal.
@@ -100,6 +107,9 @@ fn history_from_proto(catalog: &Catalog, h: &pj::CraftHistory) -> Result<craft::
     let docs = |d: &[nova_proto::v1::CraftDocument]| d.iter().map(|d| CraftDoc::from_proto(catalog, d)).collect::<Result<Vec<_>, _>>();
     Ok(craft::History::from_steps(docs(&h.undo)?, docs(&h.redo)?))
 }
+
+/// Carried for a file that could not be read: no save and no craft file.
+const DOES_NOT_OPEN: &[u8] = b"\xff";
 
 impl Core {
     /// The state a load does not reset, as it is now (see the module).
@@ -177,15 +187,17 @@ impl Core {
             world: None,
             // Read where the journal begins (`begin_journal`).
             crafts: Vec::new(),
+            saves: Vec::new(),
         }
     }
 
     /// The craft files in the data directory, in name order, with their
     /// bytes and modification times (see the module). A file that cannot
-    /// be read is logged and left out, as the craft list leaves it out.
+    /// be read is carried as bytes that do not open: the craft list leaves
+    /// out the one as the other, and a craft saved over it sets it aside.
     pub(super) fn craft_files_carried(&self) -> Vec<pj::CraftFileCarried> {
         let mut files: Vec<std::path::PathBuf> = match std::fs::read_dir(self.craft_dir()) {
-            Ok(dir) => dir.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "nvc")).collect(),
+            Ok(dir) => dir.filter_map(|e| e.ok()).map(|e| e.path()).collect(),
             Err(_) => Vec::new(),
         };
         files.sort();
@@ -193,13 +205,41 @@ impl Core {
             .into_iter()
             .filter_map(|path| {
                 let file = path.file_name()?.to_string_lossy().into_owned();
-                let bytes = std::fs::read(&path).map_err(|e| log::warn!(target: "journal", "{} cannot be read ({e}); the journal does not carry it", path.display())).ok()?;
+                let bytes = if save::is_aside(&file, "nvc") {
+                    Vec::new()
+                } else if path.extension().is_some_and(|x| x == "nvc") {
+                    std::fs::read(&path).unwrap_or_else(|_| DOES_NOT_OPEN.to_vec())
+                } else {
+                    return None;
+                };
                 let modified_unix_ns = std::fs::metadata(&path)
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
                 Some(pj::CraftFileCarried { file, bytes, modified_unix_ns })
+            })
+            .collect()
+    }
+
+    /// The files in the saves directory a save would find in its way, in
+    /// name order (see the module).
+    pub(super) fn save_files_carried(&mut self) -> Vec<pj::SaveFileCarried> {
+        let mut files: Vec<String> = match std::fs::read_dir(self.save_dir()) {
+            Ok(dir) => dir.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
+            Err(_) => Vec::new(),
+        };
+        files.sort();
+        files
+            .into_iter()
+            .filter_map(|file| {
+                if save::is_aside(&file, "nvs") {
+                    return Some(pj::SaveFileCarried { file, bytes: Vec::new() });
+                }
+                let name = file.strip_suffix(".nvs").filter(|n| save::valid_name(n))?;
+                self.save_opens(name).err()?;
+                let bytes = std::fs::read(self.save_path(name)).unwrap_or_else(|_| DOES_NOT_OPEN.to_vec());
+                Some(pj::SaveFileCarried { file, bytes })
             })
             .collect()
     }

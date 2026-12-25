@@ -273,7 +273,7 @@ fn start_game(name: &str, persistent: Option<&[u8]>) -> Rig {
 /// CREW-1: a game started with nothing to resume is a new game, its kerbals
 /// and all, in the world and in the file saved as it is entered; and one of
 /// them can fly a crewed pod (CREW-10, CREW-14).
-fn assert_starts_a_new_game(name: &str, persistent: Option<&[u8]>) {
+fn assert_starts_a_new_game(name: &str, persistent: Option<&[u8]>) -> Rig {
     let new = Rig::new(&format!("{name}-new"));
     let mut started = start_game(name, persistent);
     assert!(!new.core.world().roster.is_empty());
@@ -286,6 +286,7 @@ fn assert_starts_a_new_game(name: &str, persistent: Option<&[u8]>) {
     let r = started.launch("lander", &[]);
     assert_eq!(r.status, cp::Status::Ok as i32, "{name}: {}", r.message);
     assert_eq!(started.subscribe_comms(r.vessel).authority_source, "pilot", "{name}: a pilot at Flight Controls");
+    started
 }
 
 #[test]
@@ -294,8 +295,11 @@ fn crew_1_a_game_started_with_no_save_is_a_new_game() {
 }
 
 #[test]
-fn crew_1_a_game_started_over_an_unreadable_save_is_a_new_game() {
-    assert_starts_a_new_game("start-unreadable", Some(b"\xff\xffnot a save"));
+fn crew_1_a_game_started_where_the_save_does_not_open_is_a_new_game_and_keeps_the_save() {
+    let old = b"\xff\xffnot a save";
+    let started = assert_starts_a_new_game("start-damaged", Some(old));
+    let files = std::fs::read_dir(started.data_dir.join("saves")).unwrap().map(|e| e.unwrap().path());
+    assert_eq!(files.filter(|p| std::fs::read(p).unwrap() == old).count(), 1, "the old save is kept beside the new game's");
 }
 
 #[test]
