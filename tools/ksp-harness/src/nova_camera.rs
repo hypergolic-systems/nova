@@ -25,7 +25,7 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "camera/stock",
         about: "the same crashes on KSP's own ground, the switch, the quickload and the map: the camera stays above it and looks at one place, though the craft is drawn metres into it",
-        ..Scenario::ksp(Needs::PRUNED, on_stocks)
+        ..Scenario::ksp(Needs::STOCKS_GROUND, on_stocks)
     },
     Scenario {
         name: "camera/globe",

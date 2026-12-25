@@ -65,6 +65,11 @@ pub const ALL: &[Scenario] = &[
         about: "the active vessel's root is destroyed: with a controllable vessel standing nearby the server flies that; with nothing controllable left it ends the flight at the tracking station, where the wreckage is listed, and says why",
         ..Scenario::ksp(Needs::PRUNED, wreck)
     },
+    Scenario {
+        name: "fleet/wreck-stock",
+        about: "the same on KSP's own ground, where the client is the one to find a vessel below it (BelowTerrain)",
+        ..Scenario::ksp(Needs::STOCKS_GROUND, wreck)
+    },
 ];
 
 const KERBIN: u32 = 1;

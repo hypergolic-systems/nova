@@ -112,11 +112,33 @@ fn data_dir(ksp_dir: &Path) -> PathBuf {
 struct Around {
     env: Vec<(String, String)>,
     _server: Option<ServerProcess>,
+    _aside: Option<Aside>,
+}
+
+/// A file of an install, elsewhere until this is dropped.
+struct Aside {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+impl Aside {
+    fn put(from: PathBuf, to: PathBuf) -> Result<Aside> {
+        std::fs::rename(&from, &to).with_context(|| format!("moving {} aside", from.display()))?;
+        Ok(Aside { from, to })
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::rename(&self.to, &self.from) {
+            println!("could not put {} back: {e}", self.from.display());
+        }
+    }
 }
 
 impl Around {
     fn make(needs: &Needs, ksp_dir: &Path, run_dir: &Path) -> Result<Around> {
-        let mut around = Around { env: Vec::new(), _server: None };
+        let mut around = Around { env: Vec::new(), _server: None, _aside: None };
         match needs.before {
             Before::Nothing => {}
             Before::NoScenery => match std::fs::remove_dir_all(scenery_cache::dir(&data_dir(ksp_dir))) {
@@ -136,14 +158,22 @@ impl Around {
                 std::fs::write(dir.join("Parts/noSuchPart.toml"), extra)?;
                 around.env.push(("NOVA_DEFINITIONS".into(), dir.display().to_string()));
             }
-            Before::AttachedServer => {
+            Before::NoTerrainLibrary => {
+                let library = format!("{}NovaTerrain{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+                around._aside = Some(Aside::put(ksp_dir.join("GameData/Nova").join(&library), ksp_dir.join(format!("{library}.aside")))?);
+            }
+            Before::AttachedServer | Before::AttachedServerOnStocksGround => {
                 let data = run_dir.join("server");
                 std::fs::create_dir_all(&data)?;
                 let text = |p: &Path| p.to_str().map(str::to_string).context("a path that is not UTF-8");
-                let args = [
+                let (data, gamedata) = (text(&data)?, text(&ksp_dir.join("GameData"))?);
+                let mut args = vec![
                     "--token", "attachtest", "--no-parent-watch", "--linger-secs", "600", "--dev-commands",
-                    "--data-dir", &text(&data)?, "--gamedata", &text(&ksp_dir.join("GameData"))?,
+                    "--data-dir", &data, "--gamedata", &gamedata,
                 ];
+                if needs.before == Before::AttachedServerOnStocksGround {
+                    args.extend(["--terrain", "ksp"]);
+                }
                 let server = ServerProcess::spawn(&ksp_dir.join("GameData/Nova/bin/nova-server"), &args)?;
                 around.env.push(("NOVA_SERVER_ATTACH".into(), server.announcement.control.clone()));
                 around.env.push(("NOVA_SERVER_TOKEN".into(), "attachtest".into()));

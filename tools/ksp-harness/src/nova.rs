@@ -95,6 +95,16 @@ pub const ALL: &[Scenario] = &[
         ..Scenario::ksp(Needs { env: &[("NOVA_SERVER_BIN", "/nonexistent/nova-server")], own_ksp: true, log_errors: true, ..Needs::PRUNED }, no_server)
     },
     Scenario {
+        name: "failures/no-terrain",
+        about: "Nova's terrain library missing: no Nova game starts and the player is told what is missing, how to get it and how to play on stock's ground; nothing falls back to it, and KSP without Nova is plain stock",
+        ..Scenario::ksp(Needs { env: &[], own_ksp: true, log_errors: true, before: Before::NoTerrainLibrary, ..Needs::PRUNED }, no_terrain)
+    },
+    Scenario {
+        name: "failures/other-ground",
+        about: "KSP on Nova's ground, as it is with nothing set, attached to a server on stock's: refused, both settings named, and KSP without Nova is plain stock, its ground too",
+        ..Scenario::ksp(Needs { env: &[], own_ksp: true, log_errors: true, before: Before::AttachedServerOnStocksGround, ..Needs::PRUNED }, other_ground)
+    },
+    Scenario {
         name: "failures/missing-part",
         about: "(with NOVA_DEFINITIONS pointing at definitions with one more file, for a part KSP does not have) the definition is reported as a warning naming the part and the file, on both sides, and the game goes on: the craft launches",
         ..Scenario::ksp(Needs { env: &[], own_ksp: true, before: Before::MissingPartDefinitions, ..Needs::PRUNED }, missing_part)
@@ -2233,6 +2243,45 @@ fn no_server(ctx: &mut Ctx) -> Result<()> {
     ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
     ctx.check(ctx.ksp.ksp_dir.join("saves/nova-harness-stock/persistent.sfs").exists(), "KSP's own save path is untouched when Nova is not in charge")?;
     Ok(())
+}
+
+/// The mod refuses to run for whose ground this is: `why` in what it says is
+/// wrong, `fix` in what it says to do, the server left with no game.
+fn ground_refused(ctx: &mut Ctx, why: &[&str], fix: &[&str]) -> Result<()> {
+    let s = wait_status_any(ctx, "the mod to refuse", 60, |s| s["state"] == "Failed")?;
+    ctx.check(s["active"] == false && s["install_accepted"] == false && s["install_refused"] == true, "Nova refuses to run, and is not in charge")?;
+    for (field, says) in [("failure", why), ("failure_fix", fix)] {
+        let text = s[field].as_str().unwrap_or("").to_string();
+        ctx.step(format!("  {field}: {text}"));
+        for part in says {
+            ctx.check(text.contains(part), format!("the {field} says {part:?}"))?;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while nova(ctx, "failure_dialog", json!({}))? != true {
+        if Instant::now() > deadline {
+            bail!("no dialog was shown");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let errors = logged_errors(ctx, &json!(0))?;
+    ctx.check(errors.iter().filter(|e| e.starts_with("[Nova] Nova cannot run on this install:")).count() == 1, format!("the player is shown a dialog, and it is logged once: {errors:?}"))?;
+
+    ctx.step("a game all the same is stock's, on stock's ground");
+    ctx.call("new_game", json!({"name": "nova-harness-stock", "mode": "SANDBOX"}))?;
+    ctx.wait(&["scene==SPACECENTER", "transitioning==false"], 180)?;
+    let s = status(ctx)?;
+    ctx.check(s["epoch"] == 0 && s["simulated_parts"] == json!([]), "the server has started no game, and stock's parts keep their modules")?;
+    let planet = nova(ctx, "planet", json!({}))?;
+    ctx.check(planet.get("body").is_none_or(Value::is_null), "none of Nova's ground is drawn")
+}
+
+fn no_terrain(ctx: &mut Ctx) -> Result<()> {
+    ground_refused(ctx, &["terrain library", "missing"], &["Install", "NOVA_TERRAIN=ksp", "stock's ground"])
+}
+
+fn other_ground(ctx: &mut Ctx) -> Result<()> {
+    ground_refused(ctx, &["NOVA_TERRAIN is not set", "--terrain ksp"], &["NOVA_TERRAIN=ksp", "--terrain ksp", "without"])
 }
 
 fn server_lost(ctx: &mut Ctx) -> Result<()> {

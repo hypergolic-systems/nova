@@ -37,9 +37,11 @@ impl Scenario {
         Scenario { name: "", about: "", needs, blocked_by: None, run: Run::Ksp(run) }
     }
 
-    /// The rest of a flight, for `..`.
+    /// The rest of a flight, for `..`. Over KSP's ground, whichever way it is
+    /// flown: a flight finds its landing place in KSP's quads, kept or
+    /// synthetic ones without a KSP ([`crate::flight`]).
     pub const fn flight(run: fn(&mut Flight) -> Result<()>) -> Scenario {
-        Scenario { name: "", about: "", needs: Needs::PRUNED, blocked_by: None, run: Run::Flight(run) }
+        Scenario { name: "", about: "", needs: Needs::STOCKS_GROUND, blocked_by: None, run: Run::Flight(run) }
     }
 
     pub fn suite(&self) -> &'static str {
@@ -72,6 +74,10 @@ pub enum Before {
     /// A server the harness runs, which the mod attaches to
     /// (NOVA_SERVER_ATTACH, NOVA_SERVER_TOKEN).
     AttachedServer,
+    /// The same, on KSP's ground, which the mod is not told of.
+    AttachedServerOnStocksGround,
+    /// Nova's terrain library gone from the install.
+    NoTerrainLibrary,
     /// No launch site's scenery in the server's data directory.
     NoScenery,
     /// Scenery there, which an earlier KSP on the install sent.
@@ -94,6 +100,9 @@ pub struct Needs {
 impl Needs {
     pub const STOCK: Needs = Needs { install: Install::Stock, env: &[], before: Before::Nothing, own_ksp: false, log_errors: false };
     pub const PRUNED: Needs = Needs { install: Install::Pruned, env: &[("NOVA_DEV_COMMANDS", "1")], ..Needs::STOCK };
+    /// For what is about KSP's own ground. Everything else runs on Nova's,
+    /// which is what a player has who sets nothing.
+    pub const STOCKS_GROUND: Needs = Needs { env: &[("NOVA_DEV_COMMANDS", "1"), ("NOVA_TERRAIN", "ksp")], ..Needs::PRUNED };
     pub const AERO: Needs = Needs { install: Install::Aero, ..Needs::PRUNED };
     pub const FULL: Needs = Needs { install: Install::Full, ..Needs::PRUNED };
     /// NOVA_UI=1: the client behaves as if Nova's UI

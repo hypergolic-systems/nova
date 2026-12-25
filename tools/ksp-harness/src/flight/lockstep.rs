@@ -46,7 +46,8 @@ impl Lockstep {
         let server = root.join("target/release/nova-server");
         std::fs::create_dir_all(data)?;
         let text = |p: &Path| p.to_str().map(str::to_string).context("a path that is not UTF-8");
-        let mut args = vec!["--lockstep".into(), "--dev-commands".into(), "--data-dir".into(), text(data)?, "--definitions".into(), text(&root.join("data"))?];
+        // KSP's ground: the client answers with kept or synthetic quads.
+        let mut args = vec!["--lockstep".into(), "--terrain".into(), "ksp".into(), "--dev-commands".into(), "--data-dir".into(), text(data)?, "--definitions".into(), text(&root.join("data"))?];
         if kept.is_some() {
             // The parts' shapes are read from KSP's own models.
             args.extend(["--gamedata".into(), text(&gamedata)?]);
