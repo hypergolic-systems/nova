@@ -594,7 +594,7 @@ public static class Tests {
     // As CraftShadow.cs does before each camera.
     void Before(Camera c) {
       unitys.Back();
-      if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000);
+      if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000, SunShadow.Maps(share));
       if (c != s.camera) return;
       if (flight || small) unitys.Flight(s.sun, share, true);
       SunShadow.Collect(s.sun, flight, share);
@@ -632,7 +632,8 @@ public static class Tests {
   }
 
   // From the maps to Unity's shadow: the craft's is there throughout, and that
-  // of what has no map comes little by little.
+  // of what has no map comes little by little. So goes what only the maps
+  // have: Unity's is thinner than a craft, by its bias.
   static void One_shadow_fades_into_the_other() {
     var pictures = new List<Color32[]>();
     Color32[] none;
@@ -641,6 +642,7 @@ public static class Tests {
       GameObject house = craft.Thing(PrimitiveType.Cube, new Vector3(-4, 4, 12), new Vector3(4, 8, 4));
       house.layer = 15;
       Scene s = craft.s;
+      s.sun.shadowNormalBias = 2;
       Color32[] last = s.Shoot(2 * W, 2 * W).GetPixels32();
       s.sun.shadows = LightShadows.None;
       none = s.Shoot(2 * W, 2 * W).GetPixels32();
@@ -648,6 +650,7 @@ public static class Tests {
       craft.Own();
       for (int k = 0; k < 8; k++) {
         craft.Share(k / 8f);
+        craft.Draw();
         Texture2D t = s.Shoot(2 * W, 2 * W);
         if (Environment.GetEnvironmentVariable("NOVA_VIEWS") != null && k % 2 == 0) {
           Directory.CreateDirectory(Environment.GetEnvironmentVariable("NOVA_VIEWS"));
@@ -658,7 +661,7 @@ public static class Tests {
       pictures.Add(last);
     }
     Color32[] first = pictures[0], end = pictures[pictures.Count - 1];
-    int craft_s = 0, blinks = 0, others = 0, back = 0, leaps = 0, open = 0, touched = 0;
+    int craft_s = 0, blinks = 0, others = 0, back = 0, leaps = 0, open = 0, touched = 0, only = 0, jumps = 0;
     for (int i = 0; i < none.Length; i++) {
       if (none[i].g <= 40) continue;
       bool a = first[i].g < 0.7f * none[i].g, b = end[i].g < 0.7f * none[i].g;
@@ -672,13 +675,19 @@ public static class Tests {
           if (step < -2) back++;
           if (step > 0.35f * (none[i].g - end[i].g) + 2) leaps++;
         }
+      } else if (a && end[i].g >= none[i].g - 1) {
+        only++;
+        for (int k = 1; k < pictures.Count; k++) {
+          int step = pictures[k][i].g - pictures[k - 1][i].g;
+          if (step < -2 || step > 0.35f * (none[i].g - first[i].g) + 2) jumps++;
+        }
       } else if (first[i].g >= none[i].g - 1 && end[i].g >= none[i].g - 1) {
         open++;
         if (pictures.Exists(p => p[i].g < none[i].g - 2)) touched++;
       }
     }
-    Check("one shadow fades into the other", craft_s > 500 && others > 500 && open > 5000 && blinks == 0 && back == 0 && leaps == 0 && touched == 0,
-      craft_s + " pixels in the craft's, " + blinks + " blink; " + others + " in the other's, " + back + " steps back, " + leaps + " leaps; " + open + " in neither, " + touched + " touched");
+    Check("one shadow fades into the other", craft_s > 200 && others > 500 && only > 100 && open > 5000 && jumps == 0 && blinks == 0 && back == 0 && leaps == 0 && touched == 0,
+      craft_s + " pixels in the craft's, " + blinks + " blink; " + others + " in the other's, " + back + " steps back, " + leaps + " leaps; " + only + " in the maps' alone, " + jumps + " jumps; " + open + " in neither, " + touched + " touched");
   }
 
   // Whatever is done, and in whatever order.

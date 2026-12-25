@@ -76,8 +76,7 @@ namespace Nova.Client.Planet {
     readonly Collider[] about = new Collider[256];
     ShadowMaps maps;
     // How much of Unity's shadow there is, 0 to 1: at 0 there are the maps
-    // alone, at 1 there are none. Between, both: as Unity's has the craft's in
-    // it too, that is as dark throughout, and all others fade.
+    // alone, at 1 there are none. Between, both (SunShadow.Maps).
     float share = 1f;
     bool on => share < 1f;
     // Nothing was drawn before this that could fade.
@@ -329,7 +328,7 @@ namespace Nova.Client.Planet {
       if (Flights(c)) unitys.Flight(sun, share, c.nearClipPlane <= 100f && Sees(c));
       if (!maps.Has(c)) return;
       CelestialBody body = FlightGlobals.currentMainBody;
-      if (c == maps.First) maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance);
+      if (c == maps.First) maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance, SunShadow.Maps(share));
       unitys.Map(sun);
     }
 

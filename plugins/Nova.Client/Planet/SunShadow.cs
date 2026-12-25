@@ -45,9 +45,14 @@ namespace Nova.Client.Planet {
     // maps, 0 to 1; `sees`: whether craft, which at 0 are all that the screen's
     // shadow is collected for.
     public void Flight(Light sun, float share, bool sees) {
-      if (share > 0f) Change(sun, sun.shadows, sun.shadowCustomResolution, share * sun.shadowStrength);
+      if (share > 0f) Change(sun, sun.shadows, sun.shadowCustomResolution, Mathf.Min(1f, 2f * share) * sun.shadowStrength);
       else Change(sun, sees ? sun.shadows : LightShadows.None, Tiny, sun.shadowStrength);
     }
+    // The maps' part beside `share` of Unity's. Unity's shadow has the craft's
+    // in it too: it comes in whole over the first half, and the maps' goes over
+    // the second. So a craft's is as dark throughout, and where the two differ
+    // it goes little by little.
+    public static float Maps(float share) => Mathf.Clamp01(2f - 2f * share);
     // For one that draws a map: it needs no shadow of Unity's.
     public void Map(Light sun) => Change(sun, LightShadows.None, Tiny, sun.shadowStrength);
 

@@ -107,8 +107,9 @@ namespace Nova.Client.Planet {
 
     // Everything is where it will be drawn. `axis` holds the maps' own turn
     // about the light: not the camera's, or they would turn with it. From
-    // `far` m of the camera there is no shadow.
-    public void Aim(Light sun, Vector3 axis, bool soft, float far) {
+    // `far` m of the camera there is no shadow; `share`: how much there is of
+    // the Sun's own dark, 0 to 1.
+    public void Aim(Light sun, Vector3 axis, bool soft, float far, float share) {
       Vector3 along = sun.transform.forward;
       if (Mathf.Abs(Vector3.Dot(axis, along)) > 0.99f) axis = Mathf.Abs(along.x) < 0.9f ? Vector3.right : Vector3.up;
       Quaternion turned = Quaternion.LookRotation(along, axis);
@@ -126,7 +127,7 @@ namespace Nova.Client.Planet {
       }
       Shader.SetGlobalMatrixArray(ToId, to);
       Shader.SetGlobalVectorArray(ReachId, reaches);
-      Shader.SetGlobalVector(ShadowId, new Vector4(Maps.Count, sun.shadowStrength, 1f / texels, soft ? 1f : 0f));
+      Shader.SetGlobalVector(ShadowId, new Vector4(Maps.Count, share * sun.shadowStrength, 1f / texels, soft ? 1f : 0f));
       Shader.SetGlobalVector(EndId, new Vector4(0.8f * far, far, 0f, 0f));
     }
 
