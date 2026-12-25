@@ -86,7 +86,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "flight/map",
-        about: "a flight left with its map open, running or paused, for the space centre, the tracking station, the editor and the main menu, or reverted to its launch or to the editor: the map is up only where there is one, so what is drawn near the camera is drawn (with NOVA_TERRAIN=nova in the harness's environment, Nova's ground in flight and at the space centre too); a quickload in the map leaves it open, and it still closes",
+        about: "a flight left with its map open, running or paused, for the space centre, the tracking station, the editor and the main menu, or reverted to its launch or to the editor: the map is up only where there is one, so what is drawn near the camera is drawn (Nova's ground in flight and at the space centre too); a quickload in the map leaves it open, and it still closes",
         ..Scenario::ksp(Needs::PRUNED, map)
     },
     Scenario {
