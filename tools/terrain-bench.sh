@@ -7,7 +7,7 @@
 # place, since the camera must be beside the vessel (HeldCamera.cs), and stops
 # the clock there. It gives back the camera, KSP's limits on the frame rate
 # and the clock when it ends, however it ends. Some five minutes. Run it
-# once with NOVA_TERRAIN=nova and once without, at the same window size and
+# once as it is and once with NOVA_TERRAIN=ksp, at the same window size and
 # settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."

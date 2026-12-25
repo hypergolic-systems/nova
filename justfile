@@ -422,7 +422,8 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     cargo build --release -p nova-server
     # Nova's terrain is a library in KSP's own process: on a Mac an Intel
     # one, under Rosetta on Apple silicon, whatever this machine is. It is not
-    # made for Windows yet, where Nova has KSP's planets only.
+    # made for Windows yet, where Nova plays on KSP's planets only
+    # (NOVA_TERRAIN=ksp).
     no_library=""
     case "$(uname -s)" in
         Darwin)
@@ -473,16 +474,17 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     # Nova's terrain, by the name Mono looks for (Planet/Native.cs), and its
     # shaders and textures (Planet/GroundMaterial.cs), which only Unity can
     # build. They belong to this mod and to each other: where any is not built,
-    # or is older than its sources, none is installed. Nova then runs with KSP's
-    # planets and refuses to with its own (NOVA_TERRAIN=nova).
+    # or is older than its sources, none is installed. Nova then refuses to run
+    # but with KSP's planets (NOVA_TERRAIN=ksp). The library is installed all the
+    # same: a KSP with no graphics (the harness's) draws nothing and needs no more.
     . tools/terrain-shaders/built.sh
     if [ -n "$no_library" ]; then
         terrain_missing="  $no_library"$'\n'
     else
+        cp "$terrain" "$nova/libNovaTerrain.$library"
         built_bundles $platform
     fi
     if [ -z "$terrain_missing" ]; then
-        cp "$terrain" "$nova/libNovaTerrain.$library"
         cp "$terrain_ground" target/terrain-shaders/bundles/$platform/nova-{sea,lava,cave,air} "$nova/"
         echo "The ground's textures: $terrain_look"
         jool_bundle $platform
@@ -519,7 +521,7 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     mv "$nova" "$ksp/GameData/Nova"
     echo "Installed → $ksp/GameData/Nova"
     if [ -n "$terrain_missing" ]; then
-        printf 'warning: Nova'"'"'s own planets are not installed. A KSP started with NOVA_TERRAIN=nova will refuse to run.\n%s' "$terrain_missing" >&2
+        printf 'WARNING: Nova'"'"'s own planets are not whole here: KSP will refuse to run Nova (but where it has no graphics, as in the harness). Build what is missing and install again, or start KSP with NOVA_TERRAIN=ksp to play on its own planets.\n%s' "$terrain_missing" >&2
     fi
 
 # Nova's terrain library for KSP on a Mac (an Intel program, under Rosetta on
@@ -567,7 +569,7 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     put plugins/Nova.Client/build/Mono.CSharp.dll "$nova/0Mono.CSharp.dll"
     put plugins/Nova.Client.Dragonglass/build/Nova.Client.Dragonglass.dll "$nova/Nova.Client.Dragonglass.dll"
     put plugins/Nova.Client.Waterfall/build/Nova.Client.Waterfall.dll "$nova/Nova.Client.Waterfall.dll"
-    # Nova's own planets, for a KSP started with NOVA_TERRAIN=nova: the
+    # Nova's own planets, for a KSP not started with NOVA_TERRAIN=ksp: the
     # library and the four bundles belong to this mod and to each other, so
     # where any is not built, or is older than its sources, none is installed
     # and earlier ones go.
@@ -630,7 +632,7 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     fi
     echo "Nova for the laptop → $nova (attaches to $ip:47600; run just laptop-server)"
     if [ -n "$terrain_missing" ]; then
-        printf '\nWARNING: NOVA'"'"'S OWN PLANETS ARE NOT INSTALLED. A KSP started with NOVA_TERRAIN=nova will refuse to run.\n%s' "$terrain_missing" >&2
+        printf '\nWARNING: NOVA'"'"'S OWN PLANETS ARE NOT INSTALLED. KSP WILL REFUSE TO RUN NOVA. Build what is missing and run this again, or start KSP and `just laptop-server` with NOVA_TERRAIN=ksp to play on KSP'"'"'s planets.\n%s' "$terrain_missing" >&2
     fi
 
 # nova-server for the laptop's KSP (tools/laptop-server.sh), in the
