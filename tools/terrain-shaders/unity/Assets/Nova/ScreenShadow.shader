@@ -10,10 +10,12 @@ Shader "Nova/ScreenShadow" {
   Properties { _ShadowMapTexture ("", any) = "" {} }
   CGINCLUDE
   #include "UnityCG.cginc"
-  #include "UnityShadowLibrary.cginc"
-  #include "CraftShadow.cginc"
   UNITY_DECLARE_SHADOWMAP(_ShadowMapTexture);
   float4 _ShadowMapTexture_TexelSize;
+  #define SHADOWMAPSAMPLER_DEFINED
+  #define SHADOWMAPSAMPLER_AND_TEXELSIZE_DEFINED
+  #include "UnityShadowLibrary.cginc"
+  #include "CraftShadow.cginc"
   sampler2D_float _CameraDepthTexture;
   float4 _NovaScreen;
   struct appdata { float4 vertex : POSITION; float2 uv : TEXCOORD0; float3 ray : TEXCOORD1; };
@@ -43,14 +45,8 @@ Shader "Nova/ScreenShadow" {
 #endif
 #endif
     if (!soft) return UNITY_SAMPLE_SHADOW(_ShadowMapTexture, c);
-    // Five texels wide, a tent, from nine samples (as craft_sun).
-    float2 t = c.xy * _ShadowMapTexture_TexelSize.zw, i = floor(t + 0.5), f = t - i;
-    float3 wx = float3(4 - 3 * f.x, 7, 1 + 3 * f.x), wy = float3(4 - 3 * f.y, 7, 1 + 3 * f.y);
-    float3 ox = float3((3 - 2 * f.x) / wx.x - 2, (3 + f.x) / wx.y, f.x / wx.z + 2), oy = float3((3 - 2 * f.y) / wy.x - 2, (3 + f.y) / wy.y, f.y / wy.z + 2);
-    float s = 0;
-    for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++)
-      s += wx[x] * wy[y] * UNITY_SAMPLE_SHADOW(_ShadowMapTexture, float3((i + float2(ox[x], oy[y])) * _ShadowMapTexture_TexelSize.xy, c.z));
-    return s / 144;
+    // As Unity's own does: to the bit.
+    return UnitySampleShadowmap_PCF7x7(float4(c, 1), 0);
   }
 
   float4 collect (v2f i, bool soft) {

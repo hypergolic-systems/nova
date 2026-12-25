@@ -14,6 +14,9 @@ namespace Nova.Client.Planet {
     // then 2 cm on small craft, and a shadow's edge five of them.
     const int Fine = 2048, Plain = 1024;
     const double Wide = 15;
+    // A larger texture than is needed is kept this long, s: a craft that comes
+    // and goes does not have it made each time.
+    const float Kept = 5f;
 
     static readonly int MapId = Shader.PropertyToID("_NovaShadowMap"), ToId = Shader.PropertyToID("_NovaShadowTo"), TileId = Shader.PropertyToID("_NovaShadowTile"),
       ReachId = Shader.PropertyToID("_NovaShadowReach"), ShadowId = Shader.PropertyToID("_NovaShadow"), EndId = Shader.PropertyToID("_NovaShadowEnd");
@@ -25,6 +28,7 @@ namespace Nova.Client.Planet {
     readonly Vector4[] tiles = new Vector4[Most], reaches = new Vector4[Most];
     RenderTexture texture;
     int texels;
+    float needed;
 
     // To be filled, then `Make`.
     public readonly List<ShadowFit.Map> Maps = new List<ShadowFit.Map>();
@@ -44,12 +48,21 @@ namespace Nova.Client.Planet {
     // A camera for each of `Maps`, that draws what is on `layers`, and room.
     public void Make(int layers) {
       int wide = Maps.Count > 1 ? 2 : 1, high = Maps.Count > 2 ? 2 : 1;
-      texels = Maps.Exists(m => m.Width > Wide) ? Fine : Plain;
+      int side = Plain;
+      foreach (ShadowFit.Map m in Maps) if (m.Width > Wide) side = Fine;
+      float now = Time.realtimeSinceStartup;
+      if (texture != null) {
+        int wider = texture.width / texels, higher = texture.height / texels;
+        if (wide >= wider && high >= higher && side >= texels) needed = now;
+        else if (now - needed < Kept) { wide = Mathf.Max(wide, wider); high = Mathf.Max(high, higher); side = Mathf.Max(side, texels); }
+      }
+      texels = side;
       if (texture == null || texture.width != wide * texels || texture.height != high * texels) {
         Free();
         // 16 bits: a map is a craft deep. 24 cost a weak card 2 ms more.
         texture = new RenderTexture(wide * texels, high * texels, 16, RenderTextureFormat.Shadowmap) { name = "Nova's shadows of craft", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
         texture.Create();
+        needed = now;
         Shader.SetGlobalTexture(MapId, texture);
       }
       for (int i = 0; i < Most; i++) {
@@ -64,6 +77,8 @@ namespace Nova.Client.Planet {
         tiles[i] = new Vector4(tile.x, tile.y, tile.width, tile.height);
       }
       Shader.SetGlobalVectorArray(TileId, tiles);
+      // No camera of ours is drawn, and `Aim` is not called.
+      if (Maps.Count == 0) Shader.SetGlobalVector(ShadowId, Vector4.zero);
     }
 
     Camera New(int i) {

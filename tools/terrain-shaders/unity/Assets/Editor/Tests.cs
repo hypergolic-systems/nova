@@ -122,6 +122,8 @@ public static class Tests {
     Craft_throw_the_shadow_unity_gives_them();
     A_craft_s_shadow_crosses_the_join_of_the_cameras();
     A_craft_s_map_is_measured_by_what_it_draws();
+    A_camera_that_is_not_ksp_s_has_unity_s_shadow();
+    Unity_s_settings_come_back_as_they_were();
     Lamps_light_the_ground();
     Ground_is_dark_when_the_sun_is_down();
     A_peak_sees_the_sun_longer();
@@ -533,7 +535,12 @@ public static class Tests {
     public readonly Scene s = Lit();
     public readonly GameObject pillar, ball;
     readonly Renderer ground;
+    readonly SunShadow unitys = new SunShadow();
     ShadowMaps maps;
+    // Whether the camera is one of KSP's for the flight; and the side of
+    // Unity's map for one that is not, 0: as the light has it.
+    public bool flight = true;
+    public int other;
 
     public Craft(Quaternion sun, Vector3 from) {
       s.sun.transform.rotation = sun;
@@ -560,16 +567,15 @@ public static class Tests {
       maps = new ShadowMaps(s.root.transform, s.craftShadow);
       maps.Maps.Add(new ShadowFit.Map(new Vec3(0, 4, 0), 10, 4));
       maps.Maps.Add(new ShadowFit.Map(new Vec3(9, 9, 4), 10, 2));
-      Camera.onPreCull += Aim;
+      Camera.onPreCull += Before;
+      Camera.onPostRender += After;
       ground.receiveShadows = false;
       s.ground.shader.maximumLOD = 300;
-      s.sun.shadowCustomResolution = 64;
-      UnityEngine.Rendering.GraphicsSettings.SetCustomShader(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, s.screenShadow);
-      UnityEngine.Rendering.GraphicsSettings.SetShaderMode(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, UnityEngine.Rendering.BuiltinShaderMode.UseCustom);
-      Vector3 way = -s.sun.transform.forward;
-      Shader.SetGlobalVector("_NovaScreen", new Vector4(way.x, way.y, way.z, 1));
+      unitys.Take(s.screenShadow);
       Draw();
     }
+
+    public void HideGround() => ground.enabled = false;
 
     // The maps as things now stand.
     public void Draw() {
@@ -577,18 +583,82 @@ public static class Tests {
       for (int i = 0; i < maps.Maps.Count; i++) maps.Eye(i).Render();
     }
 
-    void Aim(Camera c) { if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000); }
+    // As CraftShadow.cs does before each camera.
+    void Before(Camera c) {
+      unitys.Back();
+      if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000);
+      if (c != s.camera) return;
+      if (flight) unitys.Change(s.sun, LightShadows.Soft, 64);
+      else if (other > 0) unitys.Change(s.sun, LightShadows.Soft, other);
+      Vector3 way = -s.sun.transform.forward;
+      Shader.SetGlobalVector("_NovaScreen", new Vector4(way.x, way.y, way.z, flight ? 1 : 0));
+    }
+    void After(Camera c) => unitys.Back();
 
     public void Dispose() {
       if (maps != null) {
-        Camera.onPreCull -= Aim;
+        Camera.onPreCull -= Before;
+        Camera.onPostRender -= After;
+        unitys.Give();
         s.ground.shader.maximumLOD = 600;
-        UnityEngine.Rendering.GraphicsSettings.SetShaderMode(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, UnityEngine.Rendering.BuiltinShaderMode.UseBuiltin);
         Shader.SetGlobalVector("_NovaScreen", Vector4.zero);
         maps.Stop();
       }
       QualitySettings.shadowDistance = 2000;
       s.Dispose();
+    }
+  }
+
+  // A mod's camera on a craft, say: one craft's shadow on another.
+  static void A_camera_that_is_not_ksp_s_has_unity_s_shadow() {
+    using (var craft = new Craft(Quaternion.Euler(30, 100, 0), new Vector3(-6, 14, -22))) {
+      craft.HideGround();
+      craft.ball.transform.position = craft.pillar.transform.position + 5 * craft.s.sun.transform.forward;
+      craft.ball.transform.localScale = 6 * Vector3.one;
+      Texture2D unitys = craft.s.Shoot(W, W);
+      craft.Own();
+      craft.flight = false;
+      Texture2D other = craft.s.Shoot(W, W);
+      craft.other = 64;
+      float small = Apart(craft.s.Shoot(W, W), unitys)[0];
+      var d = Apart(other, unitys);
+      Check("a camera that is not KSP's has Unity's shadow whole", d[1] <= 1 && small > 0.1f, "apart by " + d[1] + " of 255 at worst; from the map KSP's have, by " + small + " in the mean");
+    }
+  }
+
+  // Whatever is done, and in whatever order.
+  static void Unity_s_settings_come_back_as_they_were() {
+    var screen = UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows;
+    using (var s = Lit()) {
+      Func<string> light = () => s.sun.shadows + ", " + s.sun.shadowStrength + ", " + s.sun.shadowCustomResolution;
+      Func<string> all = () => light() + ", " + UnityEngine.Rendering.GraphicsSettings.GetShaderMode(screen) + ", " + UnityEngine.Rendering.GraphicsSettings.GetCustomShader(screen);
+      var random = new System.Random(5);
+      string wrong = null;
+      try {
+        foreach (var mode in new[] { UnityEngine.Rendering.BuiltinShaderMode.UseCustom, UnityEngine.Rendering.BuiltinShaderMode.UseBuiltin }) {
+          // As KSP has it: a shader of its own there. And a mod's light.
+          UnityEngine.Rendering.GraphicsSettings.SetCustomShader(screen, s.craftShadow);
+          UnityEngine.Rendering.GraphicsSettings.SetShaderMode(screen, mode);
+          s.sun.shadows = LightShadows.Hard; s.sun.shadowStrength = 0.7f; s.sun.shadowCustomResolution = 4096;
+          string before = all(), lit = light();
+          var unitys = new SunShadow();
+          for (int k = 0; k < 500 && wrong == null; k++) {
+            string did = "";
+            for (int n = random.Next(8); n > 0; n--) switch (random.Next(4)) {
+              case 0: unitys.Take(s.screenShadow); did += "take "; break;
+              case 1: unitys.Change(s.sun, LightShadows.None, 64); did += "change "; break;
+              case 2: unitys.Give(); did += "give "; if (all() != before) wrong = did + "left " + all(); break;
+              default: unitys.Back(); did += "back "; if (light() != lit) wrong = did + "left " + light(); break;
+            }
+            unitys.Give();
+            if (all() != before) wrong = did + "left " + all() + ", not " + before;
+          }
+        }
+      } finally {
+        UnityEngine.Rendering.GraphicsSettings.SetCustomShader(screen, null);
+        UnityEngine.Rendering.GraphicsSettings.SetShaderMode(screen, UnityEngine.Rendering.BuiltinShaderMode.UseBuiltin);
+      }
+      Check("Unity's settings come back as they were", wrong == null, wrong ?? "after 1000 orders of what is done to them");
     }
   }
 

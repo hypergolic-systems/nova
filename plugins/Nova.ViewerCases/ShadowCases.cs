@@ -23,6 +23,7 @@ namespace Nova.ViewerCases {
         for (int n = random.Next(12); n >= 0; n--) craft.Add(Craft(random, 5 * Math.Pow(500, random.NextDouble())));
         if (!ShadowFit.Maps(craft, 3, maps)) {
           if (craft.Count <= 3) return craft.Count + " craft are said to be too many";
+          if (craft.TrueForAll(c => maps.Exists(m => m.Holds(c)))) return "craft are said to be too many that are in the maps there are";
           continue;
         }
         if (maps.Count > 3) return "there are " + maps.Count + " maps";
@@ -30,6 +31,10 @@ namespace Nova.ViewerCases {
         foreach (ShadowFit.Map c in craft)
           if (!maps.Exists(m => m.Holds(c) && (m.At - c.At).Length + c.Reach <= m.Reach + 1e-6)) return "a craft of " + craft.Count + " is in no map whole";
         foreach (ShadowFit.Map m in maps) if (m.Reach > m.Width) return "a map is narrower than what it is of";
+        for (int i = 1; i < maps.Count; i++) {
+          ShadowFit.Map own = craft.Find(c => c.At.Equals(maps[i].At));
+          for (int j = 0; j < i; j++) if (maps[j].Holds(own)) return "a craft has a map of its own and is whole in another";
+        }
       }
       return null;
     }
@@ -41,7 +46,8 @@ namespace Nova.ViewerCases {
       int changes = 0;
       for (int k = 0; k <= 1000; k++) { // a panel that unfolds and folds, 8 m to 10
         double reach = 9 - Math.Cos(k * Math.PI / 50), w = ShadowFit.Width(reach, held);
-        if (w < reach) return "a map is narrower than its craft";
+        // Between two measurings a panel goes on by a few percent.
+        if (w < reach * 1.05) return "a map has no room for what moves";
         if (w != held) changes++;
         held = w;
       }

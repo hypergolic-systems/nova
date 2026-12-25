@@ -40,8 +40,9 @@ namespace Nova.Client.Planet {
     public static bool Maps(List<Map> craft, int most, List<Map> maps) {
       maps.Clear();
       foreach (Map c in craft) {
-        int within = maps.FindIndex(m => m.Holds(c));
-        if (within >= 0) {
+        int within = 0;
+        while (within < maps.Count && !maps[within].Holds(c)) within++;
+        if (within < maps.Count) {
           Map m = maps[within];
           maps[within] = new Map(m.At, m.Width, Math.Max(m.Reach, (m.At - c.At).Length + c.Reach));
         } else if (maps.Count < most) maps.Add(c);

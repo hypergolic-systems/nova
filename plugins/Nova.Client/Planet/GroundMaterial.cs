@@ -96,6 +96,8 @@ namespace Nova.Client.Planet {
     // lost by it.
     public static void Cast(bool casts) { if (shader != null) shader.maximumLOD = casts ? 600 : 300; }
 
+    public static int Lod => shader != null ? shader.maximumLOD : 0;
+
     public static void SetOpacity(Material m, float opacity) => m.SetFloat(OpacityId, opacity);
   }
 }

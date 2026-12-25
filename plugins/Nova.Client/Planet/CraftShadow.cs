@@ -66,15 +66,11 @@ namespace Nova.Client.Planet {
     readonly Plane[] planes = new Plane[6];
     readonly Collider[] about = new Collider[256];
     ShadowMaps maps;
-    bool on, among;
+    bool on, among, broken;
     string why = "";
     float looked = float.MinValue, crowded = float.MinValue;
     Light sun;
-    // What collected the screen's shadow before.
-    BuiltinShaderMode mode;
-    Shader ksps;
-    // The Sun's own setting, while a camera is drawn without its shadow.
-    LightShadows? kept;
+    readonly SunShadow unitys = new SunShadow();
 
     // The two shaders, from the ground's bundle.
     public static string Problem(AssetBundle bundle) {
@@ -93,20 +89,35 @@ namespace Nova.Client.Planet {
     }
 
     void OnEnable() { Camera.onPreCull += BeforeCulling; Camera.onPreRender += BeforeDrawing; Camera.onPostRender += AfterDrawing; }
-    void OnDisable() { Camera.onPreCull -= BeforeCulling; Camera.onPreRender -= BeforeDrawing; Camera.onPostRender -= AfterDrawing; Restore(); Turn(false); }
+    void OnDisable() { Camera.onPreCull -= BeforeCulling; Camera.onPreRender -= BeforeDrawing; Camera.onPostRender -= AfterDrawing; Turn(false); }
 
     void LateUpdate() {
-      Restore();
+      unitys.Back();
+      try {
+        if (!broken) Decide();
+      } catch (System.Exception e) {
+        // Half of each shadow is worse than Unity's.
+        broken = true;
+        why = "it went wrong";
+        Log.Error("terrain: craft have Unity's shadow from now on: " + e);
+        Turn(false);
+      }
       PlanetView view = PlanetView.Instance;
-      if (MapView.MapIsEnabled && on) return;
+      if (view != null) foreach (Patch p in view.Shown) PatchPool.Receive(p, !on);
+    }
+
+    void Decide() {
+      PlanetView view = PlanetView.Instance;
+      if (HighLogic.LoadedSceneIsFlight && MapView.MapIsEnabled && on) return;
       why = Why(view);
       if (why == null) {
         if (maps == null) maps = new ShadowMaps(transform, caster);
-        if (!Fit()) crowded = Time.realtimeSinceStartup;
-        if (Time.realtimeSinceStartup - crowded < CrowdedFor) why = "there are too many craft";
+        // In a break-up every piece is new: not measured each frame for nothing.
+        float now = Time.realtimeSinceStartup;
+        if ((on || now - crowded > MeasureEvery) && !Fit()) crowded = now;
+        if (now - crowded < CrowdedFor) why = "there are too many craft";
       }
       Turn(why == null);
-      if (view != null) foreach (Patch p in view.Shown) PatchPool.Receive(p, !on);
       if (on) maps.Make(FlightCamera.fetch.mainCamera.cullingMask & ~(1 << Scenery));
     }
 
@@ -122,7 +133,8 @@ namespace Nova.Client.Planet {
       if (sun == null || !sun.isActiveAndEnabled || sun.shadows == LightShadows.None || QualitySettings.shadows == ShadowQuality.Disable) return "the Sun throws no shadows";
       Vector3 eye = FlightCamera.fetch.mainCamera.transform.position;
       float far = QualitySettings.shadowDistance;
-      foreach (Patch p in view.Shown) if (p.Cave && p.Renderer.bounds.SqrDistance(eye) < far * far) return "a cave is near";
+      float cave = far * (on ? 1f : 1.1f);
+      foreach (Patch p in view.Shown) if (p.Cave && p.Renderer.bounds.SqrDistance(eye) < cave * cave) return "a cave is near";
       if (Time.realtimeSinceStartup - looked > LookEvery) {
         looked = Time.realtimeSinceStartup;
         among = Among(eye, far);
@@ -133,7 +145,7 @@ namespace Nova.Client.Planet {
     // Whether something that is no craft may throw a shadow here: buildings,
     // found by their colliders. Nova's ground has none.
     bool Among(Vector3 eye, float far) {
-      int n = Physics.OverlapSphereNonAlloc(eye, far, about, 1 << Scenery, QueryTriggerInteraction.Ignore);
+      int n = Physics.OverlapSphereNonAlloc(eye, far * (among ? 1.1f : 1f), about, 1 << Scenery, QueryTriggerInteraction.Ignore);
       if (n == about.Length) return true;
       for (int i = 0; i < n; i++) {
         Bounds b = about[i].bounds;
@@ -150,14 +162,7 @@ namespace Nova.Client.Planet {
       on = to;
       // The ground without a shadow pass is not in the depth Unity collects by.
       GroundMaterial.Cast(!on);
-      // What KSP was built with there is not Unity's own: given back as it was.
-      if (on) {
-        mode = GraphicsSettings.GetShaderMode(BuiltinShaderType.ScreenSpaceShadows);
-        ksps = GraphicsSettings.GetCustomShader(BuiltinShaderType.ScreenSpaceShadows);
-      }
-      GraphicsSettings.SetCustomShader(BuiltinShaderType.ScreenSpaceShadows, on ? screen : ksps);
-      GraphicsSettings.SetShaderMode(BuiltinShaderType.ScreenSpaceShadows, on ? BuiltinShaderMode.UseCustom : mode);
-      if (sun != null) sun.shadowCustomResolution = on ? Tiny : -1;
+      if (on) unitys.Take(screen); else unitys.Give();
       if (on) return;
       Shader.SetGlobalVector(ScreenId, Vector4.zero);
       maps?.Stop();
@@ -188,7 +193,8 @@ namespace Nova.Client.Planet {
         c.Renderers.Clear();
         foreach (Part p in v.parts) {
           if (p == null) continue;
-          p.GetComponentsInChildren(false, found);
+          // The hidden too: a canopy is shown long after it is looked for.
+          p.GetComponentsInChildren(true, found);
           foreach (Renderer r in found) if (r.shadowCastingMode != ShadowCastingMode.Off && r.gameObject.layer != Scenery && (r is MeshRenderer || r is SkinnedMeshRenderer) && ShadowMaps.Draws(r.sharedMaterial)) c.Renderers.Add(r);
         }
         found.Clear();
@@ -237,11 +243,8 @@ namespace Nova.Client.Planet {
     // they will be drawn.
     void BeforeCulling(Camera c) {
       if (!on || sun == null || maps == null) return;
-      Restore();
-      if (Flights(c) && (c.nearClipPlane > 100f || !Sees(c))) {
-        kept = sun.shadows;
-        sun.shadows = LightShadows.None;
-      }
+      unitys.Back();
+      if (Flights(c)) unitys.Change(sun, c.nearClipPlane > 100f || !Sees(c) ? LightShadows.None : sun.shadows, Tiny);
       if (c != maps.First) return;
       CelestialBody body = FlightGlobals.currentMainBody;
       maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance);
@@ -262,11 +265,7 @@ namespace Nova.Client.Planet {
       if (FlightCamera.fetch != null) foreach (Camera f in FlightCamera.fetch.cameras) if (f == c) return true;
       return false;
     }
-    void AfterDrawing(Camera c) { if (kept != null && Flights(c)) Restore(); }
-    void Restore() {
-      if (kept != null && sun != null) sun.shadows = kept.Value;
-      kept = null;
-    }
+    void AfterDrawing(Camera c) => unitys.Back();
 
     // The flight's own cameras take the Sun's shadow from the maps; any other,
     // the inside of a craft among them, has Unity's.
@@ -283,7 +282,15 @@ namespace Nova.Client.Planet {
       if (wanted != null) off = !wanted.Value;
       var widths = new List<object>();
       if (instance.on) foreach (ShadowFit.Map m in instance.maps.Maps) widths.Add(System.Math.Round(m.Width, 2) + " wide, reach " + System.Math.Round(m.Reach, 2));
-      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["craft"] = instance.craft.Count, ["ksps"] = instance.mode + ", " + (instance.ksps != null ? instance.ksps.name : "none") };
+      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["craft"] = instance.craft.Count, ["unitys"] = Settings() };
+    }
+
+    // What of Unity's is changed while the maps are on, as it now is.
+    static string Settings() {
+      Light l = Sun.Instance != null ? Sun.Instance.sunLight : null;
+      Shader s = GraphicsSettings.GetCustomShader(BuiltinShaderType.ScreenSpaceShadows);
+      return GraphicsSettings.GetShaderMode(BuiltinShaderType.ScreenSpaceShadows) + ", " + (s != null ? s.name : "none") + ", " + GroundMaterial.Lod
+        + (l != null ? ", " + l.shadows + ", " + l.shadowStrength + ", " + l.shadowCustomResolution : "");
     }
   }
 }
