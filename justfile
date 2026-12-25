@@ -159,6 +159,9 @@ proto:
     rm -f legacy/Nova.Core/Persistence/Protos/Generated/*.cs
     dotnet tool restore
     dotnet protogen --csharp_out=legacy/Nova.Core/Persistence/Protos/Generated --proto_path=proto '+oneof=enum' nova.proto
+    # A proto3 `optional` field's stray Case property goes, as in client-proto.
+    sed -i.orig -E '/OneofCase\)__pbn___[A-Za-z0-9_]+\.Discriminator;/,/^        }$/d' legacy/Nova.Core/Persistence/Protos/Generated/*.cs
+    rm -f legacy/Nova.Core/Persistence/Protos/Generated/*.orig
 
 # --- Legacy: the old mod (legacy/), kept as the porting reference ---
 

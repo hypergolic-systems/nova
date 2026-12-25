@@ -1,4 +1,3 @@
-using Nova.Core.Persistence.Protos;
 using Nova.Core.Resources;
 using Nova.Core.Systems;
 
@@ -40,7 +39,8 @@ public class LandingLeg : VirtualComponent {
   public double Position;
   public double TargetPosition;
 
-  // True iff Load() consumed a LandingLegState. The KSP-side wrapper
+  // True iff Load() restored it (it no longer does: see the end of the
+  // class). The KSP-side wrapper
   // uses this to choose between "snap to persisted pose" (matched
   // save) and "apply cfg/StartsDeployed default" (fresh spawn).
   public bool LoadedFromSave;
@@ -71,23 +71,7 @@ public class LandingLeg : VirtualComponent {
     device.Demand = IsMoving ? 1.0 : 0.0;
   }
 
-  public override void Save(PartState state) {
-    state.LandingLeg = new LandingLegState {
-      RequiresStaging = RequiresStaging,
-      StartsDeployed  = StartsDeployed,
-      Activated       = Activated,
-      Position        = Position,
-      TargetPosition  = TargetPosition,
-    };
-  }
-
-  public override void Load(PartState state) {
-    if (state.LandingLeg == null) return;
-    RequiresStaging = state.LandingLeg.RequiresStaging;
-    StartsDeployed  = state.LandingLeg.StartsDeployed;
-    Activated       = state.LandingLeg.Activated;
-    Position        = state.LandingLeg.Position;
-    TargetPosition  = state.LandingLeg.TargetPosition;
-    LoadedFromSave  = true;
-  }
+  // Not saved: LandingLegState is the server's leg now
+  // (specs/design/landing-legs.md LEG-18), which has none of this state.
+  // The old Save and Load are in git history.
 }
