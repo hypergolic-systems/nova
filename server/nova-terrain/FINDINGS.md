@@ -1,7 +1,7 @@
 # Nova's own terrain: findings
 
-Nova can make its own ground for every solid body of stock's: one generator, used by the server's
-physics and by what KSP draws. It is a proof of concept, off by default. The owner decided **go** on
+Nova makes its own ground for every solid body of stock's: one generator, used by the server's
+physics and by what KSP draws. It is the default; `NOVA_TERRAIN=ksp` plays on stock's. The owner decided **go** on
 2026-12-22, from the first three: Kerbin, the Mun and Duna. The other twelve came after it: Moho, Eve,
 Gilly, Minmus, Ike, Dres, Laythe, Vall, Tylo, Bop, Pol and Eeloo. Jool has no ground, only Nova's clouds.
 
