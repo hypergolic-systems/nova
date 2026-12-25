@@ -121,6 +121,7 @@ public static class Tests {
     Ground_casts_and_receives_shadow();
     Craft_throw_the_shadow_unity_gives_them();
     A_craft_s_shadow_crosses_the_join_of_the_cameras();
+    A_craft_s_map_is_measured_by_what_it_draws();
     Lamps_light_the_ground();
     Ground_is_dark_when_the_sun_is_down();
     A_peak_sees_the_sun_longer();
@@ -526,51 +527,88 @@ public static class Tests {
   }
 
   // A pillar and a ball in the air over hills, as craft, seen from `from`. Their
-  // shadow from Unity, and from maps of their own as the client makes them
-  // (ShadowMaps.cs): `seen` is called with each to take its picture.
-  static void With_craft(Quaternion sun, Vector3 from, Action<Scene, bool> seen) {
-    using (var s = Lit()) {
+  // shadow is Unity's, and after `Own` that of maps of their own as the client
+  // makes them (ShadowMaps.cs).
+  sealed class Craft : IDisposable {
+    public readonly Scene s = Lit();
+    public readonly GameObject pillar, ball;
+    readonly Renderer ground;
+    ShadowMaps maps;
+
+    public Craft(Quaternion sun, Vector3 from) {
       s.sun.transform.rotation = sun;
       s.sun.shadowStrength = 0.8f;
       s.sun.shadowNormalBias = 0;
-      var ground = s.Patch(Ground(0, 0, 60, Hills, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
+      ground = s.Patch(Ground(0, 0, 60, Hills, (x, z) => 0), Vector3.zero, Offset(0, 0), Up, 0);
       ground.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
       s.Fading(ground);
       ground.gameObject.layer = 15;
-      Func<PrimitiveType, Vector3, Vector3, GameObject> thing = (kind, at, size) => {
-        var g = GameObject.CreatePrimitive(kind);
-        g.transform.SetParent(s.root.transform, false);
-        g.transform.position = at; g.transform.localScale = size;
-        return g;
-      };
-      thing(PrimitiveType.Cylinder, new Vector3(0, 4, 0), new Vector3(2, 3, 2));
-      thing(PrimitiveType.Sphere, new Vector3(9, 9, 4), new Vector3(3, 3, 3));
+      pillar = Thing(PrimitiveType.Cylinder, new Vector3(0, 4, 0), new Vector3(2, 3, 2));
+      ball = Thing(PrimitiveType.Sphere, new Vector3(9, 9, 4), new Vector3(3, 3, 3));
       Look(s, from, new Vector3(3, 2, 2));
       QualitySettings.shadowDistance = 150;
-      seen(s, false);
-      var maps = new ShadowMaps(s.root.transform, s.craftShadow);
+    }
+
+    GameObject Thing(PrimitiveType kind, Vector3 at, Vector3 size) {
+      var g = GameObject.CreatePrimitive(kind);
+      g.transform.SetParent(s.root.transform, false);
+      g.transform.position = at; g.transform.localScale = size;
+      return g;
+    }
+
+    public void Own() {
+      maps = new ShadowMaps(s.root.transform, s.craftShadow);
       maps.Maps.Add(new ShadowFit.Map(new Vec3(0, 4, 0), 10, 4));
       maps.Maps.Add(new ShadowFit.Map(new Vec3(9, 9, 4), 10, 2));
-      Camera.CameraCallback aim = c => { if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000); };
-      Camera.onPreCull += aim;
+      Camera.onPreCull += Aim;
+      ground.receiveShadows = false;
+      s.ground.shader.maximumLOD = 300;
+      s.sun.shadowCustomResolution = 64;
+      UnityEngine.Rendering.GraphicsSettings.SetCustomShader(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, s.screenShadow);
+      UnityEngine.Rendering.GraphicsSettings.SetShaderMode(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, UnityEngine.Rendering.BuiltinShaderMode.UseCustom);
       Vector3 way = -s.sun.transform.forward;
-      try {
-        ground.receiveShadows = false;
-        s.ground.shader.maximumLOD = 300;
-        s.sun.shadowCustomResolution = 64;
-        UnityEngine.Rendering.GraphicsSettings.SetCustomShader(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, s.screenShadow);
-        UnityEngine.Rendering.GraphicsSettings.SetShaderMode(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, UnityEngine.Rendering.BuiltinShaderMode.UseCustom);
-        Shader.SetGlobalVector("_NovaScreen", new Vector4(way.x, way.y, way.z, 1));
-        maps.Make(~(1 << 15));
-        for (int i = 0; i < maps.Maps.Count; i++) maps.Eye(i).Render();
-        seen(s, true);
-      } finally {
-        Camera.onPreCull -= aim;
+      Shader.SetGlobalVector("_NovaScreen", new Vector4(way.x, way.y, way.z, 1));
+      Draw();
+    }
+
+    // The maps as things now stand.
+    public void Draw() {
+      maps.Make(~(1 << 15));
+      for (int i = 0; i < maps.Maps.Count; i++) maps.Eye(i).Render();
+    }
+
+    void Aim(Camera c) { if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000); }
+
+    public void Dispose() {
+      if (maps != null) {
+        Camera.onPreCull -= Aim;
         s.ground.shader.maximumLOD = 600;
         UnityEngine.Rendering.GraphicsSettings.SetShaderMode(UnityEngine.Rendering.BuiltinShaderType.ScreenSpaceShadows, UnityEngine.Rendering.BuiltinShaderMode.UseBuiltin);
         Shader.SetGlobalVector("_NovaScreen", Vector4.zero);
         maps.Stop();
-        QualitySettings.shadowDistance = 2000;
+      }
+      QualitySettings.shadowDistance = 2000;
+      s.Dispose();
+    }
+  }
+
+  // An engine's plume, whose shader says nothing of its RenderType, must not
+  // widen the map of its craft.
+  static void A_craft_s_map_is_measured_by_what_it_draws() {
+    using (var craft = new Craft(Quaternion.Euler(60, 100, 0), new Vector3(-6, 14, -22))) {
+      craft.Own();
+      craft.ball.SetActive(false);
+      craft.Draw();
+      Texture2D without = craft.s.Shoot(W, W);
+      craft.ball.SetActive(true);
+      var ball = craft.ball.GetComponent<Renderer>();
+      foreach (string tags in new[] { "\"RenderType\"=\"Opaque\"", "\"RenderType\"=\"TransparentCutout\"", "\"RenderType\"=\"Transparent\" \"Queue\"=\"Transparent\"", "\"Queue\"=\"Transparent\" \"IgnoreProjector\"=\"True\"", "\"Queue\"=\"Geometry\"" }) {
+        // Drawn as nothing, so that only its shadow tells.
+        var shader = UnityEditor.ShaderUtil.CreateShaderAsset("Shader \"Hidden/Kind\" { Properties { _MainTex (\"\", 2D) = \"white\" {} _Cutoff (\"\", Float) = 0.5 } SubShader { Tags { " + tags + " } Pass { ColorMask 0 ZWrite Off } } }");
+        ball.sharedMaterial = new Material(shader);
+        craft.Draw();
+        bool drawn = Apart(craft.s.Shoot(W, W), without)[1] > 20;
+        Check("a map draws what it is measured by, of " + tags, drawn == ShadowMaps.Draws(ball.sharedMaterial), (drawn ? "drawn" : "not drawn") + ", " + (ShadowMaps.Draws(ball.sharedMaterial) ? "measured" : "not measured"));
       }
     }
   }
@@ -578,13 +616,15 @@ public static class Tests {
   static void Craft_throw_the_shadow_unity_gives_them() {
     foreach (float height in new[] { 60f, 25f, 6f }) {
       Texture2D unitys = null, none = null, own = null;
-      With_craft(Quaternion.Euler(height, 100, 0), new Vector3(-6, 14, -22), (s, ours) => {
-        if (ours) { own = s.Shoot(2 * W, 2 * W); return; }
+      using (var craft = new Craft(Quaternion.Euler(height, 100, 0), new Vector3(-6, 14, -22))) {
+        Scene s = craft.s;
         unitys = s.Shoot(2 * W, 2 * W);
         s.sun.shadows = LightShadows.None;
         none = s.Shoot(2 * W, 2 * W);
         s.sun.shadows = LightShadows.Soft;
-      });
+        craft.Own();
+        own = s.Shoot(2 * W, 2 * W);
+      }
       if (Environment.GetEnvironmentVariable("NOVA_VIEWS") != null) {
         Directory.CreateDirectory(Environment.GetEnvironmentVariable("NOVA_VIEWS"));
         File.WriteAllBytes(Environment.GetEnvironmentVariable("NOVA_VIEWS") + "/craft-shadow-" + height + "-unity.png", unitys.EncodeToPNG());
@@ -602,14 +642,19 @@ public static class Tests {
 
   // KSP's two cameras: the shadow goes on from the one's picture to the other's.
   static void A_craft_s_shadow_crosses_the_join_of_the_cameras() {
-    With_craft(Quaternion.Euler(25, 100, 0), new Vector3(-250, 160, -270), (s, ours) => {
-      if (!ours) return;
+    using (var craft = new Craft(Quaternion.Euler(25, 100, 0), new Vector3(-250, 160, -270))) {
+      Scene s = craft.s;
       s.camera.fieldOfView = 5;
-      Texture2D far, whole, near;
+      s.sun.shadows = LightShadows.None;
+      Texture2D none = s.Shoot(W, W), far, whole, near;
+      s.sun.shadows = LightShadows.Soft;
+      craft.Own();
       s.KspShoot(W, W, out far, out whole, out near);
       var d = Apart(whole, s.Shoot(W, W));
-      Check("a craft's shadow is the same through KSP's two cameras as through one", d[0] < 0.2f, "apart by " + d[0] + " of 255 in the mean, " + d[1] + " at worst");
-    });
+      Color32[] a = whole.GetPixels32(), b = none.GetPixels32();
+      int dark = Enumerable.Range(0, a.Length).Count(i => b[i].g > 40 && a[i].g < 0.7f * b[i].g);
+      Check("a craft's shadow is the same through KSP's two cameras as through one", d[0] < 0.2f && dark > 200, "apart by " + d[0] + " of 255 in the mean, " + d[1] + " at worst; " + dark + " pixels in shadow");
+    }
   }
 
   static void Lamps_light_the_ground() {

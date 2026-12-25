@@ -34,6 +34,13 @@ namespace Nova.Client.Planet {
 
     public ShadowMaps(Transform parent, Shader caster) { this.parent = parent; this.caster = caster; }
 
+    // Whether the maps draw it: by the RenderType its shader has there
+    // (CraftShadow.shader), no other. An engine's plume mostly has none.
+    public static bool Draws(Material m) {
+      string kind = m != null ? m.GetTag("RenderType", false) : null;
+      return kind == "Opaque" || kind == "TransparentCutout";
+    }
+
     // A camera for each of `Maps`, that draws what is on `layers`, and room.
     public void Make(int layers) {
       int wide = Maps.Count > 1 ? 2 : 1, high = Maps.Count > 2 ? 2 : 1;

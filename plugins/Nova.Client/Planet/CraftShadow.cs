@@ -189,7 +189,7 @@ namespace Nova.Client.Planet {
         foreach (Part p in v.parts) {
           if (p == null) continue;
           p.GetComponentsInChildren(false, found);
-          foreach (Renderer r in found) if (r.shadowCastingMode != ShadowCastingMode.Off && r.gameObject.layer != Scenery && (r is MeshRenderer || r is SkinnedMeshRenderer) && r.sharedMaterial != null && r.sharedMaterial.GetTag("RenderType", false) != "Transparent") c.Renderers.Add(r);
+          foreach (Renderer r in found) if (r.shadowCastingMode != ShadowCastingMode.Off && r.gameObject.layer != Scenery && (r is MeshRenderer || r is SkinnedMeshRenderer) && ShadowMaps.Draws(r.sharedMaterial)) c.Renderers.Add(r);
         }
         found.Clear();
       }
