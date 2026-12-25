@@ -124,6 +124,7 @@ public static class Tests {
     A_craft_s_map_is_measured_by_what_it_draws();
     A_camera_that_is_not_ksp_s_has_unity_s_shadow();
     Unity_s_settings_come_back_as_they_were();
+    One_shadow_fades_into_the_other();
     Lamps_light_the_ground();
     Ground_is_dark_when_the_sun_is_down();
     A_peak_sees_the_sun_longer();
@@ -537,10 +538,12 @@ public static class Tests {
     readonly Renderer ground;
     readonly SunShadow unitys = new SunShadow();
     ShadowMaps maps;
-    // Whether the camera is one of KSP's for the flight; and the side of
-    // Unity's map for one that is not, 0: as the light has it.
+    // Whether the camera is one of KSP's for the flight; and whether one that
+    // is not has the small map of Unity's that those have.
     public bool flight = true;
-    public int other;
+    public bool small;
+    // Of Unity's shadow, beside the maps'.
+    public float share;
 
     public Craft(Quaternion sun, Vector3 from) {
       s.sun.transform.rotation = sun;
@@ -556,7 +559,7 @@ public static class Tests {
       QualitySettings.shadowDistance = 150;
     }
 
-    GameObject Thing(PrimitiveType kind, Vector3 at, Vector3 size) {
+    public GameObject Thing(PrimitiveType kind, Vector3 at, Vector3 size) {
       var g = GameObject.CreatePrimitive(kind);
       g.transform.SetParent(s.root.transform, false);
       g.transform.position = at; g.transform.localScale = size;
@@ -569,10 +572,15 @@ public static class Tests {
       maps.Maps.Add(new ShadowFit.Map(new Vec3(9, 9, 4), 10, 2));
       Camera.onPreCull += Before;
       Camera.onPostRender += After;
-      ground.receiveShadows = false;
-      s.ground.shader.maximumLOD = 300;
+      Share(0);
       unitys.Take(s.screenShadow);
       Draw();
+    }
+
+    public void Share(float to) {
+      share = to;
+      ground.receiveShadows = to > 0;
+      s.ground.shader.maximumLOD = to > 0 ? 600 : 300;
     }
 
     public void HideGround() => ground.enabled = false;
@@ -588,10 +596,8 @@ public static class Tests {
       unitys.Back();
       if (c == maps.First) maps.Aim(s.sun, Vector3.up, true, 2000);
       if (c != s.camera) return;
-      if (flight) unitys.Change(s.sun, LightShadows.Soft, 64);
-      else if (other > 0) unitys.Change(s.sun, LightShadows.Soft, other);
-      Vector3 way = -s.sun.transform.forward;
-      Shader.SetGlobalVector("_NovaScreen", new Vector4(way.x, way.y, way.z, flight ? 1 : 0));
+      if (flight || small) unitys.Flight(s.sun, share, true);
+      SunShadow.Collect(s.sun, flight, share);
     }
     void After(Camera c) => unitys.Back();
 
@@ -601,7 +607,6 @@ public static class Tests {
         Camera.onPostRender -= After;
         unitys.Give();
         s.ground.shader.maximumLOD = 600;
-        Shader.SetGlobalVector("_NovaScreen", Vector4.zero);
         maps.Stop();
       }
       QualitySettings.shadowDistance = 2000;
@@ -619,11 +624,61 @@ public static class Tests {
       craft.Own();
       craft.flight = false;
       Texture2D other = craft.s.Shoot(W, W);
-      craft.other = 64;
+      craft.small = true;
       float small = Apart(craft.s.Shoot(W, W), unitys)[0];
       var d = Apart(other, unitys);
       Check("a camera that is not KSP's has Unity's shadow whole", d[1] <= 1 && small > 0.1f, "apart by " + d[1] + " of 255 at worst; from the map KSP's have, by " + small + " in the mean");
     }
+  }
+
+  // From the maps to Unity's shadow: the craft's is there throughout, and that
+  // of what has no map comes little by little.
+  static void One_shadow_fades_into_the_other() {
+    var pictures = new List<Color32[]>();
+    Color32[] none;
+    using (var craft = new Craft(Quaternion.Euler(40, 100, 0), new Vector3(-6, 24, -32))) {
+      // A building: on KSP's layer for them, which the maps do not draw.
+      GameObject house = craft.Thing(PrimitiveType.Cube, new Vector3(-4, 4, 12), new Vector3(4, 8, 4));
+      house.layer = 15;
+      Scene s = craft.s;
+      Color32[] last = s.Shoot(2 * W, 2 * W).GetPixels32();
+      s.sun.shadows = LightShadows.None;
+      none = s.Shoot(2 * W, 2 * W).GetPixels32();
+      s.sun.shadows = LightShadows.Soft;
+      craft.Own();
+      for (int k = 0; k < 8; k++) {
+        craft.Share(k / 8f);
+        Texture2D t = s.Shoot(2 * W, 2 * W);
+        if (Environment.GetEnvironmentVariable("NOVA_VIEWS") != null && k % 2 == 0) {
+          Directory.CreateDirectory(Environment.GetEnvironmentVariable("NOVA_VIEWS"));
+          File.WriteAllBytes(Environment.GetEnvironmentVariable("NOVA_VIEWS") + "/craft-shadow-fade-" + k + ".png", t.EncodeToPNG());
+        }
+        pictures.Add(t.GetPixels32());
+      }
+      pictures.Add(last);
+    }
+    Color32[] first = pictures[0], end = pictures[pictures.Count - 1];
+    int craft_s = 0, blinks = 0, others = 0, back = 0, leaps = 0, open = 0, touched = 0;
+    for (int i = 0; i < none.Length; i++) {
+      if (none[i].g <= 40) continue;
+      bool a = first[i].g < 0.7f * none[i].g, b = end[i].g < 0.7f * none[i].g;
+      if (a && b) {
+        craft_s++;
+        if (pictures.Exists(p => p[i].g > Math.Max(first[i].g, end[i].g) + 2)) blinks++;
+      } else if (b && first[i].g >= none[i].g - 1) {
+        others++;
+        for (int k = 1; k < pictures.Count; k++) {
+          int step = pictures[k - 1][i].g - pictures[k][i].g;
+          if (step < -2) back++;
+          if (step > 0.35f * (none[i].g - end[i].g) + 2) leaps++;
+        }
+      } else if (first[i].g >= none[i].g - 1 && end[i].g >= none[i].g - 1) {
+        open++;
+        if (pictures.Exists(p => p[i].g < none[i].g - 2)) touched++;
+      }
+    }
+    Check("one shadow fades into the other", craft_s > 500 && others > 500 && open > 5000 && blinks == 0 && back == 0 && leaps == 0 && touched == 0,
+      craft_s + " pixels in the craft's, " + blinks + " blink; " + others + " in the other's, " + back + " steps back, " + leaps + " leaps; " + open + " in neither, " + touched + " touched");
   }
 
   // Whatever is done, and in whatever order.
@@ -646,7 +701,7 @@ public static class Tests {
             string did = "";
             for (int n = random.Next(8); n > 0; n--) switch (random.Next(4)) {
               case 0: unitys.Take(s.screenShadow); did += "take "; break;
-              case 1: unitys.Change(s.sun, LightShadows.None, 64); did += "change "; break;
+              case 1: if (random.Next(2) == 0) unitys.Map(s.sun); else unitys.Flight(s.sun, random.Next(3) / 3f, random.Next(2) == 0); did += "change "; break;
               case 2: unitys.Give(); did += "give "; if (all() != before) wrong = did + "left " + all(); break;
               default: unitys.Back(); did += "back "; if (light() != lit) wrong = did + "left " + light(); break;
             }

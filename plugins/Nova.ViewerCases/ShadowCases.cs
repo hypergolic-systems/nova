@@ -24,6 +24,9 @@ namespace Nova.ViewerCases {
         if (!ShadowFit.Maps(craft, 3, maps)) {
           if (craft.Count <= 3) return craft.Count + " craft are said to be too many";
           if (craft.TrueForAll(c => maps.Exists(m => m.Holds(c)))) return "craft are said to be too many that are in the maps there are";
+          if (maps.Count != 3 || !maps[0].At.Equals(craft[0].At)) return "the first of too many craft have no maps";
+          foreach (ShadowFit.Map m in maps) foreach (ShadowFit.Map c in craft)
+            if (m.Holds(c) && !maps.Exists(o => o.Holds(c) && (o.At - c.At).Length + c.Reach <= o.Reach + 1e-6)) return "of too many craft one that is in a map is not whole there";
           continue;
         }
         if (maps.Count > 3) return "there are " + maps.Count + " maps";

@@ -410,7 +410,7 @@ float4 base (v2f i) : SV_Target {
   float3 n = mul((float3x3)unity_ObjectToWorld, g.normal), up = mul((float3x3)unity_ObjectToWorld, g.up);
   float3 sun = _WorldSpaceLightPos0.xyz;
   UNITY_LIGHT_ATTENUATION(lit, i, i.world);
-  [branch] if (_NovaShadow.x > 0 && dot(n, sun) > 0) lit *= craft_shadow(i.world);
+  [branch] if (_NovaShadow.x > 0 && dot(n, sun) > 0) lit = min(lit, craft_shadow(i.world));
   float3 light = _LightColor0.rgb * (max(dot(n, sun), 0) * lit * i.tint.w);
   [branch] if (_AirShape.w > 0) light *= sunlight_through(i.at.w);
   // KSP's is the same from every side; what this leaves out of ShadeSH9 is 0.

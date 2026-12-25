@@ -35,10 +35,12 @@ namespace Nova.Client.Planet {
 
     // The maps, at most `most`, that hold every craft whole, each of which has
     // one of its own in `craft`: the first has the first, and each after it
-    // its own unless one there holds it already. False if they are too many.
+    // its own unless one there holds it already. False if they are too many: those
+    // that came first then have theirs.
     // Where the camera is does not matter: no shadow changes because it moves.
     public static bool Maps(List<Map> craft, int most, List<Map> maps) {
       maps.Clear();
+      bool all = true;
       foreach (Map c in craft) {
         int within = 0;
         while (within < maps.Count && !maps[within].Holds(c)) within++;
@@ -46,9 +48,9 @@ namespace Nova.Client.Planet {
           Map m = maps[within];
           maps[within] = new Map(m.At, m.Width, Math.Max(m.Reach, (m.At - c.At).Length + c.Reach));
         } else if (maps.Count < most) maps.Add(c);
-        else return false;
+        else all = false;
       }
-      return true;
+      return all;
     }
 
     // One side of what a camera sees: the way in, unit, and how far in the

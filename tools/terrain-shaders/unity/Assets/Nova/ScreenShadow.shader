@@ -5,7 +5,7 @@
 //   _NovaScreen  vector (global): xyz the way to the Sun, unit; w 1: this
 //                camera's shadow of the light that stands there is taken from
 //                the craft's maps (CraftShadow.cginc). Unity's own map of it
-//                is then not looked at.
+//                is then not looked at. 2: from both, the darker.
 Shader "Nova/ScreenShadow" {
   Properties { _ShadowMapTexture ("", any) = "" {} }
   CGINCLUDE
@@ -57,10 +57,13 @@ Shader "Nova/ScreenShadow" {
     float3 view = i.ray * part;
     float3 at = mul(unity_CameraToWorld, float4(view, 1)).xyz;
     // The third row of Unity's own matrix is along the light it is of.
-    [branch] if (_NovaScreen.w > 0.5 && abs(dot(normalize(unity_WorldToShadow[0][2].xyz), _NovaScreen.xyz)) > 0.99999)
+    float lit = 1;
+    [branch] if (_NovaScreen.w > 0.5 && abs(dot(normalize(unity_WorldToShadow[0][2].xyz), _NovaScreen.xyz)) > 0.99999) {
       // A little up the ray: a camera's depth is only so exact.
-      return craft_shadow(at + _NovaScreen.xyz * (0.01 + 4e-7 * view.z * view.z));
-    return lerp(_LightShadowData.r, 1, unitys(at, view.z, soft));
+      lit = craft_shadow(at + _NovaScreen.xyz * (0.01 + 4e-7 * view.z * view.z));
+      if (_NovaScreen.w < 1.5) return lit;
+    }
+    return min(lit, lerp(_LightShadowData.r, 1, unitys(at, view.z, soft)));
   }
   float4 hard (v2f i) : SV_Target { return collect(i, false); }
   float4 soft (v2f i) : SV_Target { return collect(i, true); }

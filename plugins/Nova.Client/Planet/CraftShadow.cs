@@ -20,7 +20,7 @@ namespace Nova.Client.Planet {
   // Only craft are drawn into the maps. Where something else near throws a
   // shadow, buildings or the walls of a cave, Unity's shadow is used for all,
   // as in stock; and where there are many craft, for which it costs no more
-  // than for one.
+  // than for one. Between the two one fades into the other.
   //
   // After PlanetView (10000), whose patches it looks through.
   [DefaultExecutionOrder(10001)]
@@ -39,15 +39,13 @@ namespace Nova.Client.Planet {
     // Unity's shadow stays this long after there were too many craft for maps
     // of their own, s: pieces of one come and go.
     const float CrowdedFor = 3f;
-    // Unity's own map of the Sun, while nothing is taken from it.
-    const int Tiny = 64;
+    // From the maps to Unity's shadow and back, s.
+    const float Fade = 0.4f;
 
     static Shader caster, screen;
     static CraftShadow instance;
     // Test hook: never.
     static bool off;
-
-    static readonly int ScreenId = Shader.PropertyToID("_NovaScreen");
 
     sealed class Craft {
       public Vessel Vessel;
@@ -58,9 +56,12 @@ namespace Nova.Client.Planet {
       public Vector3 Middle;
       public double Width, Reach;
       public bool Here;
+      // Its place among those near when they were last looked at.
+      public int Order = int.MaxValue;
     }
     readonly Dictionary<Vessel, Craft> craft = new Dictionary<Vessel, Craft>();
     readonly List<Vessel> gone = new List<Vessel>();
+    readonly List<Craft> near = new List<Craft>();
     readonly List<ShadowFit.Map> each = new List<ShadowFit.Map>();
     readonly List<Renderer> found = new List<Renderer>();
     readonly Plane[] planes = new Plane[6];
@@ -69,7 +70,14 @@ namespace Nova.Client.Planet {
     Camera[] cameras = new Camera[16];
     readonly Collider[] about = new Collider[256];
     ShadowMaps maps;
-    bool on, among, broken;
+    // How much of Unity's shadow there is, 0 to 1: at 0 there are the maps
+    // alone, at 1 there are none. Between, both: as Unity's has the craft's in
+    // it too, that is as dark throughout, and all others fade.
+    float share = 1f;
+    bool on => share < 1f;
+    // Nothing was drawn before this that could fade.
+    bool fresh = true;
+    bool among, broken;
     string why = "";
     float looked = float.MinValue, crowded = float.MinValue;
     Light sun;
@@ -92,7 +100,7 @@ namespace Nova.Client.Planet {
     }
 
     void OnEnable() { Camera.onPreCull += BeforeCulling; Camera.onPreRender += BeforeDrawing; Camera.onPostRender += AfterDrawing; }
-    void OnDisable() { Camera.onPreCull -= BeforeCulling; Camera.onPreRender -= BeforeDrawing; Camera.onPostRender -= AfterDrawing; Turn(false); }
+    void OnDisable() { Camera.onPreCull -= BeforeCulling; Camera.onPreRender -= BeforeDrawing; Camera.onPostRender -= AfterDrawing; Turn(1f); }
 
     void LateUpdate() {
       unitys.Back();
@@ -103,37 +111,50 @@ namespace Nova.Client.Planet {
         broken = true;
         why = "it went wrong";
         Log.Error("terrain: craft have Unity's shadow from now on: " + e);
-        Turn(false);
+        Turn(1f);
       }
       PlanetView view = PlanetView.Instance;
-      if (view != null) foreach (Patch p in view.Shown) PatchPool.Receive(p, !on);
+      if (view != null) foreach (Patch p in view.Shown) PatchPool.Receive(p, share > 0f);
     }
 
     void Decide() {
       PlanetView view = PlanetView.Instance;
       if (HighLogic.LoadedSceneIsFlight && MapView.MapIsEnabled && on) { maps.Rest(); return; }
+      why = Never(view);
+      if (why != null) {
+        fresh = true;
+        Turn(1f);
+        return;
+      }
       why = Why(view);
-      if (why == null) {
+      if (why == null || on) {
         if (maps == null) maps = new ShadowMaps(transform, caster);
         // In a break-up every piece is new: not measured each frame for nothing.
         float now = Time.realtimeSinceStartup;
         if ((on || now - crowded > MeasureEvery) && !Fit()) crowded = now;
-        if (now - crowded < CrowdedFor) why = "there are too many craft";
+        if (why == null && now - crowded < CrowdedFor) why = "there are too many craft";
       }
-      Turn(why == null);
+      float to = why == null ? 0f : 1f;
+      // A frame that took long is not half of the fade.
+      Turn(fresh ? to : Mathf.MoveTowards(share, to, Mathf.Min(Time.unscaledDeltaTime, 0.05f) / Fade));
+      fresh = false;
       if (on) { Look(); maps.Make(FlightCamera.fetch.mainCamera.cullingMask & ~(1 << Scenery), seen); }
     }
 
-    // Why the shadow is Unity's, or null.
-    string Why(PlanetView view) {
-      if (off) return "switched off";
+    // Why there is nothing here to choose between, or null.
+    string Never(PlanetView view) {
       if (!HighLogic.LoadedSceneIsFlight || FlightCamera.fetch == null || view == null || view.Shown.Count == 0) {
         looked = crowded = float.MinValue;
         craft.Clear();
         return "no ground is drawn in flight";
       }
       sun = Sun.Instance != null ? Sun.Instance.sunLight : null;
-      if (sun == null || !sun.isActiveAndEnabled || sun.shadows == LightShadows.None || QualitySettings.shadows == ShadowQuality.Disable) return "the Sun throws no shadows";
+      return sun == null || !sun.isActiveAndEnabled || sun.shadows == LightShadows.None || QualitySettings.shadows == ShadowQuality.Disable ? "the Sun throws no shadows" : null;
+    }
+
+    // Why the shadow is Unity's, or null.
+    string Why(PlanetView view) {
+      if (off) return "switched off";
       Vector3 eye = FlightCamera.fetch.mainCamera.transform.position;
       float far = QualitySettings.shadowDistance;
       float cave = far * (on ? 1f : 1.1f);
@@ -187,27 +208,42 @@ namespace Nova.Client.Planet {
       return any;
     }
 
-    void Turn(bool to) {
-      if (on == to) return;
-      on = to;
+    void Turn(float to) {
+      bool were = on, cast = share > 0f;
+      share = to;
       // The ground without a shadow pass is not in the depth Unity collects by.
-      GroundMaterial.Cast(!on);
-      if (on) unitys.Take(screen); else unitys.Give();
-      if (on) return;
-      Shader.SetGlobalVector(ScreenId, Vector4.zero);
-      maps?.Stop();
+      if (cast != share > 0f) GroundMaterial.Cast(share > 0f);
+      if (on == were) return;
+      if (on) unitys.Take(screen);
+      else {
+        unitys.Give();
+        maps?.Stop();
+      }
     }
 
     // The maps this frame's craft need; false if they need more than there are.
     bool Fit() {
       foreach (Craft c in craft.Values) c.Here = false;
-      each.Clear();
+      near.Clear();
       Vessel flown = FlightGlobals.ActiveVessel;
       if (flown != null) Add(flown);
       foreach (Vessel v in FlightGlobals.VesselsLoaded) if (v != flown) Add(v);
       gone.Clear();
       foreach (var c in craft) if (!c.Value.Here) gone.Add(c.Key);
       foreach (Vessel v in gone) craft.Remove(v);
+      // Those that had maps keep them when there are too many. The flown one is
+      // first of those that are new.
+      for (int i = 1; i < near.Count; i++) {
+        Craft c = near[i];
+        int j = i;
+        for (; j > 0 && near[j - 1].Order > c.Order; j--) near[j] = near[j - 1];
+        near[j] = c;
+      }
+      each.Clear();
+      for (int i = 0; i < near.Count; i++) {
+        near[i].Order = i;
+        each.Add(new ShadowFit.Map(V(Frame(near[i]).TransformPoint(near[i].Middle)), near[i].Width, near[i].Reach));
+      }
       return ShadowFit.Maps(each, ShadowMaps.Most, maps.Maps);
     }
 
@@ -235,7 +271,8 @@ namespace Nova.Client.Planet {
       }
       if (c.Width <= 0) return;
       Vector3 at = Frame(c).TransformPoint(c.Middle);
-      if (v == FlightGlobals.ActiveVessel || (at - FlightCamera.fetch.mainCamera.transform.position).magnitude < Seen * c.Reach) each.Add(new ShadowFit.Map(V(at), c.Width, c.Reach));
+      if (v == FlightGlobals.ActiveVessel || (at - FlightCamera.fetch.mainCamera.transform.position).magnitude < Seen * c.Reach) near.Add(c);
+      else c.Order = int.MaxValue;
     }
 
     static Transform Frame(Craft c) => c.Vessel.rootPart.transform;
@@ -274,12 +311,11 @@ namespace Nova.Client.Planet {
     void BeforeCulling(Camera c) {
       if (!on || sun == null || maps == null) return;
       unitys.Back();
-      if (Flights(c)) unitys.Change(sun, c.nearClipPlane > 100f || !Sees(c) ? LightShadows.None : sun.shadows, Tiny);
+      if (Flights(c)) unitys.Flight(sun, share, c.nearClipPlane <= 100f && Sees(c));
       if (!maps.Has(c)) return;
       CelestialBody body = FlightGlobals.currentMainBody;
       if (c == maps.First) maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance);
-      // A map needs no shadow of Unity's to be drawn.
-      unitys.Change(sun, LightShadows.None, Tiny);
+      unitys.Map(sun);
     }
 
     // Unity collects a whole screen's shadow for the craft alone: the ground
@@ -302,9 +338,7 @@ namespace Nova.Client.Planet {
     // The flight's own cameras take the Sun's shadow from the maps; any other,
     // the inside of a craft among them, has Unity's.
     void BeforeDrawing(Camera c) {
-      if (!on || sun == null) return;
-      Vector3 way = -sun.transform.forward;
-      Shader.SetGlobalVector(ScreenId, new Vector4(way.x, way.y, way.z, Flights(c) ? 1f : 0f));
+      if (on && sun != null) SunShadow.Collect(sun, Flights(c), share);
     }
 
     // TEST HOOK ONLY (op=craft_shadow): what it does, and switched off for the
@@ -314,7 +348,7 @@ namespace Nova.Client.Planet {
       if (wanted != null) off = !wanted.Value;
       var widths = new List<object>();
       if (instance.on) foreach (ShadowFit.Map m in instance.maps.Maps) widths.Add(System.Math.Round(m.Width, 2) + " wide, reach " + System.Math.Round(m.Reach, 2));
-      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["seen"] = instance.seen.Clone(), ["others"] = instance.Others(), ["craft"] = instance.craft.Count, ["unitys"] = Settings() };
+      return new Dictionary<string, object> { ["on"] = instance.on, ["share"] = instance.share, ["why_not"] = instance.why, ["maps"] = widths, ["seen"] = instance.seen.Clone(), ["others"] = instance.Others(), ["craft"] = instance.craft.Count, ["unitys"] = Settings() };
     }
 
     // What of Unity's is changed while the maps are on, as it now is.
