@@ -64,6 +64,9 @@ namespace Nova.Client.Planet {
     readonly List<ShadowFit.Map> each = new List<ShadowFit.Map>();
     readonly List<Renderer> found = new List<Renderer>();
     readonly Plane[] planes = new Plane[6];
+    readonly ShadowFit.Side[] sides = new ShadowFit.Side[6];
+    readonly bool[] seen = new bool[ShadowMaps.Most];
+    Camera[] cameras = new Camera[16];
     readonly Collider[] about = new Collider[256];
     ShadowMaps maps;
     bool on, among, broken;
@@ -108,7 +111,7 @@ namespace Nova.Client.Planet {
 
     void Decide() {
       PlanetView view = PlanetView.Instance;
-      if (HighLogic.LoadedSceneIsFlight && MapView.MapIsEnabled && on) return;
+      if (HighLogic.LoadedSceneIsFlight && MapView.MapIsEnabled && on) { maps.Rest(); return; }
       why = Why(view);
       if (why == null) {
         if (maps == null) maps = new ShadowMaps(transform, caster);
@@ -118,7 +121,7 @@ namespace Nova.Client.Planet {
         if (now - crowded < CrowdedFor) why = "there are too many craft";
       }
       Turn(why == null);
-      if (on) maps.Make(FlightCamera.fetch.mainCamera.cullingMask & ~(1 << Scenery));
+      if (on) { Look(); maps.Make(FlightCamera.fetch.mainCamera.cullingMask & ~(1 << Scenery), seen); }
     }
 
     // Why the shadow is Unity's, or null.
@@ -155,6 +158,33 @@ namespace Nova.Client.Planet {
         if (b.SqrDistance(eye) < reach * reach) return true;
       }
       return false;
+    }
+
+    // Which of the maps can be seen by any camera. All that moves cameras,
+    // craft and the Sun has done so.
+    void Look() {
+      bool all = Others();
+      for (int i = 0; i < seen.Length; i++) seen[i] = all;
+      if (all || sun.intensity <= 0f) return;
+      Vec3 along = V(sun.transform.forward);
+      foreach (Camera c in FlightCamera.fetch.cameras) {
+        if (c == null || !c.isActiveAndEnabled) continue;
+        GeometryUtility.CalculateFrustumPlanes(c, planes);
+        for (int i = 0; i < sides.Length; i++) sides[i] = new ShadowFit.Side(V(planes[i].normal), planes[i].distance);
+        for (int i = 0; i < maps.Maps.Count; i++) seen[i] = seen[i] || ShadowFit.Seen(maps.Maps[i], along, V(c.transform.position), QualitySettings.shadowDistance, sides);
+      }
+    }
+    // Whether a camera that is not KSP's for the flight draws the ground: a
+    // mod's. One that its mod draws by hand is not found.
+    bool Others() {
+      if (cameras.Length < Camera.allCamerasCount) cameras = new Camera[2 * Camera.allCamerasCount];
+      int n = Camera.GetAllCameras(cameras);
+      bool any = false;
+      for (int i = 0; i < n; i++) {
+        any = any || (cameras[i].cullingMask & 1 << Scenery) != 0 && !Flights(cameras[i]);
+        cameras[i] = null;
+      }
+      return any;
     }
 
     void Turn(bool to) {
@@ -245,9 +275,11 @@ namespace Nova.Client.Planet {
       if (!on || sun == null || maps == null) return;
       unitys.Back();
       if (Flights(c)) unitys.Change(sun, c.nearClipPlane > 100f || !Sees(c) ? LightShadows.None : sun.shadows, Tiny);
-      if (c != maps.First) return;
+      if (!maps.Has(c)) return;
       CelestialBody body = FlightGlobals.currentMainBody;
-      maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance);
+      if (c == maps.First) maps.Aim(sun, body != null ? body.bodyTransform.up : Vector3.up, sun.shadows == LightShadows.Soft && QualitySettings.shadows == ShadowQuality.All, QualitySettings.shadowDistance);
+      // A map needs no shadow of Unity's to be drawn.
+      unitys.Change(sun, LightShadows.None, Tiny);
     }
 
     // Unity collects a whole screen's shadow for the craft alone: the ground
@@ -282,7 +314,7 @@ namespace Nova.Client.Planet {
       if (wanted != null) off = !wanted.Value;
       var widths = new List<object>();
       if (instance.on) foreach (ShadowFit.Map m in instance.maps.Maps) widths.Add(System.Math.Round(m.Width, 2) + " wide, reach " + System.Math.Round(m.Reach, 2));
-      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["craft"] = instance.craft.Count, ["unitys"] = Settings() };
+      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["seen"] = instance.seen.Clone(), ["others"] = instance.Others(), ["craft"] = instance.craft.Count, ["unitys"] = Settings() };
     }
 
     // What of Unity's is changed while the maps are on, as it now is.

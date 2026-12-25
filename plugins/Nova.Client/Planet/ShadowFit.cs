@@ -50,5 +50,27 @@ namespace Nova.Client.Planet {
       }
       return true;
     }
+
+    // One side of what a camera sees: the way in, unit, and how far in the
+    // world's middle is, m.
+    public struct Side {
+      public Vec3 In;
+      public double Distance;
+      public Side(Vec3 into, double distance) { In = into; Distance = distance; }
+    }
+
+    // Whether a camera at `eye` may see anything a map darkens, the light
+    // going `along`: all that is within the map's reach of its middle ray, from
+    // the map's near end on (CraftShadow.cginc), and no farther than `far` from
+    // the camera. False only if that is outside one of the sides whole.
+    public static bool Seen(Map m, Vec3 along, Vec3 eye, double far, Side[] sides) {
+      double reach = m.Reach * Room, length = m.Width + (m.At - eye).Length + far;
+      Vec3 from = m.At - along * m.Width;
+      foreach (Side s in sides) {
+        double near = s.In.Dot(from) + s.Distance;
+        if (near < -reach && near + length * s.In.Dot(along) < -reach) return false;
+      }
+      return true;
+    }
   }
 }

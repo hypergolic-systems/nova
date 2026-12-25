@@ -58,5 +58,48 @@ namespace Nova.ViewerCases {
       }
       return null;
     }
+
+    // A camera's sides, looking `ahead`: 60 degrees high, 16 by 9.
+    static ShadowFit.Side[] Sides(Vec3 eye, Vec3 ahead, Vec3 up, double near, double end) {
+      Vec3 right = Unit(up.Cross(ahead));
+      up = ahead.Cross(right);
+      double h = Math.Tan(Math.PI / 6), w = h * 16 / 9;
+      Func<Vec3, Vec3, ShadowFit.Side> side = (into, at) => new ShadowFit.Side(Unit(into), -Unit(into).Dot(at));
+      return new[] {
+        side(right + ahead * w, eye), side(ahead * w - right, eye), side(up + ahead * h, eye), side(ahead * h - up, eye),
+        side(ahead, eye + ahead * near), side(-ahead, eye + ahead * end) };
+    }
+    static Vec3 Unit(Vec3 v) => v * (1 / v.Length);
+
+    // Whatever a camera sees that the shaders may darken by a map, the map is
+    // drawn for: the shaders look at a map within its reach of its middle ray,
+    // from its near end on.
+    public static string Seen() {
+      var random = new Random(11);
+      Func<double> one = () => 2 * random.NextDouble() - 1;
+      Func<Vec3> way = () => { Vec3 v; do v = new Vec3(one(), one(), one()); while (v.Length > 1 || v.Length < 0.1); return Unit(v); };
+      for (int k = 0; k < 200000; k++) {
+        Vec3 eye = way() * 3000, ahead = way(), along = way();
+        double near = k % 2 == 0 ? 0.2 : 397, end = k % 2 == 0 ? 400 : 750000, far = 10000;
+        ShadowFit.Side[] sides = Sides(eye, ahead, way(), near, end);
+        // A place it sees.
+        Vec3 place = eye + (ahead + way() * (0.7 * random.NextDouble())) * Math.Exp(random.NextDouble() * Math.Log(far));
+        if ((place - eye).Length > far || !Array.TrueForAll(sides, s => s.In.Dot(place) + s.Distance >= 0)) continue;
+        // A map that has it at its edge, or within, anywhere down its ray.
+        double reach = 0.3 * Math.Pow(300, random.NextDouble()), width = ShadowFit.Width(reach, 0);
+        Vec3 out_ = Unit(along.Cross(way())) * (reach * ShadowFit.Room * (1 - 1e-9) * (k % 3 == 0 ? random.NextDouble() : 1));
+        double down = k % 5 == 0 ? -width : -width + Math.Pow(random.NextDouble(), 4) * 20000;
+        var map = new ShadowFit.Map(place - out_ - along * down, width, reach);
+        if (!ShadowFit.Seen(map, along, eye, far, sides)) return Program.F("a camera sees what is {0:F1} m down a map's ray and {1:F1} m of it, and the map is not drawn", down, out_.Length);
+      }
+      // A craft 30 m behind the camera, over level ground.
+      Vec3 up = new Vec3(0, 1, 0), forward = new Vec3(0, 0, 1);
+      ShadowFit.Side[] level = Sides(Vec3.Zero, forward, up, 0.2, 400);
+      var behind = new ShadowFit.Map(forward * -30, ShadowFit.Width(4, 0), 4);
+      if (ShadowFit.Seen(behind, -up, Vec3.Zero, 10000, level)) return "a map is drawn of a craft behind the camera, the Sun overhead";
+      if (ShadowFit.Seen(behind, Unit(-up - forward), Vec3.Zero, 10000, level)) return "a map is drawn of a craft behind the camera, the Sun ahead";
+      if (!ShadowFit.Seen(behind, Unit(forward * 4 - up), Vec3.Zero, 10000, level)) return "no map is drawn of a craft behind the camera, the Sun low behind it";
+      return null;
+    }
   }
 }

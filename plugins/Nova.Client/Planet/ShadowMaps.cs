@@ -26,15 +26,18 @@ namespace Nova.Client.Planet {
     readonly Camera[] eyes = new Camera[Most];
     readonly Matrix4x4[] to = new Matrix4x4[Most];
     readonly Vector4[] tiles = new Vector4[Most], reaches = new Vector4[Most];
+    readonly bool[] drawn = new bool[Most];
     RenderTexture texture;
     int texels;
     float needed;
 
     // To be filled, then `Make`.
     public readonly List<ShadowFit.Map> Maps = new List<ShadowFit.Map>();
-    // The camera drawn first: the last moment for `Aim` is before it is.
-    public Camera First => eyes[0];
+    // The camera drawn first: the last moment for `Aim` is before it is. None
+    // if no map is drawn.
+    public Camera First { get; private set; }
     public Camera Eye(int i) => eyes[i];
+    public bool Has(Camera c) => c == eyes[0] || c == eyes[1] || c == eyes[2];
 
     public ShadowMaps(Transform parent, Shader caster) { this.parent = parent; this.caster = caster; }
 
@@ -45,8 +48,10 @@ namespace Nova.Client.Planet {
       return kind == "Opaque" || kind == "TransparentCutout";
     }
 
-    // A camera for each of `Maps`, that draws what is on `layers`, and room.
-    public void Make(int layers) {
+    // A camera for each of `Maps`, that draws what is on `layers`, and room. One
+    // that is not `seen` is not drawn, and is passed over by the shaders; null:
+    // all are.
+    public void Make(int layers, bool[] seen = null) {
       int wide = Maps.Count > 1 ? 2 : 1, high = Maps.Count > 2 ? 2 : 1;
       int side = Plain;
       foreach (ShadowFit.Map m in Maps) if (m.Width > Wide) side = Fine;
@@ -65,11 +70,13 @@ namespace Nova.Client.Planet {
         needed = now;
         Shader.SetGlobalTexture(MapId, texture);
       }
+      First = null;
       for (int i = 0; i < Most; i++) {
         Camera c = eyes[i];
         if (i >= Maps.Count) { if (c != null) c.enabled = false; continue; }
         if (c == null) c = eyes[i] = New(i);
-        c.enabled = true;
+        drawn[i] = c.enabled = seen == null || seen[i];
+        if (c.enabled && First == null) First = c;
         c.cullingMask = layers;
         c.targetTexture = texture;
         var tile = new Rect(i % 2 / (float)wide, i / 2 / (float)high, 1f / wide, 1f / high);
@@ -78,7 +85,7 @@ namespace Nova.Client.Planet {
       }
       Shader.SetGlobalVectorArray(TileId, tiles);
       // No camera of ours is drawn, and `Aim` is not called.
-      if (Maps.Count == 0) Shader.SetGlobalVector(ShadowId, Vector4.zero);
+      if (First == null) Shader.SetGlobalVector(ShadowId, Vector4.zero);
     }
 
     Camera New(int i) {
@@ -109,7 +116,7 @@ namespace Nova.Client.Planet {
       for (int i = 0; i < Maps.Count; i++) {
         ShadowFit.Map m = Maps[i];
         float w = (float)m.Width, reach = Mathf.Min((float)(m.Reach * ShadowFit.Room) / (2f * w), 0.5f - 4f / texels);
-        reaches[i] = new Vector4(reach * reach, 0f, 0f, 0f);
+        reaches[i] = new Vector4(drawn[i] ? reach * reach : 0f, 0f, 0f, 0f);
         Camera eye = eyes[i];
         eye.orthographicSize = w;
         eye.nearClipPlane = 0f;
@@ -123,10 +130,16 @@ namespace Nova.Client.Planet {
       Shader.SetGlobalVector(EndId, new Vector4(0.8f * far, far, 0f, 0f));
     }
 
-    public void Stop() {
-      Maps.Clear();
+    // Nothing is drawn, until `Make`.
+    public void Rest() {
+      First = null;
       Shader.SetGlobalVector(ShadowId, Vector4.zero);
       foreach (Camera c in eyes) if (c != null) c.enabled = false;
+    }
+
+    public void Stop() {
+      Maps.Clear();
+      Rest();
       Free();
     }
 
