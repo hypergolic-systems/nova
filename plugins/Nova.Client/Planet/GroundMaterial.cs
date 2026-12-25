@@ -92,9 +92,9 @@ namespace Nova.Client.Planet {
     }
 
     // Whether Unity finds the ground when it draws what casts and takes its
-    // shadows (Terrain.shader's two SubShaders). No property of a material is
+    // shadows (Terrain.shader's two SubShaders; -1 is no limit, as it is loaded). No property of a material is
     // lost by it.
-    public static void Cast(bool casts) { if (shader != null) shader.maximumLOD = casts ? 600 : 300; }
+    public static void Cast(bool casts) { if (shader != null) shader.maximumLOD = casts ? -1 : 300; }
 
     public static int Lod => shader != null ? shader.maximumLOD : 0;
 
