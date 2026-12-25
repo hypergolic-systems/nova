@@ -1,5 +1,5 @@
 //! The flight camera and the ground, as KSP draws both: on ground of Nova's
-//! (NOVA_TERRAIN=nova), which has no colliders for stock's camera to find,
+//! (the default), which has no colliders for stock's camera to find,
 //! and on stock's.
 //!
 //! Where the camera was in every frame, and what it looked at, is read after
@@ -20,7 +20,7 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "camera/nova",
         about: "over Nova's own ground the flight camera is never under it, nor in the rock round a cave: a crash at 180 m/s and one at 700, one into a ridge and one onto the plain over the Mun's cave, both drawn through and out the other side, all round a craft standing beside a slope with the camera pitched as low as it goes, and a crash in the cave; from the crash on it looks at one place, out of the ground, without a jolt; it stays with a craft that outlives its crash, and is on another that is flown next and on one a quickload brings back, and at the crash when the map was open until then (with `--rtt-ms 80` the craft is drawn farther ahead of the server, and deeper)",
-        ..Scenario::ksp(Needs { env: &[("NOVA_DEV_COMMANDS", "1"), ("NOVA_TERRAIN", "nova")], ..Needs::PRUNED }, on_novas)
+        ..Scenario::ksp(Needs::PRUNED, on_novas)
     },
     Scenario {
         name: "camera/stock",
@@ -30,7 +30,7 @@ pub const ALL: &[Scenario] = &[
     Scenario {
         name: "camera/globe",
         about: "over Eve, which has air, and the Mun, which has none, the eye goes up and down through where Nova's ground goes over into the globe, in jumps and falling: in every frame the globe behind the ground is that frame's, as large as belongs behind so much of the ground, and never stock's; above it the globe of the Mun is stock's object again at once",
-        ..Scenario::ksp(Needs { env: &[("NOVA_DEV_COMMANDS", "1"), ("NOVA_TERRAIN", "nova")], ..Needs::PRUNED }, over_into_the_globe)
+        ..Scenario::ksp(Needs::PRUNED, over_into_the_globe)
     },
 ];
 

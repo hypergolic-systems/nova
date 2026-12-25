@@ -42,6 +42,9 @@ fn results_dir() -> Result<PathBuf> {
 
 /// Runs them all; Ok(true) if every one ran and none failed.
 pub fn run(selected: &[&'static Scenario], options: &Options) -> Result<bool> {
+    // Whose ground is a scenario's to say (`Needs::env`): not the shell's,
+    // which every KSP and every server started here would inherit.
+    std::env::remove_var("NOVA_TERRAIN");
     let dir = results_dir()?;
     for s in selected {
         println!("=== scenario {}: {}", s.name, s.about);
