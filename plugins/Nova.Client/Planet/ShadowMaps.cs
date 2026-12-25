@@ -143,8 +143,19 @@ namespace Nova.Client.Planet {
       Free();
     }
 
+    // The shaders always have a texture of the kind there, if there is no map
+    // an empty one: without, a driver makes the ground's shader ready anew,
+    // which took half a second in the middle of a flight.
+    static RenderTexture empty;
+    public static void Empty() {
+      if (empty == null) empty = new RenderTexture(16, 16, 16, RenderTextureFormat.Shadowmap) { name = "Nova's shadows of craft, none", hideFlags = HideFlags.HideAndDontSave };
+      if (!empty.IsCreated()) empty.Create();
+      Shader.SetGlobalTexture(MapId, empty);
+    }
+
     void Free() {
       if (texture == null) return;
+      Empty();
       foreach (Camera c in eyes) if (c != null) c.targetTexture = null;
       texture.Release();
       Object.DestroyImmediate(texture);

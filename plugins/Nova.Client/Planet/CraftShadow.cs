@@ -39,6 +39,11 @@ namespace Nova.Client.Planet {
     // Unity's shadow stays this long after there were too many craft for maps
     // of their own, s: pieces of one come and go.
     const float CrowdedFor = 3f;
+    // A graphics card's driver makes a shader ready when it first draws with
+    // it, which took half a second at the first change-over on a body. So each
+    // way is drawn when a flight is entered, behind KSP's loading screen: both,
+    // the maps alone, and Unity's alone when the maps are gone.
+    static readonly float[] First = { 0.5f, 0.5f, 0.5f, 0f, 0f, 0f, 1f, 1f, 1f };
     // From the maps to Unity's shadow and back, s.
     const float Fade = 0.4f;
 
@@ -77,6 +82,10 @@ namespace Nova.Client.Planet {
     bool on => share < 1f;
     // Nothing was drawn before this that could fade.
     bool fresh = true;
+    // Frames drawn of this flight as `First` has them.
+    // KSP's cameras do not draw in each that passes behind the screen.
+    int begun;
+    bool drawn;
     bool among, broken;
     string why = "";
     float looked = float.MinValue, crowded = float.MinValue;
@@ -96,6 +105,7 @@ namespace Nova.Client.Planet {
         Log.Info("terrain: craft have Unity's shadow: this graphics card cannot draw them maps of their own");
         return;
       }
+      ShadowMaps.Empty();
       instance = on.AddComponent<CraftShadow>();
     }
 
@@ -118,6 +128,9 @@ namespace Nova.Client.Planet {
     }
 
     void Decide() {
+      if (!HighLogic.LoadedSceneIsFlight) begun = 0;
+      bool was = drawn;
+      drawn = false;
       PlanetView view = PlanetView.Instance;
       if (HighLogic.LoadedSceneIsFlight && MapView.MapIsEnabled && on) { maps.Rest(); return; }
       why = Never(view);
@@ -127,7 +140,7 @@ namespace Nova.Client.Planet {
         return;
       }
       why = Why(view);
-      if (why == null || on) {
+      if (why == null || on || begun < First.Length) {
         if (maps == null) maps = new ShadowMaps(transform, caster);
         // In a break-up every piece is new: not measured each frame for nothing.
         float now = Time.realtimeSinceStartup;
@@ -135,9 +148,11 @@ namespace Nova.Client.Planet {
         if (why == null && now - crowded < CrowdedFor) why = "there are too many craft";
       }
       float to = why == null ? 0f : 1f;
+      bool first = begun < First.Length && near.Count > 0 && sun.intensity > 0f;
       // A frame that took long is not half of the fade.
-      Turn(fresh ? to : Mathf.MoveTowards(share, to, Mathf.Min(Time.unscaledDeltaTime, 0.05f) / Fade));
-      fresh = false;
+      if (first && was) begun++;
+      Turn(first && begun < First.Length ? First[begun] : fresh ? to : Mathf.MoveTowards(share, to, Mathf.Min(Time.unscaledDeltaTime, 0.05f) / Fade));
+      fresh = first;
       if (on) { Look(); maps.Make(FlightCamera.fetch.mainCamera.cullingMask & ~(1 << Scenery), seen); }
     }
 
@@ -333,7 +348,10 @@ namespace Nova.Client.Planet {
       if (FlightCamera.fetch != null) foreach (Camera f in FlightCamera.fetch.cameras) if (f == c) return true;
       return false;
     }
-    void AfterDrawing(Camera c) => unitys.Back();
+    void AfterDrawing(Camera c) {
+      unitys.Back();
+      drawn = drawn || HighLogic.LoadedSceneIsFlight && Flights(c);
+    }
 
     // The flight's own cameras take the Sun's shadow from the maps; any other,
     // the inside of a craft among them, has Unity's.
@@ -348,7 +366,7 @@ namespace Nova.Client.Planet {
       if (wanted != null) off = !wanted.Value;
       var widths = new List<object>();
       if (instance.on) foreach (ShadowFit.Map m in instance.maps.Maps) widths.Add(System.Math.Round(m.Width, 2) + " wide, reach " + System.Math.Round(m.Reach, 2));
-      return new Dictionary<string, object> { ["on"] = instance.on, ["share"] = instance.share, ["why_not"] = instance.why, ["maps"] = widths, ["seen"] = instance.seen.Clone(), ["others"] = instance.Others(), ["craft"] = instance.craft.Count, ["unitys"] = Settings() };
+      return new Dictionary<string, object> { ["on"] = instance.on, ["share"] = instance.share, ["begun"] = instance.begun, ["why_not"] = instance.why, ["maps"] = widths, ["seen"] = instance.seen.Clone(), ["others"] = instance.Others(), ["craft"] = instance.craft.Count, ["unitys"] = Settings() };
     }
 
     // What of Unity's is changed while the maps are on, as it now is.
