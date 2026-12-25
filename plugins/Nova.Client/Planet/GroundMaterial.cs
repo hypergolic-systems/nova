@@ -31,8 +31,9 @@ namespace Nova.Client.Planet {
       albedo = bundle.LoadAsset<Texture2DArray>("Albedo");
       normal = bundle.LoadAsset<Texture2DArray>("Normal");
       noise = bundle.LoadAsset<Texture3D>("Noise");
+      string shadow = CraftShadow.Problem(bundle);
       bundle.Unload(false);
-      if (shader == null || depth == null || albedo == null || normal == null || noise == null) return "Nova's terrain shader (" + File + ") is not whole.";
+      if (shader == null || depth == null || albedo == null || normal == null || noise == null || shadow != null) return "Nova's terrain shader (" + File + ") is not whole.";
       if (!shader.isSupported) return "Nova's terrain shader (" + File + ") cannot be used here: it is for another platform, or the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot run it.";
       foreach (Texture2DArray t in new[] { albedo, normal })
         if (!SystemInfo.SupportsTextureFormat(t.format)) return "Nova's terrain textures (" + File + ") are of a kind the graphics device (" + SystemInfo.graphicsDeviceType + ", " + SystemInfo.graphicsDeviceName + ") cannot draw: " + t.format + ".";
@@ -100,6 +101,13 @@ namespace Nova.Client.Planet {
       bool weak = SystemInfo.graphicsMemorySize < WeakMemoryMb && !SystemInfo.graphicsDeviceName.StartsWith("Apple");
       if (quality < 2 && weak) m.EnableKeyword("NOVA_PLAIN"); else m.DisableKeyword("NOVA_PLAIN");
     }
+
+    // Whether Unity finds the ground when it draws what casts and takes its
+    // shadows (Terrain.shader's two SubShaders; -1 is no limit, as it is loaded). No property of a material is
+    // lost by it.
+    public static void Cast(bool casts) { if (shader != null) shader.maximumLOD = casts ? -1 : 300; }
+
+    public static int Lod => shader != null ? shader.maximumLOD : 0;
 
     public static void SetOpacity(Material m, float opacity) => m.SetFloat(OpacityId, opacity);
   }

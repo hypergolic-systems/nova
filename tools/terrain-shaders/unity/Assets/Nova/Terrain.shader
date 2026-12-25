@@ -55,6 +55,10 @@
 //               client works it out from the camera's altitude. The globe
 //               must be drawn before the ground. At 0 a patch still writes
 //               depth and casts shadows: switch its renderer off.
+//   The shadows of craft from maps of their own: CraftShadow.cginc. With
+//   them the renderers must not receive Unity's shadow, and the shader's
+//   maximumLOD is 300: Unity then draws no depth of the ground. At 600 it
+//   does, and the ground takes Unity's shadow like anything else.
 //   Give each renderer a second material, of Nova/TerrainDepth: without it
 //   ground shows through ground between the two, and hidden ground costs as
 //   much as what is seen.
@@ -105,6 +109,7 @@ Shader "Nova/Terrain" {
     _HazeColour ("Haze colour", Color) = (0.67,0.78,0.90,1)
   }
   SubShader {
+    LOD 600
     Tags { "Queue"="Geometry" "RenderType"="Opaque" "IgnoreProjector"="True" }
     Pass {
       Name "FORWARD"
@@ -155,6 +160,42 @@ Shader "Nova/Terrain" {
         return o;
       }
       float4 frag (v2f i) : SV_Target { SHADOW_CASTER_FRAGMENT(i) }
+      ENDCG
+    }
+  }
+  // The same, but it is not there when Unity draws the depth of what casts and
+  // takes its shadows (CraftShadow.cs).
+  SubShader {
+    LOD 300
+    Tags { "Queue"="Geometry" "RenderType"="Opaque" "IgnoreProjector"="True" }
+    Pass {
+      Name "FORWARD"
+      Tags { "LightMode"="ForwardBase" }
+      // As stock's ground fades: over the globe, which is drawn before it.
+      Blend SrcAlpha OneMinusSrcAlpha
+      CGPROGRAM
+      #pragma target 3.5
+      #pragma require 2darray
+      #pragma vertex vert
+      #pragma fragment base
+      #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap
+      #pragma multi_compile_local __ NOVA_PLAIN
+      #include "NovaTerrain.cginc"
+      ENDCG
+    }
+    Pass {
+      Name "FORWARD_DELTA"
+      Tags { "LightMode"="ForwardAdd" }
+      Blend One One
+      ZWrite Off
+      CGPROGRAM
+      #pragma target 3.5
+      #pragma require 2darray
+      #pragma vertex vert
+      #pragma fragment add
+      #pragma multi_compile_fwdadd_fullshadows
+      #define NOVA_ONE_TAP
+      #include "NovaTerrain.cginc"
       ENDCG
     }
   }

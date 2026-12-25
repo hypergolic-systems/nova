@@ -37,6 +37,9 @@ namespace Nova.Client.Planet {
     public Material[] Drawn;
     // A cave with hot rock (CaveGlow.cs).
     public bool Glows;
+    public bool Cave;
+    // Whether Unity's shadow falls on it (CraftShadow.cs).
+    public bool Receives = true;
     // What the library tells hidden patches by (Native.Hidden), its own memory.
     public System.IntPtr Outline;
     // What is laid over it (Reliefs.cs), or null: its own or a coarser
@@ -146,7 +149,8 @@ namespace Nova.Client.Planet {
       p.Level = view.Key.Level;
       p.Renderer.sharedMaterial = material;
       // The ground casts none; a cave's roof keeps the Sun off its floor.
-      p.Renderer.shadowCastingMode = view.Key.Face == Native.CaveFace ? ShadowCastingMode.TwoSided : ShadowCastingMode.Off;
+      p.Cave = view.Key.Face == Native.CaveFace;
+      p.Renderer.shadowCastingMode = p.Cave ? ShadowCastingMode.TwoSided : ShadowCastingMode.Off;
       // Of the mesh as it now is, so an edit's new mesh has its own. A cave has
       // none, nor has a patch that is all opening.
       if (!empty && view.Key.Face != Native.CaveFace) {
@@ -220,6 +224,12 @@ namespace Nova.Client.Planet {
       if (p.Drawn == materials) return;
       p.Drawn = materials;
       p.Renderer.sharedMaterials = materials;
+    }
+
+    public static void Receive(Patch p, bool receives) {
+      if (p.Receives == receives) return;
+      p.Receives = receives;
+      p.Renderer.receiveShadows = receives;
     }
 
     public static void Show(Patch p, bool shown) {

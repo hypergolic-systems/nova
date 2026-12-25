@@ -13,6 +13,7 @@ public class Scene : IDisposable {
 
   public readonly GameObject root = new GameObject("scene");
   public readonly Material ground, depth;
+  public readonly Shader craftShadow, screenShadow;
   public readonly Camera camera;
   public readonly Light sun;
 
@@ -24,6 +25,8 @@ public class Scene : IDisposable {
     if (!shader.isSupported) throw new Exception("the shader is not supported on " + SystemInfo.graphicsDeviceVersion);
     ground = new Material(shader);
     depth = new Material(bundle.LoadAsset<Shader>("TerrainDepth"));
+    craftShadow = bundle.LoadAsset<Shader>("CraftShadow");
+    screenShadow = bundle.LoadAsset<Shader>("ScreenShadow");
     ground.SetTexture("_Albedo", bundle.LoadAsset<Texture2DArray>("Albedo"));
     ground.SetTexture("_Normal", bundle.LoadAsset<Texture2DArray>("Normal"));
     ground.SetTexture("_Noise", bundle.LoadAsset<Texture3D>("Noise"));
