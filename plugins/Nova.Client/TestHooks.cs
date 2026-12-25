@@ -73,6 +73,9 @@ namespace Nova.Client {
         // Nova's globes in scaled space (on=true) or stock's (on=false), and
         // how each was made.
         case "globes": return Planet.Globes.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
+        // The air before the globe near a planet: drawn (on=true) or left out
+        // (on=false), to compare what a frame takes.
+        case "globe_air": return Planet.Globes.HookAir(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
         // Nova's Jool (on=true) or stock's (on=false).
         case "gas_giant": return Planet.GasGiants.Hook(args.ContainsKey("on") ? Text(args, "on", "true") == "true" : (bool?)null);
         // The shadows of craft from maps of their own (on=true) or Unity's.

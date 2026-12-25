@@ -1,0 +1,8 @@
+# The air before a planet's globe, from 100 km: at the horizon and straight
+# down. The Mun has none: there `--without globe_air` ought to change nothing.
+ehor    Eve     0        -60       270   -29 orbit:100000
+edown   Eve     0        -60       270   -89 orbit:100000
+khor    Kerbin  0        -100      270   -31 orbit:100000
+kdown   Kerbin  0        -100      270   -89 orbit:100000
+mhor    Mun     0        20        270   -48 orbit:100000
+mdown   Mun     0        20        270   -89 orbit:100000

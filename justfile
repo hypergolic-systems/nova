@@ -483,7 +483,7 @@ client-install ksp_path: client-build client-waterfall-build parts-build
     fi
     if [ -z "$terrain_missing" ]; then
         cp "$terrain" "$nova/libNovaTerrain.$library"
-        cp "$terrain_ground" target/terrain-shaders/bundles/$platform/nova-{sea,lava,cave} "$nova/"
+        cp "$terrain_ground" target/terrain-shaders/bundles/$platform/nova-{sea,lava,cave,air} "$nova/"
         echo "The ground's textures: $terrain_look"
         jool_bundle $platform
         [ ! -f "$jool" ] || cp "$jool" "$nova/"
@@ -575,6 +575,7 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
     sea=target/terrain-shaders/bundles/macos/nova-sea
     lava=target/terrain-shaders/bundles/macos/nova-lava
     cave=target/terrain-shaders/bundles/macos/nova-cave
+    air=target/terrain-shaders/bundles/macos/nova-air
     . tools/terrain-shaders/built.sh
     built "$library" "just terrain-mac-build" server/nova-terrain/src server/nova-terrain-ffi/src
     built_bundles macos
@@ -585,10 +586,11 @@ laptop gamedata="game-laptop/GameData": client-build client-waterfall-build clie
         put "$sea" "$nova/nova-sea"
         put "$lava" "$nova/nova-lava"
         put "$cave" "$nova/nova-cave"
+        put "$air" "$nova/nova-air"
         jool_bundle macos
         [ ! -f "$jool" ] || put "$jool" "$nova/nova-jool"
     else
-        for f in libNovaTerrain.dylib nova-terrain nova-sea nova-lava nova-cave nova-jool; do
+        for f in libNovaTerrain.dylib nova-terrain nova-sea nova-lava nova-cave nova-air nova-jool; do
             [ ! -e "$nova/$f" ] || { rm -f "$nova/$f"; echo "  removed $nova/$f (an earlier build's)"; }
         done
     fi

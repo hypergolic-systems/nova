@@ -46,6 +46,7 @@
     <Compile Include="../Nova.Client/Planet/HeldRange.cs" Link="Client/HeldRange.cs" />
     <Compile Include="../Nova.Client/Planet/GlobePlan.cs" Link="Client/GlobePlan.cs" />
     <Compile Include="../Nova.Client/Planet/ShadowFit.cs" Link="Client/ShadowFit.cs" />
+    <Compile Include="../Nova.Client/Planet/GlobeFade.cs" Link="Client/GlobeFade.cs" />
     <Compile Include="../Nova.Client/Planet/StockFit.cs" Link="Client/StockFit.cs" />
     <Compile Include="../Nova.Client/Connection.cs" Link="Client/Connection.cs" />
     <Compile Include="../Nova.Client/Outbox.cs" Link="Client/Outbox.cs" />

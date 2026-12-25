@@ -26,6 +26,8 @@ namespace Nova.Client.Planet {
       // Frames of these in which there was none of it at all, on a body that
       // has one.
       public int NoSea;
+      // The globe behind the ground was another frame's.
+      public int Globe;
       // Drawn whole, but coarser than wanted.
       public int Coarse;
       // Flight or the space centre with a camera and no body yet; and with no
@@ -72,6 +74,7 @@ namespace Nova.Client.Planet {
           return;
         }
         hole = 0;
+        if (v.opacity > 0f && Globes.Astray(at.Body, v.opacity) && ++Globe <= 3) Note("another frame's globe behind " + v.opacity + " of the ground", loading);
         if (v.waitingFor > 0) Coarse++;
         Node under = (Node)v.globe.Tree.DrawnAt(V(v.eye.normalized));
         if (under != null && Readable(under.Patch) && v.eye.magnitude < DrawnRadius(under, v.eye.normalized)) {
@@ -121,7 +124,7 @@ namespace Nova.Client.Planet {
         ["due"] = Due, ["due_behind_loading"] = DueBehindLoading, ["holes"] = Holes, ["holes_behind_loading"] = HolesBehindLoading,
         ["longest_hole_frames"] = LongestHole, ["hole_s"] = HoleS, ["under"] = Under, ["under_behind_loading"] = UnderBehindLoading,
         ["sea_lost"] = Sea, ["sea_lost_behind_loading"] = SeaBehindLoading, ["sea_quads_lost"] = MostSea, ["sea_absent"] = NoSea,
-        ["coarser_than_wanted"] = Coarse, ["no_body"] = NoBody, ["no_camera"] = NoCamera, ["exceptions"] = Exceptions,
+        ["globe_astray"] = Globe, ["coarser_than_wanted"] = Coarse, ["no_body"] = NoBody, ["no_camera"] = NoCamera, ["exceptions"] = Exceptions,
         ["steps_done"] = string.Join(" ", StepsDone), ["steps_building"] = string.Join(" ", StepsBuilding), ["events"] = Events,
       };
     }

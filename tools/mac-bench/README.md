@@ -41,6 +41,10 @@ written to the install before every start: 1600 x 900 window, terrain shaders
 at 160 m/s, and `pass`, 100 m over the ground at 250 m/s. There `99 %` and
 `worst` are what to look at. It adds 1.5 minutes a place and pass.
 
+`--without globe_air` measures each view twice, the second time (`<place>-off`)
+with the air before the globe left out, and writes the difference. By hand, in
+the running game: `bench.py cmd nova nova op=globe_air on=false`.
+
 Hidden ground: `bench.py cmd nova nova op=planet_hidden drawn=true` draws
 the patches behind nearer ground as well: the picture must stay the same.
 

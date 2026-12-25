@@ -25,6 +25,7 @@ built_bundles() { # linux, macos or windows
     built "$dir/nova-sea" "$shaders/build.sh sea" "$shaders"/unity/Assets/Nova/{Sea.shader,Sea.cginc,SeaWaves.shader}
     built "$dir/nova-lava" "$shaders/build.sh lava" "$shaders"/unity/Assets/Nova/Lava* "$shaders/unity/Assets/Editor/LavaCrust.shader"
     built "$dir/nova-cave" "$shaders/build.sh cave" "$shaders"/unity/Assets/Nova/CaveGlow.shader
+    built "$dir/nova-air" "$shaders/build.sh air" "$shaders"/unity/Assets/Nova/{GlobeAir.shader,Air.cginc}
 }
 
 # Jool's clouds, `jool`. Only a warning, not `terrain_missing`: the ground does
