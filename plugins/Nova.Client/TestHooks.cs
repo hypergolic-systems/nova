@@ -1015,6 +1015,7 @@ namespace Nova.Client {
         ["state"] = State.ToString(),
         ["active"] = Active,
         ["failure"] = Failure,
+        ["failure_fix"] = refusalFix,
         ["epoch"] = epoch,
         ["server_scene"] = serverScene.ToString(),
         ["desired_applied"] = desiredApplied,

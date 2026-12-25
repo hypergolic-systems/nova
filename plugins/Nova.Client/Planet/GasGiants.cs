@@ -42,7 +42,8 @@ namespace Nova.Client.Planet {
     }
 
     void Update() {
-      if (begun || FlightGlobals.fetch == null || FlightGlobals.Bodies == null || FlightGlobals.Bodies.Count == 0) return;
+      // Once Nova is in charge, as the ground (NovaTerrain.Grounds).
+      if (begun || NovaClient.Instance == null || !NovaClient.Instance.Active || FlightGlobals.fetch == null || FlightGlobals.Bodies == null || FlightGlobals.Bodies.Count == 0) return;
       begun = true;
       try {
         string problem = Begin();

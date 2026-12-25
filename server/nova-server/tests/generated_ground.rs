@@ -561,11 +561,11 @@ fn new_ground_is_foretold_anew() {
     assert_eq!(rig.core.world().vessels[&v].trajectory, first, "as it was foretold before");
 }
 
-/// A real server started with `--terrain nova`: a launch, a flight and a
+/// A real server as it starts, on Nova's ground: a launch, a flight and a
 /// revert, the client asked for no ground.
 #[test]
 fn a_real_server_makes_its_ground() {
-    let server = common::TestServer::start(&["--terrain", "nova"]);
+    let server = common::TestServer::start(&[]);
     let mut c = server.client();
     c.new_game().unwrap();
     let v = c.launch("dart").unwrap();

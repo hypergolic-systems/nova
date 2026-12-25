@@ -198,7 +198,7 @@ pub struct Config {
     /// each load that goes ahead sets [`Output::journal`].
     pub journal: bool,
     /// The server makes the ground of the bodies Nova has planets for
-    /// (`--terrain nova`; `crate::made_ground`): KSP is asked for none.
+    /// (unless `--terrain ksp`; `crate::made_ground`): KSP is asked for none.
     pub nova_terrain: bool,
     /// The game's rules relaxed (`--debug`), whatever `dev` and
     /// `dev_commands` say.
@@ -1273,7 +1273,7 @@ impl Core {
             return refused("development commands are off: start nova-server with --dev-commands");
         }
         if !self.cfg.nova_terrain {
-            return refused("The ground is KSP's and cannot be changed: start nova-server with --terrain nova");
+            return refused("The ground is KSP's and cannot be changed: start nova-server without --terrain ksp");
         }
         if !self.in_game {
             return refused("There is no game whose ground could be changed");

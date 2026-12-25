@@ -5,15 +5,16 @@ using UnityEngine;
 namespace Nova.Client.Planet {
 
   // Nova's own planets in KSP: whether they are on, which bodies have one,
-  // and the ground's height. Off, nothing here runs and no library is
-  // loaded.
+  // and the ground's height. Off (the player asked for KSP's), nothing here
+  // runs and no library is loaded.
   static class NovaTerrain {
     // Whether the planets are to be Nova's. The server must be of the same
     // mind (GroundSetting.Mismatch, asked at its Welcome).
     public static readonly string Setting = Environment.GetEnvironmentVariable(GroundSetting.Env);
     static readonly bool wanted = GroundSetting.Nova(Setting);
     // Why they cannot be drawn though they are wanted, or null: Nova then
-    // refuses to run (NovaClient.ReportInstall), and nothing here is on.
+    // refuses to run (NovaClient.ReportInstall), and nothing here is on. Never
+    // KSP's instead: games would be made on ground nobody asked for.
     public static readonly string Problem = wanted ? Native.Problem() ?? GroundMaterial.Problem() ?? Sea.Problem() ?? Lava.Problem() ?? CaveGlow.Problem() ?? GlobeAir.Problem() : null;
     public static readonly bool On = wanted && Problem == null;
 
@@ -53,11 +54,12 @@ namespace Nova.Client.Planet {
     static readonly Dictionary<PQS, Ground> grounds = new Dictionary<PQS, Ground>();
     static bool opened;
 
-    // Every body the library has a recipe for, opened once KSP has its
-    // bodies.
+    // Every body the library has a recipe for, opened once Nova is in charge:
+    // if it never is, a game started all the same is plain stock, ground and
+    // all.
     public static Dictionary<PQS, Ground> Grounds {
       get {
-        if (On && !opened && FlightGlobals.fetch != null && FlightGlobals.Bodies != null && FlightGlobals.Bodies.Count > 0) {
+        if (On && !opened && NovaClient.Instance != null && NovaClient.Instance.Active && FlightGlobals.fetch != null && FlightGlobals.Bodies != null && FlightGlobals.Bodies.Count > 0) {
           opened = true;
           uint.TryParse(Environment.GetEnvironmentVariable("NOVA_TERRAIN_THREADS"), out uint threads);
           foreach (CelestialBody body in FlightGlobals.Bodies) {

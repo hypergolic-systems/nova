@@ -42,11 +42,11 @@ impl std::fmt::Display for SaveError {
             SaveError::Decode(e) => write!(f, "not a Nova save: {e}"),
             SaveError::Invalid(m) => write!(f, "invalid save: {m}"),
             SaveError::OtherGround { nova } => {
-                let (made, running, setting) = if *nova { ("Nova's", "KSP's", "nova") } else { ("KSP's", "Nova's", "ksp") };
+                let (made, running, setting) = if *nova { ("Nova's", "KSP's", "unset NOVA_TERRAIN (or set it to nova)") } else { ("KSP's", "Nova's", "set NOVA_TERRAIN=ksp") };
                 write!(
                     f,
                     "This game was made on {made} terrain and Nova is running with {running}, where its craft would not stand on the ground. \
-                     To open it, set NOVA_TERRAIN={setting} for KSP and nova-server, and restart both."
+                     To open it, {setting} in KSP's environment, and in nova-server's if you start it yourself, and restart."
                 )
             }
         }

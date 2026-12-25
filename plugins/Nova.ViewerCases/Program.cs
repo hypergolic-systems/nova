@@ -142,6 +142,8 @@ namespace Nova.ViewerCases {
       Run("the sea: phases stay small and true in a long game", SeaCases.Wrap);
       Run("the sea: its clock stops in a pause and does not race in warp", SeaCases.Clock);
       Run("Nova's ground: KSP and a server of different terrain are refused, both settings named", SettingCases.Agree);
+      Run("Nova's ground: a setting that is neither word is refused", SettingCases.Words);
+      Run("Nova's ground: with files of it missing the player is told what to do", SettingCases.Missing);
       Run("held camera: where it may stand KSP's two cameras leave no hole between them", HeldCases.Range);
       Run("lava: the client reads the library's structs where they are", LavaCases.Layouts);
       Run("lava: its ribbon is each stream's width, whole, and ends at the sea", LavaCases.Ribbon);

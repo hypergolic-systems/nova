@@ -19,9 +19,11 @@ use nova_sim::kepler;
 
 /// A server on the shipped definitions, with no GameData: every part is
 /// taken on trust, on the attach nodes extracted from a real KSP.
+/// On KSP's ground, the client's synthetic quads: level where the autopilot is
+/// told it is (`synthetic_ground`), which Nova's own is not.
 fn server() -> TestServer {
     let (shipped, extracted) = (common::shipped_definitions(), common::extracted_definitions());
-    TestServer::start(&["--definitions", shipped.to_str().unwrap(), "--definitions", extracted.to_str().unwrap()])
+    TestServer::start(&["--terrain", "ksp", "--definitions", shipped.to_str().unwrap(), "--definitions", extracted.to_str().unwrap()])
 }
 
 /// On the pad, SAS off, the engine lit at no throttle, and where it is.

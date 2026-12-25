@@ -331,8 +331,11 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   planet looked at keeps up to 89 MB of video memory, with no bound. Small graphics cards may need one.
 - **Reliefs.** Outlines against the sky are still the mesh's. Only Kerbin's grounds meet at frayed
   edges.
-- **Windows.** There is no library for it, so it has KSP's planets only; `client-install` says so.
-- **Tests.** Of the KSP scenarios only `camera/nova` turns the terrain on by itself.
+- **Windows.** There is no library for it: Nova refuses to run there until the player asks for KSP's
+  planets (`NOVA_TERRAIN=ksp`), and says so.
+- **Tests.** The KSP scenarios run on Nova's terrain but for those about KSP's (`camera/stock`,
+  `fleet/wreck-stock`). The flights (`landing`) are flown over KSP's quads, kept or synthetic: they find
+  their landing places in them and cannot yet do so in Nova's ground.
 - **The clock after a change of scene.** With Nova's ground `client/scenes` often fails: KSP's clock is
   behind the server's by more than the 0.5 s it allows. In runs taken in turn on a loaded machine it
   failed 6 of 7 before the twelve planets (`51bcedb3`) and 4 of 7 with them; the median lag was 0.4 s
@@ -352,17 +355,20 @@ and grass at 2 m (ours is busy). Kerbin's bare inland bowls are plain.
   middle, which is wrong only for the first two or three levels. The sea's bed is seen through water as
   sand of one colour, the planet's own (`SeaLook.Sand`); the haze under water is as thick everywhere.
 
-## Turning it on
+## Turning it off
 
-Set `NOVA_TERRAIN=nova` for KSP. A server KSP starts itself follows; one started by hand needs the
-same variable, or `--terrain nova`. Unset or empty is KSP's terrain. Saves made before the ground
-was named in them do not open on it.
+It is on unless `NOVA_TERRAIN=ksp` is set for KSP. A server KSP starts itself follows; one started by
+hand needs the same variable, or `--terrain ksp`. Unset or empty is Nova's terrain, and so is `nova`.
+Saves made on KSP's terrain, and those made before the ground was named in them, open only with
+`NOVA_TERRAIN=ksp`. Where the library or a bundle is missing Nova refuses to run, naming it: it never
+plays on KSP's terrain unasked.
 
     tools/terrain-shaders/build.sh      # bundles; needs Unity 2019.4 and an OpenGL display
     just client-install <ksp>           # installs them with the library, and warns if either is missing or old
     just terrain-mac-build              # the library for a Mac's KSP, before `just laptop`
-    NOVA_TERRAIN=nova just laptop-server
-    open --env NOVA_TERRAIN=nova KSP.app                # on the Mac
+    just laptop-server                  # and for KSP's terrain, on both sides:
+    NOVA_TERRAIN=ksp just laptop-server
+    open --env NOVA_TERRAIN=ksp KSP.app                 # on the Mac
 
 Tests:
 

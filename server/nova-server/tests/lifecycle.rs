@@ -141,17 +141,21 @@ fn refused_listen_log(address: &str, name: &str) -> String {
     text
 }
 
-/// Whose terrain it runs on is NOVA_TERRAIN's to say, read as KSP reads it
-/// where it is empty; a word that is neither is an error, not a guess.
+/// It runs on Nova's terrain unless NOVA_TERRAIN asks for KSP's, read as KSP
+/// reads it: empty is not set. A word that is neither is an error, not a guess.
 #[test]
-fn the_terrain_setting_may_be_empty() {
-    for (value, whose) in [("", Some("KSP's")), ("ksp", Some("KSP's")), ("nova", Some("Nova's")), ("Kerbin", None)] {
-        let dir = std::env::temp_dir().join(format!("nova-server-test-terrain-{value}-{}", std::process::id()));
+fn the_terrain_is_novas_unless_ksps_is_asked_for() {
+    for (value, whose) in [(None, Some("Nova's")), (Some(""), Some("Nova's")), (Some("nova"), Some("Nova's")), (Some("ksp"), Some("KSP's")), (Some("Kerbin"), None)] {
+        let dir = std::env::temp_dir().join(format!("nova-server-test-terrain-{value:?}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"));
+        match value {
+            Some(value) => command.env("NOVA_TERRAIN", value),
+            None => command.env_remove("NOVA_TERRAIN"),
+        };
         // Its standard input closed, it starts and stops at once.
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_nova-server"))
+        let out = command
             .args(["--data-dir", dir.to_str().unwrap()])
-            .env("NOVA_TERRAIN", value)
             .stdin(std::process::Stdio::null())
             .output()
             .expect("run nova-server");
@@ -195,8 +199,10 @@ fn debug_relaxes_the_rules_and_development_commands_do_not() {
     use nova_scripted_client::ScriptedClient;
     use nova_server::world::Fate;
 
-    // CREW-5 by the real rules: a save with one of the four dead.
+    // CREW-5 by the real rules: a save with one of the four dead, of the
+    // ground a server runs on by itself.
     let mut world = nova_server::world::World::new("Nova");
+    world.nova_terrain = true;
     world.roster = nova_server::world::starting_roster();
     world.roster[0].fate = Fate::Dead;
     let bytes = nova_server::save::encode(&world);
@@ -205,7 +211,8 @@ fn debug_relaxes_the_rules_and_development_commands_do_not() {
         std::fs::create_dir_all(server.data_dir.join("saves")).unwrap();
         std::fs::write(server.data_dir.join("saves/persistent.nvs"), &bytes).unwrap();
         let mut c = ScriptedClient::connect(&server.process.announcement.control, &server.process.announcement.token).unwrap();
-        c.request_scene(cp::Scene::SpaceCenter).unwrap();
+        let entered = c.request_scene(cp::Scene::SpaceCenter).unwrap();
+        assert_eq!(entered.status, cp::Status::Ok as i32, "{args:?}: {}", entered.message);
         // Resumed, and saved again on the way out.
         let place = c.place_on_site("two-stage", "Placed", "LaunchPad", false);
         assert_eq!(place.is_ok(), args.contains(&"--dev-commands"), "{args:?}: DevPlace");

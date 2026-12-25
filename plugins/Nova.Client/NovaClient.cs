@@ -108,6 +108,11 @@ namespace Nova.Client {
         startDone = true;
         return;
       }
+      Planet.GroundSetting.Refusal unread = Planet.GroundSetting.Unread(Planet.NovaTerrain.Setting);
+      if (unread != null) {
+        Refuse(unread.Why, unread.Fix);
+        return;
+      }
 
       if (attach != null) Log.Info("attaching to nova-server at " + attach.Control + " (" + attach.Source + ")");
       else Log.Info("starting " + binary + " (data in " + dataDirectory + ", definitions from " + definitions + ")");
@@ -543,7 +548,8 @@ namespace Nova.Client {
         return;
       }
       if (Planet.NovaTerrain.Problem != null) {
-        Refuse(Planet.NovaTerrain.Problem, "Install Nova whole, then restart KSP.");
+        Planet.GroundSetting.Refusal ground = Planet.GroundSetting.Missing(Planet.NovaTerrain.Problem, Application.platform == RuntimePlatform.WindowsPlayer, attach?.Control);
+        Refuse(ground.Why, ground.Fix);
         return;
       }
       P.ReportInstall report;

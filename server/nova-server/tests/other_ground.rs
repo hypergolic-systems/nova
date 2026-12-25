@@ -45,7 +45,7 @@ fn ask(s: &mut Session, op: Op) -> cp::CommandResult {
 /// It says which ground the world is of, and the setting that opens it.
 fn assert_refused(r: &cp::CommandResult, made_on_nova: bool, what: &str) {
     assert_eq!(r.status, cp::Status::Refused as i32, "{what}: {}", r.message);
-    let (whose, setting) = if made_on_nova { ("made on Nova's terrain", "NOVA_TERRAIN=nova") } else { ("made on KSP's terrain", "NOVA_TERRAIN=ksp") };
+    let (whose, setting) = if made_on_nova { ("made on Nova's terrain", "unset NOVA_TERRAIN") } else { ("made on KSP's terrain", "NOVA_TERRAIN=ksp") };
     assert!(r.message.contains(whose) && r.message.contains(setting), "{what}: {}", r.message);
 }
 

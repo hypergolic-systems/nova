@@ -176,10 +176,10 @@ struct Args {
     /// development commands): every input from each load on.
     #[arg(long, value_enum, default_value_t = Journal::On)]
     journal: Journal,
-    /// Whose ground vessels stand on: `ksp`, the quads KSP is asked for;
-    /// or `nova`, the server's own on the bodies Nova has planets for
-    /// (nova-terrain), told to the client in Welcome. Empty is `ksp`.
-    #[arg(long, value_parser = terrain, default_value = "ksp", env = "NOVA_TERRAIN")]
+    /// Whose ground vessels stand on: `nova`, the server's own on the bodies
+    /// Nova has planets for (nova-terrain), told to the client in Welcome; or
+    /// `ksp`, stock's, the quads KSP is asked for. Empty is `nova`.
+    #[arg(long, value_parser = terrain, default_value = "nova", env = "NOVA_TERRAIN")]
     terrain: Terrain,
 }
 
@@ -192,8 +192,8 @@ enum Terrain {
 /// NOVA_TERRAIN set but empty is not set, as KSP reads it.
 fn terrain(value: &str) -> Result<Terrain, String> {
     match value {
-        "" | "ksp" => Ok(Terrain::Ksp),
-        "nova" => Ok(Terrain::Nova),
+        "" | "nova" => Ok(Terrain::Nova),
+        "ksp" => Ok(Terrain::Ksp),
         _ => Err("it is ksp or nova".into()),
     }
 }
@@ -402,9 +402,9 @@ fn main() -> ExitCode {
         core.set_announcement(announcement.clone());
         core.set_realtime_port(realtime_addr.port());
         core.set_sim_workers(args.sim_threads);
-        log::info!(target: "server", "terrain: {}", if args.terrain == Terrain::Nova { "Nova's own (--terrain nova)" } else { "KSP's" });
+        log::info!(target: "server", "terrain: {}", if args.terrain == Terrain::Nova { "Nova's own" } else { "KSP's (--terrain ksp)" });
         if args.terrain == Terrain::Nova && args.sim_threads == 1 {
-            log::warn!(target: "server", "--sim-threads 1 with --terrain nova: with no other thread to make ground ahead, a tick makes it all, some 20 ms a patch, and will run long");
+            log::warn!(target: "server", "--sim-threads 1 with Nova's own terrain: with no other thread to make ground ahead, a tick makes it all, some 20 ms a patch, and will run long");
         }
         core.set_lockstep(args.lockstep);
         log::info!(target: "server", "resource simulations on {} worker thread(s)", core.sim_workers());

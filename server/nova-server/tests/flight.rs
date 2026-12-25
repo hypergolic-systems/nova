@@ -94,8 +94,18 @@ fn tank_messages(ui: &TopicProbe, from: usize, sub: u32) -> usize {
 
 #[test]
 fn scripted_flight_launch_burn_stage_quicksave_quickload_revert() {
+    scripted_flight(&[]);
+}
+
+/// The same over KSP's ground, sent by the client as the server asks for it.
+#[test]
+fn scripted_flight_on_ksps_ground() {
+    scripted_flight(&["--terrain", "ksp"]);
+}
+
+fn scripted_flight(args: &[&str]) {
     let started = std::time::Instant::now();
-    let server = TestServer::start(&[]);
+    let server = TestServer::start(args);
     let mut c = server.client();
     let mut ui = server.probe();
     ui.subscribe(TopicKind::Clock, 0).unwrap();

@@ -569,7 +569,7 @@ fn what_cannot_be_changed_is_refused() {
     let mut ksp = Rig::bare(data_dir("edit-refused-ksp"), 0, true, false);
     game(&mut ksp);
     let why = refuse(&mut ksp, edit(mun, at, mound(50.0, 5.0)), Refused);
-    assert!(why.contains("--terrain nova"), "{why}");
+    assert!(why.contains("without --terrain ksp"), "{why}");
     ticks(&mut ksp, 30);
     assert!(ksp.lists.is_empty(), "a server that makes no ground tells of none");
     let mut none = Rig::bare(data_dir("edit-refused-none"), 0, true, true);
