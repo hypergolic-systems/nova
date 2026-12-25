@@ -70,6 +70,9 @@ namespace Nova.Client.Planet {
     string why = "";
     float looked = float.MinValue, crowded = float.MinValue;
     Light sun;
+    // What collected the screen's shadow before.
+    BuiltinShaderMode mode;
+    Shader ksps;
     // The Sun's own setting, while a camera is drawn without its shadow.
     LightShadows? kept;
 
@@ -147,8 +150,13 @@ namespace Nova.Client.Planet {
       on = to;
       // The ground without a shadow pass is not in the depth Unity collects by.
       GroundMaterial.Cast(!on);
-      if (on) GraphicsSettings.SetCustomShader(BuiltinShaderType.ScreenSpaceShadows, screen);
-      GraphicsSettings.SetShaderMode(BuiltinShaderType.ScreenSpaceShadows, on ? BuiltinShaderMode.UseCustom : BuiltinShaderMode.UseBuiltin);
+      // What KSP was built with there is not Unity's own: given back as it was.
+      if (on) {
+        mode = GraphicsSettings.GetShaderMode(BuiltinShaderType.ScreenSpaceShadows);
+        ksps = GraphicsSettings.GetCustomShader(BuiltinShaderType.ScreenSpaceShadows);
+      }
+      GraphicsSettings.SetCustomShader(BuiltinShaderType.ScreenSpaceShadows, on ? screen : ksps);
+      GraphicsSettings.SetShaderMode(BuiltinShaderType.ScreenSpaceShadows, on ? BuiltinShaderMode.UseCustom : mode);
       if (sun != null) sun.shadowCustomResolution = on ? Tiny : -1;
       if (on) return;
       Shader.SetGlobalVector(ScreenId, Vector4.zero);
@@ -275,7 +283,7 @@ namespace Nova.Client.Planet {
       if (wanted != null) off = !wanted.Value;
       var widths = new List<object>();
       if (instance.on) foreach (ShadowFit.Map m in instance.maps.Maps) widths.Add(System.Math.Round(m.Width, 2) + " wide, reach " + System.Math.Round(m.Reach, 2));
-      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["craft"] = instance.craft.Count };
+      return new Dictionary<string, object> { ["on"] = instance.on, ["why_not"] = instance.why, ["maps"] = widths, ["craft"] = instance.craft.Count, ["ksps"] = instance.mode + ", " + (instance.ksps != null ? instance.ksps.name : "none") };
     }
   }
 }
