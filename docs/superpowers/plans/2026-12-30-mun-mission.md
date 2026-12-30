@@ -23,14 +23,14 @@
 
 | Stage | Parts | Mass at ignition | Change of velocity |
 |---|---|---|---|
-| Booster | Rockomax64.BW, engineLargeSkipper.v2, adapterSize2-Size1, Decoupler.1 | 48.8 t (1.36 g) | 3800 m/s |
+| Booster | Rockomax64.BW, engineLargeSkipper.v2, adapterSize2-Size1, Decoupler.1 | 53.4 t (1.24 g) | 4000 m/s |
 | Transfer | fuelTank.long, liquidEngine3.v2, Decoupler.1 | 8.4 t | 1850 m/s |
 | Lander | fuelTank, liquidEngine3.v2, 4 landingLeg1-2, solar panels | 3.9 t | 2020 m/s (1960 after 4 % boil-off) |
 | Pod | mk1pod.v2, parachuteSingle, on Decoupler.1 | 1.0 t | none |
 
-Needed: about 3400 to orbit, 860 to the Mun, 310 to capture (4570 of 5650); then 700 to land, 620 to orbit, 280 home (1600 of 1960).
+Needed: about 3400 to orbit, 860 to the Mun, 310 to capture (4570 of 5850); then 700 to land, 620 to orbit, 280 home (1600 of 1960).
 
-The pod's battery runs its avionics for 3.3 h and the way to the Mun takes about 8, so the lander carries panels.
+The pod's battery runs its avionics for 3.3 h and the way to the Mun takes about 8, so the lander carries panels (eight solarPanels5, 90 W each in full sun, round the tank: some always face it). The adapter is a tank too, and is counted as one.
 
 **The parachute is a stand-in.** No shipped part has a parachute definition (#192), and the aero suite's stand-in (50 m²) would bring this pod down at 20 m/s, over its 14 m/s tolerance. The mission has its own stand-in file with 300 m², about the main canopy of a Mercury capsule, whose mass was much the same: 8 m/s. It is a fixture, never in `data/`.
 
