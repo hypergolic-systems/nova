@@ -334,8 +334,10 @@ impl Autopilot {
     }
 
     /// The command for `state`. `delay` is how long after `state.ut` it
-    /// acts, s: the snapshot's age and the input's lead together (0.02 in
-    /// lockstep). Give the best estimate at each step; it may vary.
+    /// acts, s: the snapshot's age and the input's lead together. The server
+    /// applies the input for a tick in the step that ends in it: for the
+    /// k-th tick after the state's that is k - 1 ticks, and nothing in
+    /// lockstep, whose input is for the next. Give the best estimate at each step; it may vary.
     ///
     /// Steps may come at any rate, evenly or not. The same state again (the
     /// same UT) gives the same command again and changes nothing. The

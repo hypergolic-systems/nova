@@ -111,15 +111,29 @@ pub fn whole(before: &Aboard, staged: &BTreeSet<u32>, now: &Aboard) -> (bool, St
     (lost.is_empty() && gone.is_empty(), format!("{parts}; {pilots}"))
 }
 
-/// No tick took the server long enough to be seen: `took` is each tick's UT
-/// and how long it was waited for, s. The one judge of wall time: its words
-/// differ from run to run.
-pub fn ticks(took: &[(f64, f64)]) -> (bool, String) {
-    let slow = took.iter().filter(|(_, s)| *s > STALL_S).count();
-    match took.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
-        None => (false, "no tick was timed".to_string()),
-        Some((ut, s)) => (slow == 0, format!("{slow} of {} ticks took over {:.0} ms; the longest {:.0} ms, at {ut:.1} s", took.len(), STALL_S * 1e3, s * 1e3)),
+/// The ticks of `took` (each one's UT, and how long it was waited for, s)
+/// that a player would have seen.
+pub fn slow(took: &[(f64, f64)]) -> Vec<f64> {
+    took.iter().filter(|(_, s)| *s > STALL_S).map(|(ut, _)| *ut).collect()
+}
+
+/// No tick took the server long enough to be seen. The machine may be slow
+/// for reasons of its own, and then at another tick each time; what the
+/// server does is the same each time. So a tick is a stall if it was slow
+/// in `took` and is again in `again`, the same flight run once more (empty
+/// if none was slow, and it was not), or if it is not there to be compared.
+/// The one judge of wall time: its words differ from run to run.
+pub fn ticks(took: &[(f64, f64)], again: &[(f64, f64)]) -> (bool, String) {
+    let Some((ut, s)) = took.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        return (false, "no tick was timed".to_string());
+    };
+    let seen = slow(took);
+    let mut what = format!("{} of {} ticks took over {:.0} ms; the longest {:.0} ms, at {ut:.1} s", seen.len(), took.len(), STALL_S * 1e3, s * 1e3);
+    let stalls: Vec<f64> = seen.iter().copied().filter(|ut| again.iter().find(|(at, _)| (at - ut).abs() < SAME_UT_S).is_none_or(|(_, s)| *s > STALL_S)).collect();
+    if !seen.is_empty() {
+        what += &format!("; run again, {} of them did (at {stalls:.1?} s)", stalls.len());
     }
+    (stalls.is_empty(), what)
 }
 
 /// A world by the server's own account, as far as a flight goes.
@@ -241,11 +255,16 @@ mod tests {
     }
 
     #[test]
-    fn one_slow_tick_is_a_stall() {
-        assert!(ticks(&[(1.0, 0.002), (1.02, 0.099)]).0);
-        let (ok, what) = ticks(&[(1.0, 0.002), (1.02, 0.15), (1.04, 0.002)]);
-        assert!(!ok && what.contains("1 of 3") && what.contains("150 ms, at 1.0 s"), "{what}");
-        assert!(!ticks(&[]).0, "nothing timed proves nothing");
+    fn a_tick_that_is_slow_each_time_is_a_stall() {
+        assert!(ticks(&[(1.0, 0.002), (1.02, 0.099)], &[]).0);
+        let took = [(1.0, 0.002), (1.02, 0.15), (1.04, 0.002)];
+        let (ok, what) = ticks(&took, &[(1.0, 0.002), (1.02, 0.12), (1.04, 0.002)]);
+        assert!(!ok && what.contains("1 of 3") && what.contains("150 ms, at 1.0 s") && what.contains("1 of them did"), "{what}");
+        // The machine's doing: another tick is slow the next time.
+        let (ok, what) = ticks(&took, &[(1.0, 0.15), (1.02, 0.002), (1.04, 0.002)]);
+        assert!(ok && what.contains("150 ms, at 1.0 s") && what.contains("0 of them did"), "{what}");
+        assert!(!ticks(&took, &[(1.0, 0.002)]).0, "a slow tick with nothing to compare it with is one");
+        assert!(!ticks(&[], &[]).0, "nothing timed proves nothing");
     }
 
     #[test]

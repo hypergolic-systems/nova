@@ -11,6 +11,7 @@
 //! [`Mission::fly`] and [`Mission::coast`], judges where it got to, and ends
 //! with [`Mission::held`], what must hold in every phase.
 
+pub mod ascent;
 pub mod judge;
 pub mod phase;
 pub mod proof;
@@ -29,6 +30,7 @@ use nova_scripted_client::autopilot::{standing_foot, vessel_state, Site};
 use nova_scripted_client::client::DT;
 use nova_scripted_client::{geometry, ground, ScriptedClient};
 use nova_server::catalog::{Catalog, G0};
+use nova_server::journal::{pj, read_journal, recorded_config, Replay};
 use nova_server::made_ground;
 use nova_server::world::atmosphere_depth;
 use nova_sim::kepler;
@@ -37,7 +39,7 @@ use nova_sim::Ephemeris;
 use nova_terrain::Terrain;
 use phase::{flying, Found, Phase, Where};
 use rules::{Lit, Now, Stager};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,7 +48,17 @@ use std::time::Instant;
 type Fly = fn(&mut Mission) -> Result<()>;
 
 /// The phases written so far, in the order they are flown.
-const WRITTEN: &[(Phase, Fly)] = &[];
+const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent)];
+
+/// Which tick after a state's the command that answers it is for, for a
+/// player's KSP on the same machine as its server; it acts in the step that
+/// ends in that tick, so [`LATE`] - 1 ticks after the state. KSP tags its
+/// input for `ceil(now + lead) + 1` (specs/architecture.md §5.11), the lead
+/// being a frame and how late its packets are, here next to nothing: the
+/// third tick after the newest snapshot. The scripted client on the wall
+/// clock, which tags by the same rule, does so at 50 and at 60 frames a
+/// second alike.
+const LATE: usize = 3;
 
 /// The vessel points where it is to burn, and may be left to coast there:
 /// the stick asks for less than this share of its authority and it turns
@@ -81,7 +93,11 @@ pub struct Mission<'a> {
     /// The vessel's foot, measured as it stands. Unknown once anything has
     /// left the vessel, or after a load in flight.
     foot: Option<Vec3d>,
-    /// How long each tick was waited for: its UT, and s.
+    /// Commands given and not in force yet, oldest first: [`LATE`] less one.
+    given: VecDeque<Command>,
+    /// How long each tick was waited for: its UT, and s. A command on the
+    /// control channel (a stage, a warp) is answered between ticks, and that
+    /// time is in none of them; the tick that carries it out is.
     took: Vec<(f64, f64)>,
     burns: Vec<Burn>,
     /// The one going on.
@@ -104,7 +120,7 @@ impl<'a> Mission<'a> {
         let mut bodies = flown.client.bodies.bodies().to_vec();
         nova_server::catalog::with_air(&mut bodies, &catalog);
         let grounds = made_ground::planets(&mut bodies);
-        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, took: Vec::new(), burns: Vec::new(), burning: None, unjudged: 0.0, phase: "", began: Default::default() })
+        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, given: vec![Command::HANDS_OFF; LATE - 1].into(), took: Vec::new(), burns: Vec::new(), burning: None, unjudged: 0.0, phase: "", began: Default::default() })
     }
 
     pub(super) fn server(&self) -> PathBuf {
@@ -222,8 +238,16 @@ impl<'a> Mission<'a> {
         Ok(Vec3d::new(p.x, p.y, p.z).norm() < body.radius + atmosphere_depth(body))
     }
 
-    /// One tick with `command` in force, timed.
+    /// Hands off, and the ticks until that is in force.
+    fn hands_off(&mut self) -> Result<()> {
+        (0..LATE).try_for_each(|_| self.tick(&Command::HANDS_OFF))
+    }
+
+    /// Give `command`, for the [`LATE`]th tick from here, and run one tick with
+    /// the one that is due, timed.
     fn tick(&mut self, command: &Command) -> Result<()> {
+        self.given.push_back(*command);
+        let command = self.given.pop_front().unwrap_or(Command::HANDS_OFF);
         let before = self.state().ok();
         let separations = self.flown.client.separations.len();
         let c = self.client();
@@ -281,6 +305,20 @@ impl<'a> Mission<'a> {
         (flow > 0.0).then(|| push / flow)
     }
 
+    /// The exhaust velocity of the engines lit, together at full throttle, by
+    /// their ratings: what a burn is planned with.
+    fn rated_exhaust_velocity(&self) -> Result<f64> {
+        let c = &self.flown.client;
+        let lit = |id: u32| c.outputs.get(&id).is_some_and(|o| matches!(o.engine_state(), cp::EngineState::Idle | cp::EngineState::Burning));
+        let (mut push, mut flow) = (0.0, 0.0);
+        for p in c.active().context("no vessel is flown")?.parts.iter().filter(|p| lit(p.id)) {
+            let engine = self.catalog.part(&p.name).and_then(|d| d.engine.as_ref()).with_context(|| format!("{} burns, and is no engine", p.name))?;
+            push += engine.max_thrust;
+            flow += engine.max_thrust / (engine.isp * G0);
+        }
+        if flow > 0.0 { Ok(push / flow) } else { bail!("no engine is lit") }
+    }
+
     /// Fly `programs` to their end. Whenever a stage has run dry the next one
     /// that gives thrust is fired, and none is before then but when a burn is
     /// to begin on a stage nearly dry ([`rules::stage_first`]): that is
@@ -308,7 +346,7 @@ impl<'a> Mission<'a> {
             if self.foot.is_none() && matches!(running, Some(Program::Climb { .. } | Program::Translate { .. } | Program::Descend { .. } | Program::Brake { .. })) {
                 bail!("{running:?} is flown by the height of the vessel's foot, which is not known: it was not measured standing, or something has left the vessel since");
             }
-            let command = autopilot.step(&state, DT);
+            let command = autopilot.step(&state, (LATE - 1) as f64 * DT);
             let status = *autopilot.status();
             if state.ut - started >= said {
                 self.report.step(format!("  {:6.1} s {:?}: {:.1} km up, climbing {:.0} m/s, sideways {:.0} m/s, lean {:.1} degrees, {:.0} kg", state.ut - started, status.doing, status.height / 1e3, status.climbing, status.sideways, status.lean.to_degrees(), state.mass));
@@ -318,7 +356,7 @@ impl<'a> Mission<'a> {
                 bail!("at {:.1} s the autopilot is in trouble, {fault:?}: {status:?}", state.ut);
             }
             if status.finished || there(&state) {
-                self.tick(&Command::HANDS_OFF)?;
+                self.hands_off()?;
                 return Ok(status);
             }
             let thrust = state.thrust != Vec3d::ZERO;
@@ -366,7 +404,8 @@ impl<'a> Mission<'a> {
     }
 
     /// Whether to stage before `program` burns, by the server's own figures
-    /// of what the stages have left: then what the one that burns has, and
+    /// of what the stages have left (with two stages' engines lit together,
+    /// what the lower has: what staging would drop): then what the one that burns has, and
     /// what is needed, m/s.
     fn nearly_dry_for(&self, program: &Program, state: &VesselState) -> Result<Option<(f64, f64)>> {
         let needed = match program {
@@ -421,7 +460,7 @@ impl<'a> Mission<'a> {
         if until < from {
             bail!("the coast is to end at {until:.1} s, and it is {from:.1} s already");
         }
-        self.tick(&Command::HANDS_OFF)?;
+        self.hands_off()?;
         let s = self.state()?;
         let standing = s.contact && s.ground_velocity().norm() < STANDS_BELOW;
         let (mut fastest, mut rate) = (1.0f64, 1.0);
@@ -440,6 +479,14 @@ impl<'a> Mission<'a> {
         if rate != 1.0 {
             self.client().set_warp(1.0)?;
         }
+        self.held_by(until)?;
+        self.report.step(format!("  coasted from {from:.1} to {:.1} s, at up to {fastest}x, near {}", self.ut()?, self.motion()?.1.name));
+        Ok(())
+    }
+
+    /// Wait for the vessel to be in the server's physics, off its rails, no
+    /// longer than `until`.
+    fn held_by(&mut self, until: f64) -> Result<()> {
         while self.state().is_err() || self.snapshot()?.warp_rate != 1.0 {
             self.motion()?;
             if self.ut()? >= until {
@@ -447,7 +494,6 @@ impl<'a> Mission<'a> {
             }
             self.tick(&Command::HANDS_OFF)?;
         }
-        self.report.step(format!("  coasted from {from:.1} to {:.1} s, at up to {fastest}x, near {}", self.ut()?, self.motion()?.1.name));
         Ok(())
     }
 
@@ -489,9 +535,47 @@ impl<'a> Mission<'a> {
             .collect();
         let (ok, what) = judge::whole(&self.began.0, &staged, &self.aboard()?);
         self.report.judge(ok, what);
-        let (ok, what) = judge::ticks(&self.took);
+        let again = if judge::slow(&self.took).is_empty() { Vec::new() } else { self.took_again()? };
+        let (ok, what) = judge::ticks(&self.took, &again);
         self.report.judge(ok, what);
         Ok(())
+    }
+
+    /// The flight's journal so far fed to a core of this program's own: each
+    /// tick's UT, and how long its inputs took it, s. The same work without
+    /// the network and at another moment, so that what the machine did then
+    /// is not taken for the server's doing.
+    fn took_again(&self) -> Result<Vec<(f64, f64)>> {
+        self.report.step("  a tick was slow: the flight's journal, run again");
+        // Its last records may still be on their way to the disk.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let journal = super::newest(&self.flown.data().join("journal"), "nvj")?;
+        let records = read_journal(&std::fs::read(&journal)?).0;
+        let config = match records.first().and_then(|r| r.kind.as_ref()) {
+            Some(pj::record::Kind::Header(h)) => h.config.as_ref().context("the journal has no configuration")?.clone(),
+            _ => bail!("{} has no header", journal.display()),
+        };
+        let out = self.report.dir.join("again");
+        std::fs::create_dir_all(&out)?;
+        let mut replay = Replay::open(records, recorded_config(&config, out.clone())).map_err(anyhow::Error::msg)?;
+        // A server's own number: one per core.
+        replay.core_mut().set_sim_workers(0);
+        let mut took: Vec<(f64, f64)> = Vec::new();
+        loop {
+            let started = Instant::now();
+            if replay.step().is_none() {
+                break;
+            }
+            let s = started.elapsed().as_secs_f64();
+            // What came between two ticks counts with the one before it.
+            let ut = replay.core().ut();
+            match took.last_mut() {
+                Some(last) if last.0 == ut => last.1 += s,
+                _ => took.push((ut, s)),
+            }
+        }
+        std::fs::remove_dir_all(&out)?;
+        Ok(took)
     }
 
     /// Save the world as `name`, load it in another server, and judge that it
@@ -499,7 +583,7 @@ impl<'a> Mission<'a> {
     pub fn save_and_reload(&mut self, name: &str) -> Result<()> {
         // What is saved is the world with nobody at the controls, as a load
         // leaves it.
-        self.tick(&Command::HANDS_OFF)?;
+        self.hands_off()?;
         self.client().command_ok(cp::command::Op::SaveAs(cp::SaveAs { name: name.into() }))?;
         let save = self.report.dir.join(format!("{name}.nvs"));
         std::fs::copy(self.flown.saves().join(format!("{name}.nvs")), &save).with_context(|| format!("keeping {}", save.display()))?;
@@ -553,7 +637,7 @@ impl<'a> Mission<'a> {
     }
 }
 
-/// What the engines lit have left.
+/// What the engines lit have left, up to where the next stage would fire.
 fn lit(staging: &tp::VesselStaging) -> Option<Lit> {
     staging.burning.as_ref().map(|b| Lit { delta_v: b.delta_v, acceleration: b.thrust / b.start_mass })
 }

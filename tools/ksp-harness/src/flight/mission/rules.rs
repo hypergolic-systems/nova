@@ -21,7 +21,8 @@ pub const REAL_TIME_S: f64 = 10.0;
 /// out whether anybody can command them).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lit {
-    /// m/s, to the moment the next stage would fire.
+    /// m/s, to the moment the next stage would fire: when the tanks it drops
+    /// are dry, whatever an engine above them that is lit as well has left.
     pub delta_v: f64,
     /// What they give the vessel at full throttle now, m/s².
     pub acceleration: f64,
@@ -36,6 +37,10 @@ pub struct Lit {
 /// burns and is flown in whole ticks, so less than that is not something a
 /// burn could have been given; and it is far above what rounding leaves in
 /// the figures, which are worked out to the event that empties the tank.
+///
+/// With engines of two stages lit together it speaks for the lower one's
+/// tanks alone. That is the question here: those are what staging drops, and
+/// the engine above keeps its own.
 pub fn unburnt(lit: Option<Lit>, tick: f64) -> Option<f64> {
     lit.filter(|l| l.delta_v > l.acceleration * tick).map(|l| l.delta_v)
 }

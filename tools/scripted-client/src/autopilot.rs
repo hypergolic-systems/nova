@@ -8,7 +8,7 @@ use anyhow::Result;
 use nova_autopilot::{Autopilot, Body, Command, Inertia, Status, Vec3d, VesselState};
 use nova_proto::realtime as rp;
 
-use crate::client::{ScriptedClient, DT};
+use crate::client::ScriptedClient;
 use crate::math;
 
 /// What the snapshot does not say of a vessel and where it is. Any of it
@@ -93,12 +93,12 @@ pub struct Flown {
 /// One tick of the vessel flown, by the autopilot: its state from the
 /// newest snapshot, the command onto the client's controls, and a tick for
 /// which they are in force. The client must be in lockstep: a command then
-/// acts one tick after its state. With no state to be had ([`vessel_state`])
+/// acts from its state on. With no state to be had ([`vessel_state`])
 /// the controls stay as they are and `None` is returned.
 pub fn fly_step(client: &mut ScriptedClient, autopilot: &mut Autopilot, site: &Site) -> Result<Option<Flown>> {
     let state = client.last_snapshot.as_ref().and_then(|s| vessel_state(s, client.active_vessel, site));
     let flown = state.map(|state| {
-        let command = autopilot.step(&state, DT);
+        let command = autopilot.step(&state, 0.0);
         Flown { state, command, status: *autopilot.status() }
     });
     if let Some(Flown { command: c, .. }) = &flown {
