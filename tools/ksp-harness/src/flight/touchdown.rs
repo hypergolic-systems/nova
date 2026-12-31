@@ -108,7 +108,7 @@ impl Traced {
             let r: Value = serde_json::from_str(&line?).context("a trace line that is not JSON")?;
             match r["kind"].as_str() {
                 Some("step") if r["vessel"] == vessel => out.steps.push(Step::read(&r, body)?),
-                Some("break" | "crash") => out.losses.push((r["ut"].as_f64().unwrap_or(f64::NAN), r.to_string())),
+                Some("break" | "crash") if r["vessel"] == vessel => out.losses.push((r["ut"].as_f64().unwrap_or(f64::NAN), r.to_string())),
                 _ => {}
             }
         }
@@ -233,7 +233,9 @@ impl std::fmt::Display for Stood {
 pub const FAIR_VERTICAL_M_S: f64 = 0.2;
 pub const FAIR_SIDEWAYS_M_S: f64 = 0.1;
 pub const FAIR_LEAN_DEG: f64 = 1.0;
+/// Where a craft weighs what it does at Kerbin's sea level: [`rest_within`].
 pub const REST_WITHIN_S: f64 = 5.0;
+const KERBIN_GRAVITY: f64 = 9.81;
 pub const REST_M_S: f64 = 1e-3;
 pub const SQUARE_DEG: f64 = 0.2;
 pub const STANDS_S: f64 = 60.0;
@@ -244,6 +246,15 @@ const ENERGY_NOISE_J: f64 = 1e-3;
 /// rounding is as above; but in the minute it is watched some 10 g of its
 /// oxygen boils off low down, and its centre of mass is micrometres higher.
 const REGAINED_J: f64 = 0.1;
+
+/// How long a craft has to come to rest where `gravity` (m/s²) pulls. It
+/// rocks from foot to foot, and a rock begun at a speed lasts as that speed
+/// over the gravity that ends it, while what each fall takes of the speed is
+/// the craft's shape's alone: with a sixth of the weight it all takes six
+/// times as long.
+pub fn rest_within(gravity: f64) -> f64 {
+    REST_WITHIN_S * (KERBIN_GRAVITY / gravity).max(1.0)
+}
 
 /// A touchdown's figures, SI and degrees.
 #[derive(Clone, Copy, Debug)]
@@ -268,10 +279,12 @@ pub struct Figures {
     // Check 4.
     pub sideways_after: f64,
     pub tipping: f64,
-    // Check 5. The time from contact until it stayed at rest for a second.
+    // Check 5. The time it has to come to rest, and that from contact until
+    // it stayed at rest for a second.
+    pub rest_within: f64,
     pub rest_after: Option<f64>,
     pub off_square: f64,
-    // Check 6, from REST_WITHIN_S on.
+    // Check 6, from `rest_within` on.
     pub creep: f64,
     pub rocking: f64,
     /// Its root's mean speed there: a rocking that is there all the time.
@@ -379,15 +392,16 @@ impl Landing<'_> {
         // Down to where it lies at last, at rest: what there was to lose.
         let to_lose = at_contact - energy(all[all.len() - 2], all[all.len() - 1], b1.mass, inertia, ground);
 
+        let gravity = ground.mu / b1.com.dot(b1.com);
+        let rest_within = rest_within(gravity);
         // The foot it can tip on: the farthest point that ever pushed in the
         // time it has to come to rest, from under the centre of mass.
         let lever = all
             .iter()
-            .take_while(|s| s.ut <= contact_ut + REST_WITHIN_S)
+            .take_while(|s| s.ut <= contact_ut + rest_within)
             .flat_map(|s| s.contacts.iter().map(move |p| across(*p - s.com, up)))
             .fold(0.0, f64::max);
         let height = self.after.iter().map(points).find(|h| *h > 0.0).context("it was pushed, and touched nowhere")?;
-        let gravity = ground.mu / b1.com.dot(b1.com);
         // About the axis it turns on most easily across its stack: the most.
         let least_across = inertia.principal.x.min(inertia.principal.y);
         let lean = degrees_between(axis(b1), up);
@@ -406,9 +420,9 @@ impl Landing<'_> {
                 break;
             }
         }
-        let settled = all.partition_point(|s| s.ut < contact_ut + REST_WITHIN_S);
-        let stood: Vec<&Step> = all[settled..].iter().copied().take_while(|s| s.ut <= contact_ut + REST_WITHIN_S + STANDS_S).collect();
-        let (Some(from), Some(to)) = (stood.first(), stood.last()) else { bail!("it was not watched for {REST_WITHIN_S} s") };
+        let settled = all.partition_point(|s| s.ut < contact_ut + rest_within);
+        let stood: Vec<&Step> = all[settled..].iter().copied().take_while(|s| s.ut <= contact_ut + rest_within + STANDS_S).collect();
+        let (Some(from), Some(to)) = (stood.first(), stood.last()) else { bail!("it was not watched for {rest_within:.0} s") };
         let speeds: Vec<f64> = stood.windows(2).map(moved).collect();
         Ok(Figures {
             contact_ut,
@@ -423,6 +437,7 @@ impl Landing<'_> {
             energy_regained: regained,
             sideways_after,
             tipping: tip,
+            rest_within,
             rest_after,
             off_square: degrees_between(axis(from), up),
             creep: stood.iter().map(|s| (s.root - from.root).norm()).fold(0.0, f64::max),
@@ -448,7 +463,7 @@ impl Figures {
     /// Checks 3 to 6: whether each holds, and what it found.
     /// A craft `on_legs` springs back by what they had stored.
     pub fn judged(&self, on_legs: bool) -> Vec<(bool, String)> {
-        let rest = self.rest_after.map_or(format!("not at rest for a second at any time in {:.0} s", REST_WITHIN_S + self.watched), |t| format!("at rest after {t:.2} s"));
+        let rest = self.rest_after.map_or(format!("not at rest for a second at any time in {:.0} s", self.rest_within + self.watched), |t| format!("at rest after {t:.2} s"));
         let energy = if on_legs {
             (self.energy_above <= ENERGY_NOISE_J, format!("3. from cut-off its energy never rises above what it had at contact ({:+.3} J at most; it had {:.1} J to lose; its legs gave back at most {:.1} J)", self.energy_above, self.energy_at_contact, self.energy_regained))
         } else {
@@ -464,8 +479,8 @@ impl Figures {
                 format!("4. its centre of mass goes sideways no faster than at contact and tipping flat account for ({:.4} m/s; {:.4} and {:.4})", self.sideways_after, self.sideways, self.tipping),
             ),
             (
-                self.rest_after.is_some_and(|t| t <= REST_WITHIN_S) && self.off_square < SQUARE_DEG,
-                format!("5. within {REST_WITHIN_S} s it is at rest and square to the ground within {SQUARE_DEG} degrees ({rest}; {:.3} degrees)", self.off_square),
+                self.rest_after.is_some_and(|t| t <= self.rest_within) && self.off_square < SQUARE_DEG,
+                format!("5. within {:.0} s it is at rest and square to the ground within {SQUARE_DEG} degrees ({rest}; {:.3} degrees)", self.rest_within, self.off_square),
             ),
             (
                 self.creep < CREEP_M && self.rocking < REST_M_S && self.watched > STANDS_S - 0.1,
@@ -560,6 +575,17 @@ mod tests {
         let f = figures(|t| (0.0004 * (t * 9.0).sin(), 0.0, 0.0));
         assert_eq!(f.rest_after, None);
         assert_eq!(failing(&f), vec![5, 6], "{f:?}");
+    }
+
+    /// Begun as fast, it goes on as much longer as it weighs less.
+    #[test]
+    fn a_craft_has_longer_to_come_to_rest_where_it_weighs_less() {
+        let t = flown(|t| (if t < 7.0 { 0.0004 * (t * 9.0).sin() } else { 0.0 }, 0.0, 0.0), 0.0);
+        let on = |share: f64| t.touchdown(0.0, 69.0).unwrap().figures(&inertia(), &Ground { mu: ground().mu * share, ..ground() }, false).unwrap();
+        assert!(failing(&on(1.0)).contains(&5));
+        let light = on(0.5);
+        assert!((light.rest_within - 2.0 * REST_WITHIN_S).abs() < 0.01 && !failing(&light).contains(&5), "{light:?}");
+        assert!((rest_within(20.0) - REST_WITHIN_S).abs() < 1e-9, "never less than was asked at first");
     }
 
     #[test]

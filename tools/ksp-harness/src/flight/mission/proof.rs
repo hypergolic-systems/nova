@@ -22,7 +22,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "runner/pad",
-        about: "a pilot on the pad through an hour's warp, and a hop",
+        about: "a pilot on the pad through an hour's warp, a hop, and its legs put out under it",
         ..Scenario::mission(pad)
     },
     Scenario {
@@ -141,7 +141,27 @@ fn pad(m: &mut Mission) -> Result<()> {
     let s = m.state()?;
     m.report.metric("stands_at_m", format!("{:?}", s.position));
     m.report.metric("mass_after_kg", s.mass);
+    // On its bell, and then lifted off that by its legs.
+    let on_bell = foot_is_its_shapes(m, "on its engine")?;
+    m.legs_out()?;
+    m.wait(LEGS_OUT_S)?;
+    m.stand()?;
+    let on_legs = foot_is_its_shapes(m, "on its legs")?;
+    m.report.judge(on_legs < on_bell, format!("its legs reach lower than its engine, {on_legs:.3} m against {on_bell:.3}"));
     m.held()
+}
+
+/// Time for legs to come out and lift their craft, s: 3 s to unfold, and then
+/// the strut's metre at 0.2 m/s (LEG-4).
+const LEGS_OUT_S: f64 = 10.0;
+
+/// How low the vessel's foot is by its parts' shapes, m, held to where it is
+/// measured to stand.
+fn foot_is_its_shapes(m: &mut Mission, when: &str) -> Result<f64> {
+    let (measured, shaped) = (m.foot.context("its foot was not measured")?.z, m.shaped_foot()?.z);
+    // A touchdown's height is known to the tick: 2 cm at 1 m/s.
+    m.report.judge((measured - shaped).abs() < 0.02, format!("{when} its foot is where its parts' shapes have it, {:.1} mm off", (measured - shaped) * 1e3));
+    Ok(shaped)
 }
 
 fn save(m: &mut Mission) -> Result<()> {

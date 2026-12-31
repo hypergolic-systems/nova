@@ -45,6 +45,7 @@ pub fn all() -> impl Iterator<Item = &'static Scenario> {
         crate::flight::mission::proof::ALL,
         crate::flight::mission::ascent::ALL,
         crate::flight::mission::orbit::ALL,
+        crate::flight::mission::landing::ALL,
     ];
     suites.into_iter().flatten()
 }

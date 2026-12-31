@@ -11,8 +11,11 @@
 //! [`Mission::fly`] and [`Mission::coast`], judges where it got to, and ends
 //! with [`Mission::held`], what must hold in every phase.
 
+pub mod approach;
 pub mod ascent;
+pub mod foot;
 pub mod judge;
+pub mod landing;
 pub mod orbit;
 pub mod phase;
 pub mod proof;
@@ -20,6 +23,7 @@ pub mod rules;
 pub mod site;
 
 use super::lockstep::{extracted_nodes, Lockstep};
+use super::{Link, Replayed};
 use crate::install::repository;
 use crate::scenario::{Job, Report, Scenario};
 use anyhow::{bail, Context, Result};
@@ -50,7 +54,7 @@ use std::time::Instant;
 type Fly = fn(&mut Mission) -> Result<()>;
 
 /// The phases written so far, in the order they are flown.
-const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent), (Phase::Transfer, orbit::transfer), (Phase::Capture, orbit::capture)];
+const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent), (Phase::Transfer, orbit::transfer), (Phase::Capture, orbit::capture), (Phase::Landing, landing::landing), (Phase::Stay, landing::stay)];
 
 /// Which tick after a state's the command that answers it is for, for a
 /// player's KSP on the same machine as its server; it acts in the step that
@@ -92,8 +96,9 @@ pub struct Mission<'a> {
     bodies: Ephemeris,
     grounds: BTreeMap<u32, Arc<Terrain>>,
     catalog: Catalog,
-    /// The vessel's foot, measured as it stands. Unknown once anything has
-    /// left the vessel, or after a load in flight.
+    /// The vessel's foot, measured as it stands. Once anything has left the
+    /// vessel, or after a load in flight, it is what its parts' shapes make
+    /// it, when it is next flown by its height.
     foot: Option<Vec3d>,
     /// Commands given and not in force yet, oldest first: [`LATE`] less one.
     given: VecDeque<Command>,
@@ -125,7 +130,9 @@ impl<'a> Mission<'a> {
     /// [`Mission::load`] next.
     pub(super) fn start(report: &'a mut Report, data: &Path) -> Result<Mission<'a>> {
         let flown = Lockstep::on_novas_ground(data, &[])?;
-        let catalog = Catalog::from_dirs(None, &[repository().join("data"), extracted_nodes()]);
+        let mut catalog = Catalog::from_dirs(None, &[repository().join("data"), extracted_nodes()]);
+        // The parts' shapes, as the server is told of them.
+        catalog.take_geometry(&geometry::attitude_stock_report()).map_err(|e| anyhow::anyhow!("the parts' shapes: {e}"))?;
         let mut bodies = flown.client.bodies.bodies().to_vec();
         nova_server::catalog::with_air(&mut bodies, &catalog);
         let grounds = made_ground::planets(&mut bodies);
@@ -187,6 +194,44 @@ impl<'a> Mission<'a> {
         bail!("the vessel does not come to rest within a minute");
     }
 
+    /// The foot by the shapes of the parts the vessel has now, its legs as
+    /// the server says they were last asked to be.
+    fn shaped_foot(&self) -> Result<Vec3d> {
+        let out = self.legs()?.into_iter().filter(|l| l.extended).map(|l| l.part).collect();
+        let parts = &self.flown.client.active().context("no vessel is flown")?.parts;
+        Ok(Vec3d::new(0.0, 0.0, foot::lowest(&self.catalog, parts, &out)?))
+    }
+
+    /// The vessel's landing legs, by the server's account.
+    fn legs(&self) -> Result<Vec<tp::Leg>> {
+        let vessel = self.vessel();
+        let mut probe = self.flown.probe()?;
+        probe.subscribe(TopicKind::VesselLegs, vessel)?;
+        probe.sync()?;
+        Ok(probe.legs.remove(&vessel).map_or(vec![], |l| l.legs))
+    }
+
+    /// Ask for the legs out. They take seconds, and it flies on meanwhile.
+    fn legs_out(&mut self) -> Result<()> {
+        let vessel = self.vessel();
+        self.client().command_ok(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended: true }))?;
+        self.foot = None;
+        Ok(())
+    }
+
+    /// Hands off for `seconds` at real time.
+    fn wait(&mut self, seconds: f64) -> Result<()> {
+        (0..(seconds / DT).round() as usize).try_for_each(|_| self.tick(&Command::HANDS_OFF))
+    }
+
+    /// The server's physics between two UTs, every vessel's, from a replay
+    /// of the flight so far.
+    fn replayed(&mut self, from: f64, to: f64) -> Result<Replayed> {
+        self.report.step("  the journal replayed: every step of the server's physics");
+        let (data, server) = self.flown.files()?;
+        super::replayed(&server, &data, &self.report.dir.join("replay"), None, Some((from, to)))
+    }
+
     pub fn ut(&self) -> Result<f64> {
         Ok(self.snapshot()?.ut)
     }
@@ -244,7 +289,9 @@ impl<'a> Mission<'a> {
     fn in_air(&self) -> Result<bool> {
         let (m, body) = self.motion()?;
         let p = m.position.as_ref().context("a vessel with no place")?;
-        Ok(Vec3d::new(p.x, p.y, p.z).norm() < body.radius + atmosphere_depth(body))
+        let depth = atmosphere_depth(body);
+        // Where there is none, ground may lie below the body's radius.
+        Ok(depth > 0.0 && Vec3d::new(p.x, p.y, p.z).norm() < body.radius + depth)
     }
 
     /// Hands off, and the ticks until that is in force.
@@ -347,13 +394,13 @@ impl<'a> Mission<'a> {
         let (started, home) = (self.ut()?, self.state()?.body);
         let (mut said, mut looked, mut steady) = (0.0, None, 0.0);
         loop {
+            let running = programs.get(autopilot.status().program);
+            if self.foot.is_none() && matches!(running, Some(Program::Climb { .. } | Program::Translate { .. } | Program::Descend { .. } | Program::Brake { .. })) {
+                self.foot = Some(self.shaped_foot()?);
+            }
             let state = self.state()?;
             if state.body != home {
                 bail!("at {:.1} s the vessel came to {} while it was being flown at another body: end the flight before, and coast there", state.ut, self.motion()?.1.name);
-            }
-            let running = programs.get(autopilot.status().program);
-            if self.foot.is_none() && matches!(running, Some(Program::Climb { .. } | Program::Translate { .. } | Program::Descend { .. } | Program::Brake { .. })) {
-                bail!("{running:?} is flown by the height of the vessel's foot, which is not known: it was not measured standing, or something has left the vessel since");
             }
             let command = autopilot.step(&state, (LATE - 1) as f64 * DT);
             let status = *autopilot.status();
