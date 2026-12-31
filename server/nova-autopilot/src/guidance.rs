@@ -1022,7 +1022,9 @@ impl Guidance {
             // It climbs with it, the more the nearer it is.
             follows = rising * ((floor - at.norm()) / height).clamp(0.0, 1.0);
         }
-        let still = now.ground_velocity().norm() < BRAKED_SPEED && angle(points(now), now.up()) < self.limits.max_lean;
+        // The way its thrust points without its steering, which is as ahead.
+        let leans = angle(points(&VesselState { thrust: acting.thrust, ..*now }), now.up());
+        let still = now.ground_velocity().norm() < BRAKED_SPEED && leans < self.limits.max_lean;
         let steady = now.angular_velocity.norm() < BRAKED_TURN;
         if still && steady && (now.height() - height).abs() < BRAKED_HEIGHT {
             return None;
