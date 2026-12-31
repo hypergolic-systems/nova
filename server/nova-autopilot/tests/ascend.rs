@@ -316,26 +316,59 @@ fn a_weaker_stage_is_given_its_time() {
     assert!(a.status().finished);
 }
 
-/// Off a body with no air, from low ground and from high.
+/// A burn that gets a fiftieth of the thrust it is told of is late, though
+/// that thrust is lost for a moment now and then: a gap is not a new stage.
+#[test]
+fn a_burn_that_makes_no_headway_is_late() {
+    // Ticks without thrust in every 20 s, all shorter than a spent stage's.
+    for gap in [0, 1, 10] {
+        let mut m = in_orbit(1000.0);
+        let told = m.full_thrust;
+        m.full_thrust = told / 50.0;
+        let maneuver = Maneuver { ut: m.ut + 100.0, prograde: 100.0, normal: 0.0, radial: 0.0 };
+        let length = nova_autopilot::plan::burn_time(maneuver.size(), told, m.exhaust, m.mass).unwrap();
+        let mut a = Autopilot::new(vec![Program::Execute { maneuver, exhaust_velocity: m.exhaust }], Limits::default());
+        // Ten times what the burn should take, and a minute over.
+        while m.ut < maneuver.ut + 10.0 * length + 60.0 {
+            let mut state = m.state();
+            state.thrust = if m.tick % 1000 < gap { Vec3d::ZERO } else { state.thrust * 50.0 };
+            let c = a.step(&state, DT);
+            m.send(c, 1);
+            m.step();
+            assert!(!a.status().spent, "a gap of {gap} ticks is no spent stage");
+        }
+        assert_eq!(a.status().fault, Some(Fault::Late), "with gaps of {gap} ticks: {:?}", a.status());
+    }
+}
+
+/// Off a body with no air, from ground below its datum and above. There is
+/// no wind to keep to: it turns as fast as the pitch asks.
 #[test]
 fn an_ascent_with_no_air_to_climb_out_of() {
-    for ground in [0.0, 6_000.0] {
+    for ground in [-3_000.0, -1_000.0, 0.0, 6_000.0] {
         let mut m = on_the_moon(ground);
         let mut a = ascent(220_000.0, 0.0, 0.1);
         let mut below = 0f64;
-        let mut highest = 0f64;
+        let mut highest = f64::MIN;
+        let mut off = 0f64;
         fly(&mut m, &mut a, 1, 1, |m, _| {
+            if m.against_air().norm() > 60.0 {
+                off = off.max(degrees_between(turn(m.q, Vec3d::new(0.0, 0.0, 1.0)), m.against_air()));
+            }
             below = below.max(highest - m.altitude());
             highest = highest.max(m.altitude());
         });
         let (o, cost) = (orbit(&m), m.given + to_circle(&m));
-        println!("from {ground} m: {:.0} x {:.0} m, {:.0} m/s and {:.0} to circle", kepler::periapsis(&o), kepler::apoapsis(&o), m.given, to_circle(&m));
+        println!("from {ground} m: {:.0} x {:.0} m, {:.0} m/s and {:.0} to circle, {off:.1}° off its velocity", kepler::periapsis(&o), kepler::apoapsis(&o), m.given, to_circle(&m));
         assert_eq!(a.status().fault, None);
+        assert!(off > 6.0, "it was held to the wind, {off}° off");
         assert!(a.status().finished);
         assert!((kepler::apoapsis(&o) - 220_000.0).abs() < 1000.0);
         assert!(below < 1.0, "it sank {below} m");
-        // What the lander has for it: 1960, less 700 to land and 280 home.
-        assert!(cost < 980.0, "{cost} m/s");
+        // The plan's budget for it, from the datum, and what the energy to
+        // climb up to that from lower ground comes to at orbital speed.
+        let deeper = MOON.mu / MOON.radius.powi(2) * -ground.min(0.0) / (MOON.mu / MOON.radius).sqrt();
+        assert!(cost < 720.0 + deeper, "{cost} m/s");
     }
 }
 
