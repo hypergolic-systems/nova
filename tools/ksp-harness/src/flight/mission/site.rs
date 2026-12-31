@@ -1,8 +1,10 @@
 //! Where a craft can land on Nova's own ground.
 //!
 //! Judged by [`Terrain::height`]. The ground a craft meets is the finest
-//! patches', flat between vertices 1.5 m apart on the Mun, and passes within
-//! a centimetre of that height on level ground.
+//! patches', flat between vertices 1.5 m apart on the Mun. Measured at level
+//! places there, it is within a centimetre of that height at the place itself;
+//! 10 m off it may differ by more, and the slope between the two was up to
+//! 0.7° from the one judged (a hundredth of a degree as a rule).
 
 use nova_terrain::math::{add, cross, length, normalize, scale, V};
 use nova_terrain::Terrain;
@@ -14,9 +16,10 @@ const SLOPE_DEG: f64 = 3.0;
 /// The ground judged is this far round the place, m: the spread of a
 /// lander's legs and what it may miss the place by.
 const OVER_M: f64 = 10.0;
-/// It is looked at this often on the way out, m: less than a third of the
-/// Mun's smallest crater (9 m across), so that none lies unseen between the place
-/// and level ground 10 m off.
+/// It is looked at this often on the way out, m: about half the Mun's
+/// smallest crater (4.7 m across), so that one crossed near its
+/// middle has a look into it. Between two looks the ground may be a little
+/// steeper than was seen.
 const EVERY_M: f64 = 2.5;
 /// And in this many directions: 1.3 m apart at 10 m, closer than the finest
 /// vertices, between which ground is flat.
@@ -32,11 +35,12 @@ const APART_M: f64 = 5.0;
 /// not hours). What is found is the nearest to within this.
 const APART: f64 = 0.02;
 
-/// The nearest place to `near` on level ground: under 3° from there to
-/// everywhere within 10 m, dry, and not over a cave. Directions are unit and
-/// fixed to the body; `reach` is in metres over the ground. "Nearest" is to
-/// within 5 m, or 2 % of the way from 250 m out. If there is none, the error
-/// says so to a person.
+/// The nearest place to `near` on level ground: dry, not over a cave, and
+/// under 3° from there to the ground 2.5, 5, 7.5 and 10 m off, all round (it
+/// may be slightly more to places between those). Lava is not judged: ground
+/// it covers passes for any other. Directions are unit and fixed to the body;
+/// `reach` is in metres over the ground. "Nearest" is to within 5 m, or 2 % of
+/// the way from 250 m out. If there is none, the error says so to a person.
 pub fn level_near(terrain: &Terrain, near: [f64; 3], reach: f64) -> Result<[f64; 3], String> {
     let long = length(near);
     if !(long.is_finite() && long > 0.0) {
@@ -76,9 +80,9 @@ pub fn level_near(terrain: &Terrain, near: [f64; 3], reach: f64) -> Result<[f64;
         said += &format!(": the least slope is {:.1}°", (least * 10.0).ceil() / 10.0);
     }
     said += match (sea, cave) {
-        (true, true) => "; some of it is sea, and some is over a cave",
-        (true, false) if least.is_finite() => "; some of it is sea",
-        (true, false) => ": it is all sea",
+        (true, true) => "; some of it is sea or shore, and some is over a cave",
+        (true, false) if least.is_finite() => "; some of it is sea or shore",
+        (true, false) => ": all of it is sea or shore",
         (false, true) => "; what is level is over a cave",
         (false, false) => "",
     };
@@ -90,8 +94,9 @@ enum Ground {
     /// Its slope, degrees: less than any before it.
     Steep(f64),
     NoBetter,
+    /// Sea, or within [`OVER_M`] of it.
     Sea,
-    /// Level, but over a cave.
+    /// Level, but over a cave, or within [`OVER_M`] of one.
     Cave,
 }
 
@@ -187,9 +192,14 @@ mod tests {
 
     /// The steepest way from a place to one 10 m off, of 16, degrees.
     fn slope(t: &Terrain, at: V) -> f64 {
+        slope_to(t, at, 10.0)
+    }
+
+    /// The same to one `m` metres off.
+    fn slope_to(t: &Terrain, at: V, m: f64) -> f64 {
         let h = t.height(at);
         let r = t.planet().radius_m + h;
-        (0..16).map(|k| ((t.height(away(at, r, 10.0, k as f64 / 16.0)) - h).abs() / 10.0).atan().to_degrees()).fold(0.0, f64::max)
+        (0..16).map(|k| ((t.height(away(at, r, m, k as f64 / 16.0)) - h).abs() / m).atan().to_degrees()).fold(0.0, f64::max)
     }
 
     fn metres(t: &Terrain, a: V, b: V) -> f64 {
@@ -251,6 +261,20 @@ mod tests {
         assert!(found > 0, "nowhere on the Mun is there level ground");
     }
 
+    /// Ground that is level but for a hollow or a bump some way out is not
+    /// level: one case for each distance inside the 10 m.
+    #[test]
+    fn what_is_level_10_m_off_may_not_be_closer_in() {
+        let inside = [2.5, 5.0, 7.5];
+        for steep in inside {
+            // Clear of the limit either way, for the directions that are
+            // looked in here and not there.
+            let only = |at: &V| slope(&MUN, *at) < 2.5 && inside.iter().filter(|m| **m != steep).all(|m| slope_to(&MUN, *at, *m) < 2.5) && slope_to(&MUN, *at, steep) > 3.5;
+            let at = places(30_000).find(only).unwrap_or_else(|| panic!("nowhere on the Mun is steep {steep} m off and level else"));
+            assert!(level_near(&MUN, at, 0.0).is_err(), "{at:?} is steep {steep} m off");
+        }
+    }
+
     /// Where east is no direction, too.
     #[test]
     fn the_poles_are_places_like_any_other() {
@@ -296,6 +320,30 @@ mod tests {
             }
         }
         assert!(kept_off > 0, "none of the cave's roof is level: this checked nothing");
+    }
+
+    /// Beside a cave is no place either, though there is rock all the way
+    /// down under it: not where the air begins within 10 m.
+    #[test]
+    fn nor_within_10_m_of_one() {
+        let cave = &MUN.volumes()[0];
+        let (middle, r) = (normalize(cave.centre), MUN.planet().radius_m);
+        let air = |at: V, m: f64| (0..16).any(|k| over_a_cave(&MUN, away(at, r, m, k as f64 / 16.0)));
+        let mut beside = 0;
+        for m in (0..cave.half_m as i32).step_by(8) {
+            for k in 0..32 {
+                let at = away(middle, r, m as f64, k as f64 / 32.0);
+                let level = || [2.5, 5.0, 7.5, 10.0].iter().all(|m| slope_to(&MUN, at, *m) < 2.5);
+                // Air 9 m off, and none as near as a cave's mesh may reach.
+                if over_a_cave(&MUN, at) || !air(at, 9.0) || air(at, 3.0) || air(at, 6.0) || !level() {
+                    continue;
+                }
+                beside += 1;
+                let said = level_near(&MUN, at, 0.0).expect_err("it is 9 m from a cave");
+                assert!(said.contains("cave"), "{said}");
+            }
+        }
+        assert!(beside > 0, "no level ground lies beside the cave: this checked nothing");
     }
 
     #[test]
