@@ -7,9 +7,11 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use common::made::{self, Rig};
 use common::session::{build_dart, dart_catalog, Session, KSP, UI};
 use nova_aero::build::build;
 use nova_aero::model::Model;
+use nova_physics::V3;
 use nova_proto::control as cp;
 use nova_proto::debug as dp;
 use nova_proto::topics as tp;
@@ -18,6 +20,7 @@ use nova_server::aero::{aero_key, air_velocity, doc_shape, model_from_proto, mod
 use nova_server::world::{ChuteState, Situation};
 use nova_server::catalog::{Catalog, DeployDef, PartDef};
 use nova_server::core::{Config, Core, Input};
+use nova_server::made_ground::surface_height;
 use nova_server::meshes::ShapeKey;
 
 /// [`Session::new`], with development commands on (`DevPlace`).
@@ -561,21 +564,37 @@ fn kerbin(s: &Session, body: u32) -> (f64, nova_sim::Atmosphere) {
 /// the step that ends there starts from that state. Slow enough that no
 /// canopy is out too fast (AERO-17).
 fn fly(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
+    let kinematics = falling(s, body, altitude_m);
+    s.core.set_motion_for_test(v, kinematics);
+    // KSP has sent the ground under it.
+    common::ground_under(&mut s.core, s.now, body, kinematics.position, 200.0);
+    s.tick_to(ut);
+}
+
+/// Falling at 50 m/s through the air, which turns with the body.
+fn falling(s: &Session, body: u32, altitude_m: f64) -> nova_server::world::Kinematics {
     let (radius, _) = kerbin(s, body);
     let r = radius + altitude_m;
     let spin = nova_server::world::spin(s.core.bodies().bodies().iter().find(|b| b.id.0 == body).expect("the body"));
-    let kinematics = nova_server::world::Kinematics {
+    nova_server::world::Kinematics {
         body,
         position: [r, 0.0, 0.0],
         velocity: [-50.0, spin * r, 0.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
         angular_velocity: [0.0; 3],
         situation: Situation::Flying,
-    };
-    s.core.set_motion_for_test(v, kinematics);
-    // KSP has sent the ground under it.
-    common::ground_under(&mut s.core, s.now, body, kinematics.position, 200.0);
+    }
+}
+
+/// [`fly`] over whatever ground KSP has sent.
+fn fly_over(s: &mut Session, v: u32, body: u32, ut: f64, altitude_m: f64) {
+    s.core.set_motion_for_test(v, falling(s, body, altitude_m));
     s.tick_to(ut);
+}
+
+/// The share of its canopy's drag the chute makes now.
+fn share(s: &Session, v: u32, chute: u32) -> f64 {
+    s.core.world().vessels[&v].part(chute).and_then(|p| p.chute_share(s.core.ut())).expect("a chute")
 }
 
 fn chute_state(s: &Session, v: u32, chute: u32) -> Option<ChuteState> {
@@ -614,15 +633,17 @@ fn a_staged_chute_semi_deploys_in_dense_air_and_opens_fully_below_its_altitude()
     assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Armed), "its stage fired");
     fly(&mut s, v, body, 0.02, thin);
     assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Armed), "air too thin");
+    // From the step that starts in dense air (0.02 to 0.04).
     fly(&mut s, v, body, 0.04, dense);
-    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Semi), "dense enough");
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Semi { since: 0.02 }), "dense enough");
     fly(&mut s, v, body, 0.06, dense);
-    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Semi), "above its altitude");
-    // Fully from the step that starts below its altitude (0.06 to 0.08).
+    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Semi { since: 0.02 }), "above its height");
+    // Fully from the step that starts below its height (0.06 to 0.08).
     fly(&mut s, v, body, 0.08, low);
-    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Full { since: 0.06 }), "below its altitude");
+    let full = chute_state(&s, v, chute);
+    assert!(matches!(full, Some(ChuteState::Full { since, .. }) if since == 0.06), "below its height: {full:?}");
     fly(&mut s, v, body, 0.10, dense);
-    assert_eq!(chute_state(&s, v, chute), Some(ChuteState::Full { since: 0.06 }), "it stays open");
+    assert_eq!(chute_state(&s, v, chute), full, "it stays open");
     // What KSP is told, as it changed.
     let states: Vec<i32> = part_outputs(&s, chute).iter().map(|o| o.chute_state).collect();
     let mut changes = states.clone();
@@ -646,46 +667,172 @@ fn an_unstaged_chute_never_opens() {
     assert!(part_outputs(&s, chute).iter().all(|o| o.chute.as_ref().is_some_and(|r| r.value == 0.0 && r.rate == 0.0)));
 }
 
-/// AERO-16: the drag share sent is a ramp: 0 stowed and armed, the
-/// semi-deployed fraction semi-deployed, then from it at `since` to 1 at
-/// `since + deploy_s`; sent when it changes, not every frame.
+/// AERO-16: the drag share KSP is sent is a ramp for each opening, sent once
+/// as it begins, that gives the server's own share at every tick: 0 stowed
+/// and armed, up to the semi-deployed share and staying there, then up to 1.
 #[test]
-fn chute_drag_share_ramps_from_semi_to_full_over_deploy_s() {
+fn ksp_is_sent_each_opening_once_and_it_gives_the_servers_share() {
     let (mut s, v, chute, body) = chute_probe("chute-ramp", Catalog::builtin().clone());
     let def = s.core.catalog().part("fixtureChute").unwrap().parachute.clone().unwrap();
-    let at = |r: &cp::Ramp, ut: f64| (r.value + r.rate * (ut - r.ut)).clamp(0.0, 1.0);
+    // As the client reads it (proto/nova_control.proto, PartOutput.chute).
+    let read = |o: &cp::PartOutput, ut: f64| {
+        let r = o.chute.unwrap();
+        let top = if o.chute_state == cp::ChuteState::Semi as i32 { def.semi_deployed_fraction } else { 1.0 };
+        (r.value + r.rate * (ut - r.ut)).clamp(0.0, top)
+    };
+    let ticks = (def.deploy_s / 0.02) as usize + 20;
     let mut ut = 0.0;
     fly(&mut s, v, body, ut, 40_000.0);
     s.command(cp::command::Op::Stage(cp::Stage {}));
-    let before = part_outputs(&s, chute).len();
-    for _ in 0..10 {
-        ut += 0.02;
-        fly(&mut s, v, body, ut, def.deploy_altitude_m * 5.0);
+    for (height, state, top) in [(def.deploy_altitude_m * 5.0, cp::ChuteState::Semi, def.semi_deployed_fraction), (def.deploy_altitude_m * 0.5, cp::ChuteState::Full, 1.0)] {
+        let before = part_outputs(&s, chute).len();
+        for _ in 0..ticks {
+            ut += 0.02;
+            fly(&mut s, v, body, ut, height);
+            let last = part_outputs(&s, chute).pop().expect("the change is sent");
+            assert_eq!(last.chute_state, state as i32);
+            assert!((read(&last, ut) - share(&s, v, chute)).abs() < 1e-12, "{state:?} at {ut}");
+        }
+        assert_eq!(part_outputs(&s, chute).len(), before + 1, "{state:?} is sent once, as it begins");
+        assert_eq!(share(&s, v, chute), top, "{state:?} is over");
     }
-    let semi: Vec<cp::PartOutput> = part_outputs(&s, chute)[before..].to_vec();
-    let last = semi.last().expect("the change is sent");
-    assert_eq!(last.chute_state, cp::ChuteState::Semi as i32);
-    let r = last.chute.unwrap();
-    assert_eq!((at(&r, ut), at(&r, ut + 100.0)), (def.semi_deployed_fraction, def.semi_deployed_fraction));
-    assert!(semi.len() <= 2, "sent once per change, not per frame: {} outputs", semi.len());
+}
 
-    let before = part_outputs(&s, chute).len();
-    // Fully from the step that starts below its altitude.
-    let since = ut;
-    ut += 0.02;
-    fly(&mut s, v, body, ut, def.deploy_altitude_m * 0.5);
-    for _ in 0..10 {
-        ut += 0.02;
-        fly(&mut s, v, body, ut, def.deploy_altitude_m * 0.5);
+/// AERO-16: through both openings the share grows, and by no more in a tick
+/// than its opening's rate: also of a chute armed below the height it opens
+/// fully at, and of one that comes to it before it is semi-deployed.
+#[test]
+fn an_opening_has_no_jump() {
+    let def = Catalog::builtin().part("fixtureChute").unwrap().parachute.clone().unwrap();
+    let (high, low) = (def.deploy_altitude_m * 5.0, def.deploy_altitude_m * 0.5);
+    let whole = (def.deploy_s / 0.02).round() as usize;
+    for (name, semi_ticks) in [("low", 0), ("half", whole / 2), ("whole", whole + 10)] {
+        let (mut s, v, chute, body) = chute_probe(&format!("chute-smooth-{name}"), Catalog::builtin().clone());
+        fly(&mut s, v, body, 0.0, 40_000.0);
+        s.command(cp::command::Op::Stage(cp::Stage {}));
+        let mut last = share(&s, v, chute);
+        assert_eq!(last, 0.0);
+        for i in 0..semi_ticks + whole + 10 {
+            fly(&mut s, v, body, (i + 1) as f64 * 0.02, if i < semi_ticks { high } else { low });
+            let now = share(&s, v, chute);
+            // The semi-deployed share, or what is left to the whole, over
+            // the deploy time.
+            let rate = if i < semi_ticks { def.semi_deployed_fraction } else { 1.0 } / def.deploy_s;
+            assert!(now >= last && now - last <= rate * 0.02 + 1e-12, "{name}, tick {i}: {last} to {now}");
+            last = now;
+        }
+        assert_eq!(last, 1.0, "{name}: open");
     }
-    let full: Vec<cp::PartOutput> = part_outputs(&s, chute)[before..].to_vec();
-    assert_eq!(full.len(), 1, "sent once, as it began");
-    assert_eq!(full[0].chute_state, cp::ChuteState::Full as i32);
-    let r = full[0].chute.unwrap();
-    assert!((at(&r, since) - def.semi_deployed_fraction).abs() < 1e-12);
-    assert!((at(&r, since + def.deploy_s / 2.0) - (1.0 + def.semi_deployed_fraction) / 2.0).abs() < 1e-12);
-    assert!((at(&r, since + def.deploy_s) - 1.0).abs() < 1e-12);
-    assert_eq!(at(&r, since + 10.0 * def.deploy_s), 1.0);
+}
+
+/// AERO-16: the height a chute opens fully at is above the ground beneath
+/// it, however high that is: on Nova's ground, and on KSP's.
+#[test]
+fn a_chute_opens_fully_above_high_ground() {
+    let mut rig = Rig::new("chute-high-ground", 0);
+    let b = rig.body("Kerbin");
+    let t = rig.terrain(b.id.0);
+    let (lat, lon) = place(|dir| surface_height(&t, dir) > 2000.0);
+    opens_at_its_height(&mut rig, b.id.0, lat, lon);
+
+    let (mut s, v, chute, body) = chute_probe("chute-high-quads", Catalog::builtin().clone());
+    let def = s.core.catalog().part("fixtureChute").unwrap().parachute.clone().unwrap();
+    let ground = 3000.0;
+    for (height, open) in [(def.deploy_altitude_m + 5.0, false), (def.deploy_altitude_m - 5.0, true)] {
+        // The quads KSP sends for the place, before the vessel is there.
+        let at = [kerbin(&s, body).0 + ground + height, 0.0, 0.0];
+        let wanted = s.core.ask_ground_for_test(body, at, 200.0).expect("ground to ask for");
+        let quads = common::flat_quads(&wanted, s.core.bodies(), ground);
+        s.command(cp::command::Op::TerrainQuads(quads));
+        if !open {
+            s.command(cp::command::Op::Stage(cp::Stage {}));
+        }
+        let ut = s.core.ut() + 0.02;
+        fly_over(&mut s, v, body, ut, ground + height);
+        let state = chute_state(&s, v, chute);
+        assert_eq!(matches!(state, Some(ChuteState::Full { .. })), open, "{height} m above KSP's ground at {ground} m: {state:?}");
+        let above = s.core.height_above_ground(v).unwrap();
+        assert!((above - height).abs() < 3.0, "{above} for {height}");
+    }
+}
+
+/// AERO-16: over the sea the height is from its surface, not from the
+/// ground under it: on Nova's ground, and on KSP's.
+#[test]
+fn over_the_sea_the_height_is_from_the_sea() {
+    let mut rig = Rig::new("chute-sea", 0);
+    let b = rig.body("Kerbin");
+    let t = rig.terrain(b.id.0);
+    let (lat, lon) = place(|d| t.height([d.x, d.y, d.z]) < -500.0);
+    opens_at_its_height(&mut rig, b.id.0, lat, lon);
+
+    let (mut s, v, _, body) = chute_probe("chute-sea-quads", Catalog::builtin().clone());
+    let at = [kerbin(&s, body).0 + 1500.0, 0.0, 0.0];
+    let wanted = s.core.ask_ground_for_test(body, at, 200.0).expect("ground to ask for");
+    let quads = common::flat_quads(&wanted, s.core.bodies(), -800.0);
+    s.command(cp::command::Op::TerrainQuads(quads));
+    let ut = s.core.ut() + 0.02;
+    fly_over(&mut s, v, body, ut, 1500.0);
+    let above = s.core.height_above_ground(v).unwrap();
+    assert!((above - 1500.0).abs() < 3.0, "{above}");
+}
+
+/// A direction (latitude, longitude) with 3 km around it that `is`: of a
+/// grid of places on the body.
+fn place(is: impl Fn(V3) -> bool) -> (f64, f64) {
+    let dir = |lat: f64, lon: f64| V3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let grid = (-60..=60).step_by(2).flat_map(|a| (-180..180).step_by(2).map(move |o| (f64::from(a).to_radians(), f64::from(o).to_radians())));
+    let around = [(0.0, 0.0), (0.005, 0.0), (-0.005, 0.0), (0.0, 0.005), (0.0, -0.005)];
+    grid.into_iter().find(|(lat, lon)| around.iter().all(|(a, o)| is(dir(lat + a, lon + o)))).expect("such a place")
+}
+
+/// `chute-probe` falling over a place on Nova's ground from a little above
+/// the height its chute opens fully at, the chute armed: it opens fully in
+/// the first tick that starts below that height above the ground or the sea.
+fn opens_at_its_height(rig: &mut Rig, body: u32, lat: f64, lon: f64) {
+    let v = rig.landed("chute-probe", body, lat, lon);
+    let chute = rig.core.world().vessels[&v].parts.iter().find(|p| p.name == "fixtureChute").expect("the chute").id;
+    let full_at = rig.core.catalog().part("fixtureChute").unwrap().parachute.as_ref().unwrap().deploy_altitude_m;
+    rig.set_flying(v, lat, lon, full_at + 30.0, [0.0, 0.0, -50.0]);
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    let state = |rig: &Rig| rig.core.world().vessels[&v].part(chute).and_then(|p| p.chute);
+    for _ in 0..200 {
+        let above = made::height(rig, v);
+        assert!((rig.core.height_above_ground(v).unwrap() - above).abs() < 1e-6);
+        rig.tick();
+        let open = matches!(state(rig), Some(ChuteState::Full { .. }));
+        assert_eq!(open, above <= full_at, "{above} m up: {:?}", state(rig));
+        if open {
+            return;
+        }
+    }
+    panic!("never fully open: {:?}", state(rig));
+}
+
+/// AERO-16, by each shipped parachute's own figures: a main canopy brings
+/// its rated mass down at 8 m/s at sea level at home, a drogue at 36 m/s.
+#[test]
+fn a_shipped_parachute_brings_its_rated_mass_down_at_its_speed() {
+    let s = session("chute-shipped", Catalog::builtin().clone());
+    let home = s.core.bodies().bodies().iter().find(|b| b.name == "Kerbin").expect("Kerbin").clone();
+    let density = nova_server::aero::air(home.atmosphere.as_ref(), 0.0).density_kg_m3;
+    let g = home.mu / (home.radius * home.radius);
+    let shipped = Catalog::from_dirs(None, &[common::shipped_definitions()]);
+    assert_eq!((shipped.problems(), shipped.warnings()), (&[] as &[String], &[] as &[String]));
+    let drogues = [("radialDrogue", 1000.0), ("parachuteDrogue", 3000.0)];
+    let mains = ["parachuteSingle", "parachuteRadial", "parachuteLarge"];
+    for name in mains.iter().chain(drogues.iter().map(|(n, _)| n)) {
+        assert!(shipped.part(name).is_some_and(|p| p.parachute.is_some()), "{name} is a parachute");
+    }
+    for part in shipped.parts() {
+        let Some(chute) = &part.parachute else { continue };
+        let (rated, speed) = match drogues.iter().find(|(n, _)| *n == part.name) {
+            Some((_, rated)) => (*rated, 36.0),
+            None => (10.0 * part.dry_mass, 8.0),
+        };
+        let falls = (2.0 * rated * g / (density * chute.drag_coefficient * chute.canopy_area_m2)).sqrt();
+        assert!((falls / speed - 1.0).abs() < 0.05, "{}: {rated} kg at {falls:.2} m/s, not {speed}", part.name);
+    }
 }
 
 /// The chute's state is the vessel's, saved with it: a quickload gives it
@@ -697,7 +844,7 @@ fn the_chute_state_survives_a_save_and_load() {
     s.command(cp::command::Op::Stage(cp::Stage {}));
     fly(&mut s, v, body, 0.02, 500.0);
     let open = chute_state(&s, v, chute);
-    assert_eq!(open, Some(ChuteState::Full { since: 0.0 }));
+    assert!(matches!(open, Some(ChuteState::Full { .. })), "{open:?}");
 
     s.tick_to(0.04);
     s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
@@ -707,6 +854,30 @@ fn the_chute_state_survives_a_save_and_load() {
     assert_eq!(launched, Some(ChuteState::Stowed), "a revert to launch stows it");
     s.command(cp::command::Op::Quickload(cp::Quickload {}));
     assert_eq!(chute_state(&s, v, chute), open, "the save's");
+}
+
+/// AERO-16: a save made in the middle of either opening goes on with it: the
+/// share is what it was, and grows on as it would have.
+#[test]
+fn a_half_open_chute_survives_a_save() {
+    let def = Catalog::builtin().part("fixtureChute").unwrap().parachute.clone().unwrap();
+    let half = (def.deploy_s / 0.02 / 2.0) as usize;
+    for (name, semi_ticks, full_ticks) in [("semi", half, 0), ("full", half, half)] {
+        let (mut s, v, chute, body) = chute_probe(&format!("chute-half-{name}"), Catalog::builtin().clone());
+        fly(&mut s, v, body, 0.0, 40_000.0);
+        s.command(cp::command::Op::Stage(cp::Stage {}));
+        for i in 0..semi_ticks + full_ticks {
+            fly(&mut s, v, body, (i + 1) as f64 * 0.02, def.deploy_altitude_m * if i < semi_ticks { 5.0 } else { 0.5 });
+        }
+        let (state, opened, ut) = (chute_state(&s, v, chute), share(&s, v, chute), s.core.ut());
+        assert!(opened > 0.0 && opened < 1.0 && opened != def.semi_deployed_fraction, "{name}: half open at {opened}");
+        s.command(cp::command::Op::Quicksave(cp::Quicksave {}));
+        s.command(cp::command::Op::RevertToLaunch(cp::RevertToLaunch {}));
+        s.command(cp::command::Op::Quickload(cp::Quickload {}));
+        assert_eq!((chute_state(&s, v, chute), share(&s, v, chute), s.core.ut()), (state, opened, ut), "{name}");
+        s.tick_to(ut + 0.02);
+        assert!(share(&s, v, chute) > opened, "{name}: it opens on");
+    }
 }
 
 /// A saved chute stage that is none is a damaged save, refused like any
@@ -721,18 +892,21 @@ fn a_chute_stage_that_is_none_refuses_the_save() {
     fly(&mut s, v, body, 0.02, 500.0);
     let catalog = s.core.catalog().clone();
     let saved = nova_server::save::to_proto(s.core.world());
-    let with = |stage: Option<i32>| {
+    let with_from = |stage: Option<i32>, from: f64| {
         let mut file = saved.clone();
         let pv = file.vessels.iter_mut().find(|pv| pv.structure.as_ref().is_some_and(|s| s.persistent_id == v)).expect("the vessel saved");
         let st = pv.state.as_mut().unwrap().parts.iter_mut().find(|p| p.id == chute).expect("the chute's state");
-        st.parachute = stage.map(|stage| pb::ParachuteState { stage, since: 0.02 });
+        st.parachute = stage.map(|stage| pb::ParachuteState { stage, since: 0.02, from });
         nova_server::save::from_proto_with(&catalog, &file)
     };
+    let with = |stage| with_from(stage, 0.0);
     let stage_of = |w: &nova_server::world::World| w.vessels[&v].part(chute).and_then(|p| p.chute);
-    assert_eq!(stage_of(&with(Some(pb::ChuteStage::Full as i32)).unwrap()), Some(ChuteState::Full { since: 0.02 }));
+    assert_eq!(stage_of(&with(Some(pb::ChuteStage::Full as i32)).unwrap()), Some(ChuteState::Full { since: 0.02, from: 0.0 }));
+    assert_eq!(stage_of(&with(Some(pb::ChuteStage::Semi as i32)).unwrap()), Some(ChuteState::Semi { since: 0.02 }));
     assert_eq!(stage_of(&with(None).unwrap()), Some(ChuteState::Stowed), "no state: stowed");
     assert!(with(Some(pb::ChuteStage::Unspecified as i32)).is_err(), "an unspecified stage");
     assert!(with(Some(99)).is_err(), "a stage that is none");
+    assert!(with_from(Some(pb::ChuteStage::Full as i32), 1.5).is_err(), "a share that is none");
 }
 
 /// AERO-17: a canopy's strength travels in the model it is flown with
@@ -889,7 +1063,7 @@ fn sas_foresees_the_aerodynamic_moment() {
     let ut = w.ut - dt;
     let com = s.core.physics().attitude_mass(w, v, ut).expect("held").com;
     let exhaust = after.parts.iter().filter(|p| p.def().is_some_and(|d| d.engine.is_some())).map(|p| (p.id, p.thrust_fraction)).collect();
-    let chutes = after.parts.iter().filter_map(|p| p.chute_share(ut).map(|l| (p.id, l.at(ut, 1.0)))).collect();
+    let chutes = after.parts.iter().filter_map(|p| p.chute_share(ut).map(|x| (p.id, x))).collect();
     let aero = nova_server::aero::prediction_torque(model, air, air_velocity(b, &after.kinematics), exhaust, chutes);
     let still = nova_server::attitude::sas::State { rotation: after.kinematics.rotation, angular_velocity: after.kinematics.angular_velocity };
     let moment = aero(&still, com);

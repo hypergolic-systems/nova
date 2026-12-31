@@ -9,13 +9,19 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The stock parts of the slice, attitude-stock, pod-hopper and pod-lander
-/// crafts, and stock's other landing legs: what a pruned install keeps, and so the only parts it is given definitions for. Nova
-/// defines many more (data/Parts); a definition for a part KSP did not load
-/// is a warning, and the scenarios check that there are none.
+/// The stock parts of the fixture crafts (slice, attitude-stock, pod-hopper,
+/// pod-lander, drop) and of the rocket to the Mun, and stock's other landing
+/// legs and parachutes: what a pruned install keeps, and so the only parts it
+/// is given definitions for. Nova defines many more (data/Parts); a
+/// definition for a part KSP did not load is a warning, and the scenarios
+/// check that there are none. The attach nodes checked in for servers with
+/// no KSP are these parts' (`tool/extract-nodes`), and `client/launch`
+/// checks that they are exactly theirs.
 const NOVA_PARTS: &[&str] = &[
     "probeCoreOcto.v2", "batteryBankMini", "fuelTankSmallFlat", "fuelTank", "liquidEngine3.v2", "liquidEngine2.v2", "Decoupler.1",
     "RCSblock.01.small", "radialRCSTank", "mk1pod.v2", "landingLeg1", "landingLeg1-2", "miniLandingLeg",
+    "Rockomax64.BW", "engineLargeSkipper.v2", "adapterSize2-Size1", "fuelTank.long", "solarPanels5",
+    "parachuteSingle", "parachuteRadial", "parachuteLarge", "radialDrogue", "parachuteDrogue",
 ];
 /// Kept for its model only: Nova's own parts load it as their stand-in
 /// (parts/), and it has no definition.
@@ -82,10 +88,7 @@ pub fn prepare(install: Install, base: &Path) -> Result<PathBuf> {
     let keep_parts = match install {
         Install::Full => None,
         Install::Stock => Some(parts_in_craft(&base.join("Ships/SPH/Jumping Flea.craft")).or_else(|_| parts_in_craft(&base.join("Ships/VAB/Jumping Flea.craft")))?),
-        Install::Pruned | Install::Aero => {
-            let chute = (install == Install::Aero).then_some("parachuteSingle");
-            Some(NOVA_PARTS.iter().copied().chain([STAND_IN]).chain(chute).map(str::to_string).collect())
-        }
+        Install::Pruned | Install::Aero => Some(NOVA_PARTS.iter().copied().chain([STAND_IN]).map(str::to_string).collect()),
     };
     let whole = install == Install::Full;
     clone_install(&CloneOptions { from: base.to_path_buf(), to: to.clone(), no_expansions: !whole, no_kspedia: !whole, keep_parts, force: true })?;
@@ -100,13 +103,13 @@ pub fn prepare(install: Install, base: &Path) -> Result<PathBuf> {
 
     just(&["client-install", to.to_str().context("the install's path is not UTF-8")?])?;
     if matches!(install, Install::Pruned | Install::Aero) {
-        prune_definitions(&to.join("GameData/Nova/Data/Parts"), install == Install::Aero)?;
+        prune_definitions(&to.join("GameData/Nova/Data/Parts"))?;
     }
     Ok(to)
 }
 
 /// Definitions for the kept parts and Nova's own only, and the groups.
-fn prune_definitions(parts: &Path, aero: bool) -> Result<()> {
+fn prune_definitions(parts: &Path) -> Result<()> {
     let from = repository().join("data/Parts");
     std::fs::remove_dir_all(parts)?;
     std::fs::create_dir_all(parts.join("Stock"))?;
@@ -115,11 +118,7 @@ fn prune_definitions(parts: &Path, aero: bool) -> Result<()> {
         let file = format!("Stock/{name}.toml");
         std::fs::copy(from.join(&file), parts.join(&file)).with_context(|| format!("no definition {file}"))?;
     }
-    copy_dir(&from.join("Nova"), &parts.join("Nova"))?;
-    if aero {
-        copy_dir(&repository().join("tools/ksp-harness/fixtures/aero"), &parts.join("Harness"))?;
-    }
-    Ok(())
+    copy_dir(&from.join("Nova"), &parts.join("Nova"))
 }
 
 /// `from` and everything below it, copied to `to`.

@@ -531,12 +531,12 @@ fn part_output(v: &Vessel, p: &world::Part, roster: &[Kerbal], ut: f64, kerbal_k
         rcs_thrust,
         wheel_torque: Some(wheel_torque),
         deploy: p.deploy_ramp().map(|d| cp::Ramp { ut: d.position.ut, value: d.position.value, rate: d.position.rate }),
-        chute: p.chute_share(ut).map(|l| cp::Ramp { ut: l.ut, value: l.value, rate: l.rate }),
+        chute: p.chute_ramp(ut).map(|(l, _)| cp::Ramp { ut: l.ut, value: l.value, rate: l.rate }),
         chute_state: match p.chute {
             None => cp::ChuteState::Unspecified,
             Some(world::ChuteState::Stowed) => cp::ChuteState::Stowed,
             Some(world::ChuteState::Armed) => cp::ChuteState::Armed,
-            Some(world::ChuteState::Semi) => cp::ChuteState::Semi,
+            Some(world::ChuteState::Semi { .. }) => cp::ChuteState::Semi,
             Some(world::ChuteState::Full { .. }) => cp::ChuteState::Full,
         } as i32,
         // Joint gauges are the caller's (`Core::send_part_updates`).
@@ -615,7 +615,7 @@ fn aero_moment<'a>(
         return None;
     }
     let exhaust = v.parts.iter().filter(|p| p.def().is_some_and(|d| d.engine.is_some())).map(|p| (p.id, p.thrust_fraction)).collect();
-    let chutes = v.parts.iter().filter_map(|p| p.chute_share(ut).map(|l| (p.id, l.at(ut, 1.0)))).collect();
+    let chutes = v.parts.iter().filter_map(|p| p.chute_share(ut).map(|x| (p.id, x))).collect();
     Some(crate::aero::prediction_torque(model, air, crate::aero::air_velocity(body, &v.kinematics), exhaust, chutes))
 }
 
@@ -1876,18 +1876,20 @@ impl Core {
         }
     }
 
-    /// Each armed or semi-deployed parachute on a vessel physics holds
+    /// Each armed or semi-deployed parachute on a vessel the physics holds
     /// (AERO-5) meets the air where the vessel is now (AERO-16): armed, it
     /// semi-deploys in air at its `min_pressure_atm` or more; semi-deployed,
-    /// it deploys fully at or below its `deploy_altitude_m` above the
-    /// body's radius (the server has no terrain). A change is sent.
+    /// or on the way there, it deploys fully from the share it has at or
+    /// below its `deploy_altitude_m` above the ground
+    /// ([`Core::height_above_ground`]). A change is sent.
     fn update_chutes(&mut self, unpacked: &BTreeSet<VesselId>) {
         let ut = self.world.ut;
         for id in unpacked {
-            let Some(v) = self.world.vessels.get_mut(id) else { continue };
-            if !v.parts.iter().any(|p| matches!(p.chute, Some(world::ChuteState::Armed | world::ChuteState::Semi))) {
+            if !self.world.vessels.get(id).is_some_and(|v| v.parts.iter().any(|p| matches!(p.chute, Some(world::ChuteState::Armed | world::ChuteState::Semi { .. })))) {
                 continue;
             }
+            let Some(height) = self.height_above_ground(*id) else { continue };
+            let Some(v) = self.world.vessels.get_mut(id) else { continue };
             let Some(body) = trajectory::body(&self.bodies, v.kinematics.body) else { continue };
             let p = v.kinematics.position;
             let altitude = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - body.radius;
@@ -1895,12 +1897,13 @@ impl Core {
             let pressure_atm = body.atmosphere.as_ref().map_or(0.0, |a| a.pressure_atm(altitude));
             for part in &mut v.parts {
                 let Some(def) = part.def.as_deref().and_then(|d| d.parachute.as_ref()) else { continue };
+                let share = part.chute_share(ut).unwrap_or(0.0);
                 let mut state = part.chute;
                 if state == Some(world::ChuteState::Armed) && pressure_atm >= def.min_pressure_atm {
-                    state = Some(world::ChuteState::Semi);
+                    state = Some(world::ChuteState::Semi { since: ut });
                 }
-                if state == Some(world::ChuteState::Semi) && altitude <= def.deploy_altitude_m {
-                    state = Some(world::ChuteState::Full { since: ut });
+                if matches!(state, Some(world::ChuteState::Semi { .. })) && height <= def.deploy_altitude_m {
+                    state = Some(world::ChuteState::Full { since: ut, from: share });
                 }
                 if state != part.chute {
                     part.chute = state;
@@ -3513,6 +3516,32 @@ impl Core {
         self.pending.upserted.insert(id);
         self.send_desired_world(false);
         Outcome { vessel: id, ..Outcome::ok() }
+    }
+
+    /// How high `vessel` is above the ground beneath it now, m, or above the
+    /// sea where that is over the ground: the ground the server makes, else
+    /// the quads of KSP's it holds there; above the body's radius where it
+    /// has neither. `None` for no such vessel.
+    pub fn height_above_ground(&self, vessel: VesselId) -> Option<f64> {
+        use nova_physics::{Q, V3};
+        let v = self.world.vessels.get(&vessel)?;
+        let ut = self.world.ut;
+        let k = v.rails_kinematics(&self.bodies, ut).unwrap_or(v.kinematics);
+        let b = trajectory::body(&self.bodies, k.body)?;
+        let at = Q::from_rotation_z(-world::meridian(b, ut)) * V3::from_array(k.position);
+        let dir = at.normalize_or_zero();
+        let ground = match self.physics.terrain(k.body) {
+            Some(made) => crate::made_ground::surface_height(made, dir),
+            None => b
+                .surface
+                .lattice
+                .as_ref()
+                .and_then(|l| crate::ground::quad_of(l, dir))
+                .and_then(|key| self.world.terrain.get(&(k.body, key)))
+                .and_then(|q| crate::ground::quad_height(q, b.radius, b.surface.ocean, dir))
+                .unwrap_or(0.0),
+        };
+        Some(at.length() - b.radius - ground)
     }
 
     /// How high the ground the server makes is above the radius of `body` at
@@ -5792,6 +5821,7 @@ impl Core {
                     semi_animation: c.semi_animation.clone(),
                     full_animation: c.full_animation.clone(),
                     canopy_transform: c.canopy_transform.clone(),
+                    semi_deployed_fraction: c.semi_deployed_fraction,
                 }),
             })
             .collect();
@@ -6131,7 +6161,7 @@ impl Core {
     fn overloaded_chutes(&self) -> Vec<PartId> {
         let mut out = Vec::new();
         for v in self.world.vessels.values() {
-            let open = |p: &world::Part| matches!(p.chute, Some(world::ChuteState::Semi | world::ChuteState::Full { .. }));
+            let open = |p: &world::Part| matches!(p.chute, Some(world::ChuteState::Semi { .. } | world::ChuteState::Full { .. }));
             if !v.parts.iter().skip(1).any(open) {
                 continue;
             }

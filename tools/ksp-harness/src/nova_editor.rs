@@ -76,7 +76,7 @@ pub const ALL: &[Scenario] = &[
 ];
 
 /// A part of stock's that Nova has no definition for.
-const UNDEFINED_PART: &str = "parachuteSingle";
+const UNDEFINED_PART: &str = "noseCone";
 
 fn state(ctx: &mut Ctx) -> Result<Value> {
     nova(ctx, "editor", json!({}))

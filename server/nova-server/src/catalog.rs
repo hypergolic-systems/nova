@@ -571,14 +571,15 @@ pub struct WingDef {
 pub struct ParachuteDef {
     /// It semi-deploys, once armed, in air at this pressure or more.
     pub min_pressure_atm: f64,
-    /// It deploys fully below this altitude, metres.
+    /// It deploys fully below this height above the ground or the sea
+    /// beneath it, metres.
     pub deploy_altitude_m: f64,
     /// Fully deployed.
     pub canopy_area_m2: f64,
     pub drag_coefficient: f64,
     /// The share of the full drag it makes semi-deployed, in (0, 1].
     pub semi_deployed_fraction: f64,
-    /// Seconds from semi-deployed to full.
+    /// Seconds each opening takes: to semi-deployed, and to full.
     pub deploy_s: f64,
     /// Out (semi or fully deployed) above this dynamic pressure, pascals,
     /// it breaks off (AERO-17); `None` for no limit.

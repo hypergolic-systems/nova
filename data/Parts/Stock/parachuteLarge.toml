@@ -1,0 +1,28 @@
+# Mk16-XL Parachute (stock `parachuteLarge`).
+# Nova's design for it. The format: server/nova-server/src/defs.rs; how a
+# parachute opens and what it does: specs/design/aero.md AERO-16, AERO-17.
+# A main canopy: 300 m2 for each tonne, which brings its rated 3 t down at
+# 8 m/s at Kerbin's sea level.
+# The mass, the animations and the canopy's name are stock's.
+part = "parachuteLarge"
+group = "structural.landing"
+dry_mass_kg = 300
+
+[parachute]
+min_pressure_atm = 0.04
+deploy_altitude_m = 1000    # above the ground or the sea beneath it
+canopy_area_m2 = 900
+drag_coefficient = 0.8
+semi_deployed_fraction = 0.05
+deploy_s = 4                # each opening: to semi-deployed, and to full
+max_deploy_q_pa = 20000     # out above this, it breaks off (AERO-17)
+semi_animation = "semiDeployLarge"
+full_animation = "fullyDeployLarge"
+canopy_transform = "canopy"
+
+# The strength KSP gives the part, transcribed once from its PART config,
+# Squad/Parts/Utility/parachuteMk16-XL/parachuteMk16-XL.cfg (specs/architecture.md D34).
+[structure]
+breaking_force_kn = 100
+breaking_torque_knm = 50
+crash_tolerance_m_s = 12

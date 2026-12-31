@@ -58,7 +58,7 @@ pub enum Install {
     /// The parts of the slice, attitude-stock, pod-hopper and pod-lander crafts, and Nova.Client
     /// with the definitions of those.
     Pruned,
-    /// The same, with stock's Mk16 parachute and a stand-in definition.
+    /// The same parts, in an install of the aero suite's own.
     Aero,
     /// The whole of stock and every definition Nova ships.
     Full,

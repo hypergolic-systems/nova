@@ -536,10 +536,12 @@ pub enum ChuteState {
     Stowed,
     /// Its stage has fired: it waits for air at its `min_pressure_atm`.
     Armed,
-    /// Semi-deployed, making `semi_deployed_fraction` of the canopy's drag.
-    Semi,
-    /// Fully deploying from `since` (UT), over `deploy_s`.
-    Full { since: f64 },
+    /// Semi-deploying from `since` (UT), over `deploy_s`, to
+    /// `semi_deployed_fraction` of the canopy's drag.
+    Semi { since: f64 },
+    /// Fully deploying from `since` (UT), over `deploy_s`, from the share
+    /// `from` it had then to all of the canopy's drag.
+    Full { since: f64, from: f64 },
 }
 
 impl Part {
@@ -547,17 +549,22 @@ impl Part {
         self.def.as_deref()
     }
 
-    /// A parachute's share of its canopy's full drag, as a ramp in UT from
-    /// `ut` (to be clamped to 0..1): 0 stowed or armed, the semi-deployed
-    /// fraction semi-deployed, and from it at `since` to 1 at `since +
-    /// deploy_s` fully deploying (AERO-16). `None` for a part with no
-    /// parachute.
-    pub fn chute_share(&self, ut: f64) -> Option<Level> {
+    /// A parachute's share of its canopy's full drag at `ut` (AERO-16).
+    /// `None` for a part with no parachute.
+    pub fn chute_share(&self, ut: f64) -> Option<f64> {
+        let (ramp, end) = self.chute_ramp(ut)?;
+        Some(ramp.at(ut, end))
+    }
+
+    /// That share as a ramp in UT, and the share it ends at: past that the
+    /// ramp says nothing, so it is to be clamped to 0 and the end. Stowed or
+    /// armed it is 0, from `ut` on.
+    pub fn chute_ramp(&self, ut: f64) -> Option<(Level, f64)> {
         let def = self.def()?.parachute.as_ref()?;
         Some(match self.chute? {
-            ChuteState::Stowed | ChuteState::Armed => Level::constant(ut, 0.0),
-            ChuteState::Semi => Level::constant(ut, def.semi_deployed_fraction),
-            ChuteState::Full { since } => Level { ut: since, value: def.semi_deployed_fraction, rate: (1.0 - def.semi_deployed_fraction) / def.deploy_s },
+            ChuteState::Stowed | ChuteState::Armed => (Level::constant(ut, 0.0), 0.0),
+            ChuteState::Semi { since } => (Level { ut: since, value: 0.0, rate: def.semi_deployed_fraction / def.deploy_s }, def.semi_deployed_fraction),
+            ChuteState::Full { since, from } => (Level { ut: since, value: from, rate: (1.0 - from) / def.deploy_s }, 1.0),
         })
     }
 
