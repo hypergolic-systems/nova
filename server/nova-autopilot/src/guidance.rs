@@ -693,7 +693,9 @@ impl Guidance {
             burn.started = true;
         }
         let points = if acting.thrust == Vec3d::ZERO { acting.forward() } else { rotate(acting.rotation, acting.thrust) };
-        let newtons = if angle(points, burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
+        // Pointing elsewhere it holds its thrust; with none to hold, it goes
+        // on wanting it, however it drifts, until the next stage is lit.
+        let newtons = if acting.thrust == Vec3d::ZERO || angle(points, burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
         Some(Aim::Thrust { direction: burn.along, newtons, turning: Vec3d::ZERO })
     }
 

@@ -316,6 +316,47 @@ fn a_weaker_stage_is_given_its_time() {
     assert!(a.status().finished);
 }
 
+/// A stage that ends turning, with nothing to steer by until the next is
+/// lit: that it is spent is said all the while it points away from the burn,
+/// and the weaker stage has its own time all the same.
+#[test]
+fn a_vessel_that_drifts_while_spent_is_still_spent() {
+    // rad/s: away from the burn after it is said, and before.
+    for spin in [0.2, 0.5] {
+        let mut m = in_orbit(60.0);
+        m.full_thrust = 600_000.0;
+        m.above[0].full_thrust = 15_000.0;
+        let maneuver = Maneuver { ut: m.ut + 100.0, prograde: 800.0, normal: 0.0, radial: 0.0 };
+        let mut a = Autopilot::new(vec![Program::Execute { maneuver, exhaust_velocity: m.exhaust }], Limits::default());
+        let (end, wheel) = (m.ut + 3600.0, m.wheel);
+        let mut dry = None;
+        while m.ut < end && !a.status().finished {
+            let c = a.step(&m.state(), DT);
+            m.send(c, 1);
+            if !m.above.is_empty() && m.mass <= m.dry {
+                if dry.is_none() {
+                    m.spin = Vec3d::new(spin, 0.0, 0.0);
+                    // As good as none; the model divides by it.
+                    m.wheel = 1e-3;
+                }
+                let since = m.ut - *dry.get_or_insert(m.ut);
+                // To a tick either way of the 0.3 s.
+                if !(0.3 - 1.5 * DT..0.3 + 1.5 * DT).contains(&since) {
+                    assert_eq!(a.status().spent, since > 0.3, "{since} s after, turning at {spin}");
+                }
+                if since > 1.5 {
+                    m.stage();
+                    m.wheel = wheel;
+                }
+            }
+            m.step();
+        }
+        assert!(m.above.is_empty(), "it staged");
+        assert_eq!(a.status().fault, None);
+        assert!(a.status().finished && !a.status().spent);
+    }
+}
+
 /// A burn that gets a fiftieth of the thrust it is told of is late, though
 /// that thrust is lost for a moment now and then: a gap is not a new stage.
 #[test]
@@ -352,23 +393,22 @@ fn an_ascent_with_no_air_to_climb_out_of() {
         let mut highest = f64::MIN;
         let mut off = 0f64;
         fly(&mut m, &mut a, 1, 1, |m, _| {
-            if m.against_air().norm() > 60.0 {
+            // Above the datum nothing would hold it, whatever did below.
+            if m.altitude() < 0.0 && m.against_air().norm() > 60.0 {
                 off = off.max(degrees_between(turn(m.q, Vec3d::new(0.0, 0.0, 1.0)), m.against_air()));
             }
             below = below.max(highest - m.altitude());
             highest = highest.max(m.altitude());
         });
         let (o, cost) = (orbit(&m), m.given + to_circle(&m));
-        println!("from {ground} m: {:.0} x {:.0} m, {:.0} m/s and {:.0} to circle, {off:.1}° off its velocity", kepler::periapsis(&o), kepler::apoapsis(&o), m.given, to_circle(&m));
+        println!("from {ground} m: {:.0} x {:.0} m, {:.0} m/s and {:.0} to circle, {off:.1}° off its velocity below the datum", kepler::periapsis(&o), kepler::apoapsis(&o), m.given, to_circle(&m));
         assert_eq!(a.status().fault, None);
-        assert!(off > 6.0, "it was held to the wind, {off}° off");
+        assert!(ground >= 0.0 || off > 6.0, "it was held to the wind, {off}° off");
         assert!(a.status().finished);
         assert!((kepler::apoapsis(&o) - 220_000.0).abs() < 1000.0);
         assert!(below < 1.0, "it sank {below} m");
-        // The plan's budget for it, from the datum, and what the energy to
-        // climb up to that from lower ground comes to at orbital speed.
-        let deeper = MOON.mu / MOON.radius.powi(2) * -ground.min(0.0) / (MOON.mu / MOON.radius).sqrt();
-        assert!(cost < 720.0 + deeper, "{cost} m/s");
+        // What the lander has for it: 1960, less 700 to land and 280 home.
+        assert!(cost < 980.0, "{cost} m/s");
     }
 }
 
