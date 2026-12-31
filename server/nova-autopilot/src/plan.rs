@@ -62,7 +62,7 @@ fn vec(a: [f64; 3]) -> Vec3d {
 }
 
 /// Position and velocity on `orbit` at `ut`.
-fn state(mu: f64, orbit: &OrbitalElements, ut: f64) -> Result<(Vec3d, Vec3d), PlanError> {
+pub(crate) fn state(mu: f64, orbit: &OrbitalElements, ut: f64) -> Result<(Vec3d, Vec3d), PlanError> {
     kepler::state_at(mu, orbit, ut).map(|(r, v)| (vec(r), vec(v))).ok_or(PlanError::Orbit)
 }
 
@@ -189,7 +189,7 @@ pub fn circularise(mu: f64, orbit: &OrbitalElements, ut: f64) -> Result<Maneuver
 }
 
 /// The speed at distance `r` on an orbit whose apsides are `r` and `other`.
-fn speed_at_apsis(mu: f64, r: f64, other: f64) -> f64 {
+pub(crate) fn speed_at_apsis(mu: f64, r: f64, other: f64) -> f64 {
     (2.0 * mu * other / (r * (r + other))).sqrt()
 }
 
