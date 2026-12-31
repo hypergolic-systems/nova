@@ -809,6 +809,32 @@ fn opens_at_its_height(rig: &mut Rig, body: u32, lat: f64, lon: f64) {
     panic!("never fully open: {:?}", state(rig));
 }
 
+/// AERO-16, by each shipped parachute's own figures: a main canopy brings
+/// its rated mass down at 8 m/s at sea level at home, a drogue at 36 m/s.
+#[test]
+fn a_shipped_parachute_brings_its_rated_mass_down_at_its_speed() {
+    let s = session("chute-shipped", Catalog::builtin().clone());
+    let home = s.core.bodies().bodies().iter().find(|b| b.name == "Kerbin").expect("Kerbin").clone();
+    let density = nova_server::aero::air(home.atmosphere.as_ref(), 0.0).density_kg_m3;
+    let g = home.mu / (home.radius * home.radius);
+    let shipped = Catalog::from_dirs(None, &[common::shipped_definitions()]);
+    assert_eq!((shipped.problems(), shipped.warnings()), (&[] as &[String], &[] as &[String]));
+    let drogues = [("radialDrogue", 1000.0), ("parachuteDrogue", 3000.0)];
+    let mains = ["parachuteSingle", "parachuteRadial", "parachuteLarge"];
+    for name in mains.iter().chain(drogues.iter().map(|(n, _)| n)) {
+        assert!(shipped.part(name).is_some_and(|p| p.parachute.is_some()), "{name} is a parachute");
+    }
+    for part in shipped.parts() {
+        let Some(chute) = &part.parachute else { continue };
+        let (rated, speed) = match drogues.iter().find(|(n, _)| *n == part.name) {
+            Some((_, rated)) => (*rated, 36.0),
+            None => (10.0 * part.dry_mass, 8.0),
+        };
+        let falls = (2.0 * rated * g / (density * chute.drag_coefficient * chute.canopy_area_m2)).sqrt();
+        assert!((falls / speed - 1.0).abs() < 0.05, "{}: {rated} kg at {falls:.2} m/s, not {speed}", part.name);
+    }
+}
+
 /// The chute's state is the vessel's, saved with it: a quickload gives it
 /// back, `since` and all.
 #[test]

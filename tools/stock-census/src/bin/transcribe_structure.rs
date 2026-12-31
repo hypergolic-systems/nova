@@ -19,8 +19,7 @@
 //! `ksp-cfg`, as stock parses them; the raw files, before any ModuleManager
 //! patch):
 //!
-//! - `data/Parts/Stock`, and the harness's stand-in for stock's Mk16
-//!   (`tools/ksp-harness/fixtures/aero`): `game/GameData` (`$KSP_GAMEDATA`).
+//! - `data/Parts/Stock`: `game/GameData` (`$KSP_GAMEDATA`).
 //! - `data/Parts/Restock`: `~/games/KSP-restock/GameData` (`$RESTOCK_GAMEDATA`).
 //! - the server's fixture parts (`server/nova-server/fixtures/GameData/Nova/Data/Parts`):
 //!   their own configs, `fixtures/GameData/NovaFixture`.
@@ -102,12 +101,10 @@ fn main() -> Result<()> {
     // The whole fixture GameData, so the paths written start at it.
     let fixture = root.join("server/nova-server/fixtures/GameData");
 
-    let stock_configs = configs(&stock)?;
-    let sets: [(PathBuf, BTreeMap<String, Vec<Config>>); 4] = [
-        (root.join("data/Parts/Stock"), stock_configs.clone()),
+    let sets: [(PathBuf, BTreeMap<String, Vec<Config>>); 3] = [
+        (root.join("data/Parts/Stock"), configs(&stock)?),
         (root.join("data/Parts/Restock"), configs(&restock)?),
         (root.join("server/nova-server/fixtures/GameData/Nova/Data/Parts"), configs(&fixture)?),
-        (root.join("tools/ksp-harness/fixtures/aero"), stock_configs),
     ];
 
     let (mut from_config, mut with_default, mut skipped) = (0, 0, 0);
