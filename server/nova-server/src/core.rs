@@ -3521,7 +3521,10 @@ impl Core {
     /// How high `vessel` is above the ground beneath it now, m, or above the
     /// sea where that is over the ground: the ground the server makes, else
     /// the quads of KSP's it holds there; above the body's radius where it
-    /// has neither. `None` for no such vessel.
+    /// has neither. KSP's quads are held only for a vessel that may come as
+    /// low as the body's highest ground, so over ground near that high a
+    /// vessel above it is given its height over the radius, and a parachute
+    /// there opens late. `None` for no such vessel.
     pub fn height_above_ground(&self, vessel: VesselId) -> Option<f64> {
         use nova_physics::{Q, V3};
         let v = self.world.vessels.get(&vessel)?;

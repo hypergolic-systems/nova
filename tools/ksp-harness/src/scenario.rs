@@ -64,8 +64,9 @@ pub enum Install {
     /// Stock KSP without the expansions and with the Jumping Flea's parts
     /// only; no Nova.Client.
     Stock,
-    /// The parts of the slice, attitude-stock, pod-hopper and pod-lander crafts, and Nova.Client
-    /// with the definitions of those.
+    /// The stock parts of the fixture crafts and of the rocket to the Mun, and
+    /// stock's other landing legs and parachutes (`NOVA_PARTS` in
+    /// `install.rs`), and Nova.Client with the definitions of those.
     Pruned,
     /// The same parts, in an install of the aero suite's own.
     Aero,
