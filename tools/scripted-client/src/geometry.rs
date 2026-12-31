@@ -151,6 +151,8 @@ pub fn attitude_stock_report() -> nova_proto::control::ReportPartGeometry {
         solid("fuelTank.long", vec![cylinder(0.625, -1.881, 1.881, 16)]),
         // Its ring of tanks, and its bell.
         solid("liquidEngine3.v2", vec![cylinder(0.625, -0.262, 0.0, 16), frustum(0.374, 0.31, -0.76, -0.262, 24)]),
+        // Between its nodes, as its colliders are. The shape the server takes
+        // from KSP's report is the model's own, 0.03 m more each way.
         solid("Decoupler.1", vec![cylinder(0.625, -0.05, 0.05, 16)]),
         solid("adapterSize2-Size1", vec![frustum(1.25, 0.625, -1.25, 1.25, 24)]),
         solid("Rockomax64.BW", vec![cylinder(1.25, -3.73, 3.73, 24)]),
