@@ -93,10 +93,22 @@
 //! for the Mk16; the KSP harness gives it a stand-in definition
 //! (`tools/ksp-harness/fixtures/aero`), and with none the craft is not
 //! offered.
+//!
+//! `mun-rocket`: a Mk1 pod to the Mun's ground and back
+//! (docs/superpowers/plans/2026-12-30-mun-mission.md). Booster: Jumbo-64
+//! and its adapter, a Skipper. Transfer stage: FL-T800, LV-909. Lander:
+//! FL-T400, LV-909, four LT-2 landing struts and eight OX-STAT panels
+//! round its tank. The pod: a Mk16 parachute on it. A TD-12 decoupler
+//! under each of the last three. The LV-909s' tanks hold methane and
+//! oxygen. Firing order: the Skipper; the lowest decoupler with the
+//! transfer engine; the next with the lander's; the pod's; the parachute.
+
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use nova_proto::save as pb;
 
 use crate::catalog::{Catalog, CraftDef, CraftPart, Placement, TankDef, TIER_MLI};
+use crate::craft::{engine_loadout, tank_volume};
 use crate::world::NEVER_DISCARDED;
 
 pub const SLICE: &str = "slice";
@@ -104,6 +116,7 @@ pub const ATTITUDE_STOCK: &str = "attitude-stock";
 pub const POD_HOPPER: &str = "pod-hopper";
 pub const POD_LANDER: &str = "pod-lander";
 pub const DROP: &str = "drop";
+pub const MUN_ROCKET: &str = "mun-rocket";
 
 /// How the slice craft fills its FL-T100 (500 L): methane and oxygen at
 /// the LV-909's 4:5 by volume, in round numbers.
@@ -450,6 +463,9 @@ pub fn add_known(catalog: &mut Catalog) {
     if let Some(craft) = drop(catalog) {
         catalog.insert_craft(craft);
     }
+    if let Some(craft) = mun_rocket(catalog) {
+        catalog.insert_craft(craft);
+    }
 }
 
 /// The `pod-lander` craft.
@@ -516,4 +532,61 @@ fn attitude_stock(catalog: &Catalog) -> Option<CraftDef> {
     craft.parts.push(tank);
     craft.root_height = root_height_from_nodes(catalog, &craft.parts);
     Some(craft)
+}
+
+/// The `mun-rocket` craft.
+fn mun_rocket(catalog: &Catalog) -> Option<CraftDef> {
+    let mut craft = stack(
+        catalog,
+        MUN_ROCKET,
+        "Nova Mun Rocket",
+        &[
+            ("mk1pod.v2", None),
+            ("Decoupler.1", Some(3)),
+            ("fuelTank", None),
+            ("liquidEngine3.v2", Some(2)),
+            ("Decoupler.1", Some(2)),
+            ("fuelTank.long", None),
+            ("liquidEngine3.v2", Some(1)),
+            ("Decoupler.1", Some(1)),
+            ("adapterSize2-Size1", None),
+            ("Rockomax64.BW", None),
+            ("engineLargeSkipper.v2", Some(0)),
+        ],
+    )?;
+    const LANDER: usize = 2;
+    const TRANSFER: usize = 5;
+    // A tank holds kerosene by default, which the LV-909 does not burn.
+    let engine = catalog.part("liquidEngine3.v2")?.engine.as_ref()?;
+    for tank in [LANDER, TRANSFER] {
+        let volume = tank_volume(catalog.part(&craft.parts[tank].part)?)?;
+        craft.parts[tank].tanks = Some(engine_loadout(volume, engine, |_| TIER_MLI));
+    }
+    // The legs as low on the tank as `pod-lander`'s. Folded they reach up
+    // beside most of it, so the panels sit between them, two to a gap: the
+    // Sun round the stack is never more than 45 degrees off two of them.
+    for i in 0..4 {
+        craft.parts.push(on_surface(catalog, &craft, LANDER, "landingLeg1-2", FRAC_PI_4 + f64::from(i) * FRAC_PI_2, -0.6, None)?);
+    }
+    for i in 0..4 {
+        for height in [0.0, 0.5] {
+            craft.parts.push(on_surface(catalog, &craft, LANDER, "solarPanels5", f64::from(i) * FRAC_PI_2, height, None)?);
+        }
+    }
+    craft.parts.push(on_top(catalog, &craft, 0, "parachuteSingle", Some(4))?);
+    Some(craft)
+}
+
+/// A part standing on `parent`: its `bottom` node on the `top` node of a
+/// parent that is not turned.
+fn on_top(catalog: &Catalog, craft: &CraftDef, parent: usize, name: &str, stage: Option<usize>) -> Option<CraftPart> {
+    let base = craft.parts.get(parent)?;
+    let def = catalog.part(name)?;
+    let (parent_node, top) = catalog.part(&base.part)?.node("top")?;
+    let (child_node, bottom) = def.node("bottom")?;
+    let at = base.placement.org_pos.as_ref().map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+    let position = [0, 1, 2].map(|i| at[i] + (top.position[i] - bottom.position[i]) as f32);
+    let mut p = placed(&def.name, Some(parent), stage, position);
+    p.placement.attachment = Some(pb::Attachment { parent_node_index: parent_node as i32, child_node_index: child_node as i32, ..Default::default() });
+    Some(p)
 }
