@@ -9,16 +9,41 @@ pub const LIGHTS_WITHIN_S: f64 = 3.0;
 
 /// A stage that has less than this share of a burn left in it is not begun
 /// on: the burn would be timed by the thrust of a stage that gives next to
-/// none of it. What is thrown away is at most this share of the burn.
+/// none of it. What is thrown away is at most this share of the burn, and
+/// the run's result says how much it was.
 pub const NEARLY_DRY: f64 = 0.05;
 
 /// Real time begins this long before what is warped to, s: the vessel is off
 /// its rails and pointed again by then.
 pub const REAL_TIME_S: f64 = 10.0;
 
+/// What the engines lit now still give, by the server's figures (which leave
+/// out whether anybody can command them).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lit {
+    /// m/s, to the moment the next stage would fire.
+    pub delta_v: f64,
+    /// What they give the vessel at full throttle now, m/s².
+    pub acceleration: f64,
+}
+
+/// What is left to burn in a stage that gives no thrust, m/s: `None` if it
+/// is dry. No thrust is not the same as no propellant: a vessel nobody can
+/// command, or one whose simulation failed, has none either, and staging
+/// would throw away what it holds.
+///
+/// Dry is with less than one `tick` (s) of full thrust left. The server
+/// burns and is flown in whole ticks, so less than that is not something a
+/// burn could have been given; and it is far above what rounding leaves in
+/// the figures, which are worked out to the event that empties the tank.
+pub fn unburnt(lit: Option<Lit>, tick: f64) -> Option<f64> {
+    lit.filter(|l| l.delta_v > l.acceleration * tick).map(|l| l.delta_v)
+}
+
 /// Stages once for each stage run dry, and says when that did not help.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stager {
+    /// When it staged, until thrust has been seen since.
     fired: Option<f64>,
 }
 
@@ -31,21 +56,23 @@ pub enum Now {
 }
 
 impl Stager {
-    /// What to do at `ut`, when `dry` says that nothing gives the thrust that
-    /// is wanted. That stays true for some steps after staging, until the
-    /// new engine's thrust shows.
-    pub fn step(&mut self, ut: f64, dry: bool) -> Now {
+    /// What to do at `ut`. `thrust`: the vessel has thrust to give. `next`:
+    /// the next stage is wanted. Once it has staged, only thrust ends the
+    /// wait for the new engine: that `next` is no longer said may be only
+    /// that the burn is just beginning, and the autopilot takes a moment to
+    /// miss the thrust.
+    pub fn step(&mut self, ut: f64, thrust: bool, next: bool) -> Now {
+        if thrust {
+            self.fired = None;
+        }
         match self.fired {
-            _ if !dry => {
-                self.fired = None;
-                Now::Nothing
-            }
-            None => {
+            Some(at) if ut - at > LIGHTS_WITHIN_S => Now::NothingLit,
+            Some(_) => Now::Nothing,
+            None if next => {
                 self.fired = Some(ut);
                 Now::Stage
             }
-            Some(at) if ut - at > LIGHTS_WITHIN_S => Now::NothingLit,
-            Some(_) => Now::Nothing,
+            None => Now::Nothing,
         }
     }
 }
@@ -87,29 +114,66 @@ mod tests {
     #[test]
     fn a_dry_stage_is_fired_once_and_the_next_one_again() {
         let mut s = Stager::default();
-        assert_eq!(s.step(0.0, false), Now::Nothing);
-        assert_eq!(s.step(1.0, true), Now::Stage);
+        assert_eq!(s.step(0.0, true, false), Now::Nothing);
+        assert_eq!(s.step(1.0, false, true), Now::Stage);
         for i in 1..20 {
-            assert_eq!(s.step(1.0 + i as f64 * TICK, true), Now::Nothing);
+            assert_eq!(s.step(1.0 + i as f64 * TICK, false, true), Now::Nothing);
         }
-        assert_eq!(s.step(1.4, false), Now::Nothing);
-        assert_eq!(s.step(9.0, true), Now::Stage);
+        assert_eq!(s.step(1.4, true, false), Now::Nothing);
+        assert_eq!(s.step(9.0, false, true), Now::Stage);
     }
 
     #[test]
     fn a_stage_that_lights_nothing_is_said_to() {
         let mut s = Stager::default();
-        assert_eq!(s.step(1.0, true), Now::Stage);
+        assert_eq!(s.step(1.0, false, true), Now::Stage);
         let mut ut = 1.0;
         let said = loop {
             ut += TICK;
-            match s.step(ut, true) {
+            match s.step(ut, false, true) {
                 Now::Nothing => assert!(ut < 60.0, "it waits for ever"),
                 other => break other,
             }
         };
         assert_eq!(said, Now::NothingLit);
         assert!((ut - 1.0 - LIGHTS_WITHIN_S).abs() <= 2.0 * TICK, "after {} s", ut - 1.0);
+    }
+
+    /// Fired while the vessel waits to burn, and the burn begins before the
+    /// 3 s are over: for a moment nobody misses the thrust, and then it is
+    /// missed. The stage after it must not be fired for that.
+    #[test]
+    fn a_stage_that_lights_nothing_as_a_burn_begins_is_not_followed_by_another() {
+        let mut s = Stager::default();
+        assert_eq!(s.step(1.0, false, true), Now::Stage);
+        let mut ut = 1.0;
+        while ut < 1.0 + LIGHTS_WITHIN_S {
+            ut += TICK;
+            let missed = !(2.0..2.3).contains(&ut);
+            let said = s.step(ut, false, missed);
+            assert!(said != Now::Stage, "it staged again at {ut:.2} s");
+        }
+        assert_eq!(s.step(ut + TICK, false, true), Now::NothingLit);
+    }
+
+    /// A stage fired early, with thrust still there: the next one is lit at
+    /// once, and may be fired past in its turn.
+    #[test]
+    fn a_stage_dropped_nearly_dry_is_fired_once() {
+        let mut s = Stager::default();
+        assert_eq!(s.step(1.0, true, true), Now::Stage);
+        assert_eq!(s.step(1.02, true, false), Now::Nothing);
+        assert_eq!(s.step(9.0, false, true), Now::Stage);
+    }
+
+    /// 20 m/s² for a tick of 0.02 s is 0.4 m/s.
+    #[test]
+    fn a_stage_without_thrust_is_dry_only_with_nothing_left() {
+        let lit = |delta_v| Some(Lit { delta_v, acceleration: 20.0 });
+        assert_eq!(unburnt(None, TICK), None, "nothing lit has anything to burn");
+        assert_eq!(unburnt(lit(0.39), TICK), None);
+        assert_eq!(unburnt(lit(0.41), TICK), Some(0.41));
+        assert_eq!(unburnt(lit(2_000.0), TICK), Some(2_000.0));
     }
 
     #[test]

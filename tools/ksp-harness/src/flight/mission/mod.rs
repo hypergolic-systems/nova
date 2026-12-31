@@ -30,14 +30,13 @@ use nova_scripted_client::client::DT;
 use nova_scripted_client::{geometry, ground, ScriptedClient};
 use nova_server::catalog::{Catalog, G0};
 use nova_server::made_ground;
-use nova_server::trajectory::Trajectory;
 use nova_server::world::atmosphere_depth;
 use nova_sim::kepler;
 use nova_sim::orbit::OrbitalElements;
 use nova_sim::Ephemeris;
 use nova_terrain::Terrain;
-use phase::{Found, Phase, Where};
-use rules::{Now, Stager};
+use phase::{flying, Found, Phase, Where};
+use rules::{Lit, Now, Stager};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,11 +60,15 @@ const STEADY_S: f64 = 3.0;
 /// it begins or ends in counts whole or not at all, and one tick in this is
 /// half of what the judge allows.
 const JUDGED_S: f64 = 2.0;
+/// What has settled on its legs moves less than this up or down in half a
+/// second, m: 2 mm/s, a fiftieth of [`STANDS_BELOW`], so that its foot is
+/// measured within about this of where it will be.
+const STILL_M: f64 = 1e-3;
 /// What touches the ground slower than this over it, m/s, stands: a vessel at
 /// rest creeps by a thousandth of it, and one that rolls or slides is faster.
 const STANDS_BELOW: f64 = 0.1;
-/// Coming off its rails, or out of a load, a vessel is back in the server's
-/// physics within a tick or two; this is long past that, s.
+/// Out of a launch or a load a vessel is in the server's physics within a
+/// tick or two; this is long past that, s.
 const HELD_WITHIN_S: f64 = 20.0;
 
 pub struct Mission<'a> {
@@ -83,6 +86,10 @@ pub struct Mission<'a> {
     burns: Vec<Burn>,
     /// The one going on.
     burning: Option<Burn>,
+    /// How long engines pushed in no burn that can be judged, s.
+    unjudged: f64,
+    /// The phase begun, by name.
+    phase: &'static str,
     /// What was aboard when the phase began, and how many separations there
     /// had been.
     began: (Aboard, usize),
@@ -97,7 +104,7 @@ impl<'a> Mission<'a> {
         let mut bodies = flown.client.bodies.bodies().to_vec();
         nova_server::catalog::with_air(&mut bodies, &catalog);
         let grounds = made_ground::planets(&mut bodies);
-        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, took: Vec::new(), burns: Vec::new(), burning: None, began: Default::default() })
+        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, took: Vec::new(), burns: Vec::new(), burning: None, unjudged: 0.0, phase: "", began: Default::default() })
     }
 
     pub(super) fn server(&self) -> PathBuf {
@@ -110,11 +117,17 @@ impl<'a> Mission<'a> {
 
     /// `craft` on the launch pad of a new game, standing still.
     pub fn to_pad(&mut self, craft: &str) -> Result<()> {
+        self.to_pad_with(craft, vec![])
+    }
+
+    /// The same with `crew` in its seats; none named, whom the server puts
+    /// there.
+    fn to_pad_with(&mut self, craft: &str, crew: Vec<cp::LaunchSeatPick>) -> Result<()> {
         self.report.step(format!("{craft} to the pad, on Nova's ground"));
         let c = self.client();
         c.new_game()?;
         c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
-        c.launch(craft)?;
+        c.command_ok(cp::command::Op::Launch(cp::Launch { craft: craft.into(), site: "LaunchPad".into(), crew }))?;
         until_held(c)?;
         self.stand()
     }
@@ -140,7 +153,7 @@ impl<'a> Mission<'a> {
             }
             let s = self.state()?;
             let radius = s.position.norm();
-            if s.contact && (radius - last).abs() < 1e-3 {
+            if s.contact && (radius - last).abs() < STILL_M {
                 self.foot = Some(standing_foot(&s.body, [s.position.x, s.position.y, s.position.z], s.ground));
                 return Ok(());
             }
@@ -234,6 +247,9 @@ impl<'a> Mission<'a> {
             (Some(a), Some(b), Some(exhaust)) if throttle > 0.0 && same && !a.contact && !b.contact && a.body == b.body && !self.in_air()? => Some((a, b, exhaust)),
             _ => None,
         };
+        if burning.is_none() && throttle > 0.0 && exhaust.is_some() {
+            self.unjudged += DT;
+        }
         // Another engine, or another mixture of them: another burn.
         if self.burning.is_some_and(|b| burning.is_none_or(|(_, _, e)| (e - b.exhaust_velocity).abs() > 1e-6 * e)) {
             self.burns.extend(self.burning.take());
@@ -268,8 +284,10 @@ impl<'a> Mission<'a> {
     /// Fly `programs` to their end. Whenever a stage has run dry the next one
     /// that gives thrust is fired, and none is before then but when a burn is
     /// to begin on a stage nearly dry ([`rules::stage_first`]): that is
-    /// looked at once for each maneuver or braking, as it begins to wait. A
-    /// long wait is warped through once the vessel points where it should.
+    /// looked at once for each maneuver or braking, as it waits with an
+    /// engine lit. A stage that gives no thrust and is not dry
+    /// ([`rules::unburnt`]) ends the flight. A long wait is warped through
+    /// once the vessel points where it should.
     pub fn fly(&mut self, programs: Vec<Program>, limits: Limits) -> Result<Status> {
         self.fly_until(programs, limits, |_| false)
     }
@@ -303,14 +321,16 @@ impl<'a> Mission<'a> {
                 self.tick(&Command::HANDS_OFF)?;
                 return Ok(status);
             }
-            let mut dry = status.spent;
+            let thrust = state.thrust != Vec3d::ZERO;
+            let mut dry = status.spent && !thrust;
+            let mut early = None;
             let mut wait = None;
             if let Doing::Waiting { burn_at } = status.doing {
                 let program = &programs[status.program];
-                dry |= state.thrust == Vec3d::ZERO;
-                if looked != Some(status.program) {
+                dry = !thrust;
+                if thrust && looked != Some(status.program) {
                     looked = Some(status.program);
-                    dry |= self.nearly_dry_for(program, &state)?;
+                    early = self.nearly_dry_for(program, &state)?;
                 }
                 let stick = [command.pitch, command.yaw, command.roll].into_iter().fold(0.0, |m: f64, x| m.max(x.abs()));
                 steady = if stick < STEADY_STICK && state.angular_velocity.norm() < STEADY_TURN { steady + DT } else { 0.0 };
@@ -319,13 +339,24 @@ impl<'a> Mission<'a> {
                 let to = if matches!(program, Program::Brake { .. }) { state.ut + (burn_at - state.ut) / 2.0 } else { burn_at };
                 wait = Some(to).filter(|to| steady >= STEADY_S && to - state.ut > 2.0 * rules::REAL_TIME_S);
             }
-            match stager.step(state.ut, dry) {
+            let next = dry || early.is_some();
+            match stager.step(state.ut, thrust, next) {
                 Now::Nothing => {}
-                Now::Stage => self.stage()?,
-                Now::NothingLit => bail!("at {:.1} s nothing burns, {} s after the vessel staged: {status:?}", state.ut, rules::LIGHTS_WITHIN_S),
+                Now::Stage => {
+                    if let Some((left, needed)) = early {
+                        self.report.judge(left < rules::NEARLY_DRY * needed, format!("the stage dropped at {:.1} s, before a burn of {needed:.0} m/s, had {left:.1} m/s left, under {:.0} % of it", state.ut, rules::NEARLY_DRY * 100.0));
+                    } else if let Some(left) = self.unburnt()? {
+                        bail!("at {:.1} s there is no thrust, though the engines lit have {left:.0} m/s left (nobody can command them, or the simulation failed): that stage is not dropped: {status:?}", state.ut);
+                    }
+                    self.stage()?;
+                }
+                Now::NothingLit => {
+                    let left = self.unburnt()?.map_or(String::new(), |left| format!(", though the engines lit have {left:.0} m/s left"));
+                    bail!("at {:.1} s nothing burns, {} s after the vessel staged{left}: {status:?}", state.ut, rules::LIGHTS_WITHIN_S);
+                }
             }
             match wait {
-                Some(to) if !dry => {
+                Some(to) if !next => {
                     self.coast(to)?;
                     steady = 0.0;
                 }
@@ -335,21 +366,24 @@ impl<'a> Mission<'a> {
     }
 
     /// Whether to stage before `program` burns, by the server's own figures
-    /// of what the stages have left.
-    fn nearly_dry_for(&self, program: &Program, state: &VesselState) -> Result<bool> {
+    /// of what the stages have left: then what the one that burns has, and
+    /// what is needed, m/s.
+    fn nearly_dry_for(&self, program: &Program, state: &VesselState) -> Result<Option<(f64, f64)>> {
         let needed = match program {
             Program::Execute { maneuver: m, .. } => Vec3d::new(m.prograde, m.normal, m.radial).norm(),
             // It takes at least the speed it has.
             Program::Brake { .. } => state.ground_velocity().norm(),
-            _ => return Ok(false),
+            _ => return Ok(None),
         };
         let staging = self.staging()?;
-        let left = staging.burning.as_ref().map(|b| b.delta_v);
+        let left = lit(&staging).map(|l| l.delta_v);
         let first = rules::stage_first(left, needed, rules::stages_to_fire(&thrusts(&staging)).is_some());
-        if first {
-            self.report.step(format!("  the stage that burns has {:.0} m/s left, of {needed:.0} m/s to come: the next one first", left.unwrap_or(0.0)));
-        }
-        Ok(first)
+        Ok(first.then_some((left.unwrap_or(0.0), needed)))
+    }
+
+    /// What the engines lit have left, unless they are dry, m/s.
+    fn unburnt(&self) -> Result<Option<f64>> {
+        Ok(rules::unburnt(lit(&self.staging()?), DT))
     }
 
     fn staging(&self) -> Result<tp::VesselStaging> {
@@ -380,7 +414,8 @@ impl<'a> Mission<'a> {
 
     /// Hands off to 10 s before `until`, at whatever warp gets there: at real
     /// time while it flies in the air, which rails would leave out, and from
-    /// the end on, in the server's physics. The vessel may be at another body then.
+    /// the end on, in the server's physics. The vessel may be at another body
+    /// then. Never past `until`: a coast that would end later fails.
     pub fn coast(&mut self, until: f64) -> Result<()> {
         let from = self.ut()?;
         if until < from {
@@ -405,11 +440,10 @@ impl<'a> Mission<'a> {
         if rate != 1.0 {
             self.client().set_warp(1.0)?;
         }
-        let back = self.ut()?;
         while self.state().is_err() || self.snapshot()?.warp_rate != 1.0 {
             self.motion()?;
-            if self.ut()? > back + HELD_WITHIN_S {
-                bail!("the vessel is not back in the server's physics {HELD_WITHIN_S} s after a warp");
+            if self.ut()? >= until {
+                bail!("the vessel is not back in the server's physics at {until:.1} s, when it is to be flown: the warp to it was ended {} s before", rules::REAL_TIME_S);
             }
             self.tick(&Command::HANDS_OFF)?;
         }
@@ -428,6 +462,8 @@ impl<'a> Mission<'a> {
         self.took.clear();
         self.burns.clear();
         self.burning = None;
+        self.unjudged = 0.0;
+        self.phase = phase.name();
         Ok(())
     }
 
@@ -436,10 +472,16 @@ impl<'a> Mission<'a> {
     /// phase's own to judge; its save was judged as it began.)
     pub fn held(&mut self) -> Result<()> {
         self.burns.extend(self.burning.take());
-        for burn in self.burns.iter().filter(|b| b.to - b.from >= JUDGED_S) {
+        let (judged, short): (Vec<Burn>, Vec<Burn>) = self.burns.iter().partition(|b| b.to - b.from >= JUDGED_S);
+        for burn in &judged {
             let (ok, what) = judge::propellant(burn);
             self.report.judge(ok, what);
         }
+        // Said, so that a phase that judged none does not look as if it had.
+        self.report.metric(
+            &format!("{}_burns", self.phase),
+            format!("{} held to the rocket equation; not: {} shorter than {JUDGED_S} s, and {:.1} s of thrust in air, on the ground or as a stage went", judged.len(), short.len(), self.unjudged),
+        );
         let staged: BTreeSet<u32> = self.flown.client.separations[self.began.1..]
             .iter()
             .filter(|s| s.reason() == cp::SeparationReason::Staged)
@@ -511,21 +553,9 @@ impl<'a> Mission<'a> {
     }
 }
 
-/// Where a vessel at `r` and `v` about `body` is going, m and m/s.
-fn flying(bodies: &Ephemeris, body: &nova_sim::Body, r: Vec3d, v: Vec3d, ut: f64) -> Result<Where> {
-    let named = |name: &str| bodies.bodies().iter().find(|b| b.name == name).with_context(|| format!("there is no {name}"));
-    let (kerbin, mun) = (named("Kerbin")?, named("Mun")?);
-    let orbit = kepler::from_state(body.mu, [r.x, r.y, r.z], [v.x, v.y, v.z], ut).context("the vessel is on no orbit")?;
-    let mut path = Trajectory::new(bodies, nova_server::world::Orbit { body: body.id.0, elements: orbit }, ut);
-    path.extend(bodies, ut);
-    let falls_to_mun = body.id == mun.id && !kepler::closed(&orbit) && r.dot(v) < 0.0;
-    let air = kerbin.radius + atmosphere_depth(kerbin);
-    Ok(Where::Flying {
-        periapsis: kepler::periapsis(&orbit) - body.radius,
-        apoapsis: kepler::apoapsis(&orbit) - body.radius,
-        meets_mun: falls_to_mun || path.patches.iter().skip(1).any(|p| p.orbit.body == mun.id.0),
-        meets_air: path.patches.iter().any(|p| p.orbit.body == kerbin.id.0 && kepler::periapsis(&p.orbit.elements) < air),
-    })
+/// What the engines lit have left.
+fn lit(staging: &tp::VesselStaging) -> Option<Lit> {
+    staging.burning.as_ref().map(|b| Lit { delta_v: b.delta_v, acceleration: b.thrust / b.start_mass })
 }
 
 fn thrusts(staging: &tp::VesselStaging) -> Vec<f64> {
@@ -559,16 +589,25 @@ fn written(from: Phase, all: &[(Phase, Fly)]) -> Result<Vec<(Phase, Fly)>, Strin
     Err(format!("the {} is not written yet: {}", from.name(), if names.is_empty() { "no phase of the mission is".to_string() } else { format!("only the {} can be flown", names.join(", the ")) }))
 }
 
+/// `save` as what it is now, and then a place for the run's results. In that
+/// order: a new run takes `target/scenarios/latest` for its own, and `save`
+/// may well be named through it.
+fn save_and_results(save: &Path, results: impl FnOnce() -> Result<PathBuf>) -> Result<(PathBuf, PathBuf)> {
+    let save = save.canonicalize().with_context(|| format!("there is no save {}", save.display()))?;
+    Ok((save, results()?))
+}
+
 /// Fly the mission on from `save`, which `from` begins with, through every
 /// phase there is. Whether everything held.
 pub fn fly_from(from: Phase, save: &Path) -> Result<bool> {
     let phases = written(from, WRITTEN).map_err(anyhow::Error::msg)?;
     static FROM_A_SAVE: Scenario = Scenario { name: "mission/from-a-save", about: "the mission flown on from a phase's save", ..Scenario::mission(|_| bail!("it needs a save: `ksp-harness mission`")) };
-    let job = Job { scenario: &FROM_A_SAVE, repeat: 1, dir: crate::runner::results_dir()?.join(FROM_A_SAVE.name) };
+    let (save, results) = save_and_results(save, crate::runner::results_dir)?;
+    let job = Job { scenario: &FROM_A_SAVE, repeat: 1, dir: results.join(FROM_A_SAVE.name) };
     let finished = super::alone(&job, |report, data, server| {
         let mut mission = Mission::start(report, data)?;
         *server = Some(mission.server());
-        mission.load(from, save)?;
+        mission.load(from, &save)?;
         phases.iter().try_for_each(|(_, fly)| fly(&mut mission))
     });
     Ok(crate::scenario::summarise(&[job], &[finished]))
@@ -577,47 +616,6 @@ pub fn fly_from(from: Phase, save: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn begins(body: &str, r: Vec3d, v: Vec3d) -> &'static [Phase] {
-        let bodies = Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
-        let at = bodies.bodies().iter().find(|b| b.name == body).unwrap();
-        Found { vessel: "It".into(), body: body.into(), is: flying(&bodies, at, r, v, 0.0).unwrap() }.begins()
-    }
-
-    /// From low orbit to the Mun's distance: which way it leaves decides
-    /// whether the Mun is there, and that alone tells the transfer from the
-    /// capture.
-    #[test]
-    fn only_a_path_that_meets_the_mun_begins_the_capture() {
-        let bodies = Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
-        let get = |name: &str| bodies.bodies().iter().find(|b| b.name == name).unwrap().clone();
-        let (mu, far) = (get("Kerbin").mu, get("Mun").orbit.unwrap().semi_major_axis);
-        let low = 700e3;
-        let speed = (mu * (2.0 / low - 2.0 / (low + far))).sqrt();
-        let ways = (0..36).map(|i| {
-            let (s, c) = (f64::from(i) * std::f64::consts::TAU / 36.0).sin_cos();
-            begins("Kerbin", Vec3d::new(c, s, 0.0) * low, Vec3d::new(-s, c, 0.0) * speed)
-        });
-        let ways: Vec<_> = ways.collect();
-        assert!(ways.contains(&&[Phase::Capture][..]) && ways.contains(&&[Phase::Transfer][..]), "{ways:?}");
-        let round = (mu / low).sqrt();
-        assert_eq!(begins("Kerbin", Vec3d::new(low, 0.0, 0.0), Vec3d::new(0.0, round, 0.0)), [Phase::Transfer]);
-    }
-
-    #[test]
-    fn at_the_mun_it_is_captured_coming_and_goes_home_leaving() {
-        let bodies = Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
-        let mun = bodies.bodies().iter().find(|b| b.name == "Mun").unwrap();
-        let low = mun.radius + 20e3;
-        assert_eq!(begins("Mun", Vec3d::new(low, 0.0, 0.0), Vec3d::new(0.0, (mun.mu / low).sqrt(), 0.0)), [Phase::Landing]);
-        // Near its edge, against the Mun's own way round Kerbin and as fast,
-        // it stops over Kerbin and falls.
-        let (at, way) = nova_server::trajectory::body_state(&bodies, mun, 0.0);
-        let (at, way) = (Vec3d::new(at[0], at[1], at[2]).normalize(), Vec3d::new(way[0], way[1], way[2]));
-        let edge = way.normalize() * (-0.9 * mun.soi_radius) + at * 10e3;
-        assert_eq!(begins("Mun", edge, way * -1.0), [Phase::Home]);
-        assert_eq!(begins("Mun", edge, way), [Phase::Capture]);
-    }
 
     #[test]
     fn a_phase_nobody_has_written_is_refused_plainly() {
@@ -629,5 +627,30 @@ mod tests {
         let why = flown(Phase::Landing).unwrap_err();
         assert!(why.contains("the landing is not written yet") && why.contains("the ascent, the transfer"), "{why}");
         assert!(written(Phase::Ascent, &[]).unwrap_err().contains("the ascent is not written yet"));
+    }
+
+    /// `--save target/scenarios/latest/...`, whose `latest` the run itself
+    /// points at its own directory.
+    #[test]
+    fn a_save_named_through_the_latest_run_is_still_that_run_s() {
+        let root = std::env::temp_dir().join(format!("nova-mission-latest-{}", std::process::id()));
+        let (old, new, latest) = (root.join("old"), root.join("new"), root.join("latest"));
+        for dir in [&old, &new] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(old.join("a.nvs"), "the save").unwrap();
+        std::os::unix::fs::symlink(&old, &latest).unwrap();
+        let newest = || -> Result<PathBuf> {
+            std::fs::remove_file(&latest)?;
+            std::os::unix::fs::symlink(&new, &latest)?;
+            Ok(new.clone())
+        };
+        let (save, results) = save_and_results(&latest.join("a.nvs"), newest).unwrap();
+        let read = std::fs::read_to_string(&save);
+        let none = save_and_results(&root.join("none.nvs"), || panic!("a run was begun for a save that is not there"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(read.unwrap(), "the save");
+        assert_eq!(results, new);
+        assert!(format!("{:#}", none.unwrap_err()).contains("none.nvs"));
     }
 }
