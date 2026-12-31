@@ -57,7 +57,9 @@ A wing of 10 m² at 4° making 20 kN of lift at a dynamic pressure of 10 kPa mak
 
 ## 6. Parachutes
 
-**AERO-16.** A parachute's drag is its canopy's: the dynamic pressure times its canopy's area and drag coefficient, both its definition's, by how far it is deployed. Semi-deployed, it has its definition's share of its full drag. A parachute is armed when its stage fires; armed, it semi-deploys when the air is dense enough (its definition's least pressure), and it deploys fully below its definition's altitude, opening from its semi-deployed share to its full drag over its definition's deploy time.
+**AERO-16.** A parachute's drag is its canopy's: the dynamic pressure times its canopy's area and drag coefficient, both its definition's, by how far it is deployed. Semi-deployed, it has its definition's share of its full drag. A parachute is armed when its stage fires; armed, it opens to its semi-deployed share when the air is dense enough (its definition's least pressure), and fully below its definition's height above the ground or the sea beneath the vessel. Each opening takes its definition's deploy time, and its drag grows steadily through it.
+
+A parachute armed below the height it opens fully at opens from nothing to its full drag in one deploy time. One set to open fully at 1000 m does so 4000 m above sea level over a plateau 3000 m high.
 
 ## 7. What the air can break
 

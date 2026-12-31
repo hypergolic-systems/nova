@@ -2323,7 +2323,7 @@ fn air_loads(
             velocity: inv.rotate(origin),
             angular_velocity: inv.rotate(flow.angular_velocity),
             exhaust: if p.def().is_some_and(|d| d.engine.is_some()) { p.thrust_fraction } else { 0.0 },
-            chute: p.chute_share(ut).map_or(0.0, |l| l.at(ut, 1.0).clamp(0.0, 1.0)),
+            chute: p.chute_share(ut).unwrap_or(0.0),
             alone: false,
         };
         if let Some(s) = seen.as_deref_mut() {
