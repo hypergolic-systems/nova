@@ -286,7 +286,10 @@ pub struct Status {
     /// The first thing that went wrong. The caller decides whether to stop.
     pub fault: Option<Fault>,
     /// Thrust has been wanted for 0.3 s and there is none: time to stage. It
-    /// is said until there is thrust again, or none is wanted.
+    /// is said until a state shows thrust again, however the vessel turns
+    /// meanwhile, or there is nothing left to give; so for some steps after
+    /// the caller has staged: stage once, and wait for it to clear before
+    /// staging again.
     pub spent: bool,
     /// The foot's, m.
     pub height: f64,

@@ -104,7 +104,10 @@ const LEVEL_AT_AIRLESS: f64 = 0.1;
 /// The pitch falls with this power of the share of that height: under 1, it
 /// turns most where the vessel is slow, which costs least. Not much under: a
 /// square root is steeper than a heavy vessel can follow within
-/// [`MOST_OFF_WIND`] of its velocity, and it falls back.
+/// [`MOST_OFF_WIND`] of its velocity, and it falls back. This value has no
+/// better reason than that it is the middle of what flew well on the model of
+/// `tests/ascend.rs`: 0.5 fell back when the drag was doubled or the way was
+/// north, 0.6 to 0.8 arrived within the rocket's budget, 1 cost more.
 const TURN_SHAPE: f64 = 0.7;
 /// Up to this share of the air's depth it is thick enough to break or turn
 /// over a vessel flown across it, and the thrust stays this near the
@@ -113,12 +116,18 @@ const THICK: f64 = 0.5;
 const MOST_OFF_WIND: f64 = 5.0 * std::f64::consts::PI / 180.0;
 /// The least speed along the plane an ascent steers by, as a share of a
 /// circle's: near the end a small error across it must not turn it aside.
-/// And how much sooner the speed across it is taken out than the circle's
-/// would be reached: the engine is cut short of a circle.
+/// A tenth is a guess. And how much sooner the speed across it is taken out
+/// than the circle's would be reached: the engine is cut hundreds of m/s
+/// short of a circle. Twice is what was tried first and was enough: on the
+/// model of `tests/ascend.rs` it ends within 0.2° of its plane, where at the
+/// same pace as the circle's (1) it was 0.7° out.
 const LEAST_ALONG: f64 = 0.1;
 const ACROSS_FIRST: f64 = 2.0;
 /// The least throttle an ascent ends its climb at: eased to nothing against
-/// the air's drag it would come to hold its speed and never arrive.
+/// the air's drag it would come to hold its speed and never arrive. A fifth
+/// is a guess between two needs: more than the drag where an ascent is cut,
+/// and little enough to stop on time (at 4 g full, a tick of it is 0.2 m/s,
+/// some 200 m of apoapsis at Kerbin).
 const LEAST_CLIMB: f64 = 0.2;
 
 /// A braking begins when this share of full thrust would only just stop it
@@ -855,8 +864,9 @@ impl Guidance {
             if burn.left.dot(burn.along) <= BURN_DONE {
                 return None;
             }
-            // A new stage has its own time for what is left.
-            if now.thrust != Vec3d::ZERO && self.last.is_some_and(|l| l.thrust == Vec3d::ZERO) {
+            // A new stage has its own time for what is left. Thrust back
+            // from a shorter gap is the same stage's.
+            if self.status.spent && now.thrust != Vec3d::ZERO {
                 let length = plan::burn_time(left.norm(), now.thrust.norm(), exhaust, now.mass).unwrap_or(0.0);
                 run.due = run.due.max(now.ut + 2.0 * length + 60.0);
             }
@@ -870,7 +880,9 @@ impl Guidance {
             }
             burn.started = true;
         }
-        let newtons = if angle(points(acting), burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
+        // Pointing elsewhere it holds its thrust; with none to hold, it goes
+        // on wanting it, however it drifts, until the next stage is lit.
+        let newtons = if acting.thrust == Vec3d::ZERO || angle(points(acting), burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
         Some(Aim::Thrust { direction: burn.along, newtons, turning: Vec3d::ZERO })
     }
 
@@ -906,7 +918,7 @@ impl Guidance {
                 let share = if level > from { ((high - from) / (level - from)).clamp(0.0, 1.0) } else { 1.0 };
                 let pitch = std::f64::consts::FRAC_PI_2 * (1.0 - share.powf(TURN_SHAPE));
                 let wanted = along_plane(acting, inclination, ascent.normal) * pitch.cos() + up * pitch.sin();
-                if high < THICK * air {
+                if air > 0.0 && high < THICK * air {
                     toward(wind, wanted, MOST_OFF_WIND)
                 } else {
                     wanted
