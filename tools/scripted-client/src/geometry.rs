@@ -95,10 +95,11 @@ fn part_geometry(a: &Actuator) -> nova_proto::control::PartGeometry {
     }
 }
 
-/// What KSP would report of the `attitude-stock`, `pod-hopper` and `pod-lander` crafts'
-/// parts, for flying and landing them with no KSP: send it after the client's own report
-/// ([`geometry_report`]), which knows the LV-T45 as a plain cylinder whose
-/// engine does not swivel, and nothing of the RCS. Actuators and sizes are
+/// What KSP would report of the parts of the `attitude-stock`, `pod-hopper`,
+/// `pod-lander` and `mun-rocket` crafts, for flying and landing them with no
+/// KSP: send it after the client's own report ([`geometry_report`]), which
+/// knows the LV-T45 and the LV-909 as plain cylinders whose engines do not
+/// swivel, and nothing of the RCS or the Skipper. Actuators and sizes are
 /// read off stock's models (transforms, and the extents of the base
 /// variant's colliders): the engine stands on its bell, 0.316 m in radius.
 /// The shapes are plain solids of those extents, not the models' own
@@ -111,6 +112,21 @@ pub fn attitude_stock_report() -> nova_proto::control::ReportPartGeometry {
         rcs_nozzles: vec![],
         thrusts: vec![Nozzle { position: [0.0, 0.0, -1.158], direction: [0.0, 0.0, -1.0] }],
         gimbal: Some(Gimbal { pivot: [0.0, 0.0, -0.9159], x: [1.0, 0.0, 0.0], y: [0.0, -1.0, 0.0] }),
+        wheel: false,
+    };
+    let terrier = Actuator {
+        part: "liquidEngine3.v2",
+        rcs_nozzles: vec![],
+        thrusts: vec![Nozzle { position: [0.0, 0.0, -0.7382], direction: [0.0, 0.0, -1.0] }],
+        gimbal: Some(Gimbal { pivot: [0.0, 0.0, -0.0882], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] }),
+        wheel: false,
+    };
+    // Its nozzle's transform and its gimbal are one, at the part's origin.
+    let skipper = Actuator {
+        part: "engineLargeSkipper.v2",
+        rcs_nozzles: vec![],
+        thrusts: vec![Nozzle { position: [0.0; 3], direction: [0.0, 0.0, -1.0] }],
+        gimbal: Some(Gimbal { pivot: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] }),
         wheel: false,
     };
     let block = Actuator {
@@ -132,9 +148,24 @@ pub fn attitude_stock_report() -> nova_proto::control::ReportPartGeometry {
         solid("liquidEngine2.v2", vec![cylinder(0.625, -0.464, 0.0, 16), cylinder(0.316, -1.63, -0.464, 24)]),
         solid("RCSblock.01.small", vec![slab([-0.106, -0.066, -0.068], [-0.031, 0.066, 0.068])]),
         solid("radialRCSTank", vec![cylinder(0.28, -0.33, 0.33, 16)]),
+        solid("fuelTank.long", vec![cylinder(0.625, -1.881, 1.881, 16)]),
+        // Its ring of tanks, and its bell.
+        solid("liquidEngine3.v2", vec![cylinder(0.625, -0.262, 0.0, 16), frustum(0.374, 0.31, -0.76, -0.262, 24)]),
+        solid("Decoupler.1", vec![cylinder(0.625, -0.05, 0.05, 16)]),
+        solid("adapterSize2-Size1", vec![frustum(1.25, 0.625, -1.25, 1.25, 24)]),
+        solid("Rockomax64.BW", vec![cylinder(1.25, -3.73, 3.73, 24)]),
+        // Its mount, and its bell.
+        solid("engineLargeSkipper.v2", vec![frustum(0.377, 1.25, -0.311, 1.004, 24), frustum(0.64, 0.294, -1.35, 0.049, 24)]),
+        solid("solarPanels5", vec![slab([-0.173, -0.237, 0.002], [0.173, 0.237, 0.068])]),
+        solid("parachuteSingle", vec![frustum(0.299, 0.12, 0.0, 0.261, 16)]),
     ];
     meshes.extend(legs().iter().flat_map(leg_meshes));
-    let parts = [engine, block].iter().map(part_geometry).chain(legs().iter().map(leg_geometry)).collect();
+    let panel = nova_proto::control::PartGeometry {
+        name: "solarPanels5".into(),
+        sun_axis: Some(nova_proto::control::Vec3d { x: 0.0, y: 0.0, z: 1.0 }),
+        ..Default::default()
+    };
+    let parts = [engine, terrier, skipper, block].iter().map(part_geometry).chain(legs().iter().map(leg_geometry)).chain([panel]).collect();
     nova_proto::control::ReportPartGeometry { parts, meshes }
 }
 

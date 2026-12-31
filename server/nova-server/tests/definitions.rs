@@ -20,8 +20,11 @@ use common::{
 use nova_proto::control as cp;
 use nova_scripted_client::client::DT;
 use nova_scripted_client::ScriptedClient;
-use nova_server::catalog::{Catalog, Console, DecouplerDef, NodeKind, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS, G0, TIER_BAC, TIER_MLI};
+use nova_server::catalog::{Catalog, Console, CraftDef, CraftPart, DecouplerDef, NodeKind, FIXTURE_CONFIGS, FIXTURE_DEFINITIONS, G0, TIER_BAC, TIER_MLI};
+use nova_server::crafts::MUN_ROCKET;
 use nova_server::defs;
+use nova_server::meshes::ShapeKey;
+use nova_server::world::{tank_feeds_stage, Kinematics, Situation, World};
 
 const BOOSTER_THRUST: f64 = 215_000.0;
 const BOOSTER_ISP: f64 = 315.0;
@@ -2029,6 +2032,171 @@ fn attitude_stock_radial_parts_sit_on_the_tank() {
     assert_eq!(blocks.len(), 4);
     for (i, a) in blocks.iter().enumerate() {
         assert!(close(*a, 90.0 * i as f64, 1e-3) || (i == 0 && close(*a, 360.0, 1e-3)), "the blocks are at right angles round the tank: {blocks:?}");
+    }
+}
+
+/// `mun-rocket` on the shipped definitions and the extracted attach nodes,
+/// and what KSP reports of its parts.
+fn mun_rocket() -> (Catalog, CraftDef) {
+    let mut c = Catalog::from_dirs(None, &[shipped_definitions(), extracted_definitions()]);
+    c.take_geometry(&nova_scripted_client::geometry::attitude_stock_report()).unwrap();
+    let craft = CraftDef::clone(c.craft(MUN_ROCKET).expect("mun-rocket is offered on the shipped definitions"));
+    (c, craft)
+}
+
+/// What a mission to the Mun and back asks of its rocket
+/// (docs/superpowers/plans/2026-12-30-mun-mission.md, "The rocket, on
+/// paper"), with its pilot aboard.
+#[test]
+fn the_mun_rocket_has_the_figures_its_mission_needs() {
+    let (c, craft) = mun_rocket();
+    let (stages, mass) = nova_server::preview::craft_stages(&c, &craft, &[(0, 0)]).unwrap();
+    println!("{mass:.0} kg at launch");
+    for s in &stages {
+        println!("{:.0} m/s, {:.2} g, {:.0} N, {:.0} s, {:.0} to {:.0} kg", s.delta_v, s.twr, s.thrust, s.burn_time, s.start_mass, s.end_mass);
+    }
+    let [booster, transfer, lander, ..] = &stages[..] else { panic!("{stages:?}") };
+    // To a low orbit of the Mun: 3400 m/s to orbit, 860 across, 310 to
+    // capture, and 12 % over.
+    let out = booster.delta_v + transfer.delta_v;
+    assert!(out >= 5130.0, "{out:.0} m/s before the lander's stage");
+    // Down, up and home: 790, 720 and 280 m/s, and 6 % over: the transfer
+    // stage has some left for the way down.
+    assert!(lander.delta_v >= 1900.0, "{:.0} m/s in the lander's stage", lander.delta_v);
+    // Slower off the pad, and too much goes on standing against its weight.
+    assert!(booster.twr > 1.2, "{:.2} g off the pad", booster.twr);
+}
+
+/// Each of its decouplers leaves with what is below it: the lander has none
+/// under its engine and the pod comes away with its parachute alone; and
+/// each engine burns the tanks that are dropped with it, and those only.
+#[test]
+fn the_mun_rocket_comes_apart_between_its_stages() {
+    let (c, craft) = mun_rocket();
+    let mut world = World::new("rocket");
+    let nowhere = Kinematics { body: 1, position: [7e5, 0.0, 0.0], velocity: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], angular_velocity: [0.0; 3], situation: Situation::Orbiting };
+    let v = world.launch_craft(&c, &craft, nowhere).unwrap();
+    let names = |world: &World, v: u32| {
+        let mut names: Vec<String> = world.vessels[&v].parts.iter().map(|p| p.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let mut dropped = Vec::new();
+    while !world.vessels[&v].stages.is_empty() {
+        let vessel = &world.vessels[&v];
+        let (goes_with, cuts) = (vessel.discard_stages(), vessel.decoupler_cuts());
+        let fired = vessel.stages[0].parts.clone();
+        for id in &fired {
+            let Some(engine) = vessel.part(*id).unwrap().def().unwrap().engine.clone() else { continue };
+            for tank in vessel.parts.iter().filter(|p| !p.tanks.is_empty() && !p.def().unwrap().command) {
+                let feeds = tank_feeds_stage(goes_with[&tank.id], &tank.feeds, goes_with[id]);
+                let burnt = tank.tanks.iter().all(|t| engine.propellants.iter().any(|p| p.resource == t.resource));
+                assert!(!feeds || burnt, "{} holds what the engine it feeds does not burn", tank.name);
+            }
+        }
+        for cut in fired.iter().filter_map(|id| cuts.get(id)) {
+            let piece = world.separate(v, *cut).unwrap();
+            dropped.push(names(&world, piece));
+        }
+        world.vessels.get_mut(&v).unwrap().stages.remove(0);
+    }
+    assert_eq!(
+        dropped,
+        [
+            vec!["Decoupler.1", "Rockomax64.BW", "adapterSize2-Size1", "engineLargeSkipper.v2"],
+            vec!["Decoupler.1", "fuelTank.long", "liquidEngine3.v2"],
+            vec!["Decoupler.1", "fuelTank", "landingLeg1-2", "liquidEngine3.v2", "solarPanels5"],
+        ]
+    );
+    assert_eq!(names(&world, v), ["mk1pod.v2", "parachuteSingle"]);
+}
+
+fn turn_of(p: &CraftPart) -> cp::Quatd {
+    p.placement.org_rot.as_ref().map(|q| cp::Quatd { x: q.x as f64, y: q.y as f64, z: q.z as f64, w: q.w as f64 }).unwrap()
+}
+
+/// The points of a part's shape in `state` as it sits on the craft, KSP's
+/// axes from the root.
+fn sits(c: &Catalog, p: &CraftPart, state: ShapeKey) -> Vec<[f64; 3]> {
+    let (q, at) = (turn_of(p), p.placement.org_pos.as_ref().unwrap());
+    let shape = c.part(&p.part).unwrap().shapes.get(&state).unwrap_or_else(|| panic!("{} has a {state:?} shape", p.part));
+    shape
+        .vertices
+        .iter()
+        .map(|v| {
+            let v = rotate(&q, *v);
+            [at.x as f64 + v[0], at.y as f64 + v[1], at.z as f64 + v[2]]
+        })
+        .collect()
+}
+
+/// The least and the most of `of`.
+fn range(of: impl Iterator<Item = f64>) -> (f64, f64) {
+    of.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)))
+}
+
+/// With its legs out the lander stands on their feet, and its engine's bell
+/// is clear of the ground however far they give.
+#[test]
+fn the_mun_rockets_lander_stands_on_its_legs() {
+    let (c, craft) = mun_rocket();
+    let lander = craft.parts.iter().rposition(|p| p.part == "fuelTank").unwrap();
+    let engine = craft.parts.iter().find(|p| p.part == "liquidEngine3.v2" && p.parent == Some(lander)).unwrap();
+    let bell = range(sits(&c, engine, ShapeKey::Fixed).iter().map(|v| v[1])).0;
+    let legs: Vec<&CraftPart> = craft.parts.iter().filter(|p| p.part == "landingLeg1-2").collect();
+    assert_eq!(legs.len(), 4);
+    for leg in legs {
+        assert_eq!(leg.parent, Some(lander));
+        let def = c.part(&leg.part).unwrap().leg.clone().unwrap();
+        let g = def.geometry.unwrap();
+        let up = |v: [f64; 3]| rotate(&turn_of(leg), v)[1];
+        let foot = leg.placement.org_pos.as_ref().unwrap().y as f64 + up(g.foot) - g.sole;
+        let pushed_in = foot + def.travel_m * up(g.axis);
+        println!("bell {bell:.2}, foot {foot:.2}, pushed in {pushed_in:.2}");
+        assert!(pushed_in < bell, "a leg pushed in to its stop leaves the bell on the ground: {pushed_in} over {bell}");
+    }
+}
+
+/// Its solar panels sit on the lander's tank, clear of its legs folded and
+/// out, and wherever the Sun is round the stack they give twice what the
+/// pod's avionics take: half of an orbit is in shadow.
+#[test]
+fn the_mun_rockets_panels_face_all_ways_and_are_clear_of_its_legs() {
+    let (c, craft) = mun_rocket();
+    let lander = craft.parts.iter().rposition(|p| p.part == "fuelTank").unwrap();
+    let on_tank = |name: &str| craft.parts.iter().filter(|p| p.part == name && p.parent == Some(lander)).collect::<Vec<_>>();
+    let up = |points: &[[f64; 3]]| range(points.iter().map(|v| v[1]));
+    let tank = up(&sits(&c, &craft.parts[lander], ShapeKey::Fixed));
+    let panels = on_tank("solarPanels5");
+    for p in &panels {
+        let panel = sits(&c, p, ShapeKey::Fixed);
+        let (low, high) = up(&panel);
+        assert!(tank.0 < low && high < tank.1, "a panel from {low} to {high} on a tank of {tank:?}");
+        // How far round the stack a point is from the panel's middle.
+        let middle = p.placement.org_pos.as_ref().map(|v| (v.z as f64).atan2(v.x as f64)).unwrap();
+        let round = |points: &[[f64; 3]]| range(points.iter().map(|v| (v[2].atan2(v[0]) - middle + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI));
+        let wide = round(&panel);
+        for leg in on_tank("landingLeg1-2") {
+            for state in [ShapeKey::Folded, ShapeKey::Extended] {
+                let leg = sits(&c, leg, state);
+                let ((l0, l1), (r0, r1)) = (up(&leg), round(&leg));
+                assert!(l1 < low || l0 > high || r1 < wide.0 || r0 > wide.1, "a panel {low}..{high} up, {wide:?} round; a leg {state:?} {l0}..{l1} up, {r0}..{r1} round");
+            }
+        }
+    }
+    let avionics = c.part("mk1pod.v2").unwrap().load_watts;
+    for i in 0..360 {
+        let sun = f64::from(i).to_radians();
+        let given: f64 = panels
+            .iter()
+            .map(|p| {
+                let solar = c.part(&p.part).unwrap().solar.clone().unwrap();
+                let faces = rotate(&turn_of(p), solar.axis.expect("which way it faces"));
+                solar.watts * (faces[0] * sun.cos() + faces[2] * sun.sin()).max(0.0)
+            })
+            .sum();
+        assert!(given > 2.0 * avionics, "{given:.0} W with the Sun at {i} degrees");
     }
 }
 
