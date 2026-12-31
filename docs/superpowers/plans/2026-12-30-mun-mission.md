@@ -28,7 +28,7 @@
 | Lander | fuelTank, liquidEngine3.v2, 4 landingLeg1-2, solar panels | 3.9 t | 2020 m/s (1960 after 4 % boil-off) |
 | Pod | mk1pod.v2, parachuteSingle, on Decoupler.1 | 1.0 t | none |
 
-Needed: about 3400 to orbit, 860 to the Mun, 310 to capture (4570 of 5850); then 700 to land, 620 to orbit, 280 home (1600 of 1960).
+Needed: about 3400 to orbit, 860 to the Mun, 310 to capture (4570 of 5850); then 700 to land, 720 to orbit, 280 home (1700 of 1960). The least an ascent from the Mun can cost is about 590; `Ascend` spends its first 60 m/s straight up.
 
 The pod's battery runs its avionics for 3.3 h and the way to the Mun takes about 8, so the lander carries panels (eight solarPanels5, 90 W each in full sun, round the tank: some always face it). The adapter is a tank too, and is counted as one.
 
@@ -115,7 +115,7 @@ AERO-16 becomes: "... armed, it opens to its semi-deployed share when the air is
 
 **Produces:** craft `mun-rocket`, firing order: Skipper; Decoupler.1 with the transfer engine; Decoupler.1 with the lander engine; the pod's Decoupler.1; the parachute.
 
-- [ ] Write `the_mun_rocket_has_the_figures_its_mission_needs`: `preview::craft_stages` with a pilot gives at least 5130 m/s before the lander's stage (4570 + 12 %) and 1800 m/s in it (1600 + 12 %), and the first stage over 1.2 g. It fails: no such craft.
+- [ ] Write `the_mun_rocket_has_the_figures_its_mission_needs`: `preview::craft_stages` with a pilot gives at least 5130 m/s before the lander's stage (4570 + 12 %) and 1900 m/s in it (1700 + 12 %), and the first stage over 1.2 g. It fails: no such craft.
 - [ ] Build the craft with `stack` and `on_surface`. The test passes; `client/launch`'s fixture is untouched.
 - [ ] Commit.
 
@@ -173,7 +173,7 @@ Limits: propellant within 2 % of the rocket equation over a burn in vacuum; a ti
 
 **Files:** Modify `tools/ksp-harness/src/flight/mission/mod.rs`; `CLAUDE.md` (the suite, its craft, `--from`).
 
-**Consumes:** `Ascend` with `air: 0.0`, `from_moon`.
+**Consumes:** `Ascend` with `air: 0.0`, `from_moon`. With no air the vessel is level a tenth of the way up, and `Ascend` does not look at the ground ahead: check the ground along the way out is clear of the path, and choose the direction by it.
 
 - [ ] Return: `Ascend` to 20 km over the Mun; `from_moon` for a periapsis 30 km over Kerbin; correct once if it is over 2 km off.
 - [ ] Home: stage the pod off above the air; hands off through it; arm the parachute under 250 m/s; judge the canopy open before the ground, the touch under 10 m/s, the pilot alive, the situation landed or splashed.
