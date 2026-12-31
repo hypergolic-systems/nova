@@ -7,7 +7,6 @@ use anyhow::{bail, Context, Result};
 use nova_autopilot::{Command, Place};
 use nova_proto::topics::TopicKind;
 use nova_proto::{control as cp, realtime as rp};
-use nova_scripted_client::client::DT;
 use nova_scripted_client::kept::KeptGround;
 use nova_scripted_client::{geometry, ground, ScriptedClient, ServerProcess, TopicProbe};
 use std::path::{Path, PathBuf};
@@ -210,8 +209,9 @@ impl Link for Lockstep {
         Ok(self.client.active().map_or(0, |v| v.parts.len()))
     }
 
+    /// A command given now is for the next tick: it acts from the state on.
     fn snapshot(&mut self) -> Result<(rp::Snapshot, f64)> {
-        Ok((self.client.last_snapshot.clone().context("the server has sent no snapshot")?, DT))
+        Ok((self.client.last_snapshot.clone().context("the server has sent no snapshot")?, 0.0))
     }
 
     fn give(&mut self, c: &Command) -> Result<()> {

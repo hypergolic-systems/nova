@@ -110,7 +110,7 @@ fn degrees_between(a: Vec3d, b: Vec3d) -> f64 {
 /// From the pad, with inputs acting at once and late.
 #[test]
 fn an_ascent_ends_above_the_air_at_its_apoapsis() {
-    for (every, late) in [(1, 1), (3, 8)] {
+    for (every, late) in [(1, 0), (3, 7)] {
         let mut m = rocket(4000.0);
         let mut a = ascent(APOAPSIS, AIR, 0.0);
         let began = m.ut;
@@ -167,7 +167,7 @@ fn an_ascent_does_not_fall_back() {
 /// is thick: a rocket turned across the wind breaks.
 #[test]
 fn it_keeps_its_nose_to_the_wind_low_down() {
-    for (every, late) in [(1, 1), (3, 8)] {
+    for (every, late) in [(1, 0), (3, 7)] {
         let mut m = rocket(4000.0);
         let mut a = ascent(APOAPSIS, AIR, 0.0);
         let (mut leaned, mut off) = (0f64, 0f64);
@@ -247,8 +247,8 @@ fn a_spent_stage_is_a_fault_after_five_seconds() {
         let mut a = Autopilot::new(vec![program], Limits::default());
         let mut dry = None;
         while m.ut < 800.0 && dry.is_none_or(|t| m.ut < t + 8.0) {
-            let c = a.step(&m.state(), DT);
-            m.send(c, 1);
+            let c = a.step(&m.state(), 0.0);
+            m.send(c, 0);
             if m.mass <= m.dry {
                 let since = m.ut - *dry.get_or_insert(m.ut);
                 let fault = a.status().fault;
@@ -285,7 +285,7 @@ fn in_orbit(left: f64) -> Model {
 /// what was left of it.
 #[test]
 fn a_burn_goes_on_over_a_staging() {
-    for (every, late) in [(1, 1), (3, 8)] {
+    for (every, late) in [(1, 0), (3, 7)] {
         let mut m = in_orbit(60.0);
         let maneuver = Maneuver { ut: m.ut + 150.0, prograde: 100.0, normal: 0.0, radial: 0.0 };
         let planned = maneuver.after(KERBIN.mu, &orbit(&m)).unwrap();
@@ -331,8 +331,8 @@ fn a_vessel_that_drifts_while_spent_is_still_spent() {
         let (end, wheel) = (m.ut + 3600.0, m.wheel);
         let mut dry = None;
         while m.ut < end && !a.status().finished {
-            let c = a.step(&m.state(), DT);
-            m.send(c, 1);
+            let c = a.step(&m.state(), 0.0);
+            m.send(c, 0);
             if !m.above.is_empty() && m.mass <= m.dry {
                 if dry.is_none() {
                     m.spin = Vec3d::new(spin, 0.0, 0.0);
@@ -373,8 +373,8 @@ fn a_burn_that_makes_no_headway_is_late() {
         while m.ut < maneuver.ut + 10.0 * length + 60.0 {
             let mut state = m.state();
             state.thrust = if m.tick % 1000 < gap { Vec3d::ZERO } else { state.thrust * 50.0 };
-            let c = a.step(&state, DT);
-            m.send(c, 1);
+            let c = a.step(&state, 0.0);
+            m.send(c, 0);
             m.step();
             assert!(!a.status().spent, "a gap of {gap} ticks is no spent stage");
         }
@@ -418,7 +418,7 @@ fn an_ascent_with_no_air_to_climb_out_of() {
 fn an_ascent_to_nowhere_is_refused() {
     for (apoapsis, air) in [(660_000.0, AIR), (500_000.0, 0.0)] {
         let mut a = ascent(apoapsis, air, 0.0);
-        assert_eq!(a.step(&rocket(4000.0).state(), DT), Command::HANDS_OFF);
+        assert_eq!(a.step(&rocket(4000.0).state(), 0.0), Command::HANDS_OFF);
         assert_eq!(a.status().fault, Some(Fault::Maneuver));
     }
     for (apoapsis, air, inclination) in [(f64::NAN, AIR, 0.0), (APOAPSIS, -1.0, 0.0), (APOAPSIS, AIR, f64::INFINITY), (APOAPSIS, AIR, 4.0)] {

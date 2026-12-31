@@ -50,12 +50,14 @@ type Fly = fn(&mut Mission) -> Result<()>;
 /// The phases written so far, in the order they are flown.
 const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent)];
 
-/// The ticks between a state and the command it is answered with, for a
-/// player's KSP on the same machine as its server. KSP tags its input for
-/// `ceil(now + lead) + 1` (specs/architecture.md §5.11), the lead being a
-/// frame and how late its packets are, here next to nothing: the third tick
-/// after the newest snapshot. The scripted client on the wall clock, which
-/// tags by the same rule, does so at 50 and at 60 frames a second alike.
+/// Which tick after a state's the command that answers it is for, for a
+/// player's KSP on the same machine as its server; it acts in the step that
+/// ends in that tick, so [`LATE`] - 1 ticks after the state. KSP tags its
+/// input for `ceil(now + lead) + 1` (specs/architecture.md §5.11), the lead
+/// being a frame and how late its packets are, here next to nothing: the
+/// third tick after the newest snapshot. The scripted client on the wall
+/// clock, which tags by the same rule, does so at 50 and at 60 frames a
+/// second alike.
 const LATE: usize = 3;
 
 /// The vessel points where it is to burn, and may be left to coast there:
@@ -241,7 +243,7 @@ impl<'a> Mission<'a> {
         (0..LATE).try_for_each(|_| self.tick(&Command::HANDS_OFF))
     }
 
-    /// Give `command`, which acts [`LATE`] ticks on, and run one tick with
+    /// Give `command`, for the [`LATE`]th tick from here, and run one tick with
     /// the one that is due, timed.
     fn tick(&mut self, command: &Command) -> Result<()> {
         self.given.push_back(*command);
@@ -344,7 +346,7 @@ impl<'a> Mission<'a> {
             if self.foot.is_none() && matches!(running, Some(Program::Climb { .. } | Program::Translate { .. } | Program::Descend { .. } | Program::Brake { .. })) {
                 bail!("{running:?} is flown by the height of the vessel's foot, which is not known: it was not measured standing, or something has left the vessel since");
             }
-            let command = autopilot.step(&state, LATE as f64 * DT);
+            let command = autopilot.step(&state, (LATE - 1) as f64 * DT);
             let status = *autopilot.status();
             if state.ut - started >= said {
                 self.report.step(format!("  {:6.1} s {:?}: {:.1} km up, climbing {:.0} m/s, sideways {:.0} m/s, lean {:.1} degrees, {:.0} kg", state.ut - started, status.doing, status.height / 1e3, status.climbing, status.sideways, status.lean.to_degrees(), state.mass));
