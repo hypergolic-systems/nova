@@ -32,6 +32,8 @@ use std::cell::Cell;
 
 pub const ALL: &[Scenario] = &[Scenario {
     name: "mission/landing",
+    // The first leg to strike pushes the light lander back up (LEG-7).
+    blocked_by: Some(284),
     about: "all the way from the pad onto the Mun: out of the orbit there over ground looked at beforehand, onto its legs on a level place, and an hour's warp standing on it",
     ..Scenario::mission(|m| {
         m.to_pad(MUN_ROCKET)?;

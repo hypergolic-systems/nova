@@ -40,6 +40,8 @@ use std::time::Instant;
 
 pub const ALL: &[Scenario] = &[Scenario {
     name: "mission/mun",
+    // As `mission/landing`, whose landing it flies.
+    blocked_by: Some(284),
     about: "the whole mission, from the pad to the Mun and home: down under the parachute with its pilot; and beside it the same way home turned round Kerbin to where the ground is of the other kind, so that one is on land and one in the sea",
     ..Scenario::mission(|m| {
         m.to_pad(MUN_ROCKET)?;
