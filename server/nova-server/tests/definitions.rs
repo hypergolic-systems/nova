@@ -2067,9 +2067,10 @@ fn the_mun_rocket_has_the_figures_its_mission_needs() {
     assert!(booster.twr > 1.2, "{:.2} g off the pad", booster.twr);
 }
 
-/// Each of its decouplers leaves with what is below it: the lander has none
-/// under its engine and the pod comes away with its parachute alone; and
-/// each engine burns the tanks that are dropped with it, and those only.
+/// Its stages fire in the mission's order. Each of its decouplers leaves
+/// with what is below it: the lander has none under its engine and the pod
+/// comes away with its parachute alone; and each engine burns the tanks that
+/// are dropped with it, and those only.
 #[test]
 fn the_mun_rocket_comes_apart_between_its_stages() {
     let (c, craft) = mun_rocket();
@@ -2082,25 +2083,45 @@ fn the_mun_rocket_comes_apart_between_its_stages() {
         names.dedup();
         names
     };
-    let mut dropped = Vec::new();
+    let (mut order, mut dropped) = (Vec::new(), Vec::new());
+    // What feeds each engine as it is lit.
+    let mut feeding = std::collections::BTreeMap::new();
     while !world.vessels[&v].stages.is_empty() {
         let vessel = &world.vessels[&v];
         let (goes_with, cuts) = (vessel.discard_stages(), vessel.decoupler_cuts());
         let fired = vessel.stages[0].parts.clone();
         for id in &fired {
-            let Some(engine) = vessel.part(*id).unwrap().def().unwrap().engine.clone() else { continue };
-            for tank in vessel.parts.iter().filter(|p| !p.tanks.is_empty() && !p.def().unwrap().command) {
-                let feeds = tank_feeds_stage(goes_with[&tank.id], &tank.feeds, goes_with[id]);
-                let burnt = tank.tanks.iter().all(|t| engine.propellants.iter().any(|p| p.resource == t.resource));
-                assert!(!feeds || burnt, "{} holds what the engine it feeds does not burn", tank.name);
+            if vessel.part(*id).unwrap().def().unwrap().engine.is_some() {
+                let tanks = vessel.parts.iter().filter(|p| !p.tanks.is_empty() && tank_feeds_stage(goes_with[&p.id], &p.feeds, goes_with[id]));
+                feeding.insert(*id, tanks.map(|p| p.id).collect::<Vec<_>>());
             }
         }
+        let mut firing: Vec<String> = fired.iter().map(|id| vessel.part(*id).unwrap().name.clone()).collect();
+        firing.sort();
+        order.push(firing);
+        // Before anything leaves, as a flight has it: a stage left empty by
+        // what leaves goes by itself.
+        world.vessels.get_mut(&v).unwrap().stages.remove(0);
         for cut in fired.iter().filter_map(|id| cuts.get(id)) {
             let piece = world.separate(v, *cut).unwrap();
+            let parts = &world.vessels[&piece].parts;
+            let tanks: Vec<u32> = parts.iter().filter(|p| !p.tanks.is_empty()).map(|p| p.id).collect();
+            for engine in parts.iter().filter(|p| p.def().unwrap().engine.is_some()) {
+                assert_eq!(feeding[&engine.id], tanks, "the tanks that feed {} are those dropped with it", engine.name);
+            }
             dropped.push(names(&world, piece));
         }
-        world.vessels.get_mut(&v).unwrap().stages.remove(0);
     }
+    assert_eq!(
+        order,
+        [
+            vec!["engineLargeSkipper.v2"],
+            vec!["Decoupler.1", "liquidEngine3.v2"],
+            vec!["Decoupler.1", "liquidEngine3.v2"],
+            vec!["Decoupler.1"],
+            vec!["parachuteSingle"],
+        ]
+    );
     assert_eq!(
         dropped,
         [
@@ -2137,7 +2158,8 @@ fn range(of: impl Iterator<Item = f64>) -> (f64, f64) {
 }
 
 /// With its legs out the lander stands on their feet, and its engine's bell
-/// is clear of the ground however far they give.
+/// is clear of the ground however far they give. Folded, they are clear of
+/// the decoupler that drops the stage below.
 #[test]
 fn the_mun_rockets_lander_stands_on_its_legs() {
     let (c, craft) = mun_rocket();
@@ -2146,7 +2168,14 @@ fn the_mun_rockets_lander_stands_on_its_legs() {
     let bell = range(sits(&c, engine, ShapeKey::Fixed).iter().map(|v| v[1])).0;
     let legs: Vec<&CraftPart> = craft.parts.iter().filter(|p| p.part == "landingLeg1-2").collect();
     assert_eq!(legs.len(), 4);
+    let below = craft.parts.iter().position(|p| std::ptr::eq(p, engine)).unwrap();
+    let decoupler = craft.parts.iter().find(|p| p.part == "Decoupler.1" && p.parent == Some(below)).unwrap();
+    let dropped = range(sits(&c, decoupler, ShapeKey::Fixed).iter().map(|v| v[1])).1;
+    let mut feet = Vec::new();
     for leg in legs {
+        // The stand-in's housing reaches lower than KSP's folded leg does.
+        let folded = range(sits(&c, leg, ShapeKey::Folded).iter().map(|v| v[1])).0;
+        assert!(folded > dropped, "a folded leg down to {folded}, the decoupler up to {dropped}");
         assert_eq!(leg.parent, Some(lander));
         let def = c.part(&leg.part).unwrap().leg.clone().unwrap();
         let g = def.geometry.unwrap();
@@ -2155,7 +2184,11 @@ fn the_mun_rockets_lander_stands_on_its_legs() {
         let pushed_in = foot + def.travel_m * up(g.axis);
         println!("bell {bell:.2}, foot {foot:.2}, pushed in {pushed_in:.2}");
         assert!(pushed_in < bell, "a leg pushed in to its stop leaves the bell on the ground: {pushed_in} over {bell}");
+        feet.push(foot);
     }
+    let (low, high) = range(feet.iter().copied());
+    // Poses are kept in single precision.
+    assert!(high - low < 1e-5, "it stands level: feet at {feet:?}");
 }
 
 /// Its solar panels sit on the lander's tank, clear of its legs folded and
@@ -2169,20 +2202,26 @@ fn the_mun_rockets_panels_face_all_ways_and_are_clear_of_its_legs() {
     let up = |points: &[[f64; 3]]| range(points.iter().map(|v| v[1]));
     let tank = up(&sits(&c, &craft.parts[lander], ShapeKey::Fixed));
     let panels = on_tank("solarPanels5");
+    // KSP's LT-2, part axes, m: half its width folded, and the highest point
+    // of the clamps that swing out to its sides. The stand-in's folded strut
+    // is shorter and narrower than KSP's, which reaches up beside both rows
+    // of panels: so folded they must be apart round the stack, whatever
+    // their heights. Out, all of the leg is below the panels.
+    const HALF_WIDTH: f64 = 0.247;
+    const CLAMPS_TOP: [f64; 3] = [0.0, 0.705, 0.354];
+    let round = |p: &CraftPart| p.placement.org_pos.as_ref().map(|v| (v.z as f64).atan2(v.x as f64)).unwrap();
+    let radius = c.part("fuelTank").unwrap().surface_node.as_ref().unwrap().position[0];
     for p in &panels {
         let panel = sits(&c, p, ShapeKey::Fixed);
         let (low, high) = up(&panel);
         assert!(tank.0 < low && high < tank.1, "a panel from {low} to {high} on a tank of {tank:?}");
-        // How far round the stack a point is from the panel's middle.
-        let middle = p.placement.org_pos.as_ref().map(|v| (v.z as f64).atan2(v.x as f64)).unwrap();
-        let round = |points: &[[f64; 3]]| range(points.iter().map(|v| (v[2].atan2(v[0]) - middle + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI));
-        let wide = round(&panel);
+        let half = range(c.part(&p.part).unwrap().shapes[&ShapeKey::Fixed].vertices.iter().map(|v| v[0])).1;
         for leg in on_tank("landingLeg1-2") {
-            for state in [ShapeKey::Folded, ShapeKey::Extended] {
-                let leg = sits(&c, leg, state);
-                let ((l0, l1), (r0, r1)) = (up(&leg), round(&leg));
-                assert!(l1 < low || l0 > high || r1 < wide.0 || r0 > wide.1, "a panel {low}..{high} up, {wide:?} round; a leg {state:?} {l0}..{l1} up, {r0}..{r1} round");
-            }
+            let apart = (round(p) - round(leg)).cos().acos();
+            let needed = (half / radius).atan() + (HALF_WIDTH / radius).atan();
+            assert!(apart > needed, "a panel {:.1} degrees round from a leg, {:.1} needed", apart.to_degrees(), needed.to_degrees());
+            let clamps = leg.placement.org_pos.as_ref().unwrap().y as f64 + rotate(&turn_of(leg), CLAMPS_TOP)[1];
+            assert!(clamps < low, "a leg that is out reaches up to {clamps}, a panel down to {low}");
         }
     }
     let avionics = c.part("mk1pod.v2").unwrap().load_watts;
