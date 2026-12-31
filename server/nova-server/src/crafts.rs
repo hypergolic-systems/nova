@@ -88,11 +88,7 @@
 //!
 //! `drop`: a Mk16 parachute on an OKTO probe core, for bringing a probe
 //! down through the air in KSP (aero.md AERO-16, AERO-17). Firing order:
-//! the chute. Stacked by attach nodes as `slice` is, and rooted at the
-//! core. Nova has no design
-//! for the Mk16; the KSP harness gives it a stand-in definition
-//! (`tools/ksp-harness/fixtures/aero`), and with none the craft is not
-//! offered.
+//! the chute. Stacked by attach nodes as `slice` is, and rooted at the core.
 //!
 //! `mun-rocket`: a Mk1 pod to the Mun's ground and back
 //! (docs/superpowers/plans/2026-12-30-mun-mission.md). Booster: Jumbo-64

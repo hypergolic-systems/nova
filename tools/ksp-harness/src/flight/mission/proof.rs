@@ -5,11 +5,11 @@ use super::phase::Phase;
 use super::{rules, Mission};
 use crate::scenario::{Report, Scenario};
 use anyhow::{ensure, Context, Result};
-use nova_autopilot::{plan::Maneuver, Limits, Program};
+use nova_autopilot::{plan::Maneuver, Command, Limits, Program, VesselState};
 use nova_proto::{control as cp, topics as tp};
 use nova_scripted_client::client::DT;
 use nova_server::catalog::G0;
-use nova_server::crafts::{POD_LANDER, SLICE};
+use nova_server::crafts::{MUN_ROCKET, POD_LANDER, SLICE};
 use nova_server::world::atmosphere_depth;
 use nova_sim::kepler;
 use std::time::Instant;
@@ -37,7 +37,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "runner/nobody",
-        about: "a lit engine full of propellant with nobody to command it: said to be that, not taken for dry",
+        about: "a booster lit and full with nobody to command it: said to be that, and not dropped for the stages above it",
         ..Scenario::mission(nobody)
     },
 ];
@@ -67,10 +67,21 @@ fn coasts(m: &mut Mission, until: f64) -> Result<()> {
 /// More than any craft here reaches, m.
 const FAR_UP: f64 = 500_000.0;
 
-/// Straight up, not held back to a hop's gentle limits: 3 km/s is more than
-/// these crafts have in them, and 40 m/s² is the 4 g of a crewed launch.
+/// Not held back to a hop's gentle limits: 3 km/s is more than these crafts
+/// have in them, and 40 m/s² is the 4 g of a crewed launch.
 fn flat_out() -> Limits {
     Limits { climb_speed: 3000.0, vertical_acceleration: 40.0, ..Limits::default() }
+}
+
+/// `slice` straight up, up to the first state `there` is true of. It has no
+/// fins and one gimbal, and flat out it meets over 50 kPa at 5 km, where the wind
+/// turns it over faster than a player's input, three ticks late, holds it.
+/// So it keeps to 200 m/s, 25 kPa at the most, up to 12 km, where the air is
+/// a tenth of the ground's.
+fn up(m: &mut Mission, there: impl Fn(&VesselState) -> bool) -> Result<()> {
+    let climb = || vec![Program::Climb { height: FAR_UP }];
+    m.fly_until(climb(), Limits { climb_speed: 200.0, ..flat_out() }, |s| s.height() > 12_000.0)?;
+    m.fly_until(climb(), flat_out(), there).map(drop)
 }
 
 fn space(m: &mut Mission) -> Result<()> {
@@ -81,7 +92,7 @@ fn space(m: &mut Mission) -> Result<()> {
     // in the air. High enough for a minute and a half above it on the way.
     let body = m.motion()?.1;
     let (mu, high) = (body.mu, body.radius + atmosphere_depth(body) + 40_000.0);
-    m.fly_until(vec![Program::Climb { height: FAR_UP }], flat_out(), |s| {
+    up(m, |s| {
         let (r, v) = (s.mass_position(), s.mass_velocity());
         kepler::from_state(mu, [r.x, r.y, r.z], [v.x, v.y, v.z], s.ut).is_some_and(|o| kepler::apoapsis(&o) > high)
     })?;
@@ -109,9 +120,28 @@ fn space(m: &mut Mission) -> Result<()> {
     m.held()
 }
 
+/// A vessel still on its rails at the moment it is to be flown: an error,
+/// and none of the time after it.
+fn comes_late(m: &mut Mission) -> Result<()> {
+    // 10x is the slowest rate that puts it on rails, 0.2 s a tick.
+    const RATE: f64 = 10.0;
+    m.client().set_warp(RATE)?;
+    while m.state().is_ok() {
+        m.tick(&Command::HANDS_OFF)?;
+    }
+    let until = m.ut()? + 5.0;
+    let why = m.held_by(until).err().map(|e| e.to_string()).unwrap_or_default();
+    let past = m.ut()? - until;
+    m.client().set_warp(1.0)?;
+    m.held_by(until + rules::REAL_TIME_S)?;
+    m.report.judge(why.contains("not back in the server's physics") && past <= RATE * DT, format!("a vessel on its rails when it is to be flown is an error, {past:.2} s after that at most a tick: {why:?}"));
+    Ok(())
+}
+
 fn pad(m: &mut Mission) -> Result<()> {
     m.to_pad(POD_LANDER)?;
     m.begin(Phase::Ascent)?;
+    comes_late(m)?;
     let hour = m.ut()? + 3600.0;
     coasts(m, hour)?;
     let down = m.fly(vec![Program::Climb { height: 30.0 }, Program::Descend { speed: 0.5, onto: None }], Limits::default())?.touchdown.context("no touchdown")?;
@@ -147,9 +177,9 @@ fn save(m: &mut Mission) -> Result<()> {
     Ok(())
 }
 
-/// `m` cannot fly up, for the reason `said`, and drops nothing for it.
-fn gives_up(m: &mut Mission, said: &[&str]) -> Result<()> {
-    let why = m.fly(vec![Program::Climb { height: FAR_UP }], flat_out()).err().map(|e| e.to_string()).unwrap_or_default();
+/// The way up `ended` for the reason `said`, and nothing was dropped for it.
+fn gave_up(m: &mut Mission, ended: Result<()>, said: &[&str]) -> Result<()> {
+    let why = ended.err().map(|e| e.to_string()).unwrap_or_default();
     m.report.judge(said.iter().all(|s| why.contains(s)), format!("it ends saying {said:?}: {why:?}"));
     let dropped = m.flown.client.separations.len();
     m.report.judge(dropped == 0, format!("{dropped} separations"));
@@ -169,7 +199,8 @@ fn empty(m: &mut Mission) -> Result<()> {
     ensure!(r.status() == tp::CommandStatus::Ok, "the engine's stage is not changed: {}", r.message);
     m.begin(Phase::Ascent)?;
     let before = m.staging()?.stages.len();
-    gives_up(m, &["there is no thrust, and none of the", "stages left gives any"])?;
+    let ended = up(m, |_| false);
+    gave_up(m, ended, &["there is no thrust, and none of the", "stages left gives any"])?;
     let staging = m.staging()?;
     m.report.judge(before == staging.stages.len() + 1 && staging.burning.is_none(), format!("of {before} stages the first alone was fired, and nothing is left to burn"));
     m.report.metric("mass_after_kg", m.state()?.mass);
@@ -179,8 +210,9 @@ fn empty(m: &mut Mission) -> Result<()> {
 fn nobody(m: &mut Mission) -> Result<()> {
     // The pod is the craft's first part. A scientist cannot fly it, and it
     // has no core.
-    m.to_pad_with(POD_LANDER, vec![cp::LaunchSeatPick { slot: 0, part: 1, seat: 0, kerbal: "Bob Kerman".into() }])?;
+    m.to_pad_with(MUN_ROCKET, vec![cp::LaunchSeatPick { slot: 0, part: 1, seat: 0, kerbal: "Bob Kerman".into() }])?;
     m.stage()?;
     let left = m.staging()?.burning.context("no engine is lit")?.delta_v;
-    gives_up(m, &["there is no thrust, though the engines lit have", &format!("{left:.0} m/s left")])
+    let ended = m.fly(vec![Program::Climb { height: FAR_UP }], flat_out()).map(drop);
+    gave_up(m, ended, &["there is no thrust, though the engines lit have", &format!("{left:.0} m/s left")])
 }
