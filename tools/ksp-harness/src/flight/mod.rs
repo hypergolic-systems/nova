@@ -9,6 +9,7 @@
 mod ksp;
 pub mod landing;
 mod lockstep;
+pub mod mission;
 pub mod probe;
 pub mod surface;
 pub mod touchdown;
