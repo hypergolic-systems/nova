@@ -8,6 +8,7 @@ use crate::ground::Hull;
 use crate::loads::{Contact, Inertial, JointModel};
 use crate::{PartLoad, PartSpec, V3};
 use rapier3d_f64::prelude::*;
+use std::collections::BTreeSet;
 
 pub(crate) struct Part {
     pub spec: PartSpec,
@@ -154,6 +155,8 @@ pub(crate) struct Vessel {
     pub touching: Vec<bool>,
     /// Whether one of them touches the planet, not only another vessel.
     pub grounded: bool,
+    /// The other vessels one of them touches, by handle.
+    pub against: BTreeSet<u32>,
     pub before: Before,
     /// This step's loads and the gravity applied (eased), kept for the
     /// joint-load pass.

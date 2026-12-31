@@ -164,7 +164,7 @@ fn sim(craft: &Craft, slope: f64, turning: bool, a: Arrival) -> Sim {
     let h = world.add_vessel(parts.clone(), state, a.eased);
     world.fit_legs(h, legs.clone(), None);
     let mass = total_mass(&parts);
-    let mut s = Sim { world, h, turning, mass, craft: craft.clone(), parts, legs, broken: vec![], crashed: vec![], last: VesselReport { handle: h, touching: vec![], on_ground: false, cut: false, joints: vec![], broken: vec![], crashed: vec![], impact_speeds: vec![], gravity_force: V3::ZERO, contact_force: V3::ZERO, contact_torque: V3::ZERO } };
+    let mut s = Sim { world, h, turning, mass, craft: craft.clone(), parts, legs, broken: vec![], crashed: vec![], last: VesselReport { handle: h, touching: vec![], on_ground: false, against: vec![], cut: false, joints: vec![], broken: vec![], crashed: vec![], impact_speeds: vec![], gravity_force: V3::ZERO, contact_force: V3::ZERO, contact_torque: V3::ZERO } };
     s.world.set_planet_rotation(Q::IDENTITY, w);
     s
 }

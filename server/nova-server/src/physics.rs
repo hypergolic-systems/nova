@@ -85,18 +85,19 @@ struct Held {
     poses: Vec<(V3, Q)>,
     /// Each wing's stall, kept from step to step (`nova_aero::eval`).
     wings: BTreeMap<u32, WingState>,
-    /// Steps in a row it has touched nothing: a vessel on the ground
-    /// leaves it only after [`LEAVE_GROUND_STEPS`] of them.
-    untouched: u32,
+    /// Steps in a row it has not stood on the ground ([`standing`]): a
+    /// vessel on the ground leaves it only after [`LEAVE_GROUND_STEPS`] of
+    /// them.
+    unsupported: u32,
     /// Steps in a row it has touched neither ground nor scenery: another
     /// vessel holds nothing up by itself.
     off_ground: u32,
 }
 
-/// How many steps in a row a vessel on the ground must touch nothing to be
-/// off it (0.1 s). A vessel standing on the ground loses a contact for a
-/// step now and then as it rocks (#223); that is not a lift-off, and a
-/// vessel standing on the pad stays before its launch.
+/// How many steps in a row a vessel on the ground must not stand on it
+/// ([`standing`]) to be off it (0.1 s). A vessel standing on the ground
+/// loses a contact for a step now and then as it rocks (#223); that is not
+/// a lift-off, and a vessel standing on the pad stays before its launch.
 const LEAVE_GROUND_STEPS: u32 = 5;
 
 /// What the ground needs of a vessel's shape, worked out once per structure
@@ -725,7 +726,7 @@ impl Physics {
                 w.fit_legs(handle, legs, None);
             }
             made.push((id, handle));
-            self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new(), untouched: 0, off_ground: 0 });
+            self.held.insert(id, Held { body: h.body, handle, revision: v.revision, parts: v.part_ids(), poses, wings: BTreeMap::new(), unsupported: 0, off_ground: 0 });
         }
         // Where the pieces' hulls overlap, as they did in the whole, they do
         // not collide yet; and where a piece still overlaps what the whole
@@ -1505,7 +1506,7 @@ impl Physics {
                 v.stood = Some(stood(b, &s, ut));
             }
             log::info!(target: "physics", "vessel {id} ({}) is in the physics of body {}", v.name, b.id.0);
-            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings, untouched: 0, off_ground: 0 });
+            self.held.insert(*id, Held { body: b.id.0, handle, revision: v.revision, parts: v.part_ids(), poses, wings, unsupported: 0, off_ground: 0 });
         }
         self.evict(world, bodies, keep, regions);
         if std::mem::take(&mut self.restore_apart) {
@@ -1963,7 +1964,8 @@ impl Physics {
                 stepped.impact_speeds.extend(h.parts.iter().map(|p| (*p, far / STEP_S)));
                 stepped.crashed.push((id, h.parts.clone()));
             }
-            let touching: BTreeMap<VesselHandle, bool> = report.vessels.iter().map(|r| (r.handle, !r.touching.is_empty())).collect();
+            let against: BTreeMap<VesselHandle, &[VesselHandle]> = report.vessels.iter().map(|r| (r.handle, r.against.as_slice())).collect();
+            let standing = standing(&on_ground, &against);
             // On a body with a sea, a vessel touching ground at sea level
             // under its centre of mass is on the sea.
             let (turn_after, _) = planet(b, ut + STEP_S);
@@ -1979,10 +1981,10 @@ impl Physics {
             for (id, h) in self.held.iter_mut().filter(|(_, h)| h.body == body) {
                 let Some(v) = world.vessels.get_mut(id) else { continue };
                 let s = w.state(h.handle);
-                let touched = touching.get(&h.handle).copied().unwrap_or(false);
-                h.untouched = if touched { 0 } else { h.untouched.saturating_add(1) };
+                let stands = standing.contains(&h.handle);
+                h.unsupported = if stands { 0 } else { h.unsupported.saturating_add(1) };
                 h.off_ground = if on_ground.contains(&h.handle) { 0 } else { h.off_ground.saturating_add(1) };
-                let on_ground = still_on_ground(v.landed(), touched, h.untouched);
+                let on_ground = still_on_ground(v.landed(), stands, h.unsupported);
                 let k = Kinematics {
                     body,
                     position: arr(s.position),
@@ -2000,7 +2002,7 @@ impl Physics {
                 v.kinematics = k;
                 // Its legs lift it and let it down where it stands: it
                 // stands there as it was launched still.
-                if let Some(was) = v.stood.filter(|_| touched && legs_move(v)) {
+                if let Some(was) = v.stood.filter(|_| self.touching.contains(id) && legs_move(v)) {
                     if stands_as_launched(b, &was, &s, ut + STEP_S, LIFT_M_S) {
                         v.stood = Some(world::Stood { position: stood(b, &s, ut + STEP_S).position, ..was });
                     }
@@ -2223,11 +2225,29 @@ impl Physics {
     }
 }
 
-/// Whether a vessel is on the ground after a step: it touched something,
-/// or it was on the ground and has touched nothing for fewer than
-/// [`LEAVE_GROUND_STEPS`] steps in a row (`untouched`, this one counted).
-fn still_on_ground(was_on_ground: bool, touched: bool, untouched: u32) -> bool {
-    touched || (was_on_ground && untouched < LEAVE_GROUND_STEPS)
+/// The vessels that stand on the ground: those that touch it (`on_ground`),
+/// and those that touch one that does, through any number of vessels.
+/// `against`: which vessels each one touches, each told of the other.
+/// Vessels that touch only each other stand on nothing.
+fn standing<T: Copy + Ord>(on_ground: &BTreeSet<T>, against: &BTreeMap<T, &[T]>) -> BTreeSet<T> {
+    let mut standing = on_ground.clone();
+    let mut next: Vec<T> = on_ground.iter().copied().collect();
+    while let Some(v) = next.pop() {
+        for &o in against.get(&v).copied().unwrap_or_default() {
+            if standing.insert(o) {
+                next.push(o);
+            }
+        }
+    }
+    standing
+}
+
+/// Whether a vessel is on the ground after a step: it stands on it
+/// ([`standing`]), or it was on the ground and has not stood on it for
+/// fewer than [`LEAVE_GROUND_STEPS`] steps in a row (`unsupported`, this
+/// one counted).
+fn still_on_ground(was_on_ground: bool, stands: bool, unsupported: u32) -> bool {
+    stands || (was_on_ground && unsupported < LEAVE_GROUND_STEPS)
 }
 
 /// Where `s` stands on the turning body.
@@ -2264,11 +2284,11 @@ fn kinematics_of(body: u32, s: &RigidState, situation: Situation) -> Kinematics 
     }
 }
 
-/// A vessel's situation after a step: on the ground while it touches
-/// something (still before launch if it was; splashed on the sea), else
+/// A vessel's situation after a step: on the ground while it stands there
+/// ([`still_on_ground`]; still before launch if it was; splashed on the sea), else
 /// flying in the air, else what its orbit makes it.
-fn situation(bodies: &nova_sim::Ephemeris, b: &nova_sim::Body, was: Situation, touching: bool, on_sea: impl Fn() -> bool, s: &RigidState, ut: f64) -> Situation {
-    if touching {
+fn situation(bodies: &nova_sim::Ephemeris, b: &nova_sim::Body, was: Situation, on_ground: bool, on_sea: impl Fn() -> bool, s: &RigidState, ut: f64) -> Situation {
+    if on_ground {
         return if was == Situation::Prelaunch {
             Situation::Prelaunch
         } else if on_sea() {
@@ -2441,17 +2461,17 @@ mod tests {
     /// A vessel standing on the ground that loses its contact for a step
     /// or a few (it rocks on its pad, #223) is still on the ground, and so
     /// still before its launch (`situation` keeps PRELAUNCH while on the
-    /// ground); one that touches nothing for 0.1 s has left it. One in the
+    /// ground); one that stands on nothing for 0.1 s has left it. One in the
     /// air lands the step it touches.
     #[test]
     fn a_moment_without_contact_is_no_lift_off() {
-        let mut untouched = 0;
+        let mut unsupported = 0;
         let mut on_ground = true;
         let mut ticks_off = 0;
         // Contact lost for four steps, back for one, lost for good.
         for touched in [false, false, false, false, true, false, false, false, false, false, false] {
-            untouched = if touched { 0 } else { untouched + 1 };
-            on_ground = still_on_ground(on_ground, touched, untouched);
+            unsupported = if touched { 0 } else { unsupported + 1 };
+            on_ground = still_on_ground(on_ground, touched, unsupported);
             if !on_ground {
                 ticks_off += 1;
             }
@@ -2459,5 +2479,31 @@ mod tests {
         assert_eq!(ticks_off, 2, "off the ground from the fifth step in a row without a contact");
         assert!(!still_on_ground(false, false, 0) && still_on_ground(false, true, 0));
         assert_eq!(LEAVE_GROUND_STEPS as f64 * STEP_S, 0.1);
+    }
+
+    /// Architecture §5.5: a vessel stands on the ground by touching it or
+    /// through any number of vessels, however they are numbered and
+    /// whatever circle they touch in; vessels that touch only each other
+    /// do not.
+    #[test]
+    fn what_touches_the_ground_holds_up_what_touches_it() {
+        // By place: 0, 1, 2 and 3 a chain up from the ground, 1 to 3 closed
+        // into a circle; 4 and 5 a pair in space; 6 alone on the ground; 7
+        // alone in space.
+        let pairs = [(0, 1), (1, 2), (2, 3), (3, 1), (4, 5)];
+        for turned in 0..8u32 {
+            for backwards in [false, true] {
+                let name = |at: u32| (if backwards { 7 - at } else { at } + turned) % 8;
+                let mut touches: BTreeMap<u32, Vec<u32>> = (0..8).map(|v| (v, Vec::new())).collect();
+                for (a, b) in pairs {
+                    touches.get_mut(&name(a)).unwrap().push(name(b));
+                    touches.get_mut(&name(b)).unwrap().push(name(a));
+                }
+                let against = touches.iter().map(|(v, o)| (*v, o.as_slice())).collect();
+                let named = |places: &[u32]| places.iter().map(|&at| name(at)).collect::<BTreeSet<u32>>();
+                assert_eq!(standing(&named(&[0, 6]), &against), named(&[0, 1, 2, 3, 6]), "turned {turned}, backwards {backwards}");
+                assert_eq!(standing(&BTreeSet::new(), &against), BTreeSet::new(), "nothing on the ground");
+            }
+        }
     }
 }

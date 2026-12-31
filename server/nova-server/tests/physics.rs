@@ -2269,30 +2269,7 @@ fn only_a_launch_that_still_stands_is_set_down_on_lower_scenery() {
 #[test]
 fn a_launch_with_a_vessel_on_it_moves_with_it() {
     for offset in [-0.3, 0.3] {
-        let mut rig = Rig::new(&format!("scenery-upon-{}", (offset * 10.0) as i32));
-        let over = launch_dart(&mut rig);
-        for _ in 0..100 {
-            rig.tick();
-        }
-        let k = rig.kinematics(over);
-        // Out of the way while the other is launched, then just over it.
-        put_aside(&mut rig, over, k, 20.0, 0.0);
-        let under = launch_dart(&mut rig);
-        for _ in 0..100 {
-            rig.tick();
-        }
-        // Let down onto it from above, too slowly to break anything.
-        let mut up = 14.0;
-        loop {
-            up -= 0.02;
-            assert!(up > 1.0, "it met the other's top");
-            let k = rig.kinematics(under);
-            put_aside(&mut rig, over, k, 0.0, up);
-            rig.tick();
-            if rig.core.world().vessels[&over].landed() {
-                break;
-            }
-        }
+        let (mut rig, [under, over]) = one_on_another(&format!("scenery-upon-{}", (offset * 10.0) as i32));
         assert_eq!(rig.core.world().vessels.len(), 2);
         let k = rig.kinematics(under);
         let (at, moving) = between(&rig, [under, over]);
@@ -2301,6 +2278,131 @@ fn a_launch_with_a_vessel_on_it_moves_with_it() {
         assert!(norm(sub(at_then, at)) < 1e-6 && norm(sub(moving_then, moving)) < 1e-6, "they moved as one");
         let lift = norm(rig.kinematics(under).position) - norm(k.position);
         assert!((lift - offset.max(0.0)).abs() < 0.02, "by {lift} m");
+    }
+}
+
+/// Whether `v`'s colliders touch anything, another vessel included.
+fn touches(rig: &Rig, v: u32) -> bool {
+    rig.core.physics().rigid(rig.core.world(), v, rig.core.ut()).expect("held").contact
+}
+
+/// Two darts in line on one orbit, the one behind closing at 0.3 m/s, at
+/// the tick they meet.
+fn met_in_orbit(name: &str) -> (Rig, [u32; 2]) {
+    let orbit = cp::Orbit { body: KERBIN, semi_major_axis: 700_000.0, ..Default::default() };
+    let (mut rig, a) = Rig::in_orbit(name, "dart", orbit);
+    let near = cp::Orbit { mean_anomaly_at_epoch: 1e-4, ..orbit };
+    let b = rig.command(cp::command::Op::DevPlace(cp::DevPlace { craft: "dart".into(), name: String::new(), place: Some(cp::dev_place::Place::Orbit(near)), activate: false }));
+    rig.tick();
+    let k = rig.kinematics(a);
+    let r = k.rotation;
+    let along = (nova_physics::Q::from_xyzw(r[0], r[1], r[2], r[3]) * nova_physics::V3::Y).to_array();
+    let v3 = |a: [f64; 3]| Some(cp::Vec3d { x: a[0], y: a[1], z: a[2] });
+    rig.command(cp::command::Op::DevSetMotion(cp::DevSetMotion {
+        vessel: b,
+        position: v3(add(k.position, scale(along, 7.0))),
+        velocity: v3(sub(k.velocity, scale(along, 0.3))),
+        rotation: Some(cp::Quatd { x: r[0], y: r[1], z: r[2], w: r[3] }),
+        angular_velocity: v3(k.angular_velocity),
+        translation_only: false,
+    }));
+    for _ in 0..1000 {
+        rig.tick();
+        if touches(&rig, a) {
+            assert!(touches(&rig, b));
+            return (rig, [a, b]);
+        }
+    }
+    panic!("they never met");
+}
+
+/// Architecture §5.5: vessels that touch only each other stand on nothing.
+/// Two that meet in orbit stay in orbit, and warp begun at any moment after
+/// takes each along the orbit it is on.
+#[test]
+fn vessels_that_touch_in_space_have_not_landed() {
+    for after in [0, 1, 4, 20] {
+        let (mut rig, pair) = met_in_orbit(&format!("touch-in-space-{after}"));
+        for _ in 0..after {
+            assert!(pair.iter().all(|v| !rig.core.world().vessels[v].landed()), "landed in space");
+            rig.tick();
+        }
+        assert!(pair.iter().all(|v| !rig.core.world().vessels[v].landed()), "landed in space, {after} ticks after they met");
+        let mu = kerbin(&rig.core).mu;
+        let from = pair.map(|v| rig.com_velocity(v));
+        let ut = rig.core.ut();
+        rig.warp(100.0);
+        rig.run_for(400.0);
+        assert!(pair.iter().all(|v| rig.core.world().vessels[v].orbit.is_some()), "on rails in orbit");
+        rig.warp(1.0);
+        rig.tick();
+        for (v, (velocity, com)) in pair.into_iter().zip(from) {
+            let (at, _) = kepler(mu, com, velocity, rig.core.ut() - ut);
+            let off = norm(sub(rig.com_velocity(v).1, at));
+            assert!(off < 1.0, "vessel {v} is {off} m from its orbit");
+        }
+    }
+}
+
+/// A dart standing on the pad and another let down onto its top, too slowly
+/// to break anything: (the lower, the upper), at the tick they meet.
+fn one_on_another(name: &str) -> (Rig, [u32; 2]) {
+    let mut rig = Rig::new(name);
+    let over = launch_dart(&mut rig);
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let k = rig.kinematics(over);
+    // Out of the way while the other is launched, then just over it.
+    put_aside(&mut rig, over, k, 20.0, 0.0);
+    let under = launch_dart(&mut rig);
+    for _ in 0..100 {
+        rig.tick();
+    }
+    let mut up = 14.0;
+    loop {
+        up -= 0.02;
+        assert!(up > 1.0, "it met the other's top");
+        let k = rig.kinematics(under);
+        put_aside(&mut rig, over, k, 0.0, up);
+        rig.tick();
+        if touches(&rig, over) {
+            return (rig, [under, over]);
+        }
+    }
+}
+
+/// Architecture §5.5: a vessel that stands on one that stands on the ground
+/// has landed, from the tick it touches it. When the lower lifts off with
+/// the upper still on it, both have left the ground.
+#[test]
+fn a_vessel_on_one_that_stands_has_landed_until_both_lift_off() {
+    let (mut rig, [under, over]) = one_on_another("on-another");
+    let landed = |rig: &Rig| [under, over].map(|v| rig.core.world().vessels[&v].landed());
+    for _ in 0..25 {
+        assert_eq!(landed(&rig), [true, true]);
+        rig.tick();
+    }
+    let height = |rig: &Rig| norm(rig.kinematics(under).position);
+    let stood = height(&rig);
+    assert_eq!(rig.core.world().active_vessel, under);
+    rig.command(cp::command::Op::Stage(cp::Stage {}));
+    rig.frame(Some(controls(1.0, 0.0)));
+    // Until its engine has it well clear of the pad, and 0.1 s more.
+    for _ in 0..500 {
+        rig.tick();
+        if height(&rig) > stood + 0.2 {
+            break;
+        }
+    }
+    assert!(height(&rig) > stood + 0.2, "it lifts off");
+    for _ in 0..5 {
+        rig.tick();
+        assert!([under, over].iter().all(|v| touches(&rig, *v)), "still one on the other");
+    }
+    for _ in 0..10 {
+        assert_eq!(landed(&rig), [false, false], "off the ground, one on the other");
+        rig.tick();
     }
 }
 
