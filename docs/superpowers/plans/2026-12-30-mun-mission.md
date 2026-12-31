@@ -147,7 +147,7 @@ Limits: propellant within 2 % of the rocket equation over a burn in vacuum; a ti
 
 - [ ] Unit tests in `judge.rs` for each judge, one that holds and one that does not; `a_save_of_another_phase_is_refused_by_name`.
 - [ ] Implement; `cargo test -p ksp-harness` passes.
-- [ ] `mission/ascent`: pad to a circular orbit at 100 km, both apsides within 2 km. `just scenario mission/ascent` passes, and `--repeat 2` gives the same metrics.
+- [ ] `mission/ascent`: pad to a circular orbit at 100 km, both apsides within 2 km. The plane is within 0.5° of the Mun's: `to_moon` refuses more than 0.57°. `just scenario mission/ascent` passes, and `--repeat 2` gives the same metrics.
 - [ ] Commit.
 
 ### Task 8: `mission/orbit`: transfer and capture
