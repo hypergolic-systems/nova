@@ -104,7 +104,7 @@ fn part_geometry(a: &Actuator) -> nova_proto::control::PartGeometry {
 /// variant's colliders): the engine stands on its bell, 0.316 m in radius.
 /// The shapes are plain solids of those extents, not the models' own
 /// triangles.
-pub fn attitude_stock_report() -> nova_proto::control::ReportPartGeometry {
+pub fn stock_parts_report() -> nova_proto::control::ReportPartGeometry {
     // RCSblock_01_small is its model at 0.625 of its size.
     let horn = |p: V3, direction: V3| Nozzle { position: p.map(|c| c * 0.625), direction };
     let engine = Actuator {

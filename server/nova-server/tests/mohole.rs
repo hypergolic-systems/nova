@@ -225,7 +225,7 @@ fn a_lander_goes_down_the_mohole_lands_and_comes_out_again() {
     c.command_ok(cp::command::Op::ReportInstall(install)).unwrap();
     c.bodies = bodies_with_moho();
     c.new_game().unwrap();
-    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report())).unwrap();
+    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::stock_parts_report())).unwrap();
     let v = c.command_ok(cp::command::Op::Launch(cp::Launch { craft: nova_server::crafts::POD_LANDER.into(), site: "Moho".into(), crew: vec![] })).unwrap().vessel;
     c.request_scene(cp::Scene::Flight).unwrap();
     c.command_ok(cp::command::Op::SetLegs(cp::SetLegs { vessel: v, extended: true })).unwrap();

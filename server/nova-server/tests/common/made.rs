@@ -67,7 +67,7 @@ impl Rig {
         let catalog = Catalog::from_dirs(None, &[super::shipped_definitions(), super::extracted_definitions()]);
         let mut rig = Rig::of(data_dir(name), 0, true, true, catalog);
         rig.command(cp::command::Op::NewGame(cp::NewGame::default()));
-        rig.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report()));
+        rig.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::stock_parts_report()));
         rig
     }
 

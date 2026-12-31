@@ -31,7 +31,7 @@ fn server() -> TestServer {
 fn on_the_pad(server: &TestServer) -> (ScriptedClient, Site, Place) {
     let mut c = server.client();
     c.new_game().unwrap();
-    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report())).unwrap();
+    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::stock_parts_report())).unwrap();
     let v = c.launch(nova_server::crafts::ATTITUDE_STOCK).unwrap();
     c.run_until(10.0, |c| c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).is_some_and(|r| r.vessel == v)).unwrap();
     c.run_for(1.0).unwrap();
@@ -51,7 +51,7 @@ fn on_the_pad(server: &TestServer) -> (ScriptedClient, Site, Place) {
 fn in_orbit(server: &TestServer) -> (ScriptedClient, Site) {
     let mut c = server.client();
     c.new_game().unwrap();
-    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report())).unwrap();
+    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::stock_parts_report())).unwrap();
     let round = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
     let v = c.place_in_orbit(nova_server::crafts::ATTITUDE_STOCK, "Burner", round, true).unwrap();
     c.request_scene(cp::Scene::Flight).unwrap();

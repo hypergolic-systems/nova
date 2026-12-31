@@ -20,7 +20,7 @@ fn catalog() -> Catalog {
 }
 
 fn geometry(s: &mut Session) {
-    s.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report()));
+    s.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::stock_parts_report()));
 }
 
 /// `pod-lander` on the pad, on its bell, its legs folded.

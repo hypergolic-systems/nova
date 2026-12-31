@@ -1221,7 +1221,7 @@ fn landing_legs_replay() {
     let catalog = || Catalog::from_dirs(None, &[common::shipped_definitions(), common::extracted_definitions()]);
     let journals = record_and_replay("journal-legs", catalog, |s| {
         new_game(s);
-        s.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report()));
+        s.command(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::stock_parts_report()));
         let vessel = s.command(cp::command::Op::Launch(cp::Launch { craft: nova_server::crafts::POD_LANDER.into(), ..Default::default() })).vessel;
         s.topic(nova_proto::topics::client_message::Kind::Subscribe(nova_proto::topics::Subscribe {
             sub: 903,

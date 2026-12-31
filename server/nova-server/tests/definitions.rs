@@ -2039,7 +2039,7 @@ fn attitude_stock_radial_parts_sit_on_the_tank() {
 /// and what KSP reports of its parts.
 fn mun_rocket() -> (Catalog, CraftDef) {
     let mut c = Catalog::from_dirs(None, &[shipped_definitions(), extracted_definitions()]);
-    c.take_geometry(&nova_scripted_client::geometry::attitude_stock_report()).unwrap();
+    c.take_geometry(&nova_scripted_client::geometry::stock_parts_report()).unwrap();
     let craft = CraftDef::clone(c.craft(MUN_ROCKET).expect("mun-rocket is offered on the shipped definitions"));
     (c, craft)
 }

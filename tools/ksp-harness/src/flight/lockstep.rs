@@ -128,7 +128,7 @@ impl Link for Lockstep {
         let c = &mut self.client;
         c.new_game()?;
         if c.kept.as_ref().is_none_or(|k| k.geometry.is_none()) && [nova_server::crafts::ATTITUDE_STOCK, nova_server::crafts::POD_HOPPER, nova_server::crafts::POD_LANDER].contains(&craft) {
-            c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
+            c.command_ok(cp::command::Op::ReportPartGeometry(geometry::stock_parts_report()))?;
         }
         // A server knows a craft only if KSP had its parts.
         let kept = c.kept.is_some();

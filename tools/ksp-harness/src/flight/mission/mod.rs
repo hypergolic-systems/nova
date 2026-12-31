@@ -134,7 +134,7 @@ impl<'a> Mission<'a> {
         let flown = Lockstep::on_novas_ground(data, &[])?;
         let mut catalog = Catalog::from_dirs(None, &[repository().join("data"), extracted_nodes()]);
         // The parts' shapes, as the server is told of them.
-        catalog.take_geometry(&geometry::attitude_stock_report()).map_err(|e| anyhow::anyhow!("the parts' shapes: {e}"))?;
+        catalog.take_geometry(&geometry::stock_parts_report()).map_err(|e| anyhow::anyhow!("the parts' shapes: {e}"))?;
         let mut bodies = flown.client.bodies.bodies().to_vec();
         nova_server::catalog::with_air(&mut bodies, &catalog);
         let grounds = made_ground::planets(&mut bodies);
@@ -160,7 +160,7 @@ impl<'a> Mission<'a> {
         self.report.step(format!("{craft} to the pad, on Nova's ground"));
         let c = self.client();
         c.new_game()?;
-        c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
+        c.command_ok(cp::command::Op::ReportPartGeometry(geometry::stock_parts_report()))?;
         c.command_ok(cp::command::Op::Launch(cp::Launch { craft: craft.into(), site: "LaunchPad".into(), crew }))?;
         until_held(c)?;
         self.stand()
@@ -784,7 +784,7 @@ fn load_into(server: &mut Lockstep, save: &Path, name: &str) -> Result<()> {
     std::fs::create_dir_all(&to)?;
     std::fs::copy(save, to.join(format!("{name}.nvs"))).with_context(|| format!("reading {}", save.display()))?;
     let c = &mut server.client;
-    c.command_ok(cp::command::Op::ReportPartGeometry(geometry::attitude_stock_report()))?;
+    c.command_ok(cp::command::Op::ReportPartGeometry(geometry::stock_parts_report()))?;
     c.command_ok(cp::command::Op::LoadGame(cp::LoadGame { name: name.into() })).with_context(|| format!("loading {}", save.display()))?;
     until_held(c)
 }
