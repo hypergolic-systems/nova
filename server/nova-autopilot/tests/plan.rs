@@ -125,6 +125,64 @@ fn an_apsis_goes_where_it_is_asked_and_the_other_stays() {
     }
 }
 
+/// Anywhere on any orbit, closed or open, going out or coming in, raised or
+/// lowered; and no change a tenth smaller gets there, whichever way it
+/// points.
+#[test]
+fn a_periapsis_is_put_right_from_anywhere() {
+    let mut all = orbits();
+    all.push(orbit(-2.0e6, 1.4, 0.3, 1.0, 2.0, -0.5));
+    all.push(orbit(-2.0e6, 1.4, 2.0, 1.0, 2.0, 0.5));
+    // At its periapsis and at its apoapsis, to the bit.
+    all.push(orbit(1.0e6, 0.3, 0.0, 0.0, 0.0, 0.0));
+    all.push(orbit(1.0e6, 0.3, 0.0, 0.0, 0.0, PI));
+    let low = |o: &OrbitalElements| o.semi_major_axis * (1.0 - o.eccentricity);
+    for o in all {
+        for dt in [0.0, 400.0, 2500.0] {
+            let ut = 1000.0 + dt;
+            let here = at(&o, ut).0.norm();
+            for share in [0.05, 0.5, 0.9, 0.999] {
+                let to = here * share;
+                let m = plan::correct_periapsis(MU, &o, to, ut).unwrap_or_else(|e| panic!("{e:?}: {to} at {ut} on {o:?}"));
+                assert_eq!(m.ut, ut);
+                let got = low(&made(&o, &m));
+                assert!(close(got, to, 1e-6), "{got}, asked {to}: {m:?} at {ut} on {o:?}");
+                let above = low(&o) > to;
+                for i in 0..6 {
+                    let up = PI * (i as f64 + 0.5) / 6.0;
+                    for j in 0..24 {
+                        let round = TAU * j as f64 / 24.0;
+                        let d = Vec3d::new(up.sin() * round.cos(), up.sin() * round.sin(), up.cos()) * (0.9 * m.size());
+                        let less = Maneuver { ut, prograde: d.x, normal: d.y, radial: d.z };
+                        let got = low(&less.after(MU, &o).expect("an orbit"));
+                        assert_eq!(got > to, above, "{less:?} does it for less than {m:?} at {ut} on {o:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_periapsis_that_cannot_be_is_refused() {
+    let o = orbit(1.0e6, 0.2, 0.3, 1.0, 2.0, 1.0);
+    let here = at(&o, 1000.0).0.norm();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0, here * 1.001, 1e300] {
+        assert_eq!(plan::correct_periapsis(MU, &o, bad, 1000.0), Err(PlanError::Goal), "{bad}");
+    }
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert!(plan::correct_periapsis(bad, &o, 5e5, 1000.0).is_err());
+        assert!(plan::correct_periapsis(MU, &o, 5e5, bad).is_err());
+        assert!(plan::correct_periapsis(MU, &OrbitalElements { eccentricity: bad, ..o }, 5e5, 1000.0).is_err());
+    }
+    // Far below anything flown, it is still an answer or an error.
+    for tiny in [1e-300, 1e-9, here * (1.0 - 1e-15)] {
+        if let Ok(m) = plan::correct_periapsis(MU, &o, tiny, 1000.0) {
+            assert!(m.size().is_finite(), "{m:?}");
+        }
+    }
+}
+
 #[test]
 fn what_cannot_be_is_refused() {
     let o = orbit(1.0e6, 0.2, 0.3, 1.0, 2.0, 0.0);

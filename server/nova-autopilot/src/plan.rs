@@ -62,7 +62,7 @@ fn vec(a: [f64; 3]) -> Vec3d {
 }
 
 /// Position and velocity on `orbit` at `ut`.
-fn state(mu: f64, orbit: &OrbitalElements, ut: f64) -> Result<(Vec3d, Vec3d), PlanError> {
+pub(crate) fn state(mu: f64, orbit: &OrbitalElements, ut: f64) -> Result<(Vec3d, Vec3d), PlanError> {
     kepler::state_at(mu, orbit, ut).map(|(r, v)| (vec(r), vec(v))).ok_or(PlanError::Orbit)
 }
 
@@ -189,7 +189,7 @@ pub fn circularise(mu: f64, orbit: &OrbitalElements, ut: f64) -> Result<Maneuver
 }
 
 /// The speed at distance `r` on an orbit whose apsides are `r` and `other`.
-fn speed_at_apsis(mu: f64, r: f64, other: f64) -> f64 {
+pub(crate) fn speed_at_apsis(mu: f64, r: f64, other: f64) -> f64 {
     (2.0 * mu * other / (r * (r + other))).sqrt()
 }
 
@@ -211,6 +211,56 @@ pub fn change_periapsis(mu: f64, orbit: &OrbitalElements, radius: f64, after: f6
         return Err(PlanError::Goal);
     }
     Maneuver::to_velocity(mu, orbit, ut, v.normalize() * speed_at_apsis(mu, r.norm(), radius))
+}
+
+/// The smallest change of velocity at `at` that gives the orbit `on` a
+/// periapsis of `periapsis`, which has to be below where the vessel is then.
+/// For any orbit, closed or open, at any point of it. It is the orbit's
+/// periapsis that is set: on an open orbit going out it stays behind the
+/// vessel.
+pub fn correct_periapsis(mu: f64, on: &OrbitalElements, periapsis: f64, at: f64) -> Result<Maneuver, PlanError> {
+    let (r, v) = state(mu, on, at)?;
+    let here = r.norm();
+    if !(periapsis > 0.0) || !(periapsis < here) {
+        return Err(PlanError::Goal);
+    }
+    let out = r / here;
+    let along = r.cross(v).cross(r).normalize();
+    let (climb, level) = (v.dot(out), v.dot(along));
+    // Energy and angular momentum here and at the periapsis agree for every
+    // velocity (u out, w level) with a·w² - b·u² = c: a hyperbola, and what
+    // is wanted is its point nearest to the velocity there is. Turning the
+    // plane changes neither u nor w, so it only costs.
+    let q = periapsis / here;
+    let (a, b) = (1.0 - q * q, q * q);
+    let c = 2.0 * mu / here * q * (1.0 - q);
+    // The nearest point is where the way to it is square to the hyperbola:
+    // u = climb / k, w = level·b / (1 - a·k), for the one k in 0..1/a that
+    // puts them on it; a·w² - b·u² grows with k.
+    let level_at = |k: f64| level * b / (1.0 - a * k);
+    let (mut lo, mut hi) = (0.0, 1.0 / a);
+    // Until the two meet: a hundred halvings and more for a k near nothing.
+    for _ in 0..200 {
+        let k = 0.5 * (lo + hi);
+        if k <= lo || k >= hi {
+            break;
+        }
+        if a * level_at(k).powi(2) - b * (climb / k).powi(2) < c {
+            lo = k;
+        } else {
+            hi = k;
+        }
+    }
+    let u = if climb != 0.0 {
+        climb / hi
+    } else {
+        // Level flight, at an apsis. Where it is fast enough, dipping
+        // towards the body is cheaper than slowing alone; up would do as
+        // well.
+        -((a * level_at(0.0).powi(2) - c).max(0.0) / b).sqrt()
+    };
+    let w = ((c + b * u * u) / a).sqrt();
+    Maneuver::to_velocity(mu, on, at, out * u + along * w)
 }
 
 /// Turn the orbit into the plane whose angular momentum points along
@@ -277,7 +327,7 @@ pub fn hohmann(mu: f64, from: &OrbitalElements, to: &OrbitalElements, depart: f6
 
 /// When a transfer leaving `from` at `depart` is half a turn on, and `to`'s
 /// radius there.
-fn half_turn(mu: f64, from: &OrbitalElements, to: &OrbitalElements, depart: f64) -> Result<(f64, f64), PlanError> {
+pub(crate) fn half_turn(mu: f64, from: &OrbitalElements, to: &OrbitalElements, depart: f64) -> Result<(f64, f64), PlanError> {
     let (r, v) = state(mu, from, depart)?;
     let (tr, tv) = state(mu, to, depart)?;
     let (h, th) = (r.cross(v), tr.cross(tv));
