@@ -63,6 +63,7 @@
 
 mod flight;
 mod guidance;
+pub mod moon;
 mod pilot;
 pub mod plan;
 mod state;
