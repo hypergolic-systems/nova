@@ -223,10 +223,15 @@ impl Report {
         self.checks.extend(other.checks.into_iter().map(|(ok, what)| (ok, format!("{name}: {what}"))));
     }
 
+    /// Whether everything judged so far holds.
+    pub fn holds(&self) -> bool {
+        self.checks.iter().all(|(ok, _)| *ok)
+    }
+
     fn outcome(&self, result: &Result<()>) -> Outcome {
         match result {
             Err(_) => Outcome::Broke,
-            Ok(()) if self.checks.iter().all(|(ok, _)| *ok) => Outcome::Held,
+            Ok(()) if self.holds() => Outcome::Held,
             Ok(()) => Outcome::Judged,
         }
     }

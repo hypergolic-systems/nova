@@ -193,7 +193,13 @@ pub fn way_up(body: &Body, from: Place, ut: f64, lander: &Lander, apoapsis: f64,
     let at = up * (body.radius + stood + lander.stands);
     let mut p = Point { ut, mass: lander.mass, at, v: body.ground_velocity(at), points: up };
     let mut way = Up { cut: f64::NAN, cost: 0.0, rises: 0.0 };
+    // The way to the top is less than half of an orbit lower, and so
+    // quicker, than the round one there.
+    let longest = std::f64::consts::TAU * (apoapsis.powi(3) / body.mu).sqrt();
     loop {
+        if p.ut - ut > longest {
+            return Err(format!("it does not come to a top within {longest:.0} s"));
+        }
         let state = p.state(body, lander, ground(Place::under(body, p.at, p.ut)));
         // It stands on the ground to begin with.
         if p.ut > ut && state.height() <= 0.0 {
@@ -316,17 +322,25 @@ mod tests {
     #[test]
     fn a_ridge_in_the_way_up_counts_by_the_height_it_is_passed_at() {
         let ridge = |from: f64, m: f64| move |p: Place| if (from..from + 2.0).contains(&p.longitude.to_degrees()) { m } else { 0.0 };
-        let near = up(0.0, ridge(2.0, 1_000.0)).unwrap();
+        let near = up(0.0, ridge(2.0, 500.0)).unwrap();
         assert!(near.rises > 0.0 && near.rises < 1.0, "{near:?}");
         // The lowest pass is where the ridge begins, and twice the ridge
         // takes up twice the share.
-        let twice = up(0.0, ridge(2.0, 2_000.0)).map(|w| w.rises);
-        assert!(twice.as_ref().map_or(true, |r| (r - 2.0 * near.rises).abs() < 0.01), "{near:?} {twice:?}");
-        let far = up(0.0, ridge(20.0, 1_000.0)).unwrap();
+        let twice = up(0.0, ridge(2.0, 1_000.0)).unwrap();
+        assert!((twice.rises - 2.0 * near.rises).abs() < 0.01, "{near:?} {twice:?}");
+        let far = up(0.0, ridge(20.0, 500.0)).unwrap();
         assert!(far.rises < near.rises, "{far:?} {near:?}");
-        let west = up(std::f64::consts::PI, ridge(2.0, 1_000.0)).unwrap();
+        let west = up(std::f64::consts::PI, ridge(2.0, 500.0)).unwrap();
         assert_eq!(west.rises, 0.0);
         assert!(up(0.0, ridge(0.5, 15_000.0)).is_err(), "into a wall");
+    }
+
+    /// An engine that is past the speed of escape before it can be cut.
+    #[test]
+    fn a_way_up_that_never_comes_to_a_top_is_none() {
+        let body = falling().0;
+        let strong = Lander { mass: 3_000.0, thrust: 3_000.0 * 50_000.0, ..lander(0.0) };
+        assert!(way_up(&body, Place { latitude: 0.0, longitude: 0.0 }, 0.0, &strong, body.radius + 20_000.0, 0.0, |_| 0.0).is_err());
     }
 
     #[test]
