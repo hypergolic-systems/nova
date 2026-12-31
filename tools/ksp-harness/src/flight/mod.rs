@@ -498,19 +498,32 @@ fn replay(server: &Path, journal: &Path, out: &Path, vessel: u32) -> Result<()> 
 
 /// Fly `job` with no KSP.
 pub fn without_ksp(job: &Job, settings: &Settings) -> Finished {
+    alone(job, |report, data, server| match job.scenario.run {
+        Run::Flight(run) => {
+            let link = lockstep::Lockstep::start(settings, data)?;
+            *server = Some(link.server.clone());
+            run(&mut Flight::new(report, Box::new(link)))
+        }
+        Run::Mission(run) => {
+            let mut mission = mission::Mission::start(report, data)?;
+            *server = Some(mission.server());
+            run(&mut mission)
+        }
+        Run::Ksp(_) => bail!("{} needs KSP", job.scenario.name),
+    })
+}
+
+/// Run `fly` for `job` with a server of its own, whose data directory it is
+/// given, and keep what the server leaves. `fly` says which server it
+/// started.
+fn alone(job: &Job, fly: impl FnOnce(&mut Report, &Path, &mut Option<PathBuf>) -> Result<()>) -> Finished {
     let started = Instant::now();
     let since = SystemTime::now();
     let mut report = Report::new(started, job.dir.clone());
     report.step(format!("--- scenario {} (no KSP)", job.scenario.name));
     let data = job.dir.join("server");
     let mut files = None;
-    let result = match job.scenario.run {
-        Run::Flight(run) => lockstep::Lockstep::start(settings, &data).and_then(|link| {
-            files = Some(link.server.clone());
-            run(&mut Flight::new(&mut report, Box::new(link)))
-        }),
-        Run::Ksp(_) => Err(anyhow::anyhow!("{} needs KSP", job.scenario.name)),
-    };
+    let result = fly(&mut report, &data, &mut files);
     if let Err(e) = &result {
         println!("\n!!! scenario {} FAILED: {e:#}", job.scenario.name);
     }

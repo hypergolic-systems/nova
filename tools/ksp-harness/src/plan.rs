@@ -20,14 +20,14 @@ fn names(wanted: &str, s: &Scenario) -> bool {
 
 /// Runs that share one KSP, or need none.
 pub struct Group {
-    /// None: flights, with no KSP.
+    /// None: flights and missions, with no KSP.
     pub ksp: Option<Needs>,
     /// In order: each scenario and which repeat of it, from 1.
     pub runs: Vec<(&'static Scenario, usize)>,
 }
 
-/// The groups to run `selected` in, `repeat` times: flights with no KSP
-/// (with `ksp`, in one), scenarios with the same needs in one KSP, and one
+/// The groups to run `selected` in, `repeat` times: missions with no KSP,
+/// flights too (with `ksp`, in one), scenarios with the same needs in one KSP, and one
 /// that asks for a KSP of its own in a new one each time. Within a KSP the
 /// whole list goes round `repeat` times.
 pub fn plan(selected: &[&'static Scenario], ksp: bool, repeat: usize) -> Vec<Group> {
@@ -36,6 +36,7 @@ pub fn plan(selected: &[&'static Scenario], ksp: bool, repeat: usize) -> Vec<Gro
         for s in selected {
             let needs = match s.run {
                 Run::Flight(_) if !ksp => None,
+                Run::Mission(_) => None,
                 _ => Some(s.needs),
             };
             let shared = match needs {
@@ -97,7 +98,7 @@ mod tests {
                 for (s, _) in &g.runs {
                     match g.ksp {
                         Some(needs) => assert_eq!(needs, s.needs, "{}", s.name),
-                        None => assert!(!ksp && matches!(s.run, Run::Flight(_)), "{} needs a KSP", s.name),
+                        None => assert!(matches!(s.run, Run::Mission(_)) || !ksp && matches!(s.run, Run::Flight(_)), "{} needs a KSP", s.name),
                     }
                     assert!(!(g.ksp.is_some() && s.needs.own_ksp) || g.runs.len() == 1, "{} has a KSP of its own", s.name);
                 }

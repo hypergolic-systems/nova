@@ -1,0 +1,276 @@
+//! What must hold in every phase of a mission
+//! (docs/superpowers/specs/2026-12-30-mun-mission-design.md). Pure: each
+//! judge takes what it needs, and gives whether it holds and what to say of
+//! it ([`crate::scenario::Report::judge`]).
+
+use nova_autopilot::Vec3d;
+use nova_sim::kepler;
+use nova_sim::orbit::OrbitalElements;
+use std::collections::BTreeSet;
+
+/// How far the propellant a burn takes may be from the rocket equation's, a
+/// share of it. An engine that swivels 10.5° to steer, as far as any of
+/// stock's does, loses 1.7 % of its push along the way; oxygen boils off by
+/// 1 % a day, nothing in a burn. More is a fault in the server's sums.
+const PROPELLANT: f64 = 0.02;
+/// The longest a tick may take, s: five ticks' time. A player's server that
+/// takes longer is seen to stop.
+const STALL_S: f64 = 0.1;
+/// A reloaded world's mass, kg, and places, m. The save holds both in double
+/// precision, so what is left is the arithmetic of putting them back.
+const SAME_MASS_KG: f64 = 1e-3;
+const SAME_PLACE_M: f64 = 1.0;
+/// And its clock, s: a hundredth of a tick, so that it is the same tick.
+const SAME_UT_S: f64 = 2e-4;
+
+/// The orbit a phase is to end on.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked<'a> {
+    pub body: u32,
+    /// From the body's centre, m, and how far either may be off.
+    pub periapsis: f64,
+    pub apoapsis: f64,
+    pub within: f64,
+    /// An orbit whose plane it is to lie in, and to within what angle, rad.
+    pub plane: Option<(&'a OrbitalElements, f64)>,
+}
+
+/// The way an orbit goes round, a unit vector: its plane, and which way
+/// along it.
+fn normal(o: &OrbitalElements) -> Vec3d {
+    let ((si, ci), (sl, cl)) = (o.inclination.sin_cos(), o.lan.sin_cos());
+    Vec3d::new(si * sl, -si * cl, ci)
+}
+
+/// The angle between two orbits' planes, rad: 0 to pi, pi for the same one
+/// flown the other way.
+pub fn between_planes(a: &OrbitalElements, b: &OrbitalElements) -> f64 {
+    let (a, b) = (normal(a), normal(b));
+    a.cross(b).norm().atan2(a.dot(b))
+}
+
+/// The vessel is on the orbit asked for.
+pub fn orbit((body, now): (u32, &OrbitalElements), asked: &Asked) -> (bool, String) {
+    let (pe, ap) = (kepler::periapsis(now), kepler::apoapsis(now));
+    let off = |x: f64, y: f64| (x - y).abs() <= asked.within;
+    let mut ok = body == asked.body && off(pe, asked.periapsis) && off(ap, asked.apoapsis);
+    let mut what = format!(
+        "the orbit is {:.1} by {:.1} km from the centre of body {body}, asked {:.1} by {:.1} km of body {} within {:.1} km",
+        pe / 1e3, ap / 1e3, asked.periapsis / 1e3, asked.apoapsis / 1e3, asked.body, asked.within / 1e3
+    );
+    if let Some((other, within)) = asked.plane {
+        let angle = between_planes(now, other);
+        ok &= angle <= within;
+        what += &format!("; it is {:.2} degrees out of the plane asked for, at most {:.2}", angle.to_degrees(), within.to_degrees());
+    }
+    (ok, what)
+}
+
+/// A burn in vacuum: one stretch of thrust, nothing dropped in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Burn {
+    pub from: f64,
+    pub to: f64,
+    /// kg.
+    pub before: f64,
+    pub after: f64,
+    /// The change of velocity its engines made, gravity's left out, m/s.
+    pub change: f64,
+    /// Its engines', m/s.
+    pub exhaust_velocity: f64,
+}
+
+/// A burn took the propellant the rocket equation says its change of
+/// velocity takes.
+pub fn propellant(b: &Burn) -> (bool, String) {
+    let took = b.before - b.after;
+    let due = b.before * (1.0 - (-b.change / b.exhaust_velocity).exp());
+    let ok = due > 0.0 && (took - due).abs() <= PROPELLANT * due;
+    (ok, format!("the burn from {:.1} to {:.1} s took {took:.1} kg for {:.1} m/s, the rocket equation {due:.1} kg, within {:.0} %", b.from, b.to, b.change, PROPELLANT * 100.0))
+}
+
+/// What a vessel is made of and who flies it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Aboard {
+    pub parts: BTreeSet<u32>,
+    /// The living pilots aboard, by name.
+    pub pilots: BTreeSet<String>,
+}
+
+/// The vessel lost no part but what was `staged` away, and every pilot of
+/// `before` is still aboard.
+pub fn whole(before: &Aboard, staged: &BTreeSet<u32>, now: &Aboard) -> (bool, String) {
+    let lost: Vec<u32> = before.parts.difference(&now.parts).filter(|p| !staged.contains(p)).copied().collect();
+    let gone: Vec<&str> = before.pilots.difference(&now.pilots).map(String::as_str).collect();
+    let parts = if lost.is_empty() { format!("no part was lost but the {} staged away", staged.len()) } else { format!("parts {lost:?} were lost, and not by staging") };
+    let pilots = match (before.pilots.is_empty(), gone.is_empty()) {
+        (true, _) => "no pilot was aboard to begin with".to_string(),
+        (_, true) => "the pilot is aboard".to_string(),
+        _ => format!("{} is not aboard any more", gone.join(", ")),
+    };
+    (lost.is_empty() && gone.is_empty(), format!("{parts}; {pilots}"))
+}
+
+/// No tick took the server long enough to be seen: `took` is each tick's UT
+/// and how long it was waited for, s. The one judge of wall time: its words
+/// differ from run to run.
+pub fn ticks(took: &[(f64, f64)]) -> (bool, String) {
+    let slow = took.iter().filter(|(_, s)| *s > STALL_S).count();
+    match took.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+        None => (false, "no tick was timed".to_string()),
+        Some((ut, s)) => (slow == 0, format!("{slow} of {} ticks took over {:.0} ms; the longest {:.0} ms, at {ut:.1} s", took.len(), STALL_S * 1e3, s * 1e3)),
+    }
+}
+
+/// A world by the server's own account, as far as a flight goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub ut: f64,
+    pub vessel: u32,
+    pub aboard: Aboard,
+    pub mass: f64,
+    pub body: u32,
+    /// The centre of mass, inertial, m.
+    pub position: Vec3d,
+    /// Its orbit, if it is on one: `None` standing on the ground.
+    pub orbit: Option<OrbitalElements>,
+}
+
+/// The world `loaded` from a save is the one that was `saved`, both at one
+/// moment.
+pub fn reloaded(saved: &Account, loaded: &Account) -> (bool, String) {
+    let mut wrong = Vec::new();
+    let mut must = |ok: bool, what: String| if !ok { wrong.push(what) };
+    must((saved.ut - loaded.ut).abs() <= SAME_UT_S, format!("it is at {} s, not {} s", loaded.ut, saved.ut));
+    must(saved.vessel == loaded.vessel, format!("vessel {} is flown, not {}", loaded.vessel, saved.vessel));
+    must(saved.aboard == loaded.aboard, format!("it has {:?}, not {:?}", loaded.aboard, saved.aboard));
+    must((saved.mass - loaded.mass).abs() <= SAME_MASS_KG, format!("it is {} kg, not {} kg", loaded.mass, saved.mass));
+    must(saved.body == loaded.body, format!("it is at body {}, not {}", loaded.body, saved.body));
+    let apart = (saved.position - loaded.position).norm();
+    must(apart <= SAME_PLACE_M, format!("it is {apart} m from where it was"));
+    match (&saved.orbit, &loaded.orbit) {
+        (None, None) => {}
+        (Some(a), Some(b)) => {
+            let off = |f: fn(&OrbitalElements) -> f64| if f(a) == f(b) { 0.0 } else { (f(a) - f(b)).abs() };
+            let (pe, ap) = (off(kepler::periapsis), off(kepler::apoapsis));
+            must(pe <= SAME_PLACE_M && ap <= SAME_PLACE_M, format!("its periapsis is {pe} m off and its apoapsis {ap} m"));
+        }
+        _ => must(false, "one is on an orbit and the other on the ground".to_string()),
+    }
+    let ok = wrong.is_empty();
+    (ok, if ok { format!("the save made at {:.1} s loads to the same world", saved.ut) } else { format!("the save made at {:.1} s loads to another world: {}", saved.ut, wrong.join("; ")) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round(periapsis: f64, apoapsis: f64, inclination: f64, lan: f64) -> OrbitalElements {
+        let a = (periapsis + apoapsis) / 2.0;
+        OrbitalElements { semi_major_axis: a, eccentricity: (apoapsis - periapsis) / (apoapsis + periapsis), inclination, lan, arg_periapsis: 0.3, mean_anomaly_at_epoch: 0.0, epoch: 0.0 }
+    }
+
+    #[test]
+    fn an_orbit_is_judged_by_its_body_and_both_ends() {
+        let asked = Asked { body: 1, periapsis: 700e3, apoapsis: 700e3, within: 2e3, plane: None };
+        assert!(orbit((1, &round(698.5e3, 701.5e3, 0.0, 0.0)), &asked).0);
+        assert!(!orbit((2, &round(700e3, 700e3, 0.0, 0.0)), &asked).0, "another body");
+        assert!(!orbit((1, &round(697e3, 701e3, 0.0, 0.0)), &asked).0, "too low");
+        assert!(!orbit((1, &round(699e3, 703e3, 0.0, 0.0)), &asked).0, "too high");
+        // Leaving for good: an apoapsis there is none of.
+        let away = OrbitalElements { semi_major_axis: -700e3, eccentricity: 2.0, ..round(700e3, 700e3, 0.0, 0.0) };
+        assert!(!orbit((1, &away), &asked).0, "it does not come back");
+    }
+
+    #[test]
+    fn an_orbit_is_judged_by_its_plane_too_when_one_is_asked() {
+        let half = 0.5f64.to_radians();
+        let mun = round(12_000e3, 12_000e3, 0.0, 0.0);
+        let asked = Asked { body: 1, periapsis: 700e3, apoapsis: 700e3, within: 2e3, plane: Some((&mun, half)) };
+        // Which way its node lies says nothing of a plane this flat.
+        for lan in [0.0, 1.0, 4.0] {
+            assert!(orbit((1, &round(700e3, 700e3, 0.8 * half, lan)), &asked).0);
+            assert!(!orbit((1, &round(700e3, 700e3, 1.2 * half, lan)), &asked).0);
+        }
+        assert!(!orbit((1, &round(700e3, 700e3, std::f64::consts::PI, 0.0)), &asked).0, "the other way round");
+    }
+
+    #[test]
+    fn planes_are_as_far_apart_as_their_nodes_and_tilts_make_them() {
+        let tilted = |lan| round(700e3, 700e3, 0.1, lan);
+        assert!(between_planes(&tilted(1.0), &tilted(1.0)) < 1e-12);
+        // Nodes on opposite sides: they tilt opposite ways.
+        assert!((between_planes(&tilted(1.0), &tilted(1.0 + std::f64::consts::PI)) - 0.2).abs() < 1e-12);
+        // As the elements' own velocities have it.
+        let el = round(700e3, 900e3, 0.7, 2.0);
+        let (r, v) = kepler::state_at(3.5316e12, &el, 100.0).unwrap();
+        let h = Vec3d::new(r[0], r[1], r[2]).cross(Vec3d::new(v[0], v[1], v[2])).normalize();
+        assert!((h - normal(&el)).norm() < 1e-9);
+    }
+
+    #[test]
+    fn a_burn_is_held_to_the_rocket_equation() {
+        let ve = 3089.0;
+        let burn = |change: f64, share: f64| {
+            let due = 4000.0 * (1.0 - (-change / ve).exp());
+            Burn { from: 0.0, to: 10.0, before: 4000.0, after: 4000.0 - share * due, change, exhaust_velocity: ve }
+        };
+        for change in [5.0, 100.0, 2500.0] {
+            assert!(propellant(&burn(change, 1.0)).0);
+            assert!(propellant(&burn(change, 1.015)).0 && propellant(&burn(change, 0.985)).0);
+            assert!(!propellant(&burn(change, 1.03)).0, "it took too much");
+            assert!(!propellant(&burn(change, 0.97)).0, "it took too little");
+        }
+        assert!(!propellant(&Burn { change: 0.0, ..burn(100.0, 1.0) }).0, "propellant gone for no change");
+        assert!(!propellant(&Burn { exhaust_velocity: f64::NAN, ..burn(100.0, 1.0) }).0);
+    }
+
+    fn aboard(parts: &[u32], pilots: &[&str]) -> Aboard {
+        Aboard { parts: parts.iter().copied().collect(), pilots: pilots.iter().map(|p| p.to_string()).collect() }
+    }
+
+    #[test]
+    fn only_staging_takes_parts_and_nothing_takes_the_pilot() {
+        let before = aboard(&[1, 2, 3, 4], &["Jeb"]);
+        let staged = BTreeSet::from([3, 4]);
+        assert!(whole(&before, &staged, &aboard(&[1, 2], &["Jeb"])).0);
+        let (ok, what) = whole(&before, &staged, &aboard(&[1], &["Jeb"]));
+        assert!(!ok && what.contains("[2]"), "{what}");
+        let (ok, what) = whole(&before, &staged, &aboard(&[1, 2], &[]));
+        assert!(!ok && what.contains("Jeb"), "{what}");
+    }
+
+    #[test]
+    fn one_slow_tick_is_a_stall() {
+        assert!(ticks(&[(1.0, 0.002), (1.02, 0.099)]).0);
+        let (ok, what) = ticks(&[(1.0, 0.002), (1.02, 0.15), (1.04, 0.002)]);
+        assert!(!ok && what.contains("1 of 3") && what.contains("150 ms, at 1.0 s"), "{what}");
+        assert!(!ticks(&[]).0, "nothing timed proves nothing");
+    }
+
+    #[test]
+    fn a_reloaded_world_is_the_same_in_every_part_of_the_account() {
+        let saved = Account { ut: 100.0, vessel: 1, aboard: aboard(&[1, 2], &["Jeb"]), mass: 2000.0, body: 1, position: Vec3d::new(700e3, 0.0, 0.0), orbit: Some(round(700e3, 800e3, 0.1, 0.2)) };
+        assert!(reloaded(&saved, &saved).0);
+        let near = Account { mass: 2000.0005, position: Vec3d::new(700e3, 0.5, 0.0), ..saved.clone() };
+        assert!(reloaded(&saved, &near).0);
+        for other in [
+            Account { ut: 100.02, ..saved.clone() },
+            Account { vessel: 2, ..saved.clone() },
+            Account { aboard: aboard(&[1], &["Jeb"]), ..saved.clone() },
+            Account { aboard: aboard(&[1, 2], &["Bob"]), ..saved.clone() },
+            Account { mass: 2000.002, ..saved.clone() },
+            Account { mass: f64::NAN, ..saved.clone() },
+            Account { body: 2, ..saved.clone() },
+            Account { position: Vec3d::new(700e3, 1.5, 0.0), ..saved.clone() },
+            Account { orbit: Some(round(700e3, 800e3 + 2.0, 0.1, 0.2)), ..saved.clone() },
+            Account { orbit: None, ..saved.clone() },
+        ] {
+            assert!(!reloaded(&saved, &other).0, "{other:?}");
+        }
+        // Leaving for good, neither has an apoapsis to compare.
+        let away = OrbitalElements { semi_major_axis: -700e3, eccentricity: 2.0, ..round(700e3, 700e3, 0.0, 0.0) };
+        let leaving = Account { orbit: Some(away), ..saved };
+        assert!(reloaded(&leaving, &leaving).0);
+    }
+}

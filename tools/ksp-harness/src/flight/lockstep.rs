@@ -5,15 +5,16 @@ use super::{kept_dir, Helper, Kept, Leg, Link, Over, Settings};
 use crate::install::repository;
 use anyhow::{bail, Context, Result};
 use nova_autopilot::{Command, Place};
+use nova_proto::topics::TopicKind;
 use nova_proto::{control as cp, realtime as rp};
 use nova_scripted_client::client::DT;
 use nova_scripted_client::kept::KeptGround;
-use nova_scripted_client::{geometry, ground, ScriptedClient, ServerProcess};
+use nova_scripted_client::{geometry, ground, ScriptedClient, ServerProcess, TopicProbe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub struct Lockstep {
-    client: ScriptedClient,
+    pub(super) client: ScriptedClient,
     process: ServerProcess,
     pub server: PathBuf,
     data: PathBuf,
@@ -42,20 +43,35 @@ impl Lockstep {
             }
             k
         });
-        let root = repository();
-        let server = root.join("target/release/nova-server");
-        std::fs::create_dir_all(data)?;
-        let text = |p: &Path| p.to_str().map(str::to_string).context("a path that is not UTF-8");
         // KSP's ground: the client answers with kept or synthetic quads.
-        let mut args = vec!["--lockstep".into(), "--terrain".into(), "ksp".into(), "--dev-commands".into(), "--data-dir".into(), text(data)?, "--definitions".into(), text(&root.join("data"))?];
+        let mut args = vec!["--terrain".to_string(), "ksp".into()];
         if kept.is_some() {
             // The parts' shapes are read from KSP's own models.
             args.extend(["--gamedata".into(), text(&gamedata)?]);
         } else {
-            args.extend(["--definitions".into(), text(&root.join("server/nova-server/fixtures/extracted"))?]);
+            args.extend(["--definitions".into(), text(&extracted_nodes())?]);
         }
+        Lockstep::spawn(data, args, kept)
+    }
+
+    /// On the ground the server makes itself, as a player's is: nothing of a
+    /// KSP is used, and the launch pad is the client's slab. `args`: more of
+    /// the server's.
+    pub(super) fn on_novas_ground(data: &Path, args: &[&str]) -> Result<Lockstep> {
+        let mut all = vec!["--definitions".to_string(), text(&extracted_nodes())?];
+        all.extend(args.iter().map(|a| a.to_string()));
+        Lockstep::spawn(data, all, None)
+    }
+
+    fn spawn(data: &Path, more: Vec<String>, kept: Option<KeptGround>) -> Result<Lockstep> {
+        let root = repository();
+        let server = root.join("target/release/nova-server");
+        std::fs::create_dir_all(data)?;
+        let mut args = vec!["--lockstep".to_string(), "--dev-commands".into(), "--data-dir".into(), text(data)?, "--definitions".into(), text(&root.join("data"))?];
+        args.extend(more);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let process = ServerProcess::spawn_without(&server, &args, &["NOVA_DEV_COMMANDS"])?;
+        // Whose ground is said here, not by the shell.
+        let process = ServerProcess::spawn_without(&server, &args, &["NOVA_DEV_COMMANDS", "NOVA_TERRAIN"])?;
         let a = &process.announcement;
         let client = match kept {
             Some(k) => ScriptedClient::connect_on(&a.control, &a.token, Arc::new(k))?,
@@ -63,6 +79,34 @@ impl Lockstep {
         };
         Ok(Lockstep { client, process, server, data: data.to_path_buf() })
     }
+
+    /// The topics, as the UI has them. The server drops a probe it has not
+    /// heard for 30 s: make one for each look.
+    pub(super) fn probe(&self) -> Result<TopicProbe> {
+        TopicProbe::connect(&self.process.announcement.topics, &self.process.announcement.token)
+    }
+
+    /// The name the server has for a vessel.
+    pub(super) fn vessel_name(&self, vessel: u32) -> Result<String> {
+        let mut probe = self.probe()?;
+        probe.subscribe(TopicKind::Vessels, 0)?;
+        probe.sync()?;
+        Ok(probe.vessels.get(&vessel).context("the server has no such vessel")?.name.clone())
+    }
+
+    /// Where the server keeps its saves.
+    pub(super) fn saves(&self) -> PathBuf {
+        self.data.join("saves")
+    }
+}
+
+/// The attach nodes read from a KSP once, for a server with none.
+pub(super) fn extracted_nodes() -> PathBuf {
+    repository().join("server/nova-server/fixtures/extracted")
+}
+
+fn text(p: &Path) -> Result<String> {
+    p.to_str().map(str::to_string).context("a path that is not UTF-8")
 }
 
 impl Link for Lockstep {

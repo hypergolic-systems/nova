@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use ksp_harness::cond::Cond;
 use ksp_harness::driver::Driver;
 use ksp_harness::process::{FASTBOOT_ENV, ksp_log_problems, running_ksp_pids, tail, Ksp, LaunchOptions};
+use ksp_harness::flight::mission::{self, phase::Phase};
 use ksp_harness::flight::{Over, Settings};
 use ksp_harness::scenario::{self, Install, Job, Run, RunOptions};
 use ksp_harness::{runner, scenarios, AUTO_PORT};
@@ -121,6 +122,16 @@ enum Command {
     KeepGround {
         #[arg(required = true)]
         journals: Vec<PathBuf>,
+    },
+    /// Fly the mission to the Mun on from a phase's save (every run leaves
+    /// one at each phase's start, `mission-<phase>.nvs`), with no KSP. A
+    /// save the phase cannot begin from is refused before anything is flown.
+    /// Exit code 0 if everything held.
+    Mission {
+        #[arg(long, value_enum)]
+        from: Phase,
+        #[arg(long)]
+        save: PathBuf,
     },
     /// List scenarios, by suite.
     List,
@@ -251,6 +262,7 @@ fn real_main() -> Result<bool> {
             ksp_harness::flight::keep_ground(&journals)?;
             Ok(true)
         }
+        Command::Mission { from, save } => mission::fly_from(from, &save),
         Command::List => {
             let mut all: Vec<_> = scenarios::all().into_iter().collect();
             // By suite, each where its first scenario stands.
@@ -263,7 +275,7 @@ fn real_main() -> Result<bool> {
                     println!("\n{suite}");
                 }
                 let runs_in = match s.run {
-                    Run::Flight(_) => " [no KSP needed]",
+                    Run::Flight(_) | Run::Mission(_) => " [no KSP needed]",
                     Run::Ksp(_) => "",
                 };
                 let blocked = s.blocked_by.map_or(String::new(), |issue| format!(" [blocked by #{issue}]"));
