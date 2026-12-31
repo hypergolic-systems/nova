@@ -137,11 +137,17 @@ const BRAKE_SHARE: f64 = 0.8;
 /// stops its fall on this share of what the thrust has over the weight: the
 /// sideways speed and the turn upright want the rest. A half is a guess.
 const STAND_UP_SHARE: f64 = 0.5;
+/// How fast a vessel is taken to turn upright, rad/s: a guess, and a slow
+/// one (a quarter turn in 3 s), for a doubt is to be said too soon rather
+/// than too late.
+const TURNS_UP: f64 = 0.5;
 /// What a thrust with next to nothing over the weight is taken to have, as
 /// a share of the weight: a fall is planned on something.
 const LEAST_OVER: f64 = 0.01;
 /// A braking is flown ahead in steps that change its speed by this share at
-/// most; and in no more of them than this, by when it is not coming down.
+/// most: steps of half that changed what a landing cost by 3 m/s at most, and
+/// each new state puts right what they got wrong. It takes some fifty of them
+/// from orbital speed; after this many it is not coming down at all.
 const BRAKE_STEP: f64 = 0.1;
 const BRAKE_STEPS: usize = 1000;
 /// Halvings of the throttle's range: to a thousandth, finer than anything it
@@ -156,6 +162,8 @@ const RECKONED_EVERY: f64 = 1.0;
 /// to take over: it takes that out in seconds, with the little it may lean.
 const BRAKED_HEIGHT: f64 = 5.0;
 const BRAKED_SPEED: f64 = 0.5;
+/// And turning no faster than this, rad/s: about what it may lean, a second.
+const BRAKED_TURN: f64 = 0.1;
 
 /// A program under way.
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +193,8 @@ struct Braking {
     /// It has begun; and has slowed so far that it stands up.
     begun: bool,
     standing: bool,
+    /// It stands up early: against its speed it would have met the ground.
+    saving: bool,
     /// The engines lit are too weak for it.
     weak: bool,
 }
@@ -358,7 +368,23 @@ impl Stopping {
         true
     }
 
-    /// The least share of full thrust that does; 1 if none does.
+    /// Whether it surely stops the fall above `ground`, which is `rising`
+    /// (m/s) under it, when that comes first: with [`BRAKE_SHARE`] of its
+    /// thrust, once it has turned up from `off` (rad) away. The speed
+    /// sideways holds it up a little too.
+    fn catches(&self, at: Vec3d, v: Vec3d, rising: f64, off: f64, ground: f64) -> bool {
+        let r = at.norm();
+        let up = at / r;
+        let down = rising - v.dot(up);
+        let weight = self.body.mu / (r * r) - sideways(v, up).norm_squared() / r;
+        let over = BRAKE_SHARE * self.most - weight;
+        let turning = off / TURNS_UP;
+        let (then, fallen) = (down + weight * turning, (down + weight * turning / 2.0) * turning);
+        over > 0.0 && fallen + then.max(0.0).powi(2) / (2.0 * over) < r - ground
+    }
+
+    /// The least share of full thrust that stops it no lower than `floor`,
+    /// held against its speed; 1 if none does.
     fn share(&self, at: Vec3d, v: Vec3d, floor: f64) -> f64 {
         let (mut low, mut high) = (0.0, 1.0);
         for _ in 0..THROTTLE_HALVINGS {
@@ -372,11 +398,14 @@ impl Stopping {
         high
     }
 
-    /// When a vessel that coasts from `s` has to begin, UT.
+    /// When a vessel that coasts from `s` has to begin, UT: not before it
+    /// falls, if it still rises.
     fn begins(&self, s: &VesselState, floor: f64) -> f64 {
         let Some(orbit) = orbit_of(s) else { return s.ut };
-        let Some(there) = kepler::radius_crossing(s.body.mu, &orbit, floor, false, s.ut) else { return s.ut };
-        let (mut early, mut late) = (s.ut, there);
+        let rises = s.mass_velocity().dot(s.up()) > 0.0;
+        let mut early = if rises { plan::next_apoapsis(s.body.mu, &orbit, s.ut).unwrap_or(s.ut) } else { s.ut };
+        // Not up to the height: as soon as it falls.
+        let Some(mut late) = kepler::radius_crossing(s.body.mu, &orbit, floor, false, early) else { return early };
         for _ in 0..COAST_HALVINGS {
             let middle = (early + late) / 2.0;
             let stops = kepler::state_at(s.body.mu, &orbit, middle).is_some_and(|(r, v)| {
@@ -392,9 +421,16 @@ impl Stopping {
     }
 }
 
-/// The orbit its centre of mass is on.
+/// The orbit its centre of mass is on. One straight up or down has no
+/// elements, and near it they are no good: it is given 1 m/s sideways, which
+/// changes nothing that is read from it by as much as a second.
 fn orbit_of(s: &VesselState) -> Option<OrbitalElements> {
-    let (r, v) = (s.mass_position(), s.mass_velocity());
+    let (r, mut v) = (s.mass_position(), s.mass_velocity());
+    if sideways(v, s.up()).norm() < 1.0 {
+        let up = s.up();
+        let any = if up.z.abs() < 0.5 { Vec3d::new(0.0, 0.0, 1.0) } else { Vec3d::new(1.0, 0.0, 0.0) };
+        v = up * v.dot(up) + up.cross(any).normalize();
+    }
     kepler::from_state(s.body.mu, [r.x, r.y, r.z], [v.x, v.y, v.z], s.ut)
 }
 
@@ -679,15 +715,12 @@ impl Guidance {
             }
             Program::Brake { height } => {
                 let floor = standing(now) + height;
-                // One that goes straight up or down has no elements, and
-                // comes down.
-                if let Some(orbit) = orbit_of(now) {
-                    let leaving = !kepler::closed(&orbit) && now.mass_velocity().dot(now.up()) > 0.0;
-                    if kepler::periapsis(&orbit) > floor || leaving {
-                        return None;
-                    }
+                let orbit = orbit_of(now)?;
+                let leaving = !kepler::closed(&orbit) && now.mass_velocity().dot(now.up()) > 0.0;
+                if kepler::periapsis(&orbit) > floor || leaving {
+                    return None;
                 }
-                brake = Some(Braking { begins: now.ut, reckoned: f64::NEG_INFINITY, begun: false, standing: false, weak: false });
+                brake = Some(Braking { begins: now.ut, reckoned: f64::NEG_INFINITY, begun: false, standing: false, saving: false, weak: false });
                 // Set as it begins: a coast is as long as it is.
                 f64::INFINITY
             }
@@ -973,21 +1006,38 @@ impl Guidance {
         brake.standing |= over.norm() <= stopping.slow;
         if !brake.standing {
             let share = stopping.share(at, v, floor);
-            brake.weak |= share >= 1.0 && !stopping.stops_above(at, v, 1.0, ground);
-            return Some(Aim::Thrust { direction, newtons: share * acting.thrust.norm(), turning: Vec3d::ZERO });
+            if share < 1.0 || stopping.stops_above(at, v, 1.0, ground) {
+                return Some(Aim::Thrust { direction, newtons: share * acting.thrust.norm(), turning: Vec3d::ZERO });
+            }
+            // Held up first, it has longer to lose its speed in: it stands
+            // up now, and for good, so as not to go to and fro.
+            (brake.standing, brake.saving) = (true, true);
+        }
+        let mut follows = 0.0;
+        brake.saving &= over.norm() > stopping.slow;
+        if brake.saving {
+            // Ground that has been rising is taken to go on.
+            let rising = self.lately.first().filter(|s| s.ut < now.ut).map_or(0.0, |s| (now.ground - s.ground) / (now.ut - s.ut)).max(0.0);
+            brake.weak |= !stopping.catches(at, v, rising, angle(points(acting), up), ground);
+            // It climbs with it, the more the nearer it is.
+            follows = rising * ((floor - at.norm()) / height).clamp(0.0, 1.0);
         }
         let still = now.ground_velocity().norm() < BRAKED_SPEED && angle(points(now), now.up()) < self.limits.max_lean;
-        if still && (now.height() - height).abs() < BRAKED_HEIGHT {
+        let steady = now.angular_velocity.norm() < BRAKED_TURN;
+        if still && steady && (now.height() - height).abs() < BRAKED_HEIGHT {
             return None;
         }
         let left = at.norm() - floor;
         let climbing = over.dot(up);
-        let up_by = if left > 0.0 {
+        let (speed, slowing) = if left > 0.0 {
             let (speed, slowing) = stopping.fall(left);
-            CLIMB_GAIN * (-speed - climbing) + slowing
+            (-speed, slowing)
         } else {
-            self.climb_at(acting, self.to_height(acting, height))
+            // Its weight stops a climb.
+            let stop = (2.0 * STOP_SHARE * acting.body.gravity(at).norm() * -left).sqrt();
+            ((HEIGHT_GAIN * -left).min(stop), 0.0)
         };
+        let up_by = CLIMB_GAIN * (speed + follows - climbing) + slowing;
         let (lift, aside) = self.push(acting, up_by, sideways(over, up) * -DRIFT_GAIN);
         // Holding it up comes first.
         let lift = lift.min(stopping.most);

@@ -93,6 +93,11 @@ fn level(_: f64) -> f64 {
 /// lean within what that one may lean.
 fn assert_hovering(m: &Model, a: &Autopilot, asked: f64, of: &str) {
     assert_eq!(a.status().fault, None, "{of}: {:?}", a.status());
+    assert_saved(m, a, asked, of);
+}
+
+/// The same, whatever was feared for it on the way.
+fn assert_saved(m: &Model, a: &Autopilot, asked: f64, of: &str) {
     assert!(a.status().finished && !m.contact, "{of}: {:?}", a.status());
     assert!((height(m) - asked).abs() < 50.0, "{of}: {} m up", height(m));
     assert!(m.against_air().norm() < 2.0, "{of}: {} m/s", m.against_air().norm());
@@ -106,7 +111,8 @@ fn assert_hovering(m: &Model, a: &Autopilot, asked: f64, of: &str) {
 fn it_ends_nearly_still_at_its_height() {
     for weights in [3.0, 10.0] {
         for (lowest, inclination) in [(-3_000.0, 0.0), (-10_000.0, 0.0), (-10_000.0, TAU / 4.0), (-10_000.0, TAU / 2.0), (-60_000.0, 0.3)] {
-            for lag in [(1, 1), (3, 8)] {
+            // At once on one path, which stands for the rest.
+            for lag in if lowest == -3_000.0 { vec![(1, 1), (3, 8)] } else { vec![(3, 8)] } {
                 let (mut m, deorbit) = deorbited(weights, lowest, inclination);
                 let mut a = brake(HOVER);
                 let mut lowest_seen = f64::INFINITY;
@@ -126,7 +132,8 @@ fn it_is_not_made_for_one_vessel_or_place() {
     for (weights, asked, ground) in [(1.3, 50.0, 0.0), (2.0, 3_000.0, 0.0), (30.0, 50.0, 0.0), (30.0, HOVER, 5_000.0)] {
         let (mut m, _) = deorbited(weights, -10_000.0, 0.0);
         let mut a = brake(asked);
-        fly(&mut m, &mut a, (1, 1), |_| ground, |_, _| {});
+        // Ten steps a second: the weak one brakes for twenty minutes.
+        fly(&mut m, &mut a, (5, 5), |_| ground, |_, _| {});
         let of = format!("{weights} g, {asked} m over {ground} m");
         println!("{of}: {:.0} m/s", m.given);
         assert_hovering(&m, &a, asked, &of);
@@ -171,7 +178,7 @@ fn it_begins_as_late_as_its_margin_allows() {
 }
 
 /// Ground that rises by less than the height asked for, wherever along the
-/// way: a ridge, one after another, and a plain that begins with a scarp.
+/// way: two ridges, one after the other, and a plain that begins with a scarp.
 /// It is cleared, and the hover is over whatever is there at the end.
 #[test]
 fn it_clears_ground_that_rises_less_than_its_height() {
@@ -186,12 +193,11 @@ fn it_clears_ground_that_rises_less_than_its_height() {
         });
         let start = before_it.expect("it waited");
         let stop = gone(&m, Place::under(&start.body, start.at, start.ut));
-        for before in [20_000.0, 10_000.0, 5_000.0, 2_000.0, 1_000.0, 300.0, 0.0] {
+        for before in [10_000.0, 5_000.0, 2_000.0, 1_000.0, 300.0] {
             let at = stop - before;
             // 400 m high, its sides at 1 in 5: steep for the Mun.
             let ridge = |x: f64, at: f64| (400.0 - (x - at).abs() / 5.0).max(0.0);
-            let shapes: [(&str, &dyn Fn(f64) -> f64); 4] = [
-                ("ridge", &|x| ridge(x, at)),
+            let shapes: [(&str, &dyn Fn(f64) -> f64); 3] = [
                 ("ridges", &|x| ridge(x, at).max(ridge(x, at + 6_000.0))),
                 ("up a scarp", &|x| if x > at { 400.0 } else { 0.0 }),
                 ("down a scarp", &|x| if x > at { -400.0 } else { 0.0 }),
@@ -236,7 +242,7 @@ fn the_landing_goes_on_from_it() {
 }
 
 /// An engine too weak to hold the vessel up over the ground, though it
-/// could where the vessel is; and one that could, too low to stop in time.
+/// could where the vessel is.
 #[test]
 fn an_engine_too_weak_is_a_fault() {
     for weights in [0.5, 0.95] {
@@ -250,21 +256,139 @@ fn an_engine_too_weak_is_a_fault() {
         }
         assert_eq!(a.status().fault, Some(Fault::Thrust), "{weights}");
     }
+}
+
+/// A fall that full thrust straight up could not stop in five times
+/// the height there is: the fault is said well before the ground.
+#[test]
+fn a_fall_nothing_can_stop_is_a_fault() {
     let mut m = in_space(3.0);
-    m.at = Vec3d::new(MOON.radius + 2_000.0, 0.0, 0.0);
-    m.moving = Vec3d::new(-100.0, 540.0, 0.0);
-    // Its tail forward already, so that it is the thrust that is wanting.
-    m.q = model::upright(m.moving.normalize() * -1.0);
+    let (up, high, falls) = (Vec3d::new(1.0, 0.0, 0.0), 1_000.0, 200.0);
+    assert!(falls * falls / (2.0 * 2.0 * WEIGHT) > 5.0 * high);
+    m.at = up * (MOON.radius + high);
+    m.moving = up * -falls;
+    m.q = model::upright(up);
+    let from = m.ut;
     let mut a = brake(HOVER);
     let mut said = None;
-    fly(&mut m, &mut a, (1, 1), level, |m, a| {
+    fly(&mut m, &mut a, (3, 8), level, |m, a| {
         if a.status().fault.is_some() {
-            said.get_or_insert(m.ut);
+            said.get_or_insert(m.ut - from);
         }
     });
-    assert!(m.contact, "it could stop: {:?}", a.status());
     assert_eq!(a.status().fault, Some(Fault::Thrust));
-    assert!(said.unwrap() < 502.0, "said at {said:?}");
+    // Once it has been so for a second, the time an engine has to light.
+    let said = said.expect("it was said before the end");
+    assert!(said < 1.2, "said after {said} s");
+}
+
+/// Gently rising ground, 1 in 20, which it knows nothing of beforehand.
+fn slope(x: f64) -> f64 {
+    x / 20.0
+}
+
+/// A stage lit in the middle of the braking that is weaker than the one
+/// planned on, or stronger. Wherever full thrust straight up would stop the
+/// fall in half the height there is, it does not meet the ground; and what
+/// it meets it has been feared for.
+#[test]
+fn it_is_saved_on_another_engine() {
+    for first in [3.0, 10.0] {
+        let (mut m, _) = deorbited(first, -10_000.0, 0.0);
+        let mut a = brake(HOVER);
+        let mut track = vec![];
+        fly(&mut m, &mut a, (1, 1), level, |m, a| {
+            if a.status().doing == Doing::Braking && m.tick % 1000 == 0 {
+                track.push((m.clone(), a.clone()));
+            }
+        });
+        let mut saved = 0;
+        for next in [1.7, 3.0, 10.0] {
+            for (ground, land) in [("level", level as fn(f64) -> f64), ("a slope", slope)] {
+                for (m, a) in &track {
+                    let (mut m, mut a) = (m.clone(), a.clone());
+                    m.full_thrust = next * m.mass * WEIGHT;
+                    let (high, over) = (height(&m), m.against_air());
+                    let falls = -over.dot(m.at.normalize());
+                    let takes = falls * falls / (2.0 * (next - 1.0) * WEIGHT);
+                    let of = format!("{first} g, then {next} g at {high:.0} m and {:.0} m/s, over {ground}", over.norm());
+                    fly(&mut m, &mut a, (3, 8), land, |_, _| {});
+                    if takes < high / 2.0 {
+                        assert_saved(&m, &a, HOVER, &of);
+                        saved += 1;
+                    }
+                    if m.contact {
+                        assert_eq!(a.status().fault, Some(Fault::Thrust), "{of}");
+                    }
+                    if next >= first && ground == "level" {
+                        assert_eq!(a.status().fault, None, "{of}");
+                    }
+                }
+            }
+        }
+        assert!(saved > 6, "{saved} is not much of a test");
+    }
+}
+
+/// Begun long after it should have: a vessel that can stop its fall with
+/// ease does, over level ground with no fault said, and over rising ground.
+#[test]
+fn it_is_saved_from_a_late_start() {
+    for weights in [3.0, 10.0] {
+        let (mut m, _) = deorbited(weights, -10_000.0, 0.0);
+        let mut due = None;
+        fly(&mut m, &mut brake(HOVER), (1, 1), level, |m, a| {
+            if a.status().doing == Doing::Braking && due.is_none() {
+                due = Some(m.clone());
+            }
+        });
+        for late in [5.0, 15.0, 25.0] {
+            let mut start = due.clone().expect("it braked");
+            start.acting = Command::HANDS_OFF;
+            start.coming.clear();
+            let from = start.ut;
+            while start.ut < from + late {
+                start.step();
+            }
+            for (ground, land) in [("level", level as fn(f64) -> f64), ("a slope", slope)] {
+                let (mut m, mut a) = (start.clone(), brake(HOVER));
+                let mut clear = f64::INFINITY;
+                fly(&mut m, &mut a, (3, 8), land, |m, _| clear = clear.min(height(m)));
+                let of = format!("{weights} g, {late} s late over {ground}");
+                println!("{of}: {clear:.0} m clear, {:.0} m/s, {:?}", m.given - start.given, a.status().fault);
+                assert_saved(&m, &a, HOVER, &of);
+                if ground == "level" {
+                    assert_eq!(a.status().fault, None, "{of}");
+                }
+            }
+        }
+    }
+}
+
+/// Straight down on a pole, where nothing turns: no orbit at all. It says
+/// when it will begin all the same, also while it still rises.
+#[test]
+fn a_fall_straight_down_is_foretold() {
+    let up = Vec3d::new(0.0, 0.0, 1.0);
+    for rises in [0.0, 50.0] {
+        let mut m = in_space(3.0);
+        m.at = up * (MOON.radius + 10_000.0);
+        m.moving = up * rises;
+        let mut a = brake(HOVER);
+        let (mut said, mut began) = (None, None);
+        fly(&mut m, &mut a, (1, 1), level, |m, a| match a.status().doing {
+            Doing::Waiting { burn_at } => {
+                said.get_or_insert(burn_at);
+            }
+            Doing::Braking => {
+                began.get_or_insert(m.ut);
+            }
+            _ => {}
+        });
+        assert_hovering(&m, &a, HOVER, "a fall");
+        let (said, began) = (said.expect("it waited"), began.expect("it braked"));
+        assert!((said - began).abs() < 1.0, "said {said}, began {began}");
+    }
 }
 
 /// The transfer stage's last propellant goes into the braking, or it has

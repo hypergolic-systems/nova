@@ -106,7 +106,8 @@ pub enum Program {
     /// ([`Doing::Waiting`] says until when, so that the caller may warp near
     /// there), brakes against its speed over the turning ground, and stands
     /// up over the last seconds. Done within 5 m of the height, slower than
-    /// 0.5 m/s, and leaning no more than [`Limits::max_lean`], for a
+    /// 0.5 m/s, hardly turning and leaning no more than
+    /// [`Limits::max_lean`], for a
     /// [`Program::Translate`] or [`Program::Descend`] to go on from. The
     /// limits' speeds and accelerations do not hold it.
     ///
@@ -121,9 +122,22 @@ pub enum Program {
     /// has crossed before it. It may hit what rises by more: ask for a
     /// height above the relief along the way, valleys counted.
     ///
-    /// Too weak to hold the vessel up at the end, or to stop it above the
-    /// ground, the engines are a [`Fault::Thrust`]. A stage that runs dry is
-    /// said to be ([`Status::spent`]), and the next one brakes on.
+    /// Where full thrust against the speed would no longer stop it above the
+    /// ground (it begins late, the next stage is weaker, the ground rises
+    /// faster than it can follow), it stands up early instead, for good: it
+    /// holds itself up first, climbing with ground that rises, and gives
+    /// what thrust is left to its speed sideways. That costs more, and the
+    /// path may then pass lower over the ground than is said above.
+    ///
+    /// The engines are a [`Fault::Thrust`] when for a second they have been
+    /// too weak to hold the vessel up at the end, or, standing up early, not
+    /// sure to stop its fall before the ground: with 0.8 of their thrust,
+    /// and the ground going on rising as it does. So it means that this may
+    /// not end well. A vessel that leaves the plan with thrust to spare has
+    /// no fault; one that had it keeps it, though it is saved in the end.
+    ///
+    /// A stage that runs dry is said to be ([`Status::spent`]), and the next
+    /// one brakes on.
     Brake { height: f64 },
 }
 
@@ -205,9 +219,9 @@ pub enum Doing {
     Landing,
     Resting,
     /// Pointing along a maneuver, or against the speed to brake from, and
-    /// waiting; the burn starts at this UT. A braking's is worked out again
-    /// every second, over the ground then beneath the vessel: higher ground
-    /// ahead makes it earlier.
+    /// waiting; the burn starts at this UT. A braking's, never before the
+    /// vessel falls, is worked out again every second, over the ground then
+    /// beneath the vessel: higher ground ahead makes it earlier.
     Waiting { burn_at: f64 },
     /// Burning; this much change of velocity is left, m/s.
     Burning { left: f64 },
@@ -229,8 +243,8 @@ pub enum Fault {
     /// second, or time ran backwards (another timeline). Hands off, for
     /// good: it flies blind. A shorter spell repeats the last command.
     State,
-    /// The engines cannot hold the vessel up (none lit, none left), or not
-    /// stop it above the ground; or, in an ascent, a maneuver or a braking,
+    /// The engines cannot hold the vessel up (none lit, none left), or may
+    /// not stop a braking's fall before the ground; or, in an ascent, a maneuver or a braking,
     /// there has been no thrust for the 5 s a caller has to stage in. The
     /// guidance goes on, with what thrust there is.
     Thrust,
