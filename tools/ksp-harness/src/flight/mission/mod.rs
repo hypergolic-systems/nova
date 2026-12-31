@@ -135,8 +135,11 @@ impl<'a> Mission<'a> {
     pub(super) fn start(report: &'a mut Report, data: &Path) -> Result<Mission<'a>> {
         let flown = Lockstep::on_novas_ground(data, &[])?;
         let mut catalog = Catalog::from_dirs(None, &[repository().join("data"), extracted_nodes()]);
-        // The parts' shapes, as the server is told of them.
-        catalog.take_geometry(&geometry::stock_parts_report()).map_err(|e| anyhow::anyhow!("the parts' shapes: {e}"))?;
+        // The parts' shapes, as the server is told of them: by the client as
+        // it connects, and then by this.
+        for told in [geometry::geometry_report(), geometry::stock_parts_report()] {
+            catalog.take_geometry(&told).map_err(|e| anyhow::anyhow!("the parts' shapes: {e}"))?;
+        }
         let mut bodies = flown.client.bodies.bodies().to_vec();
         nova_server::catalog::with_air(&mut bodies, &catalog);
         let grounds = made_ground::planets(&mut bodies);
@@ -345,10 +348,14 @@ impl<'a> Mission<'a> {
         self.timed(|c| c.set_warp(rate)).map(drop)
     }
 
-    /// Fire the next stage, whatever it is.
+    /// Fire the next stage, whatever it is. The foot of what it drops is not
+    /// the vessel's any more.
     fn fire(&mut self) -> Result<()> {
-        let ut = self.ut()?;
+        let (ut, separations) = (self.ut()?, self.flown.client.separations.len());
         let s = self.timed(|c| c.stage())?;
+        if self.flown.client.separations.len() != separations {
+            self.foot = None;
+        }
         self.report.step(format!("  a stage fired at {ut:.2} s, answered in {:.1} ms", s * 1e3));
         Ok(())
     }

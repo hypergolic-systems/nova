@@ -354,10 +354,9 @@ fn down(m: &mut Mission) -> Result<Down> {
     let fired: Vec<_> = m.flown.client.active().context("no vessel is flown")?.parts.iter().filter(|p| stages[0].parts.contains(&p.id)).collect();
     let impulse: f64 = fired.iter().filter_map(|p| m.catalog.part(&p.name)?.decoupler.as_ref()).map(|d| d.ejection_impulse).sum();
     let parted = m.flown.client.separations.len();
+    // Its height from here on is its root part's, as the server has it for
+    // the parachute.
     m.fire()?;
-    // The lander's foot is not the pod's, whose height is its root part's, as
-    // the server has it for the parachute.
-    m.foot = None;
     let alone = m.ut()?;
     m.tick(&Command::HANDS_OFF)?;
     let ours = m.vessel();
