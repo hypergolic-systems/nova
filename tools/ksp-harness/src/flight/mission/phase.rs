@@ -143,10 +143,17 @@ pub fn flying(bodies: &Ephemeris, body: &nova_sim::Body, r: Vec3d, v: Vec3d, ut:
     path.extend(bodies, ut);
     let falls_to_mun = body.id == mun.id && !kepler::closed(&orbit) && r.dot(v) < 0.0;
     let air = kerbin.radius + atmosphere_depth(kerbin);
+    // Its first way down into the air. The path goes on as if there were
+    // none, and may well meet the Mun after it.
+    let dips = path.patches.iter().find_map(|p| {
+        let down = kepler::radius_crossing(kerbin.mu, &p.orbit.elements, air, false, p.start);
+        down.filter(|ut| p.orbit.body == kerbin.id.0 && *ut < p.end)
+    });
+    let mun_at = path.patches.iter().skip(1).find(|p| p.orbit.body == mun.id.0).map(|p| p.start);
     Ok(Where::Flying {
         periapsis: kepler::periapsis(&orbit) - body.radius,
         apoapsis: kepler::apoapsis(&orbit) - body.radius,
-        meets_mun: falls_to_mun || path.patches.iter().skip(1).any(|p| p.orbit.body == mun.id.0),
+        meets_mun: falls_to_mun || mun_at.is_some_and(|at| dips.is_none_or(|ut| at < ut)),
         meets_air: path.patches.iter().any(|p| p.orbit.body == kerbin.id.0 && kepler::periapsis(&p.orbit.elements) < air),
     })
 }
@@ -224,6 +231,33 @@ mod tests {
         assert!(ways.contains(&&[Phase::Capture][..]) && ways.contains(&&[Phase::Transfer][..]), "{ways:?}");
         let round = (mu / low).sqrt();
         assert_eq!(begins("Kerbin", Vec3d::new(low, 0.0, 0.0), Vec3d::new(0.0, round, 0.0)), [Phase::Transfer]);
+    }
+
+    /// On its way down from the Mun's distance into the air, wherever the Mun
+    /// is when it would be out there again: the air is first.
+    #[test]
+    fn a_path_down_into_the_air_begins_home_though_the_mun_is_beyond() {
+        let bodies = Ephemeris::new(nova_sim::fixtures::kerbol_bodies());
+        let get = |name: &str| bodies.bodies().iter().find(|b| b.name == name).unwrap().clone();
+        let (kerbin, mun) = (get("Kerbin"), get("Mun"));
+        let (high, low) = (0.7 * mun.orbit.unwrap().semi_major_axis, kerbin.radius + 30e3);
+        let far = mun.orbit.unwrap().semi_major_axis;
+        let speed = |r: f64| (kerbin.mu * (2.0 / r - 2.0 / (low + far))).sqrt();
+        let across = speed(low) * low / high;
+        let down = (speed(high).powi(2) - across.powi(2)).sqrt();
+        for i in 0..36 {
+            let (s, c) = (f64::from(i) * std::f64::consts::TAU / 36.0).sin_cos();
+            let (out, along) = (Vec3d::new(c, s, 0.0), Vec3d::new(-s, c, 0.0));
+            let begins = begins("Kerbin", out * high, along * across - out * down);
+            // Or the Mun is in the way.
+            assert!(begins == [Phase::Home] || begins == [Phase::Capture] && close(&bodies, &mun, out * high), "{i}: {begins:?}");
+        }
+    }
+
+    /// Within twice the Mun's sphere of it now.
+    fn close(bodies: &Ephemeris, mun: &nova_sim::Body, at: Vec3d) -> bool {
+        let (m, _) = nova_server::trajectory::body_state(bodies, mun, 0.0);
+        (Vec3d::new(m[0], m[1], m[2]) - at).norm() < 2.0 * mun.soi_radius
     }
 
     #[test]

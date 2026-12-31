@@ -4,7 +4,7 @@
 //! it ([`crate::scenario::Report::judge`]).
 
 use nova_autopilot::Vec3d;
-use nova_proto::topics as tp;
+use nova_proto::{realtime as rp, topics as tp};
 use nova_sim::kepler;
 use nova_sim::orbit::OrbitalElements;
 use std::collections::BTreeSet;
@@ -95,16 +95,17 @@ pub fn propellant(b: &Burn) -> (bool, String) {
 }
 
 /// The stretch at `body` of a path of the server's that comes there before
-/// anything else.
-pub fn passes(path: &[tp::OrbitPatch], body: u32) -> Option<&tp::OrbitPatch> {
+/// anything else, by the `end` of where it is now: an encounter with a moon,
+/// or an escape from one.
+pub fn passes(path: &[tp::OrbitPatch], end: tp::PatchEnd, body: u32) -> Option<&tp::OrbitPatch> {
     let [now, next, ..] = path else { return None };
-    (now.end() == tp::PatchEnd::Encounter && now.next_body == body && next.body == body).then_some(next)
+    (now.end() == end && now.next_body == body && next.body == body).then_some(next)
 }
 
 /// The server's path comes to `body`, with the periapsis `planned` there, m
 /// over the body's radius.
-pub fn passage(path: &[tp::OrbitPatch], body: u32, planned: Option<f64>, within: f64) -> (bool, String) {
-    match (passes(path, body), planned) {
+pub fn passage(path: &[tp::OrbitPatch], end: tp::PatchEnd, body: u32, planned: Option<f64>, within: f64) -> (bool, String) {
+    match (passes(path, end, body), planned) {
         (Some(p), Some(planned)) => (
             (p.periapsis - planned).abs() <= within,
             format!("the server's path comes to body {body} {:.3} km up, the plan's of the same path {:.3} km, within {:.1} km", p.periapsis / 1e3, planned / 1e3, within / 1e3),
@@ -200,6 +201,26 @@ pub fn ticks(took: &[(f64, f64)], again: &[(f64, f64)]) -> (bool, String) {
     (stalls.is_empty(), what)
 }
 
+/// A vessel that nothing pushed on is at `ut` where its orbit `path` has it,
+/// within `within` m.
+pub fn followed(mu: f64, path: &OrbitalElements, ut: f64, at: Vec3d, velocity: Vec3d, within: f64) -> (bool, String) {
+    let Some((r, v)) = kepler::state_at(mu, path, ut) else { return (false, format!("its path has no place at {ut:.1} s")) };
+    let off = (at - Vec3d::new(r[0], r[1], r[2])).norm();
+    (off <= within, format!("hands off it follows its path: at {ut:.1} s it is {off:.0} m from where that has it, at most {within:.0}, at {:.0} m/s for {:.0}", velocity.norm(), v[0].hypot(v[1]).hypot(v[2])))
+}
+
+/// The journal of a flight that ended with the snapshot `flown` ends, run
+/// `again`, with the same one, to the bit.
+pub fn replayed(flown: &rp::Snapshot, again: Option<&rp::Snapshot>) -> (bool, String) {
+    let Some(again) = again else { return (false, "the flight's journal replays to no snapshot at all".to_string()) };
+    let at = format!("the flight ended at tick {}, {} s", flown.tick, flown.ut);
+    if again == flown {
+        return (true, format!("{at}, and its journal replays to the same last snapshot"));
+    }
+    let place = |s: &rp::Snapshot| s.vessels.iter().map(|m| (m.vessel, m.position)).collect::<Vec<_>>();
+    (false, format!("{at}, and its journal replays to another last snapshot, tick {}, {} s: {:?}, not {:?}", again.tick, again.ut, place(again), place(flown)))
+}
+
 /// A world by the server's own account, as far as a flight goes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
@@ -287,6 +308,24 @@ mod tests {
     }
 
     #[test]
+    fn a_vessel_left_alone_is_where_its_path_has_it() {
+        let mu = 3.5316e12;
+        let el = round(630e3, 12_000e3, 0.1, 2.0);
+        let of = |ut: f64| {
+            let (r, v) = kepler::state_at(mu, &el, ut).unwrap();
+            (Vec3d::new(r[0], r[1], r[2]), Vec3d::new(v[0], v[1], v[2]))
+        };
+        let ((from, _), (at, v)) = (of(1_000.0), of(1_400.0));
+        assert!(followed(mu, &el, 1_400.0, at, v, 1e3).0);
+        assert!(!followed(mu, &el, 1_400.0, at + v.normalize() * 1.1e3, v, 1e3).0, "ahead of it");
+        // Held over one place of a body that turns once in six hours.
+        let turned = 400.0 * std::f64::consts::TAU / 21_549.0;
+        let (s, c) = turned.sin_cos();
+        let held = Vec3d::new(c * from.x - s * from.y, s * from.x + c * from.y, from.z);
+        assert!(!followed(mu, &el, 1_400.0, held, v, 1e3).0, "it hung where it was");
+    }
+
+    #[test]
     fn a_burn_is_held_to_the_rocket_equation() {
         let ve = 3089.0;
         let burn = |change: f64, share: f64| {
@@ -312,14 +351,17 @@ mod tests {
     fn a_path_is_judged_by_where_it_comes_first_and_how_low() {
         use tp::PatchEnd::{Encounter, Escape, Horizon};
         let to_mun = path(Encounter, &[(1, 100e3), (2, 30.4e3), (1, 9e6)]);
-        assert!(passage(&to_mun, 2, Some(30e3), 1e3).0);
-        assert!(!passage(&to_mun, 2, Some(29e3), 1e3).0, "1.4 km off");
-        assert!(!passage(&to_mun, 2, None, 1e3).0, "the plan does not come there");
-        assert!(!passage(&to_mun, 3, Some(30e3), 1e3).0, "another body");
+        assert!(passage(&to_mun, Encounter, 2, Some(30e3), 1e3).0);
+        assert!(!passage(&to_mun, Encounter, 2, Some(29e3), 1e3).0, "1.4 km off");
+        assert!(!passage(&to_mun, Encounter, 2, None, 1e3).0, "the plan does not come there");
+        assert!(!passage(&to_mun, Encounter, 3, Some(30e3), 1e3).0, "another body");
         for other in [path(Encounter, &[(1, 100e3), (3, 30e3), (2, 30e3)]), path(Escape, &[(1, 100e3), (2, 30e3)]), path(Horizon, &[(1, 100e3)]), vec![]] {
-            let (ok, what) = passage(&other, 2, Some(30e3), 1e3);
+            let (ok, what) = passage(&other, Encounter, 2, Some(30e3), 1e3);
             assert!(!ok && what.contains("does not come to body 2"), "{what}");
         }
+        let home = path(Escape, &[(2, 20e3), (1, 30e3)]);
+        assert!(passage(&home, Escape, 1, Some(30e3), 1e3).0);
+        assert!(!passage(&home, Encounter, 1, Some(30e3), 1e3).0, "nothing is met on the way out");
     }
 
     #[test]
@@ -370,6 +412,15 @@ mod tests {
         assert!(ok && what.contains("150 ms, at 1.0 s") && what.contains("0 of them did"), "{what}");
         assert!(!ticks(&took, &[(1.0, 0.002)]).0, "a slow tick with nothing to compare it with is one");
         assert!(!ticks(&[], &[]).0, "nothing timed proves nothing");
+    }
+
+    #[test]
+    fn a_replay_ends_with_the_very_snapshot_or_another() {
+        let at = |x| rp::Snapshot { tick: 9, ut: 0.18, vessels: vec![rp::VesselMotion { vessel: 1, position: Some(rp::Vec3d { x, y: 0.0, z: 0.0 }), ..Default::default() }], ..Default::default() };
+        assert!(replayed(&at(600e3), Some(&at(600e3))).0);
+        assert!(!replayed(&at(600e3), Some(&at(600e3 + 1e-9))).0, "a bit is another");
+        assert!(!replayed(&at(600e3), Some(&rp::Snapshot { tick: 8, ..at(600e3) })).0, "it stops short");
+        assert!(!replayed(&at(600e3), None).0);
     }
 
     #[test]
