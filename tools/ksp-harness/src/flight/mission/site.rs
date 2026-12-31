@@ -170,7 +170,7 @@ fn hollow(terrain: &Terrain, at: V) -> bool {
 }
 
 /// The ground round a place, `radius` m from the body's centre.
-struct Round {
+pub(super) struct Round {
     at: V,
     x: V,
     y: V,
@@ -178,7 +178,7 @@ struct Round {
 }
 
 impl Round {
-    fn new(at: V, radius: f64) -> Round {
+    pub(super) fn new(at: V, radius: f64) -> Round {
         // Turns are counted from the equator's plane, or at the poles,
         // where that is every way, from any.
         let along = cross([0.0, 0.0, 1.0], at);
@@ -187,7 +187,7 @@ impl Round {
     }
 
     /// The place `far` m off over the ground, `turn` of a circle round.
-    fn away(&self, far: f64, turn: f64) -> V {
+    pub(super) fn away(&self, far: f64, turn: f64) -> V {
         let ((s, c), (out, up)) = ((turn * TAU).sin_cos(), (far / self.radius).sin_cos());
         normalize(add(scale(self.at, up), scale(add(scale(self.x, c), scale(self.y, s)), out)))
     }

@@ -20,15 +20,16 @@ use super::ascent::left;
 use super::judge::{self, Aboard, Opening};
 use super::orbit::{self, burn, cost, no_plan, AGREES, TURN_S, WORTH_CORRECTING};
 use super::phase::Phase;
+use super::turn::{self, Kind};
 use super::{Mission, STEADY_TURN};
 use crate::scenario::{Report, Scenario};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use nova_autopilot::moon::{self, Crossing};
 use nova_autopilot::plan::{self, Maneuver};
 use nova_autopilot::{Body, Command, Limits, Place, Program, Vec3d, VesselState};
 use nova_proto::topics::{self as tp, TopicKind};
 use nova_proto::{control as cp, realtime as rp};
-use nova_server::catalog::G0;
+use nova_server::catalog::{ParachuteDef, G0};
 use nova_server::crafts::MUN_ROCKET;
 use nova_server::world::atmosphere_depth;
 use nova_sim::kepler;
@@ -38,7 +39,7 @@ use std::time::Instant;
 
 pub const ALL: &[Scenario] = &[Scenario {
     name: "mission/mun",
-    about: "the whole mission, from the pad to the Mun and home: down under the parachute with its pilot; and beside it the same way home a sixth of a turn further round, so that one is on land and one in the sea",
+    about: "the whole mission, from the pad to the Mun and home: down under the parachute with its pilot; and beside it the same way home turned round Kerbin to where the ground is of the other kind, so that one is on land and one in the sea",
     ..Scenario::mission(|m| {
         m.to_pad(MUN_ROCKET)?;
         super::ascent::ascent(m)?;
@@ -49,8 +50,8 @@ pub const ALL: &[Scenario] = &[Scenario {
         back(m)?;
         let on = down(m)?;
         m.report.step("--- the mission is over");
-        let other = further_round(m)?;
-        let both = [on, other];
+        let other = further_round(m, &on)?;
+        let both = [on.situation, other.situation];
         m.report.judge(both.contains(&tp::Situation::Landed) && both.contains(&tp::Situation::Splashed), format!("of the two ways home one is on land and one in the sea: {both:?}"));
         Ok(())
     })
@@ -92,11 +93,9 @@ const POINTS: f64 = 2.0 * std::f64::consts::PI / 180.0;
 /// Falling with nothing to push it, it is this near where its path has it, m:
 /// half a second of its way as it comes to the air. The physics it flies in
 /// before and after a warp steps it some metres off in as many seconds as
-/// that lasts.
+/// that lasts. And it is as near as fast as would take it no farther off in
+/// the time it has fallen so, or is yet to.
 const ON_PATH: f64 = 1_000.0;
-/// And this near as fast, m/s: what would take it that far off in the time it
-/// is alone.
-const ASTRAY: f64 = ON_PATH / ALONE_S;
 /// The load on the pilot is under this, g. The design has a pod like this
 /// one, aimed as low, live through about 10 with its canopy armed in space
 /// (docs/superpowers/specs/2026-12-30-mun-mission-design.md, The
@@ -105,9 +104,9 @@ const BEARS: f64 = 10.0;
 /// The parachute is armed under this speed through the air, m/s: the plan's
 /// figure (docs/superpowers/plans/2026-12-30-mun-mission.md, Task 10). The
 /// air presses with the 20 kPa that tear it off at this speed where it is
-/// denser than 0.64 kg/m³, under 5 km. On the pod's blunt end, 1.2 m² for its
-/// tonne, that would be 2.5 g: it is not so low and still so fast, unless it
-/// came in far steeper than it is aimed.
+/// denser than 0.64 kg/m³, under 5 km. On the pod's blunt end alone, 1.2 m²,
+/// that is more than twice its weight: a pod so low has long slowed to where
+/// the two are equal, unless it came in far steeper than it is aimed.
 const ARMED_UNDER: f64 = 250.0;
 /// From the air's edge to the ground, s, at most: three minutes through the
 /// upper air, five from 18 km under a reefed canopy, two from 1 km under the
@@ -116,11 +115,10 @@ const ARMED_UNDER: f64 = 250.0;
 const DOWN_WITHIN_S: f64 = 1_200.0;
 /// The fastest it may touch, m/s. The canopy brings its rated tonne down at 8
 /// at the sea, and as air thins to two thirds, 4 km up, at 10. The pod
-/// breaks at 14.
+/// breaks at 14. On ground higher than that a touch faster than this says
+/// that the way home ends where its canopy is too small for it, though all of
+/// it worked: that is no way home to fly, and fails as it should.
 const TOUCHES_UNDER: f64 = 10.0;
-/// How much further round the second way home is, degrees: far enough for
-/// other ground.
-const FURTHER: f64 = 60.0;
 
 pub fn back(m: &mut Mission) -> Result<()> {
     m.begin(Phase::Return)?;
@@ -287,8 +285,45 @@ fn pressure(s: &VesselState, motion: &rp::VesselMotion) -> f64 {
     0.5 * f64::from(motion.air_density) * s.ground_velocity().norm_squared()
 }
 
-/// The phase [`Phase::Home`], and what the pod came down on.
-fn down(m: &mut Mission) -> Result<tp::Situation> {
+/// How a way home ended.
+struct Down {
+    situation: tp::Situation,
+    at: Place,
+    /// How far from there the same way turned round Kerbin may end, m
+    /// ([`strays`]).
+    strays: f64,
+    /// The highest ground to look for one on, m over the sea ([`highest`]).
+    highest: f64,
+}
+
+/// How far apart two ways home may end that are one path but for a turn about
+/// the axis, m, after `way` m through the air, come into at `slope` rad below
+/// level. Each may lie [`ON_PATH`] off its path, and one that much higher or
+/// lower meets the same air farther on or sooner, by that over the slope's
+/// sine. And each pod is let go pointing within [`POINTS`] of the way it has
+/// come, and is not held after: the air's force on it, which acts along all
+/// the way there, is turned aside by no more than its nose is.
+fn strays(way: f64, slope: f64) -> f64 {
+    2.0 * (way * POINTS.tan() + ON_PATH / slope.sin())
+}
+
+/// How fast a pod of `mass` kg hangs under its whole canopy, m/s, in air of
+/// `density` kg/m³.
+fn hangs(mass: f64, chute: &ParachuteDef, gravity: f64, density: f64) -> f64 {
+    (2.0 * mass * gravity / (density * chute.canopy_area_m2 * chute.drag_coefficient)).sqrt()
+}
+
+/// The highest ground such a pod touches with room under [`TOUCHES_UNDER`],
+/// m over the sea: where thinner air has taken half of the room there is at
+/// the sea, to 100 m. The other half is for what a canopy at its steady speed
+/// leaves out. Below 0 there is none.
+fn highest(hangs: impl Fn(f64) -> f64) -> f64 {
+    let most = (hangs(0.0) + TOUCHES_UNDER) / 2.0;
+    (0..).map(|i| f64::from(i) * 100.0).take_while(|h| hangs(*h) <= most.min(TOUCHES_UNDER)).last().unwrap_or(-1.0)
+}
+
+/// The phase [`Phase::Home`], and how it ended.
+fn down(m: &mut Mission) -> Result<Down> {
     m.begin(Phase::Home)?;
     let kerbin = orbit::body(m, "Kerbin")?;
     let (body, air) = (Body::of(&kerbin), atmosphere_depth(&kerbin));
@@ -308,7 +343,7 @@ fn down(m: &mut Mission) -> Result<tp::Situation> {
     // Turning pushes it nowhere: it is the wheels that turn it, and no engine
     // burns.
     let s = m.state()?;
-    let (ok, what) = judge::followed(kerbin.mu, &begun, s.ut, (s.mass_position(), s.mass_velocity()), (ON_PATH, ASTRAY));
+    let (ok, what) = judge::followed(kerbin.mu, &begun, s.ut, (s.mass_position(), s.mass_velocity()), (ON_PATH, ON_PATH / (enters - s.ut)));
     m.report.judge(ok, format!("before the pod is let go, {what}"));
     let together = s.mass;
 
@@ -330,7 +365,7 @@ fn down(m: &mut Mission) -> Result<tp::Situation> {
     let parts = m.flown.client.active().context("no vessel is flown")?.parts.clone();
     let chutes: Vec<u32> = parts.iter().filter(|p| m.catalog.part(&p.name).is_some_and(|d| d.parachute.is_some())).map(|p| p.id).collect();
     let [chute] = chutes[..] else { bail!("the pod has {} parachutes", chutes.len()) };
-    let opens_at = parts.iter().filter(|p| p.id == chute).find_map(|p| m.catalog.part(&p.name)?.parachute.as_ref()).context("the parachute has no definition")?.deploy_altitude_m;
+    let canopy_def = parts.iter().filter(|p| p.id == chute).find_map(|p| m.catalog.part(&p.name)?.parachute.as_ref()).context("the parachute has no definition")?.clone();
     m.report.check(lander.len() == 1 && m.staging()?.stages.len() == 1, format!("the stage parts one vessel from the pod, {:.0} s before the air; {} go on: {}", enters - alone, parts.len(), parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")))?;
     let pod: Aboard = m.aboard()?;
 
@@ -345,7 +380,7 @@ fn down(m: &mut Mission) -> Result<tp::Situation> {
     // Hands off from here to the ground.
     m.coast(enters)?;
     let s = m.state()?;
-    let (ok, what) = judge::followed(kerbin.mu, &path, s.ut, (s.mass_position(), s.mass_velocity()), (ON_PATH, ASTRAY));
+    let (ok, what) = judge::followed(kerbin.mu, &path, s.ut, (s.mass_position(), s.mass_velocity()), (ON_PATH, ON_PATH / (s.ut - alone)));
     m.report.judge(ok, format!("alone and hands off, {what}"));
     // The way home may have begun as far off as needs no correction, and the
     // push moves the lowest point by what the two paths differ in.
@@ -361,6 +396,11 @@ fn down(m: &mut Mission) -> Result<tp::Situation> {
     let turning = (kerbin.mu / (kerbin.radius + air).powi(3)).sqrt();
     let (ok, what) = judge::parted(apart(m), impulse, masses, s.ut - alone, turning);
     m.report.judge(ok, format!("the pod is clear of the lander at the air: {what}"));
+    // Where it comes into the air, and how steeply through it.
+    let (edge, slope) = {
+        let v = s.ground_velocity();
+        (Place::under(&body, s.mass_position(), s.ut), (-v.dot(s.up()) / v.norm()).asin())
+    };
     let mut ride = Ride::default();
     let (mut armed, mut reefed, mut full, mut open) = (None, None, None, None);
     let (mut last, mut said) = (m.state()?, 0.0);
@@ -409,7 +449,7 @@ fn down(m: &mut Mission) -> Result<tp::Situation> {
     m.report.metric("chute_reefed", told(&reefed));
     m.report.metric("chute_opens", told(&full));
     let first = |x: &Option<(Opening, String)>| x.as_ref().map(|(seen, _)| *seen);
-    let (ok, what) = judge::opened(first(&reefed), first(&full), opens_at);
+    let (ok, what) = judge::opened(first(&reefed), first(&full), canopy_def.deploy_altitude_m);
     m.report.judge(ok, what);
     m.report.judge(open.is_some(), format!("the canopy is fully open before the ground: {}", told(&open)));
 
@@ -418,7 +458,11 @@ fn down(m: &mut Mission) -> Result<tp::Situation> {
         (-v.dot(up), (v - up * v.dot(up)).norm())
     };
     let at = Place::under(&body, last.mass_position(), last.ut);
-    m.report.judge(fell.hypot(across) <= TOUCHES_UNDER, format!("it touches at {fell:.2} m/s down and {across:.2} across, at most {TOUCHES_UNDER} together"));
+    let falls = |height: f64| {
+        let gravity = kerbin.mu / (kerbin.radius + height).powi(2);
+        hangs(last.mass, &canopy_def, gravity, kerbin.atmosphere.as_ref().map_or(0.0, |a| a.density_kg_m3(height)))
+    };
+    m.report.judge(fell.hypot(across) <= TOUCHES_UNDER, format!("it touches at {fell:.2} m/s down and {across:.2} across, at most {TOUCHES_UNDER} together; its canopy alone gives {:.2} in the air there", falls(last.ground)));
     m.report.metric("came_down", format!("at {:.1} s, {:.0} s after the air, {:.3} N {:.3} E, {:.0} m over the sea", touched.ut, touched.ut - enters, at.latitude.to_degrees(), at.longitude.to_degrees(), last.ground));
     m.stand()?;
     let situation = situation(m)?;
@@ -428,7 +472,7 @@ fn down(m: &mut Mission) -> Result<tp::Situation> {
     m.report.metric("home_ends_s", format!("{:.1}", m.ut()?));
     m.held()?;
     m.replays()?;
-    Ok(situation)
+    Ok(Down { situation, at, strays: strays(turn::apart(edge, at, kerbin.radius), slope), highest: highest(falls) })
 }
 
 fn situation(m: &Mission) -> Result<tp::Situation> {
@@ -445,35 +489,52 @@ fn pushed(mu: f64, path: &OrbitalElements, ut: f64, dv: Vec3d) -> Option<Orbital
 }
 
 /// Beside the mission, not in it: the world its way home began in, loaded
-/// into a server of its own, the vessel's path set [`FURTHER`] round Kerbin's
-/// axis by a development command, and flown home from there. What it came
-/// down on.
-fn further_round(m: &mut Mission) -> Result<tp::Situation> {
+/// into a server of its own, the vessel's path turned round Kerbin's axis by a
+/// development command, and flown home from there. The turn is the first that
+/// ends well on the other kind of ground than `on`, by Nova's own. How it
+/// ended.
+fn further_round(m: &mut Mission, on: &Down) -> Result<Down> {
+    let kerbin = orbit::body(m, "Kerbin")?;
+    let kind = match on.situation {
+        tp::Situation::Splashed => Kind::Land { highest: on.highest },
+        _ => Kind::Sea,
+    };
+    let turn = {
+        let terrain = m.grounds.get(&kerbin.id.0).context("Kerbin has no ground")?;
+        turn::first(on.at, kind, on.strays, kerbin.radius, |d| terrain.height(d)).map_err(|why| anyhow!("there is no turn for the way home to end on the other kind of ground: {why}"))?
+    };
+    let said = |p: Place| format!("{:.3} N {:.3} E", p.latitude.to_degrees(), p.longitude.to_degrees());
+    m.report.metric("further_round", format!("{:.2} degrees, for {kind:?} at {} and {:.1} km about", turn.angle.to_degrees(), said(turn.to), on.strays / 1e3));
+
     let save = m.report.dir.join(format!("{}.nvs", Phase::Home.save()));
     let dir = m.report.dir.join("further-round");
     let mut report = Report::new(Instant::now(), dir.clone());
-    report.step(format!("--- the way home again from its save, {FURTHER} degrees further round"));
+    report.step(format!("--- the way home again from its save, {:.2} degrees further round", turn.angle.to_degrees()));
     let mut other = Mission::start(&mut report, &dir.join("server"))?;
     other.load(Phase::Home, &save)?;
     let s = other.state()?;
     let set = |v: Vec3d| {
-        let v = round_axis(v, FURTHER.to_radians());
+        let v = round_axis(v, turn.angle);
         Some(cp::Vec3d { x: v.x, y: v.y, z: v.z })
     };
     let vessel = other.vessel();
     other.client().command_ok(cp::command::Op::DevSetMotion(cp::DevSetMotion { vessel, position: set(s.position), velocity: set(s.velocity), translation_only: true, ..Default::default() }))?;
     // Till the server's physics has it there.
     super::until_held(other.client())?;
-    let on = down(&mut other);
+    let ended = down(&mut other);
     drop(other);
+    if let Ok(ended) = &ended {
+        let off = turn::apart(ended.at, turn.to, kerbin.radius);
+        report.judge(off <= on.strays, format!("the way home turned ends where the turn has it: at {}, expected {}, {off:.0} m off, at most {:.0}", said(ended.at), said(turn.to), on.strays));
+    }
     let holds = report.holds();
     m.report.take_in("further_round", report);
-    let on = on?;
+    let ended = ended?;
     // The journal of one that failed is what there is to look into it with.
     if holds {
         std::fs::remove_dir_all(dir.join("server"))?;
     }
-    Ok(on)
+    Ok(ended)
 }
 
 /// `v` turned about the pole.
@@ -511,10 +572,34 @@ mod tests {
     #[test]
     fn the_way_home_further_round_is_the_same_way_turned() {
         let (r, v) = (Vec3d::new(3.0, 4.0, 5.0), Vec3d::new(-1.0, 2.0, 0.5));
-        let (a, b) = (round_axis(r, FURTHER.to_radians()), round_axis(v, FURTHER.to_radians()));
+        let further = 1.0;
+        let (a, b) = (round_axis(r, further), round_axis(v, further));
         assert!((a.norm() - r.norm()).abs() < 1e-12 && (a.dot(b) - r.dot(v)).abs() < 1e-12 && a.z == r.z);
         // East, as the ground turns.
-        let round = (a.y.atan2(a.x) - r.y.atan2(r.x)).to_degrees();
-        assert!((round - FURTHER).abs() < 1e-9, "{round}");
+        let round = a.y.atan2(a.x) - r.y.atan2(r.x);
+        assert!((round - further).abs() < 1e-9, "{round}");
+    }
+
+    /// The Mk16 brings its rated tonne down at 8 m/s at Kerbin's sea (the
+    /// design's rule for all canopies), and slower than the limit on any
+    /// ground it is sent to.
+    #[test]
+    fn ground_to_land_on_is_where_the_canopy_leaves_half_the_room() {
+        let mk16 = ParachuteDef { min_pressure_atm: 0.04, deploy_altitude_m: 1e3, canopy_area_m2: 300.0, drag_coefficient: 0.8, semi_deployed_fraction: 0.05, deploy_s: 4.0, max_deploy_q_pa: Some(20e3), semi_animation: String::new(), full_animation: String::new(), canopy_transform: String::new() };
+        // Air that thins by a factor e in 8 km.
+        let falls = |mass: f64, h: f64| hangs(mass, &mk16, G0, 1.225 * (-h / 8e3).exp());
+        assert!((falls(1e3, 0.0) - 8.0).abs() < 0.25);
+        let top = highest(|h| falls(1e3, h));
+        let room = |h: f64| TOUCHES_UNDER - falls(1e3, h);
+        assert!(top > 0.0 && room(top) >= room(0.0) / 2.0 && room(top + 100.0) < room(0.0) / 2.0, "{top}");
+        assert!(highest(|h| falls(2e3, h)) < 0.0, "too heavy to land anywhere");
+    }
+
+    #[test]
+    fn two_ways_stray_by_twice_what_either_may() {
+        // Straight down, only by how far off they came; and more the flatter
+        // they come, and the longer the way.
+        assert!((strays(0.0, std::f64::consts::FRAC_PI_2) - 2.0 * ON_PATH).abs() < 1e-9);
+        assert!(strays(0.0, 0.1) > strays(0.0, 0.2) && strays(3e5, 0.2) > strays(2e5, 0.2));
     }
 }
