@@ -74,8 +74,32 @@ pub enum Program {
     /// begins: point along it, wait, burn centred on its time, cut off when
     /// its change of velocity has been given. `exhaust_velocity` (m/s, isp
     /// times 9.80665) is that of the engines that will burn. Its status says
-    /// when the burn starts, so that the caller may warp there.
+    /// when the burn starts, so that the caller may warp there. A stage that
+    /// runs dry meanwhile ([`Status::spent`]) is no end to it: the next one
+    /// gives what is left, off the maneuver's centre by what its thrust
+    /// differs.
     Execute { maneuver: Maneuver, exhaust_velocity: f64 },
+    /// From the ground to a coast that rises to `apoapsis` (m from the
+    /// body's centre), above the body's `air` (its depth, m above
+    /// [`Body::radius`]; 0 for none), in the plane of `inclination` (rad, 0
+    /// to pi; past a right angle against the body's turning). It does not
+    /// circularise: that is a maneuver to plan at the apoapsis and
+    /// [`Program::Execute`].
+    ///
+    /// Straight up to 60 m/s, then over: the pitch falls with the altitude,
+    /// quickly at first, from upright to level at 0.65 of the air's depth.
+    /// In the lower half of the air the thrust stays within 5° of the
+    /// velocity against it. With no air there is nothing to climb out of but
+    /// the ground's own relief: it is level a tenth of the way up from where
+    /// it began to the apoapsis, and turns as fast as the pitch asks.
+    ///
+    /// The engine is cut at the apoapsis; what the air then takes from it is
+    /// given back once above the air (sooner if it might not get there).
+    /// Done when that is reached and the vessel is above the air.
+    ///
+    /// The plane is the one over the place it begins at, on its northward
+    /// way. Where none so flat passes over it, it is the flattest that does.
+    Ascend { apoapsis: f64, air: f64, inclination: f64 },
 }
 
 /// What a flight keeps within.
@@ -159,6 +183,10 @@ pub enum Doing {
     Waiting { burn_at: f64 },
     /// Burning; this much change of velocity is left, m/s.
     Burning { left: f64 },
+    /// Climbing under thrust to an ascent's apoapsis.
+    Ascending,
+    /// Its apoapsis reached, rising out of the air with the engine cut.
+    Coasting,
     /// Every program is done.
     Finished,
 }
@@ -171,8 +199,10 @@ pub enum Fault {
     /// second, or time ran backwards (another timeline). Hands off, for
     /// good: it flies blind. A shorter spell repeats the last command.
     State,
-    /// The engines cannot hold the vessel up (none lit, none left). The
-    /// guidance goes on, with what thrust there is.
+    /// The engines cannot hold the vessel up (none lit, none left); or, in
+    /// an ascent or a maneuver, there has been no thrust for the 5 s a
+    /// caller has to stage in. The guidance goes on, with what thrust there
+    /// is.
     Thrust,
     /// It leans past 45° in a program flown on its thrust. The guidance goes
     /// on trying to right it.
@@ -185,7 +215,8 @@ pub enum Fault {
     /// refused whole, from the start: hands off.
     Program,
     /// The maneuver cannot be flown from where the vessel is: its time has
-    /// passed, or there is no orbit to make it on. The program is skipped.
+    /// passed, or there is no orbit to make it on. Or an ascent's apoapsis
+    /// is below the vessel or inside the air. The program is skipped.
     Maneuver,
 }
 
@@ -223,6 +254,12 @@ pub struct Status {
     pub finished: bool,
     /// The first thing that went wrong. The caller decides whether to stop.
     pub fault: Option<Fault>,
+    /// Thrust has been wanted for 0.3 s and there is none: time to stage. It
+    /// is said until a state shows thrust again, however the vessel turns
+    /// meanwhile, or there is nothing left to give; so for some steps after
+    /// the caller has staged: stage once, and wait for it to clear before
+    /// staging again.
+    pub spent: bool,
     /// The foot's, m.
     pub height: f64,
     /// Against the turning ground, m/s; up positive.
