@@ -291,7 +291,7 @@ pub struct Figures {
     pub sideways_after: f64,
     pub tipping: f64,
     /// How far the middle of its foot went along the ground from contact to
-    /// where it came to rest, and the most it may.
+    /// where it was at the end of `rest_within`, and the most it may.
     pub slid: f64,
     pub may_slide: f64,
     // Check 5. The time it has to come to rest, and that from contact until
@@ -443,11 +443,12 @@ impl Landing<'_> {
         let slope = degrees_between(up, vertical).to_radians();
         let low = self.after.iter().find(|s| !s.contacts.is_empty()).map_or(0.0, |s| (s.contacts[0] - s.root).dot(axis(s)));
         let middle = |s: &Step| s.root + axis(s) * low;
-        let rested = rest_after.map_or(all.len() - 1, |t| all.partition_point(|s| s.ut < contact_ut + t).min(all.len() - 1));
-        let slid = across(middle(all[rested]) - middle(b1), up);
         let settled = all.partition_point(|s| s.ut < contact_ut + rest_within);
         let stood: Vec<&Step> = all[settled..].iter().copied().take_while(|s| s.ut <= contact_ut + rest_within + STANDS_S).collect();
         let (Some(from), Some(to)) = (stood.first(), stood.last()) else { bail!("it was not watched for {rest_within:.0} s") };
+        // Not where it first kept still: it may go again. What it does after
+        // this is check 6's.
+        let slid = across(middle(from) - middle(b1), up);
         let speeds: Vec<f64> = stood.windows(2).map(moved).collect();
         Ok(Figures {
             contact_ut,
@@ -537,7 +538,7 @@ impl Figures {
             ),
             (
                 self.slid <= self.may_slide,
-                format!("from contact to rest it slides no farther than friction takes to stop it from the speed check 4 allows ({:.1} mm; {:.1})", self.slid * 1e3, self.may_slide * 1e3),
+                format!("in the {:.0} s it has to come to rest it slides no farther than friction takes to stop it from the speed check 4 allows ({:.1} mm; {:.1})", self.rest_within, self.slid * 1e3, self.may_slide * 1e3),
             ),
         ]
     }
@@ -702,6 +703,10 @@ mod tests {
         let f = figures(|t| (0.05 * t.min(3.0), 0.0, 0.0));
         assert!((f.slid - 0.15).abs() < 1e-3, "{f:?}");
         assert_eq!(failing(&f), vec![7], "{f:?}");
+        // One that kept still a while first has slid as far.
+        let f = figures(|t| (0.05 * (t - 1.5).clamp(0.0, 3.0), 0.0, 0.0));
+        assert!((f.slid - 0.15).abs() < 1e-3 && f.rest_after.is_some_and(|t| t < 0.1), "{f:?}");
+        assert!(failing(&f).contains(&7), "{f:?}");
         // Rocking on a foot that stays where it is is none.
         let f = figures(|t| {
             let lean = if t < 3.0 { 0.01 * (t * 4.0).sin() } else { 0.01 * 12f64.sin() };
