@@ -5,7 +5,7 @@ use super::phase::Phase;
 use super::{rules, Mission};
 use crate::scenario::{Report, Scenario};
 use anyhow::{ensure, Context, Result};
-use nova_autopilot::{plan::Maneuver, Command, Limits, Program, VesselState};
+use nova_autopilot::{plan::Maneuver, Command, Limits, Program};
 use nova_proto::{control as cp, topics as tp};
 use nova_scripted_client::client::DT;
 use nova_server::catalog::G0;
@@ -73,17 +73,6 @@ fn flat_out() -> Limits {
     Limits { climb_speed: 3000.0, vertical_acceleration: 40.0, ..Limits::default() }
 }
 
-/// `slice` straight up, up to the first state `there` is true of. It has no
-/// fins and one gimbal, and flat out it meets over 50 kPa at 5 km, where the wind
-/// turns it over faster than a player's input, three ticks late, holds it.
-/// So it keeps to 200 m/s, 25 kPa at the most, up to 12 km, where the air is
-/// a tenth of the ground's.
-fn up(m: &mut Mission, there: impl Fn(&VesselState) -> bool) -> Result<()> {
-    let climb = || vec![Program::Climb { height: FAR_UP }];
-    m.fly_until(climb(), Limits { climb_speed: 200.0, ..flat_out() }, |s| s.height() > 12_000.0)?;
-    m.fly_until(climb(), flat_out(), there).map(drop)
-}
-
 fn space(m: &mut Mission) -> Result<()> {
     m.to_pad(SLICE)?;
     refuses(m, Phase::Capture, "standing on Kerbin")?;
@@ -92,7 +81,7 @@ fn space(m: &mut Mission) -> Result<()> {
     // in the air. High enough for a minute and a half above it on the way.
     let body = m.motion()?.1;
     let (mu, high) = (body.mu, body.radius + atmosphere_depth(body) + 40_000.0);
-    up(m, |s| {
+    m.fly_until(vec![Program::Climb { height: FAR_UP }], flat_out(), |s| {
         let (r, v) = (s.mass_position(), s.mass_velocity());
         kepler::from_state(mu, [r.x, r.y, r.z], [v.x, v.y, v.z], s.ut).is_some_and(|o| kepler::apoapsis(&o) > high)
     })?;
@@ -199,7 +188,12 @@ fn empty(m: &mut Mission) -> Result<()> {
     ensure!(r.status() == tp::CommandStatus::Ok, "the engine's stage is not changed: {}", r.message);
     m.begin(Phase::Ascent)?;
     let before = m.staging()?.stages.len();
-    let ended = up(m, |_| false);
+    // Flat out all the way it topples 5 km up or so; why is not known. So
+    // it keeps to 200 m/s, 25 kPa at the most, up to 12 km, where the air is
+    // a tenth of the ground's.
+    let climb = || vec![Program::Climb { height: FAR_UP }];
+    m.fly_until(climb(), Limits { climb_speed: 200.0, ..flat_out() }, |s| s.height() > 12_000.0)?;
+    let ended = m.fly(climb(), flat_out()).map(drop);
     gave_up(m, ended, &["there is no thrust, and none of the", "stages left gives any"])?;
     let staging = m.staging()?;
     m.report.judge(before == staging.stages.len() + 1 && staging.burning.is_none(), format!("of {before} stages the first alone was fired, and nothing is left to burn"));

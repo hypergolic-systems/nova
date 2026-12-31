@@ -152,8 +152,8 @@ fn out_and_back_onto_the_pad() {
     );
 }
 
-/// As it is flown with KSP between: a step every other tick, its command in
-/// force six ticks (0.12 s) after its state.
+/// As it is flown with KSP between: a step every other tick, its command for
+/// the sixth tick after its state, in force 0.1 s after it.
 #[test]
 fn a_hop_with_inputs_that_act_late() {
     const LATE: u64 = 6;
@@ -165,7 +165,7 @@ fn a_hop_with_inputs_that_act_late() {
         if c.tick % 2 == 0 {
             site.ground = synthetic_ground(&c).unwrap();
             let state = c.last_snapshot.as_ref().and_then(|s| vessel_state(s, c.active_vessel, &site)).unwrap();
-            coming.push_back((c.tick + LATE, autopilot.step(&state, LATE as f64 * DT)));
+            coming.push_back((c.tick + LATE, autopilot.step(&state, (LATE - 1) as f64 * DT)));
         }
         // What the client sends now is for the next tick.
         while coming.front().is_some_and(|(at, _)| *at <= c.tick + 1) {
@@ -179,6 +179,28 @@ fn a_hop_with_inputs_that_act_late() {
         }
     }
     fair(autopilot.status(), 1.0);
+}
+
+/// What the delay an autopilot is told counts from: the server applies the
+/// sample for a tick in the whole of the step that ends in it, so one for
+/// the tick after a state acts from that state on, 0 s after it.
+#[test]
+fn a_sample_acts_in_the_step_that_ends_in_its_tick() {
+    let server = server();
+    let (mut c, site) = in_orbit(&server);
+    let turning = |c: &ScriptedClient| vessel_state(c.last_snapshot.as_ref().unwrap(), c.active_vessel, &site).unwrap().angular_velocity;
+    let (tick, still) = (c.tick, turning(&c));
+    c.input[0] = 1.0;
+    c.step().unwrap();
+    let s = c.last_snapshot.as_ref().unwrap();
+    assert_eq!((s.tick, s.last_input_tick), (tick + 1, tick + 1), "the stick is for the next tick");
+    let first = turning(&c) - still;
+    c.step().unwrap();
+    let second = turning(&c) - still - first;
+    // The stick was over for all of the second tick, and so for all of the
+    // first.
+    println!("the stick gave {first:?} rad/s in its first tick, {second:?} in the next");
+    assert!(second.norm() > 0.0 && (first - second).norm() < 0.01 * second.norm(), "the first tick gave {first:?} rad/s, the second {second:?}");
 }
 
 /// What the autopilot's `Status::spent` rests on: an engine run dry gives a

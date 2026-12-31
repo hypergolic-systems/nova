@@ -39,7 +39,7 @@ fn fair(a: &Autopilot, speed: f64) {
 }
 
 /// The design's first flight, for each touchdown speed of its table, with
-/// inputs acting from one tick to a sixth of a second after their state,
+/// inputs acting from at once to a seventh of a second after their state,
 /// the thrust line off the vessel's axis, and steps as sparse as the
 /// harness's: a fair landing in the time there is fuel for, never leaning
 /// beyond the limit.
@@ -47,7 +47,7 @@ fn fair(a: &Autopilot, speed: f64) {
 fn hops_and_lands_whatever_the_delay() {
     let to = PAD.offset(KERBIN.radius, 150.0, 80.0);
     for speed in [0.5, 1.0, 2.0] {
-        for (every, late) in [(1, 1), (1, 4), (2, 8), (3, 8), (5, 6)] {
+        for (every, late) in [(1, 0), (1, 3), (2, 7), (3, 7), (5, 5)] {
             for trim in [0.0f64, 1.5] {
                 let mut m = Model::on_the_pad(trim.to_radians());
                 let start = m.ut;
@@ -86,7 +86,7 @@ fn any_vessel_that_can_hover_lands() {
                     let to = PAD.offset(KERBIN.radius, east, north);
                     let mut a = Autopilot::new(hop(to, height, 1.0), Limits::default());
                     let mut most = 0.0f64;
-                    fly(&mut m, &mut a, 400.0, 2, 5, |m, _, _| most = most.max(m.lean()));
+                    fly(&mut m, &mut a, 400.0, 2, 4, |m, _, _| most = most.max(m.lean()));
                     println!("{mass} kg, thrust {spare} weights, girth {girth}, {east} {north}: {:.0} s, {:.2}°, {:?}", m.ut - ut, most.to_degrees(), a.status().touchdown);
                     fair(&a, 1.0);
                     assert!(most <= Limits::default().max_lean, "leaned {}°", most.to_degrees());
@@ -100,7 +100,7 @@ fn any_vessel_that_can_hover_lands() {
 #[test]
 fn a_wrong_delay_is_survived() {
     let to = PAD.offset(KERBIN.radius, 60.0, 0.0);
-    for (said, real) in [(3, 6), (6, 3), (1, 4), (8, 5)] {
+    for (said, real) in [(2, 5), (5, 2), (0, 3), (7, 4)] {
         let mut m = Model::on_the_pad(0.02);
         let mut a = Autopilot::new(hop(to, 30.0, 1.0), Limits::default());
         while m.ut < 700.0 && !a.status().finished {
@@ -120,7 +120,7 @@ fn contact_cuts_everything_for_good() {
     let mut m = Model::on_the_pad(0.01);
     let mut a = Autopilot::new(vec![Program::Climb { height: 10.0 }, Program::Descend { speed: 1.0, onto: None }], Limits::default());
     let mut lift = vec![];
-    fly(&mut m, &mut a, 200.0, 1, 4, |m, a, c| {
+    fly(&mut m, &mut a, 200.0, 1, 3, |m, a, c| {
         if a.status().doing == Doing::Landing && m.state().height() < 0.3 {
             lift.push(c.throttle * m.full_thrust / (m.mass * 9.81));
         }
@@ -133,7 +133,7 @@ fn contact_cuts_everything_for_good() {
         s.ut += 0.02;
         s.contact = k % 3 == 0;
         s.velocity += Vec3d::new(1.0, -1.0, 0.5);
-        assert_eq!(a.step(&s, 0.08), Command::HANDS_OFF);
+        assert_eq!(a.step(&s, 0.06), Command::HANDS_OFF);
     }
 }
 
@@ -146,7 +146,7 @@ fn two_hops_with_a_rest_between() {
     flight.extend(hop(PAD, 10.0, 1.0));
     let mut a = Autopilot::new(flight, Limits::default());
     let (mut rested, mut first) = (0.0, None);
-    fly(&mut m, &mut a, 300.0, 1, 3, |_, a, c| {
+    fly(&mut m, &mut a, 300.0, 1, 2, |_, a, c| {
         if a.status().doing == Doing::Resting {
             rested += model::DT;
             first = first.or(a.status().touchdown);
@@ -167,11 +167,11 @@ fn the_same_inputs_give_the_same_bytes() {
         let mut a = Autopilot::new(hop(PAD.offset(KERBIN.radius, 30.0, 10.0), 20.0, 1.0), Limits::default());
         let mut out = vec![];
         while m.ut < 600.0 {
-            let c = a.step(&m.state(), 0.08);
+            let c = a.step(&m.state(), 0.06);
             if twice {
                 assert_eq!(a.step(&m.state(), 0.12), c);
             }
-            m.send(c, 4);
+            m.send(c, 3);
             m.step();
             out.push([c.pitch, c.yaw, c.roll, c.throttle].map(f64::to_bits));
         }
@@ -248,11 +248,11 @@ fn a_blind_autopilot_lets_go() {
         let mut m = Model::on_the_pad(0.0);
         let mut a = Autopilot::new(vec![Program::Climb { height: 50.0 }], Limits::default());
         for _ in 0..100 {
-            let c = a.step(&m.state(), 0.02);
-            m.send(c, 1);
+            let c = a.step(&m.state(), 0.0);
+            m.send(c, 0);
             m.step();
         }
-        let c = a.step(&m.state(), 0.02);
+        let c = a.step(&m.state(), 0.0);
         assert!(c.throttle > 0.0);
         (m, a, c)
     };
@@ -260,19 +260,19 @@ fn a_blind_autopilot_lets_go() {
     let mut s = m.state();
     s.mass = f64::NAN;
     s.ut += 0.1;
-    assert_eq!(a.step(&s, 0.02), last);
+    assert_eq!(a.step(&s, 0.0), last);
     assert_eq!(a.status().fault, None);
     s.ut += 1.5;
-    assert_eq!(a.step(&s, 0.02), Command::HANDS_OFF);
+    assert_eq!(a.step(&s, 0.0), Command::HANDS_OFF);
     assert_eq!(a.status().fault, Some(Fault::State));
     let mut well = m.state();
     well.ut += 3.0;
-    assert_eq!(a.step(&well, 0.02), Command::HANDS_OFF);
+    assert_eq!(a.step(&well, 0.0), Command::HANDS_OFF);
 
     let (m, mut a, _) = start();
     let mut s = m.state();
     s.ut -= 100.0;
-    assert_eq!(a.step(&s, 0.02), Command::HANDS_OFF);
+    assert_eq!(a.step(&s, 0.0), Command::HANDS_OFF);
     assert_eq!(a.status().fault, Some(Fault::State));
 }
 
@@ -287,7 +287,7 @@ fn nonsense_is_refused_whole() {
         Program::Descend { speed: 1.0, onto: Some(place) },
     ] {
         let mut a = Autopilot::new(vec![Program::Climb { height: 50.0 }, program], Limits::default());
-        assert_eq!(a.step(&Model::on_the_pad(0.0).state(), 0.02), Command::HANDS_OFF);
+        assert_eq!(a.step(&Model::on_the_pad(0.0).state(), 0.0), Command::HANDS_OFF);
         assert_eq!(a.status().fault, Some(Fault::Program), "{program:?}");
     }
     let still = Limits { sideways_speed: 0.0, ..Limits::default() };

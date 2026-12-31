@@ -31,6 +31,7 @@ use nova_scripted_client::autopilot::{standing_foot, vessel_state, Site};
 use nova_scripted_client::client::DT;
 use nova_scripted_client::{geometry, ground, ScriptedClient};
 use nova_server::catalog::{Catalog, G0};
+use nova_server::journal::{pj, read_journal, recorded_config, Replay};
 use nova_server::made_ground;
 use nova_server::world::atmosphere_depth;
 use nova_sim::kepler;
@@ -50,14 +51,15 @@ type Fly = fn(&mut Mission) -> Result<()>;
 /// The phases written so far, in the order they are flown.
 const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent), (Phase::Transfer, orbit::transfer), (Phase::Capture, orbit::capture)];
 
-/// The ticks between a state and the command it is answered with, for a
-/// player's KSP on the same machine as its server. KSP tags its input for
-/// `ceil(now + lead) + 1` (specs/architecture.md §5.11), the lead being a
-/// frame and how late its packets are, here next to nothing: the third tick
-/// after the newest snapshot. The scripted client on the wall clock, which
-/// tags by the same rule, does so at 50 and at 60 frames a second alike.
+/// Which tick after a state's the command that answers it is for, for a
+/// player's KSP on the same machine as its server; it acts in the step that
+/// ends in that tick, so [`LATE`] - 1 ticks after the state. KSP tags its
+/// input for `ceil(now + lead) + 1` (specs/architecture.md §5.11), the lead
+/// being a frame and how late its packets are, here next to nothing: the
+/// third tick after the newest snapshot. The scripted client on the wall
+/// clock, which tags by the same rule, does so at 50 and at 60 frames a
+/// second alike.
 const LATE: usize = 3;
-
 
 /// The vessel points where it is to burn, and may be left to coast there:
 /// the stick asks for less than this share of its authority and it turns
@@ -94,7 +96,9 @@ pub struct Mission<'a> {
     foot: Option<Vec3d>,
     /// Commands given and not in force yet, oldest first: [`LATE`] less one.
     given: VecDeque<Command>,
-    /// How long each tick was waited for: its UT, and s.
+    /// How long each tick was waited for: its UT, and s. A command on the
+    /// control channel (a stage, a warp) is answered between ticks, and that
+    /// time is in none of them; the tick that carries it out is.
     took: Vec<(f64, f64)>,
     burns: Vec<Burn>,
     /// The one going on.
@@ -246,7 +250,7 @@ impl<'a> Mission<'a> {
         (0..LATE).try_for_each(|_| self.tick(&Command::HANDS_OFF))
     }
 
-    /// Give `command`, which acts [`LATE`] ticks on, and run one tick with
+    /// Give `command`, for the [`LATE`]th tick from here, and run one tick with
     /// the one that is due, timed.
     fn tick(&mut self, command: &Command) -> Result<()> {
         self.given.push_back(*command);
@@ -349,7 +353,7 @@ impl<'a> Mission<'a> {
             if self.foot.is_none() && matches!(running, Some(Program::Climb { .. } | Program::Translate { .. } | Program::Descend { .. } | Program::Brake { .. })) {
                 bail!("{running:?} is flown by the height of the vessel's foot, which is not known: it was not measured standing, or something has left the vessel since");
             }
-            let command = autopilot.step(&state, LATE as f64 * DT);
+            let command = autopilot.step(&state, (LATE - 1) as f64 * DT);
             let status = *autopilot.status();
             if state.ut - started >= said {
                 self.report.step(format!("  {:6.1} s {:?}: {:.1} km up, climbing {:.0} m/s, sideways {:.0} m/s, lean {:.1} degrees, {:.0} kg", state.ut - started, status.doing, status.height / 1e3, status.climbing, status.sideways, status.lean.to_degrees(), state.mass));
@@ -578,9 +582,47 @@ impl<'a> Mission<'a> {
             .collect();
         let (ok, what) = judge::whole(&self.began.0, &staged, &self.aboard()?);
         self.report.judge(ok, what);
-        let (ok, what) = judge::ticks(&self.took);
+        let again = if judge::slow(&self.took).is_empty() { Vec::new() } else { self.took_again()? };
+        let (ok, what) = judge::ticks(&self.took, &again);
         self.report.judge(ok, what);
         Ok(())
+    }
+
+    /// The flight's journal so far fed to a core of this program's own: each
+    /// tick's UT, and how long its inputs took it, s. The same work without
+    /// the network and at another moment, so that what the machine did then
+    /// is not taken for the server's doing.
+    fn took_again(&self) -> Result<Vec<(f64, f64)>> {
+        self.report.step("  a tick was slow: the flight's journal, run again");
+        // Its last records may still be on their way to the disk.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let journal = super::newest(&self.flown.data().join("journal"), "nvj")?;
+        let records = read_journal(&std::fs::read(&journal)?).0;
+        let config = match records.first().and_then(|r| r.kind.as_ref()) {
+            Some(pj::record::Kind::Header(h)) => h.config.as_ref().context("the journal has no configuration")?.clone(),
+            _ => bail!("{} has no header", journal.display()),
+        };
+        let out = self.report.dir.join("again");
+        std::fs::create_dir_all(&out)?;
+        let mut replay = Replay::open(records, recorded_config(&config, out.clone())).map_err(anyhow::Error::msg)?;
+        // A server's own number: one per core.
+        replay.core_mut().set_sim_workers(0);
+        let mut took: Vec<(f64, f64)> = Vec::new();
+        loop {
+            let started = Instant::now();
+            if replay.step().is_none() {
+                break;
+            }
+            let s = started.elapsed().as_secs_f64();
+            // What came between two ticks counts with the one before it.
+            let ut = replay.core().ut();
+            match took.last_mut() {
+                Some(last) if last.0 == ut => last.1 += s,
+                _ => took.push((ut, s)),
+            }
+        }
+        std::fs::remove_dir_all(&out)?;
+        Ok(took)
     }
 
     /// Save the world as `name`, load it in another server, and judge that it

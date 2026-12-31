@@ -209,8 +209,10 @@ impl Model {
         }
     }
 
-    pub fn send(&mut self, command: Command, ticks: u64) {
-        let at = self.tick + ticks.max(1);
+    /// `command` acts from `late` ticks after the state there is now: with 0
+    /// in the very next step.
+    pub fn send(&mut self, command: Command, late: u64) {
+        let at = self.tick + 1 + late;
         self.coming.retain(|(t, _)| *t != at);
         self.coming.push((at, command));
         self.coming.sort_by_key(|c| c.0);
