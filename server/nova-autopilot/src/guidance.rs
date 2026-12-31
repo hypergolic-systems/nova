@@ -65,13 +65,19 @@ const STRUCK: f64 = 0.5;
 const LATELY: f64 = 0.3;
 const JOLT: f64 = 0.05;
 
-/// How long engines may take to light before their lack is a fault, s; and
-/// how long an unusable state may last.
+/// How long engines may take to light before their lack is a fault, s; the
+/// same for a program that may be staged in the middle of, whose caller has
+/// to see it, stage and have an answer; and how long an unusable state may
+/// last.
 const LIGHTING: f64 = 1.0;
+const STAGING: f64 = 5.0;
 const BLIND: f64 = 1.0;
 /// Unusable states without a UT to time them by, in steps.
 const BLIND_STEPS: u32 = 50;
 const GIVEN_UP: u32 = u32::MAX;
+/// How long there is no thrust before the stage is said to be spent, s: more
+/// than an engine's lighting or a late state makes, and little of a climb.
+const SPENT: f64 = 0.3;
 /// Past this lean it is falling over, rad.
 const TOPPLED: f64 = std::f64::consts::FRAC_PI_4;
 
@@ -84,6 +90,36 @@ const BURN_DONE: f64 = 0.02;
 const BURN_FIXED: f64 = 1.0;
 /// How far off the maneuver's direction it may point and still burn, rad.
 const BURN_OFF: f64 = 0.1;
+
+/// An ascent goes straight up to this speed, m/s: slower, the wind or a few
+/// degrees of lean would turn its path far.
+const TURN_SPEED: f64 = 60.0;
+/// Where it is level, as a share of the air's depth: above, there is little
+/// air left to climb out of.
+const LEVEL_AT: f64 = 0.65;
+/// And with no air, as a share of the way up to the apoapsis: early, since
+/// speed upward is of no use to an orbit, but not before it is over the hills
+/// near by (2 km up, for an apoapsis 20 km up).
+const LEVEL_AT_AIRLESS: f64 = 0.1;
+/// The pitch falls with this power of the share of that height: under 1, it
+/// turns most where the vessel is slow, which costs least. Not much under: a
+/// square root is steeper than a heavy vessel can follow within
+/// [`MOST_OFF_WIND`] of its velocity, and it falls back.
+const TURN_SHAPE: f64 = 0.7;
+/// Up to this share of the air's depth it is thick enough to break or turn
+/// over a vessel flown across it, and the thrust stays this near the
+/// velocity against it, rad.
+const THICK: f64 = 0.5;
+const MOST_OFF_WIND: f64 = 5.0 * std::f64::consts::PI / 180.0;
+/// The least speed along the plane an ascent steers by, as a share of a
+/// circle's: near the end a small error across it must not turn it aside.
+/// And how much sooner the speed across it is taken out than the circle's
+/// would be reached: the engine is cut short of a circle.
+const LEAST_ALONG: f64 = 0.1;
+const ACROSS_FIRST: f64 = 2.0;
+/// The least throttle an ascent ends its climb at: eased to nothing against
+/// the air's drag it would come to hold its speed and never arrive.
+const LEAST_CLIMB: f64 = 0.2;
 
 /// A program under way.
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +137,20 @@ struct Running {
     landing: bool,
     /// The maneuver, inertial.
     burn: Option<Burn>,
+    ascent: Option<Ascent>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Ascent {
+    /// The normal of the plane it began in, inertial, unit: it goes round
+    /// this right-handed.
+    normal: Vec3d,
+    /// The altitude it began at, m.
+    from: f64,
+    /// The altitude its turn began at, m, once it has.
+    turned_at: Option<f64>,
+    /// It has reached its apoapsis, and coasts.
+    coasting: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +177,8 @@ pub struct Guidance {
     blind: u32,
     /// UT since when the engines cannot hold it up.
     weak_since: Option<f64>,
+    /// UT since when thrust is wanted and there is none.
+    dry_since: Option<f64>,
 }
 
 fn sideways(v: Vec3d, up: Vec3d) -> Vec3d {
@@ -149,6 +201,38 @@ fn to_place(state: &VesselState, place: &Place) -> Vec3d {
     let there = place.direction(&state.body, state.ut);
     let flat = sideways(there, up).normalize();
     flat * (angle(up, there) * (state.body.radius + state.ground))
+}
+
+/// The two planes of `inclination` over `at`, on their northward and their
+/// southward way, as their normals; both the flattest over it where none so
+/// flat passes.
+fn planes_over(at: Vec3d, inclination: f64) -> [Vec3d; 2] {
+    let up = at.normalize();
+    // As long as the latitude's cosine: none at a pole, where every plane
+    // is a polar one and any way will do.
+    let east = Vec3d::new(-up.y, up.x, 0.0);
+    let cos = east.norm();
+    if cos < 1e-9 {
+        return [Vec3d::new(0.0, 1.0, 0.0); 2];
+    }
+    let east = east / cos;
+    let eastward = (inclination.cos() / cos).clamp(-1.0, 1.0);
+    let northward = up.cross(east) * (1.0 - eastward * eastward).sqrt();
+    [up.cross(east * eastward + northward), up.cross(east * eastward - northward)]
+}
+
+/// The speed still to give, m/s, for an apoapsis `apoapsis` from the centre,
+/// the way the vessel is moving kept; not positive once it has it. From the
+/// orbit's energy and its angular momentum, which are the same at both ends.
+fn short_of(s: &VesselState, apoapsis: f64) -> f64 {
+    let (at, v) = (s.mass_position(), s.mass_velocity());
+    let (r, speed) = (at.norm(), v.norm());
+    if r >= apoapsis {
+        return 0.0;
+    }
+    let level = if speed > 0.0 { sideways(v, s.up()).norm() / speed } else { 0.0 };
+    let share = r * level / apoapsis;
+    (2.0 * s.body.mu * (1.0 / r - 1.0 / apoapsis) / (1.0 - share * share)).sqrt() - speed
 }
 
 /// Where a vessel standing up for a touch should be.
@@ -207,6 +291,7 @@ impl Guidance {
             doing: Doing::Nothing,
             finished: false,
             fault: None,
+            spent: false,
             height: 0.0,
             climbing: 0.0,
             sideways: 0.0,
@@ -214,7 +299,7 @@ impl Guidance {
             off_place: 0.0,
             touchdown: None,
         };
-        let mut guidance = Guidance { flight, limits, status, running: None, last: None, lately: Vec::new(), aim: Aim::HandsOff, blind: 0, weak_since: None };
+        let mut guidance = Guidance { flight, limits, status, running: None, last: None, lately: Vec::new(), aim: Aim::HandsOff, blind: 0, weak_since: None, dry_since: None };
         if !guidance.sensible() {
             guidance.fault(Fault::Program);
             guidance.blind = GIVEN_UP;
@@ -241,6 +326,9 @@ impl Guidance {
                 Program::Execute { maneuver: m, exhaust_velocity } => {
                     positive(*exhaust_velocity) && positive(m.size()) && m.ut.is_finite()
                 }
+                Program::Ascend { apoapsis, air, inclination } => {
+                    positive(*apoapsis) && air.is_finite() && *air >= 0.0 && (0.0..=std::f64::consts::PI).contains(inclination)
+                }
             })
     }
 
@@ -257,6 +345,7 @@ impl Guidance {
         self.fault(Fault::State);
         self.blind = GIVEN_UP;
         self.running = None;
+        self.status.spent = false;
         self.aim = Aim::HandsOff;
         self.aim
     }
@@ -324,6 +413,7 @@ impl Guidance {
                     (now.ut < run.since + seconds).then_some(Aim::HandsOff)
                 }
                 Program::Execute { maneuver, exhaust_velocity } => self.execute(now, acting, &mut run, maneuver.ut, exhaust_velocity),
+                Program::Ascend { apoapsis, air, inclination } => self.ascend(now, acting, &mut run, apoapsis, air, inclination),
             };
             self.running = Some(run);
             match aim {
@@ -331,7 +421,7 @@ impl Guidance {
                     if now.ut > run.due {
                         self.fault(Fault::Late);
                     }
-                    self.check(&program, now);
+                    self.check(&program, now, &aim);
                     return aim;
                 }
                 None => {
@@ -342,23 +432,27 @@ impl Guidance {
         }
         self.status.doing = Doing::Finished;
         self.status.finished = true;
+        self.status.spent = false;
         self.status.off_place = 0.0;
         Aim::HandsOff
     }
 
-    /// Faults of a vessel flown on its thrust.
-    fn check(&mut self, program: &Program, now: &VesselState) {
+    /// Whether there is the thrust the program's `aim` wants, and the faults
+    /// of a vessel flown on its thrust.
+    fn check(&mut self, program: &Program, now: &VesselState, aim: &Aim) {
+        let dry = now.thrust == Vec3d::ZERO && matches!(aim, Aim::Thrust { newtons, .. } if *newtons > 0.0);
+        self.dry_since = if dry { self.dry_since.or(Some(now.ut)) } else { None };
+        self.status.spent = self.dry_since.is_some_and(|since| now.ut - since >= SPENT);
         let on_thrust = matches!(program, Program::Climb { .. } | Program::Translate { .. } | Program::Descend { .. });
-        let weak = match program {
-            Program::Execute { .. } => self.running.and_then(|r| r.burn).is_some_and(|b| b.started) && now.thrust == Vec3d::ZERO,
-            _ => on_thrust && now.thrust.norm() < now.mass * now.body.gravity(now.mass_position()).norm(),
-        };
-        if weak {
+        if on_thrust && now.thrust.norm() < now.mass * now.body.gravity(now.mass_position()).norm() {
             if now.ut - *self.weak_since.get_or_insert(now.ut) > LIGHTING {
                 self.fault(Fault::Thrust);
             }
         } else {
             self.weak_since = None;
+        }
+        if !on_thrust && self.dry_since.is_some_and(|since| now.ut - since > STAGING) {
+            self.fault(Fault::Thrust);
         }
         if on_thrust && now.lean() > TOPPLED {
             self.fault(Fault::Toppling);
@@ -372,6 +466,7 @@ impl Guidance {
         // Twice the time at the speeds asked for, and time to settle.
         let mut over = under;
         let mut burn = None;
+        let mut ascent = None;
         let time = match *program {
             Program::Climb { height: to } => 2.0 * (to - height).abs() / l.climb_speed.min(l.descent_speed) + 30.0,
             Program::Translate { to } => {
@@ -395,9 +490,19 @@ impl Guidance {
                 let length = plan::burn_time(change.norm(), now.thrust.norm(), exhaust_velocity, now.mass).unwrap_or(0.0);
                 maneuver.ut - now.ut + 2.0 * length + 60.0
             }
+            Program::Ascend { apoapsis, air, inclination } => {
+                let at = now.mass_position();
+                if apoapsis <= at.norm() || apoapsis <= now.body.radius + air {
+                    return None;
+                }
+                ascent = Some(Ascent { normal: planes_over(at, inclination)[0], from: at.norm() - now.body.radius, turned_at: None, coasting: false });
+                // Once round at the apoapsis: the coast up is less than half
+                // of that, which leaves the rest for the climb.
+                std::f64::consts::TAU * (apoapsis * apoapsis * apoapsis / now.body.mu).sqrt()
+            }
         };
         // A NaN here is never late.
-        Some(Running { since: now.ut, due: now.ut + time, over, height, committed: false, landing: false, burn })
+        Some(Running { since: now.ut, due: now.ut + time, over, height, committed: false, landing: false, burn, ascent })
     }
 
     /// The thrust that accelerates the vessel by `up_by` up and `along`
@@ -562,6 +667,11 @@ impl Guidance {
             if burn.left.dot(burn.along) <= BURN_DONE {
                 return None;
             }
+            // A new stage has its own time for what is left.
+            if now.thrust != Vec3d::ZERO && self.last.is_some_and(|l| l.thrust == Vec3d::ZERO) {
+                let length = plan::burn_time(left.norm(), now.thrust.norm(), exhaust, now.mass).unwrap_or(0.0);
+                run.due = run.due.max(now.ut + 2.0 * length + 60.0);
+            }
             self.status.doing = Doing::Burning { left: burn.left.norm() };
         } else {
             let length = plan::burn_time(left.norm() / 2.0, now.thrust.norm(), exhaust, now.mass).unwrap_or(0.0);
@@ -576,6 +686,75 @@ impl Guidance {
         let newtons = if angle(points, burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
         Some(Aim::Thrust { direction: burn.along, newtons, turning: Vec3d::ZERO })
     }
+
+    fn ascend(&mut self, now: &VesselState, acting: &VesselState, run: &mut Running, apoapsis: f64, air: f64, inclination: f64) -> Option<Aim> {
+        self.status.off_place = 0.0;
+        let ascent = run.ascent.as_mut()?;
+        let altitude = |s: &VesselState| s.mass_position().norm() - s.body.radius;
+        let clear = altitude(now) > air;
+        // By the time this acts. In the air a coast is let sink half of the
+        // way to the air's top before it is mended: little and often would
+        // only fight the drag. Above it the rest is given.
+        let short = short_of(acting, apoapsis);
+        ascent.coasting = if ascent.coasting && !clear {
+            short_of(acting, (apoapsis + acting.body.radius + air) / 2.0) <= 0.0
+        } else {
+            short <= BURN_DONE
+        };
+        if ascent.coasting && clear {
+            return None;
+        }
+        self.status.doing = if ascent.coasting { Doing::Coasting } else { Doing::Ascending };
+
+        let up = acting.up();
+        let wind = acting.ground_velocity();
+        let high = altitude(acting);
+        if ascent.turned_at.is_none() && wind.norm() >= TURN_SPEED {
+            ascent.turned_at = Some(high);
+        }
+        let direction = match ascent.turned_at {
+            None => up,
+            Some(from) => {
+                let level = if air > 0.0 { LEVEL_AT * air } else { ascent.from + LEVEL_AT_AIRLESS * (apoapsis - acting.body.radius - ascent.from) };
+                let share = if level > from { ((high - from) / (level - from)).clamp(0.0, 1.0) } else { 1.0 };
+                let pitch = std::f64::consts::FRAC_PI_2 * (1.0 - share.powf(TURN_SHAPE));
+                let wanted = along_plane(acting, inclination, ascent.normal) * pitch.cos() + up * pitch.sin();
+                if high < THICK * air {
+                    toward(wind, wanted, MOST_OFF_WIND)
+                } else {
+                    wanted
+                }
+            }
+        };
+        let newtons = if ascent.coasting { 0.0 } else { (acting.mass * short / BURN_TAIL).max(LEAST_CLIMB * acting.thrust.norm()) };
+        Some(Aim::Thrust { direction, newtons, turning: Vec3d::ZERO })
+    }
+}
+
+/// The way along the ground to push, unit: to a circle's speed in a plane of
+/// `inclination`, and to none across it, which takes out what the turning
+/// body gave the vessel that way. The plane is the one over where the vessel
+/// is now, for it drifts from the one it began in; of the two there, the one
+/// nearer to that (`began`), so that it goes on over the plane's highest
+/// latitude and down the other side.
+fn along_plane(s: &VesselState, inclination: f64, began: Vec3d) -> Vec3d {
+    let (r, v) = (s.mass_position(), s.mass_velocity());
+    let [north, south] = planes_over(r, inclination);
+    let normal = if north.dot(began) >= south.dot(began) { north } else { south };
+    let along = normal.cross(s.up());
+    let circle = (s.body.mu / r.norm()).sqrt();
+    let more = (circle - v.dot(along)).max(LEAST_ALONG * circle);
+    (along * more - normal * (ACROSS_FIRST * v.dot(normal))).normalize()
+}
+
+/// `to`, or as far that way as `most` (rad) from `from`; unit.
+fn toward(from: Vec3d, to: Vec3d, most: f64) -> Vec3d {
+    let off = angle(from, to);
+    if off <= most {
+        return to.normalize();
+    }
+    let from = from.normalize();
+    from * most.cos() + sideways(to, from).normalize() * most.sin()
 }
 
 /// The change of velocity from `a` to `b` that is not gravity's, m/s.

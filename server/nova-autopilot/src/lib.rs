@@ -37,7 +37,8 @@
 //!   (CTL-9), against the pilot. RCS may be on or off; the authority given
 //!   in the state must be what the vessel has either way.
 //! - The engine lit (staged) before the first program that needs thrust.
-//!   The throttle does the rest.
+//!   The throttle does the rest. Staging again whenever
+//!   [`Status::spent`] says the stage has nothing left.
 //! - Switching off, at touchdown, whatever else could hold the vessel.
 //!   After contact the autopilot's command is [`Command::HANDS_OFF`], for
 //!   good.

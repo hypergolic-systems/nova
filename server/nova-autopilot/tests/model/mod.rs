@@ -1,6 +1,6 @@
 //! A small rigid vessel to fly: one engine, whose thrust stands a little
-//! off its axis, wheels, propellant that runs down, inputs that act late,
-//! and level ground. Its own arithmetic, not the crate's.
+//! off its axis, wheels, propellant that runs down, stages, inputs that act
+//! late, level ground, and air that only slows it. Its own arithmetic, not the crate's.
 #![allow(dead_code)]
 
 use nova_autopilot::{Body, Command, Inertia, Place, Torque, Vec3d, VesselState};
@@ -32,6 +32,32 @@ pub fn upright(up: Vec3d) -> [f64; 4] {
     q.map(|x| x / n)
 }
 
+/// Air that halves in density every 5 km up to `depth`, and the area it
+/// meets: density times the speed's square times half of `drag_area` is the
+/// force, against the motion through it.
+#[derive(Clone, Copy, Debug)]
+pub struct Air {
+    /// kg/m³ at the body's radius.
+    pub density: f64,
+    pub depth: f64,
+    /// m², the drag coefficient in it.
+    pub drag_area: f64,
+}
+
+/// What flies once the stage under it is dropped: the fields of [`Model`]
+/// that change.
+#[derive(Clone, Copy, Debug)]
+pub struct Stage {
+    pub mass: f64,
+    pub dry: f64,
+    pub inertia_per_kg: Vec3d,
+    pub com: Vec3d,
+    pub full_thrust: f64,
+    pub exhaust: f64,
+    pub gimbal: f64,
+    pub lever: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Model {
     pub ut: f64,
@@ -57,6 +83,11 @@ pub struct Model {
     pub lever: f64,
     pub ground: f64,
     pub contact: bool,
+    pub air: Option<Air>,
+    /// The stages above this one, the next first.
+    pub above: Vec<Stage>,
+    /// The change of velocity the engines have given, m/s.
+    pub given: f64,
     /// Commands on their way: the tick each acts at.
     pub coming: Vec<(u64, Command)>,
     pub acting: Command,
@@ -94,10 +125,49 @@ impl Model {
             lever: 1.5,
             ground,
             contact: true,
+            air: None,
+            above: vec![],
+            given: 0.0,
             coming: vec![],
             acting: Command::HANDS_OFF,
             tick: 0,
         }
+    }
+
+    /// Stand it upright and still at `latitude` of `body`, `ground` m above
+    /// its radius.
+    pub fn stand_on(&mut self, body: Body, latitude: f64, ground: f64) {
+        let up = Place { latitude, longitude: 0.0 }.direction(&body, self.ut);
+        (self.body, self.ground, self.q) = (body, ground, upright(up));
+        self.at = up * (body.radius + ground - self.foot.z) + turn(self.q, self.com);
+        self.moving = Vec3d::new(-body.spin * self.at.y, body.spin * self.at.x, 0.0);
+    }
+
+    /// Drop the stage that is burning and light the next. What is left moves
+    /// on as it did.
+    pub fn stage(&mut self) {
+        let next = self.above.remove(0);
+        let moved = turn(self.q, next.com - self.com);
+        self.at += moved;
+        self.moving += turn(self.q, self.spin).cross(moved);
+        self.foot.z += next.com.z - self.com.z;
+        (self.mass, self.dry, self.inertia_per_kg, self.com) = (next.mass, next.dry, next.inertia_per_kg, next.com);
+        (self.full_thrust, self.exhaust, self.gimbal, self.lever) = (next.full_thrust, next.exhaust, next.gimbal, next.lever);
+    }
+
+    /// Its velocity against the air, which turns with the body.
+    pub fn against_air(&self) -> Vec3d {
+        self.moving - Vec3d::new(-self.body.spin * self.at.y, self.body.spin * self.at.x, 0.0)
+    }
+
+    pub fn altitude(&self) -> f64 {
+        self.at.norm() - self.body.radius
+    }
+
+    fn drag(&self) -> Vec3d {
+        let Some(air) = self.air.filter(|a| self.altitude() < a.depth) else { return Vec3d::ZERO };
+        let v = self.against_air();
+        v * (-0.5 * air.density * 0.5f64.powf(self.altitude() / 5000.0) * air.drag_area * v.norm())
     }
 
     fn thrust_now(&self) -> f64 {
@@ -168,7 +238,8 @@ impl Model {
         let n = dq.iter().map(|x| x * x).sum::<f64>().sqrt();
         self.q = dq.map(|x| x / n);
         let r = self.at.norm();
-        let accel = self.at * (-self.body.mu / (r * r * r)) + turn(self.q, self.thrust_line * thrust + aside) / self.mass;
+        let accel = self.at * (-self.body.mu / (r * r * r)) + turn(self.q, self.thrust_line * thrust + aside) / self.mass + self.drag() / self.mass;
+        self.given += thrust / self.mass * DT;
         self.moving += accel * DT;
         self.at += self.moving * DT;
         self.mass -= thrust / self.exhaust * DT;
