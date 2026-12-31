@@ -31,6 +31,7 @@ use nova_proto::topics::{self as tp, TopicKind};
 use nova_proto::{control as cp, realtime as rp};
 use nova_server::catalog::{ParachuteDef, G0};
 use nova_server::crafts::MUN_ROCKET;
+use nova_server::trajectory;
 use nova_server::world::atmosphere_depth;
 use nova_sim::kepler;
 use nova_sim::orbit::OrbitalElements;
@@ -114,10 +115,11 @@ const ARMED_UNDER: f64 = 250.0;
 /// the air again, or hangs in it.
 const DOWN_WITHIN_S: f64 = 1_200.0;
 /// The fastest it may touch, m/s. The canopy brings its rated tonne down at 8
-/// at the sea, and as air thins to two thirds, 4 km up, at 10. The pod
-/// breaks at 14. On ground higher than that a touch faster than this says
-/// that the way home ends where its canopy is too small for it, though all of
-/// it worked: that is no way home to fly, and fails as it should.
+/// at the sea, and this pod, a little over that, at 10 where the air has
+/// thinned to two thirds, 3.4 km up. The pod breaks at 14. On ground higher
+/// than that a touch faster than this says that the way home ends where its
+/// canopy is too small for it, though all of it worked: that is no way home to
+/// fly, and fails as it should.
 const TOUCHES_UNDER: f64 = 10.0;
 
 pub fn back(m: &mut Mission) -> Result<()> {
@@ -289,20 +291,28 @@ fn pressure(s: &VesselState, motion: &rp::VesselMotion) -> f64 {
 struct Down {
     situation: tp::Situation,
     at: Place,
-    /// How far from there the same way turned round Kerbin may end, m
-    /// ([`strays`]).
+    /// How far from there the same way turned round Kerbin is allowed to end,
+    /// m ([`strays`]).
     strays: f64,
+    /// The path the phase began on, and when it did and came to the air.
+    path: OrbitalElements,
+    falls: (f64, f64),
     /// The highest ground to look for one on, m over the sea ([`highest`]).
     highest: f64,
 }
 
-/// How far apart two ways home may end that are one path but for a turn about
-/// the axis, m, after `way` m through the air, come into at `slope` rad below
-/// level. Each may lie [`ON_PATH`] off its path, and one that much higher or
+/// How far apart two ways home are allowed to end that are one path but for a
+/// turn about the axis, m, after `way` m through the air, come into at `slope`
+/// rad below level. Each may lie [`ON_PATH`] off its path, and one that much higher or
 /// lower meets the same air farther on or sooner, by that over the slope's
 /// sine. And each pod is let go pointing within [`POINTS`] of the way it has
 /// come, and is not held after: the air's force on it, which acts along all
 /// the way there, is turned aside by no more than its nose is.
+///
+/// An allowance, and no bound: the slope is the one at the air's edge, and a
+/// way flattens on through the air, so one a whole [`ON_PATH`] too high may
+/// end several times farther on than this has it. Two ways flown from one
+/// save are metres off their paths, not that.
 fn strays(way: f64, slope: f64) -> f64 {
     2.0 * (way * POINTS.tan() + ON_PATH / slope.sin())
 }
@@ -322,13 +332,18 @@ fn highest(hangs: impl Fn(f64) -> f64) -> f64 {
     (0..).map(|i| f64::from(i) * 100.0).take_while(|h| hangs(*h) <= most.min(TOUCHES_UNDER)).last().unwrap_or(-1.0)
 }
 
+/// How often the way home is looked at against the Mun's, of its time to the
+/// air. In a fall of five hours that is every 10 s, in which Kerbin's pull
+/// out where the Mun is, 0.03 m/s², bends its way by less than a metre.
+const LOOKS: usize = 2_000;
+
 /// The phase [`Phase::Home`], and how it ended.
 fn down(m: &mut Mission) -> Result<Down> {
     m.begin(Phase::Home)?;
     let kerbin = orbit::body(m, "Kerbin")?;
     let (body, air) = (Body::of(&kerbin), atmosphere_depth(&kerbin));
     // The path it is held to down to the air: none is read again to judge by.
-    let (_, begun) = m.orbit()?;
+    let (begins, (_, begun)) = (m.ut()?, m.orbit()?);
     let enters = kepler::radius_crossing(kerbin.mu, &begun, kerbin.radius + air, false, m.ut()?).context("the way home does not come to the air")?;
     m.report.metric("air_at_s", format!("{enters:.1}"));
 
@@ -471,7 +486,7 @@ fn down(m: &mut Mission) -> Result<Down> {
     m.report.metric("home_ends_s", format!("{:.1}", m.ut()?));
     m.held()?;
     m.replays()?;
-    Ok(Down { situation, at, strays: strays(turn::apart(edge, at, kerbin.radius), slope), highest: highest(falls) })
+    Ok(Down { situation, at, strays: strays(turn::apart(edge, at, kerbin.radius), slope), path: begun, falls: (begins, enters), highest: highest(falls) })
 }
 
 fn situation(m: &Mission) -> Result<tp::Situation> {
@@ -490,17 +505,27 @@ fn pushed(mu: f64, path: &OrbitalElements, ut: f64, dv: Vec3d) -> Option<Orbital
 /// Beside the mission, not in it: the world its way home began in, loaded
 /// into a server of its own, the vessel's path turned round Kerbin's axis by a
 /// development command, and flown home from there. The turn is the first that
-/// ends well on the other kind of ground than `on`, by Nova's own. How it
-/// ended.
+/// ends well on the other kind of ground than `on`, by Nova's own, and has the
+/// path clear of the Mun, which is not turned with it. How it ended.
 fn further_round(m: &mut Mission, on: &Down) -> Result<Down> {
     let kerbin = orbit::body(m, "Kerbin")?;
     let kind = match on.situation {
         tp::Situation::Splashed => Kind::Land { highest: on.highest },
         _ => Kind::Sea,
     };
+    let mun = orbit::mun(m)?;
+    let clear = {
+        let whole = (on.falls.1 - on.falls.0) / LOOKS as f64;
+        let looks = (0..=LOOKS).map(|i| on.falls.0 + whole * i as f64).map(|ut| {
+            let at = kepler::state_at(kerbin.mu, &on.path, ut).context("the way home has no such place")?.0;
+            Ok((at, trajectory::body_state(&m.bodies, &mun, ut).0))
+        });
+        turn::clear_of(&looks.collect::<Result<Vec<_>>>()?, mun.soi_radius + ON_PATH).context("every turn of the way home meets the Mun's sphere")?
+    };
+    m.report.metric("further_round_clear", format!("of the Mun's sphere from {:.1} to {:.1} degrees", clear.start.to_degrees(), clear.end.to_degrees()));
     let turn = {
         let terrain = m.grounds.get(&kerbin.id.0).context("Kerbin has no ground")?;
-        turn::first(on.at, kind, on.strays, kerbin.radius, |d| terrain.height(d)).map_err(|why| anyhow!("there is no turn for the way home to end on the other kind of ground: {why}"))?
+        turn::first(on.at, kind, on.strays, kerbin.radius, clear, |d| terrain.height(d)).map_err(|why| anyhow!("there is no turn for the way home to end on the other kind of ground: {why}"))?
     };
     let said = |p: Place| format!("{:.3} N {:.3} E", p.latitude.to_degrees(), p.longitude.to_degrees());
     m.report.metric("further_round", format!("{:.2} degrees, for {kind:?} at {} and {:.1} km about", turn.angle.to_degrees(), said(turn.to), on.strays / 1e3));
