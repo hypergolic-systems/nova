@@ -216,6 +216,31 @@ fn it_clears_ground_that_rises_less_than_its_height() {
     }
 }
 
+/// Where a vessel weighs a tenth of its thrust its gimbals steer with little
+/// of it, and lean from stop to stop for a torque that is nothing to its
+/// wheels. That is not how its thrust stands: it hovers still, and comes
+/// down in the time it takes.
+#[test]
+fn it_lands_on_a_tenth_of_its_thrust() {
+    for weights in [2.0, 5.0, 9.4, 12.0] {
+        for trim in [0.0, 0.02] {
+            let mut m = in_space(weights);
+            m.thrust_line = Vec3d::new(f64::sin(trim), 0.0, f64::cos(trim));
+            m.stand_on(MOON, 0.02, 0.0);
+            m.at += m.at.normalize() * 60.0;
+            let mut a = Autopilot::new(vec![Program::Descend { speed: 1.0, onto: None }], Limits::default());
+            let (from, mut turns) = (m.ut, 0.0f64);
+            fly(&mut m, &mut a, (1, 2), level, |m, _| if m.ut > from + 10.0 { turns = turns.max(m.spin.norm()) });
+            a.step(&m.state(), 0.0);
+            let s = a.status();
+            println!("{weights} weights, trim {trim}: {:.0} s, at most {turns:.3} rad/s, {:?}", m.ut - from, s.touchdown);
+            assert_eq!(s.fault, None, "{weights} weights, trim {trim}: {s:?}");
+            let t = s.touchdown.unwrap_or_else(|| panic!("{weights} weights, trim {trim}: {s:?}"));
+            assert!((t.down - 1.0).abs() < 0.2 && t.foot_sideways < 0.1 && t.lean.to_degrees() < 1.0, "{weights} weights, trim {trim}: {t:?}");
+        }
+    }
+}
+
 /// What follows takes over from it: to a place near by, and down.
 #[test]
 fn the_landing_goes_on_from_it() {

@@ -36,7 +36,7 @@ use rapier3d_f64::prelude::Pose;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Friction of a vessel on the ground (as between vessels, `world`).
-pub(crate) const FRICTION: f64 = 0.8;
+pub const FRICTION: f64 = 0.8;
 /// How stiff the springs and dampers are, as multiples of the vessel's
 /// mass: a point at rest sinks at this fraction of the speed it would have
 /// fallen by in the substep (and is put back), and creeps down a slope at

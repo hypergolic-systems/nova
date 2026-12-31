@@ -26,7 +26,7 @@ mod sweep;
 mod vessel;
 mod world;
 
-pub use contact::ROCKING_DAMPING;
+pub use contact::{FRICTION, ROCKING_DAMPING};
 pub use ground::DEEPEST_M;
 pub use leg::{LegDrive, LegReport, LegSpec};
 pub use world::{touching, GroundMesh, KeptPair, World, KEEP_APART_DEEPER_M, KEEP_APART_S};

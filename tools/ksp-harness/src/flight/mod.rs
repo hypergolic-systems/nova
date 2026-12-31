@@ -461,14 +461,35 @@ impl<'a> Flight<'a> {
     pub fn trace(&mut self) -> Result<Traced> {
         self.report.step("the flight's journal, replayed: every step of the server's physics");
         let (data, server) = self.link.files()?;
-        // Its last records may still be on their way to the disk.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        let journal = newest(&data.join("journal"), "nvj")?;
-        let out = self.report.dir.join("replay");
-        replay(&server, &journal, &out, self.vessel)?;
-        let file = std::fs::File::open(out.join("physics.jsonl")).context("the replay's trace")?;
-        Traced::read(std::io::BufReader::new(file), &self.body()?, self.vessel)
+        replayed(&server, &data, &self.report.dir.join("replay"), Some(self.vessel), None)?.of(&self.body()?, self.vessel)
     }
+}
+
+/// The physics of a replay.
+struct Replayed(PathBuf);
+
+impl Replayed {
+    fn of(&self, body: &Body, vessel: u32) -> Result<Traced> {
+        Traced::read(self.text()?, body, vessel)
+    }
+
+    /// Of a vessel that may never have been in the physics.
+    fn any(&self, body: &Body, vessel: u32) -> Result<Traced> {
+        Traced::any(self.text()?, body, vessel)
+    }
+
+    fn text(&self) -> Result<impl std::io::BufRead> {
+        Ok(std::io::BufReader::new(std::fs::File::open(self.0.join("physics.jsonl")).context("the replay's trace")?))
+    }
+}
+
+/// The newest journal in a server's `data` directory, replayed into `out`:
+/// the physics of one vessel or of all, throughout or `between` two UTs.
+fn replayed(server: &Path, data: &Path, out: &Path, vessel: Option<u32>, between: Option<(f64, f64)>) -> Result<Replayed> {
+    // Its last records may still be on their way to the disk.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    replay(server, &newest(&data.join("journal"), "nvj")?, out, vessel, between)?;
+    Ok(Replayed(out.to_path_buf()))
 }
 
 fn newest(dir: &Path, extension: &str) -> Result<PathBuf> {
@@ -482,12 +503,14 @@ fn newest(dir: &Path, extension: &str) -> Result<PathBuf> {
     files.into_iter().max().map(|(_, p)| p).with_context(|| format!("no .{extension} file in {}", dir.display()))
 }
 
-fn replay(server: &Path, journal: &Path, out: &Path, vessel: u32) -> Result<()> {
+fn replay(server: &Path, journal: &Path, out: &Path, vessel: Option<u32>, between: Option<(f64, f64)>) -> Result<()> {
     // The replay empties its own directory of what an earlier one left.
     std::fs::create_dir_all(out)?;
     let run = std::process::Command::new(server)
         .arg("replay").arg(journal).arg("--out").arg(out)
-        .args(["--trace", "physics", "--vessel", &vessel.to_string()])
+        .args(["--trace", "physics"])
+        .args(vessel.iter().flat_map(|v| ["--vessel".to_string(), v.to_string()]))
+        .args(between.iter().flat_map(|(from, to)| ["--from".to_string(), format!("ut={from}"), "--to".into(), format!("ut={to}")]))
         .output()
         .with_context(|| format!("running {} replay", server.display()))?;
     if !run.status.success() {

@@ -83,6 +83,8 @@ pub struct Model {
     pub lever: f64,
     pub ground: f64,
     pub contact: bool,
+    /// What the gimbal's lean makes of the thrust across the vessel, N.
+    pub aside: Vec3d,
     pub air: Option<Air>,
     /// The stages above this one, the next first.
     pub above: Vec<Stage>,
@@ -125,6 +127,7 @@ impl Model {
             lever: 1.5,
             ground,
             contact: true,
+            aside: Vec3d::ZERO,
             air: None,
             above: vec![],
             given: 0.0,
@@ -190,6 +193,9 @@ impl Model {
     pub fn state(&self) -> VesselState {
         let w = turn(self.q, self.spin);
         let arm = turn(self.q, self.com);
+        // The way it points now, the gimbal's lean with it.
+        let push = self.thrust_line * self.thrust_now() + self.aside;
+        let line = if push.norm() > 0.0 { push.normalize() } else { self.thrust_line };
         VesselState {
             ut: self.ut,
             body: self.body,
@@ -201,7 +207,7 @@ impl Model {
             centre_of_mass: self.com,
             inertia: Inertia { principal: self.inertia(), axes: [0.0, 0.0, 0.0, 1.0] },
             control: [0.0, 0.0, 0.0, 1.0],
-            thrust: self.thrust_line * if self.mass > self.dry { self.full_thrust } else { 0.0 },
+            thrust: line * if self.mass > self.dry { self.full_thrust } else { 0.0 },
             torque: Torque { positive: self.authority(), negative: self.authority() },
             foot: self.foot,
             ground: self.ground,
@@ -228,9 +234,11 @@ impl Model {
         let auth = self.authority();
         let stick = [c.pitch, c.yaw, c.roll].map(|x| x.clamp(-1.0, 1.0));
         let tau = Vec3d::new(stick[0] * auth[0], stick[1] * auth[1], stick[2] * auth[2]);
-        // The gimbal's share of the torque pushes the vessel aside.
-        let share = 1.0 - self.wheel / auth[0];
-        let aside = Vec3d::new(-tau.y * share / self.lever, tau.x * share / self.lever, 0.0);
+        // The gimbal gives what it can of a torque, as the server has it
+        // (its wheels the rest), and that pushes the vessel aside.
+        let by_gimbal = |t: f64| t.clamp(self.wheel - auth[0], auth[0] - self.wheel) / self.lever;
+        self.aside = Vec3d::new(-by_gimbal(tau.y), by_gimbal(tau.x), 0.0);
+        let aside = self.aside;
         let i = self.inertia();
         let l = Vec3d::new(self.spin.x * i.x, self.spin.y * i.y, self.spin.z * i.z);
         let t = tau - self.spin.cross(l);

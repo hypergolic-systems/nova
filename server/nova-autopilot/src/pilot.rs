@@ -12,7 +12,7 @@
 use nova_sim::Vec3d;
 
 use crate::flight::{Aim, Command};
-use crate::state::{angle, finite, rotate, VesselState};
+use crate::state::{angle, conj, finite, rotate, VesselState};
 
 /// The rate loop's time constant with no delay, s, and how much longer it is
 /// per second of delay.
@@ -40,6 +40,8 @@ pub struct Pilot {
     /// The direction of the thrust in the vessel, root axes, averaged; and
     /// the UT it is of.
     trim: Option<(Vec3d, f64)>,
+    /// The turn rate at the last state, root axes, and its UT.
+    turn: Option<(Vec3d, f64)>,
     delay: f64,
 }
 
@@ -120,6 +122,7 @@ impl Pilot {
     /// The thrust, its direction averaged over [`TRIM_TIME`].
     fn averaged(&mut self, state: &VesselState) -> Vec3d {
         let size = state.thrust.norm();
+        let steering = self.steering(state);
         let Some((old, at)) = self.trim else {
             if size > 0.0 {
                 self.trim = Some((state.thrust / size, state.ut));
@@ -130,9 +133,34 @@ impl Pilot {
             return Vec3d::ZERO;
         }
         let share = 1.0 - (-(state.ut - at).max(0.0) / TRIM_TIME).exp();
-        let new = (old + (state.thrust / size - old) * share).normalize();
+        // What of the lean is steering is no part of how the thrust stands:
+        // followed, it would turn the aim against the turn it makes.
+        let off = state.thrust / size - old;
+        let way = steering.normalize();
+        let steered = way * off.dot(way).clamp(0.0, steering.norm());
+        let new = (old + (off - steered) * share).normalize();
         self.trim = Some((new, state.ut.max(at)));
         new * size
+    }
+
+    /// The lean of the thrust, root axes, that gives the vessel the turn it
+    /// has taken on since the last state, if the gimbals gave all of it: its
+    /// angular acceleration times the radius of gyration's square over the
+    /// engines' lever and the thrust's acceleration. The lever is not known,
+    /// and is taken for the radius of gyration too: engines are near a
+    /// vessel's end.
+    fn steering(&mut self, state: &VesselState) -> Vec3d {
+        let turn = rotate(conj(state.rotation), state.angular_velocity);
+        let Some((was, at)) = self.turn.replace((turn, state.ut)) else { return Vec3d::ZERO };
+        let throttle = self.given.iter().rev().find(|(from, _)| *from <= state.ut).map_or(0.0, |(_, c)| c.throttle);
+        let push = throttle * state.thrust.norm() / state.mass;
+        if state.ut <= at || push == 0.0 {
+            return Vec3d::ZERO;
+        }
+        let i = state.inertia.principal;
+        let gyration = (i.x.max(i.y).max(i.z) / state.mass).sqrt();
+        let lean = state.thrust.normalize().cross((turn - was) / (state.ut - at)) * (gyration / push);
+        if finite(lean) { lean } else { Vec3d::ZERO }
     }
 
     /// The command that serves `aim` in `state` (as [`Pilot::ahead`] gives

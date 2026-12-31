@@ -70,12 +70,12 @@ const PAST_EDGE_S: f64 = 60.0;
 const TRANSFER_BUDGET: f64 = 860.0;
 const CAPTURE_BUDGET: f64 = 310.0;
 
-fn no_plan(what: &'static str) -> impl Fn(PlanError) -> anyhow::Error {
+pub(super) fn no_plan(what: &'static str) -> impl Fn(PlanError) -> anyhow::Error {
     move |e| anyhow!("no {what}: {e:?}")
 }
 
 /// The Mun as the server has it.
-fn mun(m: &Mission) -> Result<nova_sim::Body> {
+pub(super) fn mun(m: &Mission) -> Result<nova_sim::Body> {
     m.bodies.bodies().iter().find(|b| b.name == "Mun").cloned().context("there is no Mun")
 }
 
@@ -103,7 +103,7 @@ fn slower(mu: f64, planned: &OrbitalElements, now: &OrbitalElements, r: f64) -> 
 }
 
 /// Fly `maneuver`, and give the burns it was made of, a stage each.
-fn burn(m: &mut Mission, maneuver: Maneuver) -> Result<Vec<Burn>> {
+pub(super) fn burn(m: &mut Mission, maneuver: Maneuver) -> Result<Vec<Burn>> {
     let exhaust_velocity = m.rated_exhaust_velocity()?;
     let before = m.burns.len();
     m.fly(vec![Program::Execute { maneuver, exhaust_velocity }], Limits::default())?;
@@ -112,7 +112,7 @@ fn burn(m: &mut Mission, maneuver: Maneuver) -> Result<Vec<Burn>> {
 }
 
 /// What a phase has cost, and what it leaves.
-fn cost(m: &mut Mission, before: &[f64], budget: f64) -> Result<()> {
+pub(super) fn cost(m: &mut Mission, before: &[f64], budget: f64) -> Result<()> {
     let after = left(m)?;
     let name = m.phase;
     let took = before.iter().sum::<f64>() - after.iter().sum::<f64>();

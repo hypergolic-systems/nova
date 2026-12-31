@@ -6,8 +6,8 @@
 //! 10 m off it may differ by more, and the slope between the two was up to
 //! 0.7° from the one judged (a hundredth of a degree as a rule).
 
-use nova_terrain::math::{add, cross, length, normalize, scale, V};
-use nova_terrain::Terrain;
+use nova_terrain::math::{add, cross, dot, length, normalize, scale, sub, V};
+use nova_terrain::{PatchKey, Terrain};
 use std::f64::consts::{PI, TAU};
 
 /// The steepest ground to land on, degrees: a craft on legs stands on it
@@ -87,6 +87,30 @@ pub fn level_near(terrain: &Terrain, near: [f64; 3], reach: f64) -> Result<[f64;
         (false, false) => "",
     };
     Err(said + ".")
+}
+
+/// The ground a craft meets at `at` (unit, fixed to the body): the point of
+/// the finest patch there, m from the body's centre. `None` at the opening
+/// of a cave.
+pub fn ground_at(terrain: &Terrain, at: V) -> Option<V> {
+    let mesh = terrain.patch(PatchKey::containing(at, terrain.planet().max_level));
+    let vertex = |i: u32| add(mesh.centre, mesh.positions[i as usize].map(f64::from));
+    mesh.triangles.iter().find_map(|t| {
+        let [a, b, c] = t.map(vertex);
+        let normal = cross(sub(b, a), sub(c, a));
+        // Inside, seen from the body's centre, or on an edge.
+        let inside = [(a, b), (b, c), (c, a)].iter().all(|(p, q)| dot(cross(*p, *q), at) >= -1e-6 * length(*p));
+        (inside && dot(normal, at) > 0.0).then(|| scale(at, dot(normal, a) / dot(normal, at)))
+    })
+}
+
+/// The most a craft on four legs can lean from upright standing on ground
+/// judged level, rad. The ground under each foot may be [`SLOPE_DEG`] up or
+/// down as seen from the middle, and it stands on three of them: the
+/// steepest there is, is two opposite ones up and the one between down,
+/// which is twice the slope from the middle to a foot.
+pub fn leans() -> f64 {
+    (2.0 * SLOPE_DEG.to_radians().tan()).atan()
 }
 
 enum Ground {
@@ -172,7 +196,7 @@ impl Round {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nova_terrain::math::{direction, dot};
+    use nova_terrain::math::direction;
     use nova_terrain::{recipe, MUN_CAVE_LATITUDE, MUN_CAVE_LONGITUDE};
     use std::sync::LazyLock;
 
@@ -302,13 +326,34 @@ mod tests {
         assert!(told >= 3.0 && told <= slope(&MUN, wall) + 1.0, "{said}");
     }
 
+    /// Whichever three of four feet it stands on, with the ground under each
+    /// as far up or down as judged ground may be; and no less than the worst.
+    #[test]
+    fn a_craft_on_level_ground_leans_no_more_than_its_feet_can_make_it() {
+        // On feet 1 m from the middle: a slope is a height.
+        let h = SLOPE_DEG.to_radians().tan();
+        let feet = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        let mut most = 0.0f64;
+        for lifted in 0..4 {
+            for heights in 0..27 {
+                let on: Vec<V> = (0..4).filter(|i| *i != lifted).enumerate().map(|(n, i)| [feet[i][0], feet[i][1], h * (heights / 3i32.pow(n as u32) % 3 - 1) as f64]).collect();
+                let n = normalize(cross(sub(on[1], on[0]), sub(on[2], on[0])));
+                most = most.max(n[2].abs().acos());
+            }
+        }
+        assert!((most - leans()).abs() < 1e-9, "{:.2} degrees, {:.2} allowed", most.to_degrees(), leans().to_degrees());
+        assert!(leans() < 10f64.to_radians(), "one foot in a hole passes");
+    }
+
     #[test]
     fn never_over_a_cave() {
         let skylight = direction(MUN_CAVE_LATITUDE, MUN_CAVE_LONGITUDE);
         let mut kept_off = 0;
         for k in 0..60 {
             let near = away(skylight, MUN.planet().radius_m, 4.0 * k as f64, 0.25 * (k % 4) as f64);
-            let roof = over_a_cave(&MUN, near) && slope(&MUN, near) < 3.0;
+            // Level by a margin all the way in, so that only the cave speaks
+            // against it.
+            let roof = over_a_cave(&MUN, near) && [2.5, 5.0, 7.5, 10.0].iter().all(|m| slope_to(&MUN, near, *m) < 2.5);
             kept_off += roof as usize;
             match level_near(&MUN, near, 400.0) {
                 Ok(at) => assert!(!over_a_cave(&MUN, at), "{at:?} is over the cave"),
@@ -316,7 +361,7 @@ mod tests {
             }
             if roof {
                 let said = level_near(&MUN, near, 0.0).unwrap_err();
-                assert!(said.contains("cave"), "{said}");
+                assert!(said.contains("what is level is over a cave"), "{said}");
             }
         }
         assert!(kept_off > 0, "none of the cave's roof is level: this checked nothing");
@@ -340,7 +385,7 @@ mod tests {
                 }
                 beside += 1;
                 let said = level_near(&MUN, at, 0.0).expect_err("it is 9 m from a cave");
-                assert!(said.contains("cave"), "{said}");
+                assert!(said.contains("what is level is over a cave"), "{said}");
             }
         }
         assert!(beside > 0, "no level ground lies beside the cave: this checked nothing");
