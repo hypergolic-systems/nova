@@ -76,6 +76,7 @@ Each line needs the ones above it; tasks on one line run side by side, each in i
 - `to_moon(mu, from: &OrbitalElements, moon: &Moon, periapsis: f64, after: f64) -> Result<Maneuver, PlanError>`: from `hohmann_window`, then a search over time and prograde for the periapsis about the moon.
 - `from_moon(mu, orbit: &OrbitalElements, moon: &Moon, periapsis: f64, after: f64) -> Result<Maneuver, PlanError>`: a burn on an orbit about the moon whose path about the parent has that periapsis.
 - `correct(mu, on: &OrbitalElements, moon: &Moon, periapsis: f64, at: f64) -> Result<Maneuver, PlanError>`: the smallest change at `at` that restores the periapsis at the moon.
+- `correct_periapsis(mu, on: &OrbitalElements, periapsis: f64, at: f64) -> Result<Maneuver, PlanError>`: the smallest change at `at` that gives the orbit's own periapsis this radius; for the way home.
 - `periapsis_after(...)`, the one function all three search on: to the sphere's edge, across it, periapsis on the other side.
 
 - [ ] Tests, each checked by stepping the vessel under one body's gravity at a time with RK4 and never by `moon.rs` itself: a transfer passes the Mun within 1 km of the periapsis asked; a return passes Kerbin within 1 km of its; a transfer spoiled by 1 m/s is put right by `correct` for under 10 m/s; an orbit that never reaches is `NoWindow`, not a panic.
@@ -175,7 +176,7 @@ Limits: propellant within 2 % of the rocket equation over a burn in vacuum; a ti
 
 **Consumes:** `Ascend` with `air: 0.0`, `from_moon`. With no air the vessel is level a tenth of the way up, and `Ascend` does not look at the ground ahead: check the ground along the way out is clear of the path, and choose the direction by it.
 
-- [ ] Return: `Ascend` to 20 km over the Mun; `from_moon` for a periapsis 30 km over Kerbin; correct once if it is over 2 km off.
+- [ ] Return: `Ascend` to 20 km over the Mun; `from_moon` for a periapsis 30 km over Kerbin; `correct_periapsis` once, after leaving the Mun's sphere, if it is over 2 km off.
 - [ ] Home: stage the pod off above the air; hands off through it; arm the parachute under 250 m/s; judge the canopy open before the ground, the touch under 10 m/s, the pilot alive, the situation landed or splashed.
 - [ ] A test from a save of `home` with the pod's path set 60° further round, so that one comes down on land and one in the sea. This is a probe beside the mission, not in it, and the only place a development command is allowed.
 - [ ] The journal replays to the same last snapshot.
