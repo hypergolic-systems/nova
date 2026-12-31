@@ -13,6 +13,7 @@
 
 pub mod ascent;
 pub mod judge;
+pub mod orbit;
 pub mod phase;
 pub mod proof;
 pub mod rules;
@@ -22,12 +23,13 @@ use super::lockstep::{extracted_nodes, Lockstep};
 use crate::install::repository;
 use crate::scenario::{Job, Report, Scenario};
 use anyhow::{bail, Context, Result};
-use judge::{Aboard, Account, Burn};
+use judge::{Aboard, Account, Burn, Charge};
 use nova_autopilot::{Autopilot, Body, Command, Doing, Limits, Place, Program, Status, Vec3d, VesselState};
 use nova_proto::topics::TopicKind;
 use nova_proto::{control as cp, realtime as rp, topics as tp};
 use nova_scripted_client::autopilot::{standing_foot, vessel_state, Site};
 use nova_scripted_client::client::DT;
+use nova_scripted_client::topics::TopicProbe;
 use nova_scripted_client::{geometry, ground, ScriptedClient};
 use nova_server::catalog::{Catalog, G0};
 use nova_server::journal::{pj, read_journal, recorded_config, Replay};
@@ -48,7 +50,7 @@ use std::time::Instant;
 type Fly = fn(&mut Mission) -> Result<()>;
 
 /// The phases written so far, in the order they are flown.
-const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent)];
+const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent), (Phase::Transfer, orbit::transfer), (Phase::Capture, orbit::capture)];
 
 /// Which tick after a state's the command that answers it is for, for a
 /// player's KSP on the same machine as its server; it acts in the step that
@@ -102,6 +104,13 @@ pub struct Mission<'a> {
     burns: Vec<Burn>,
     /// The one going on.
     burning: Option<Burn>,
+    /// The batteries and the Sun as the phase began and ended and as its
+    /// coasts passed, and what boiled off in those, kg.
+    charge: Vec<Charge>,
+    boiled: f64,
+    /// The warp the server ran at in the tick a coast last came to another
+    /// body.
+    crossed: f64,
     /// How long engines pushed in no burn that can be judged, s.
     unjudged: f64,
     /// The phase begun, by name.
@@ -120,7 +129,7 @@ impl<'a> Mission<'a> {
         let mut bodies = flown.client.bodies.bodies().to_vec();
         nova_server::catalog::with_air(&mut bodies, &catalog);
         let grounds = made_ground::planets(&mut bodies);
-        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, given: vec![Command::HANDS_OFF; LATE - 1].into(), took: Vec::new(), burns: Vec::new(), burning: None, unjudged: 0.0, phase: "", began: Default::default() })
+        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, given: vec![Command::HANDS_OFF; LATE - 1].into(), took: Vec::new(), burns: Vec::new(), burning: None, charge: Vec::new(), boiled: 0.0, crossed: 0.0, unjudged: 0.0, phase: "", began: Default::default() })
     }
 
     pub(super) fn server(&self) -> PathBuf {
@@ -464,6 +473,8 @@ impl<'a> Mission<'a> {
         let s = self.state()?;
         let standing = s.contact && s.ground_velocity().norm() < STANDS_BELOW;
         let (mut fastest, mut rate) = (1.0f64, 1.0);
+        // Kept for the whole coast: it is told of every change on the way.
+        let mut power = self.power()?;
         loop {
             let left = until - rules::REAL_TIME_S - self.ut()?;
             if left < DT / 2.0 {
@@ -474,14 +485,61 @@ impl<'a> Mission<'a> {
                 self.client().set_warp(wanted)?;
                 (rate, fastest) = (wanted, fastest.max(wanted));
             }
+            let body = self.motion()?.0.body;
             self.tick(&Command::HANDS_OFF)?;
+            if self.motion()?.0.body != body {
+                self.crossed = self.snapshot()?.warp_rate;
+            }
+            self.see_charge(&mut power)?;
         }
         if rate != 1.0 {
             self.client().set_warp(1.0)?;
         }
         self.held_by(until)?;
+        self.boiled += s.mass - self.state()?.mass;
         self.report.step(format!("  coasted from {from:.1} to {:.1} s, at up to {fastest}x, near {}", self.ut()?, self.motion()?.1.name));
         Ok(())
+    }
+
+    /// A probe that is told of the vessel's batteries and panels.
+    fn power(&self) -> Result<TopicProbe> {
+        let mut probe = self.flown.probe()?;
+        probe.subscribe(TopicKind::VesselPower, self.vessel())?;
+        Ok(probe)
+    }
+
+    /// Note the batteries as they are now.
+    fn see_charge(&mut self, power: &mut TopicProbe) -> Result<()> {
+        power.sync()?;
+        let ut = self.ut()?;
+        self.charge.extend(power.power.get(&self.vessel()).and_then(|parts| Charge::of(parts.values(), ut)));
+        Ok(())
+    }
+
+    /// Where the server says the vessel is going: its path as far as it is
+    /// worked out, body by body. The server foretells it only on rails, so
+    /// the clock runs at the slowest rate that puts the vessel there for a
+    /// moment.
+    pub fn foretold(&mut self) -> Result<Vec<tp::OrbitPatch>> {
+        if self.in_air()? {
+            bail!("in the air the vessel's path is not one of rails, which leave out drag");
+        }
+        self.hands_off()?;
+        self.client().set_warp(rules::SLOWEST_ON_RAILS)?;
+        let until = self.ut()? + rules::REAL_TIME_S;
+        while self.state().is_ok() {
+            if self.ut()? > until {
+                bail!("the vessel does not go on rails");
+            }
+            self.tick(&Command::HANDS_OFF)?;
+        }
+        let vessel = self.vessel();
+        let mut probe = self.flown.probe()?;
+        probe.subscribe(TopicKind::VesselOrbit, vessel)?;
+        let path = probe.orbits.remove(&vessel).context("the server says nothing of the vessel's path")?.patches;
+        self.client().set_warp(1.0)?;
+        self.held_by(until + rules::REAL_TIME_S)?;
+        Ok(path)
     }
 
     /// Wait for the vessel to be in the server's physics, off its rails, no
@@ -508,13 +566,17 @@ impl<'a> Mission<'a> {
         self.took.clear();
         self.burns.clear();
         self.burning = None;
+        self.charge.clear();
+        self.boiled = 0.0;
+        self.crossed = 0.0;
         self.unjudged = 0.0;
         self.phase = phase.name();
-        Ok(())
+        let mut power = self.power()?;
+        self.see_charge(&mut power)
     }
 
     /// Judge what must hold in every phase, since it began: the propellant of
-    /// each burn, the vessel whole, no tick a stall. (Where it got to is the
+    /// each burn, the vessel whole, its batteries not low, no tick a stall. (Where it got to is the
     /// phase's own to judge; its save was judged as it began.)
     pub fn held(&mut self) -> Result<()> {
         self.burns.extend(self.burning.take());
@@ -534,6 +596,10 @@ impl<'a> Mission<'a> {
             .flat_map(|s| s.result.iter().filter(|v| v.vessel != s.vessel).flat_map(|v| v.parts.iter().copied()))
             .collect();
         let (ok, what) = judge::whole(&self.began.0, &staged, &self.aboard()?);
+        self.report.judge(ok, what);
+        let mut power = self.power()?;
+        self.see_charge(&mut power)?;
+        let (ok, what) = judge::battery(&self.charge);
         self.report.judge(ok, what);
         let again = if judge::slow(&self.took).is_empty() { Vec::new() } else { self.took_again()? };
         let (ok, what) = judge::ticks(&self.took, &again);

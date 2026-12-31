@@ -84,7 +84,7 @@ pub fn ascent(m: &mut Mission) -> Result<()> {
 
 /// What the vessel has left by the server's figures, m/s: the engines lit,
 /// and each stage still to fire.
-fn left(m: &Mission) -> Result<Vec<f64>> {
+pub(super) fn left(m: &Mission) -> Result<Vec<f64>> {
     let s = m.staging()?;
     Ok(s.burning.iter().chain(s.stages.iter().filter_map(|s| s.preview.as_ref())).map(|p| p.delta_v).collect())
 }

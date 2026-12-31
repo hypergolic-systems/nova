@@ -100,6 +100,9 @@ pub fn stage_first(left: Option<f64>, needed: f64, more: bool) -> bool {
 /// The rates a player has (KSP's), above real time those that put vessels on
 /// rails.
 const RATES: [f64; 8] = [1.0, 5.0, 10.0, 50.0, 100.0, 1_000.0, 10_000.0, 100_000.0];
+/// The slowest rate that puts a vessel on rails; below it the server's
+/// physics runs faster.
+pub const SLOWEST_ON_RAILS: f64 = 10.0;
 /// A tick covers at most this share of the time left, so that none passes
 /// the end, and the clock slows step by step on the way there.
 const SHARE: f64 = 0.05;

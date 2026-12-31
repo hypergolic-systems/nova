@@ -4,6 +4,7 @@
 //! it ([`crate::scenario::Report::judge`]).
 
 use nova_autopilot::Vec3d;
+use nova_proto::topics as tp;
 use nova_sim::kepler;
 use nova_sim::orbit::OrbitalElements;
 use std::collections::BTreeSet;
@@ -22,6 +23,10 @@ const SAME_MASS_KG: f64 = 1e-3;
 const SAME_PLACE_M: f64 = 1.0;
 /// And its clock, s: a hundredth of a tick, so that it is the same tick.
 const SAME_UT_S: f64 = 2e-4;
+/// The least a vessel's batteries may hold, a share of what they can: below
+/// it the game warns its player (`nova_server::catalog::GAUGE_CAUTION`; amber
+/// in specs/ui-design.md). A pod with none left does not fly.
+const CHARGE: f64 = nova_server::catalog::GAUGE_CAUTION;
 
 /// The orbit a phase is to end on.
 #[derive(Clone, Copy, Debug)]
@@ -87,6 +92,65 @@ pub fn propellant(b: &Burn) -> (bool, String) {
     let due = b.before * (1.0 - (-b.change / b.exhaust_velocity).exp());
     let ok = due > 0.0 && (took - due).abs() <= PROPELLANT * due;
     (ok, format!("the burn from {:.1} to {:.1} s took {took:.1} kg for {:.1} m/s, the rocket equation {due:.1} kg, within {:.0} %", b.from, b.to, b.change, PROPELLANT * 100.0))
+}
+
+/// The stretch at `body` of a path of the server's that comes there before
+/// anything else.
+pub fn passes(path: &[tp::OrbitPatch], body: u32) -> Option<&tp::OrbitPatch> {
+    let [now, next, ..] = path else { return None };
+    (now.end() == tp::PatchEnd::Encounter && now.next_body == body && next.body == body).then_some(next)
+}
+
+/// The server's path comes to `body`, with the periapsis `planned` there, m
+/// over the body's radius.
+pub fn passage(path: &[tp::OrbitPatch], body: u32, planned: Option<f64>, within: f64) -> (bool, String) {
+    match (passes(path, body), planned) {
+        (Some(p), Some(planned)) => (
+            (p.periapsis - planned).abs() <= within,
+            format!("the server's path comes to body {body} {:.3} km up, the plan's of the same path {:.3} km, within {:.1} km", p.periapsis / 1e3, planned / 1e3, within / 1e3),
+        ),
+        (Some(p), None) => (false, format!("the server's path comes to body {body} {:.3} km up, and the plan's passes it by", p.periapsis / 1e3)),
+        (None, _) => (false, format!("the server's path does not come to body {body}: it goes by bodies {:?}", path.iter().map(|p| p.body).collect::<Vec<_>>())),
+    }
+}
+
+/// A vessel's batteries at a moment, together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Charge {
+    pub ut: f64,
+    /// J.
+    pub held: f64,
+    pub capacity: f64,
+    /// Its solar panels have sunlight.
+    pub lit: bool,
+}
+
+impl Charge {
+    /// Of a vessel's `parts` at `ut`. `None` for one with no battery.
+    pub fn of<'a>(parts: impl Iterator<Item = &'a tp::PartPower>, ut: f64) -> Option<Charge> {
+        let mut all = Charge { ut, held: 0.0, capacity: 0.0, lit: false };
+        for p in parts {
+            if let Some((b, r)) = p.battery.as_ref().and_then(|b| Some((b, b.charge.as_ref()?))) {
+                all.held += (r.value + r.rate * (ut - r.ut).max(0.0)).clamp(0.0, b.capacity);
+                all.capacity += b.capacity;
+            }
+            all.lit |= p.devices.iter().any(|d| d.kind() == tp::PowerDeviceKind::SolarPanel && d.available_power > 0.0);
+        }
+        (all.capacity > 0.0).then_some(all)
+    }
+}
+
+/// The batteries lasted through what was `seen` of a phase: its beginning
+/// and end, and every tick of its coasts.
+pub fn battery(seen: &[Charge]) -> (bool, String) {
+    let share = |c: &Charge| c.held / c.capacity;
+    let Some(low) = seen.iter().min_by(|a, b| share(a).total_cmp(&share(b))) else {
+        return (false, "no battery was seen".to_string());
+    };
+    // What is flown between two coasts was not seen: it counts by the light
+    // it began in.
+    let dark: f64 = seen.windows(2).filter(|w| !w[0].lit).map(|w| w[1].ut - w[0].ut).fold(0.0, |all, s| all + s);
+    (share(low) >= CHARGE, format!("the batteries never held less than {:.1} % (at {:.0} s), at least {:.0} %, with {dark:.0} s in shadow", share(low) * 100.0, low.ut, CHARGE * 100.0))
 }
 
 /// What a vessel is made of and who flies it.
@@ -237,6 +301,47 @@ mod tests {
         }
         assert!(!propellant(&Burn { change: 0.0, ..burn(100.0, 1.0) }).0, "propellant gone for no change");
         assert!(!propellant(&Burn { exhaust_velocity: f64::NAN, ..burn(100.0, 1.0) }).0);
+    }
+
+    fn path(end: tp::PatchEnd, bodies: &[(u32, f64)]) -> Vec<tp::OrbitPatch> {
+        let next = |i: usize| bodies.get(i + 1).map_or(0, |b| b.0);
+        bodies.iter().enumerate().map(|(i, (body, periapsis))| tp::OrbitPatch { body: *body, periapsis: *periapsis, end: end as i32, next_body: next(i), ..Default::default() }).collect()
+    }
+
+    #[test]
+    fn a_path_is_judged_by_where_it_comes_first_and_how_low() {
+        use tp::PatchEnd::{Encounter, Escape, Horizon};
+        let to_mun = path(Encounter, &[(1, 100e3), (2, 30.4e3), (1, 9e6)]);
+        assert!(passage(&to_mun, 2, Some(30e3), 1e3).0);
+        assert!(!passage(&to_mun, 2, Some(29e3), 1e3).0, "1.4 km off");
+        assert!(!passage(&to_mun, 2, None, 1e3).0, "the plan does not come there");
+        assert!(!passage(&to_mun, 3, Some(30e3), 1e3).0, "another body");
+        for other in [path(Encounter, &[(1, 100e3), (3, 30e3), (2, 30e3)]), path(Escape, &[(1, 100e3), (2, 30e3)]), path(Horizon, &[(1, 100e3)]), vec![]] {
+            let (ok, what) = passage(&other, 2, Some(30e3), 1e3);
+            assert!(!ok && what.contains("does not come to body 2"), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_charge_is_every_battery_s_and_goes_on_from_the_last_word() {
+        let battery = |value, rate| tp::PartPower {
+            battery: Some(tp::BatteryCharge { charge: Some(tp::Ramp { ut: 100.0, value, rate, ..Default::default() }), capacity: 1000.0, ..Default::default() }),
+            ..Default::default()
+        };
+        let panel = |available_power| tp::PartPower { devices: vec![tp::PowerDevice { kind: tp::PowerDeviceKind::SolarPanel as i32, available_power, ..Default::default() }], ..Default::default() };
+        let of = |parts: &[tp::PartPower]| Charge::of(parts.iter(), 110.0);
+        assert_eq!(of(&[battery(500.0, -10.0), battery(990.0, 5.0), panel(0.0)]), Some(Charge { ut: 110.0, held: 1400.0, capacity: 2000.0, lit: false }));
+        assert!(of(&[battery(500.0, 0.0), panel(0.0), panel(20.0)]).unwrap().lit);
+        assert_eq!(of(&[panel(20.0)]), None);
+    }
+
+    #[test]
+    fn batteries_are_judged_at_their_lowest() {
+        let at = |ut, held, lit| Charge { ut, held, capacity: 1000.0, lit };
+        let (ok, what) = battery(&[at(0.0, 1000.0, true), at(10.0, 990.0, false), at(40.0, 310.0, true), at(50.0, 800.0, true)]);
+        assert!(ok && what.contains("31.0 % (at 40 s)") && what.contains("30 s in shadow"), "{what}");
+        assert!(!battery(&[at(0.0, 1000.0, true), at(10.0, 290.0, false), at(20.0, 1000.0, true)]).0);
+        assert!(!battery(&[]).0, "nothing seen proves nothing");
     }
 
     fn aboard(parts: &[u32], pilots: &[&str]) -> Aboard {
