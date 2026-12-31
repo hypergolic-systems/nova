@@ -9,6 +9,7 @@
 
 use anyhow::{bail, Context, Result};
 use nova_autopilot::{Body, Inertia};
+use nova_physics::FRICTION;
 use nova_sim::Vec3d;
 use serde_json::Value;
 
@@ -103,6 +104,16 @@ pub struct Traced {
 
 impl Traced {
     pub fn read(text: impl std::io::BufRead, body: &Body, vessel: u32) -> Result<Traced> {
+        let out = Traced::any(text, body, vessel)?;
+        if out.steps.is_empty() {
+            bail!("the trace has no step of vessel {vessel}");
+        }
+        Ok(out)
+    }
+
+    /// The same of a vessel that may never have been in the physics: it has
+    /// no steps then.
+    pub fn any(text: impl std::io::BufRead, body: &Body, vessel: u32) -> Result<Traced> {
         let mut out = Traced::default();
         for line in text.lines() {
             let r: Value = serde_json::from_str(&line?).context("a trace line that is not JSON")?;
@@ -111,9 +122,6 @@ impl Traced {
                 Some("break" | "crash") if r["vessel"] == vessel => out.losses.push((r["ut"].as_f64().unwrap_or(f64::NAN), r.to_string())),
                 _ => {}
             }
-        }
-        if out.steps.is_empty() {
-            bail!("the trace has no step of vessel {vessel}");
         }
         Ok(out)
     }
@@ -277,13 +285,23 @@ pub struct Figures {
     pub energy_at_contact: f64,
     pub energy_regained: f64,
     // Check 4.
+    /// The speed at contact along the ground it came down on, which on a
+    /// slope a fall straight down has too.
+    pub along: f64,
     pub sideways_after: f64,
     pub tipping: f64,
+    /// How far the middle of its foot went along the ground from contact to
+    /// where it came to rest, and the most it may.
+    pub slid: f64,
+    pub may_slide: f64,
     // Check 5. The time it has to come to rest, and that from contact until
     // it stayed at rest for a second.
     pub rest_within: f64,
     pub rest_after: Option<f64>,
+    /// How far from square to the ground after that, and from upright at the
+    /// end, degrees.
     pub off_square: f64,
+    pub stands_at: f64,
     // Check 6, from `rest_within` on.
     pub creep: f64,
     pub rocking: f64,
@@ -420,6 +438,13 @@ impl Landing<'_> {
                 break;
             }
         }
+        // Where it stands: on the axis, as far down as what touched first.
+        let along = across(v, up);
+        let slope = degrees_between(up, vertical).to_radians();
+        let low = self.after.iter().find(|s| !s.contacts.is_empty()).map_or(0.0, |s| (s.contacts[0] - s.root).dot(axis(s)));
+        let middle = |s: &Step| s.root + axis(s) * low;
+        let rested = rest_after.map_or(all.len() - 1, |t| all.partition_point(|s| s.ut < contact_ut + t).min(all.len() - 1));
+        let slid = across(middle(all[rested]) - middle(b1), up);
         let settled = all.partition_point(|s| s.ut < contact_ut + rest_within);
         let stood: Vec<&Step> = all[settled..].iter().copied().take_while(|s| s.ut <= contact_ut + rest_within + STANDS_S).collect();
         let (Some(from), Some(to)) = (stood.first(), stood.last()) else { bail!("it was not watched for {rest_within:.0} s") };
@@ -435,11 +460,15 @@ impl Landing<'_> {
             energy_above: above,
             energy_at_contact: to_lose,
             energy_regained: regained,
+            along,
             sideways_after,
             tipping: tip,
+            slid,
+            may_slide: slides(along + tip, gravity, slope),
             rest_within,
             rest_after,
             off_square: degrees_between(axis(from), up),
+            stands_at: degrees_between(axis(to), to.com.normalize()),
             creep: stood.iter().map(|s| (s.root - from.root).norm()).fold(0.0, f64::max),
             rocking: speeds.iter().copied().fold(0.0, f64::max),
             rocking_mean: speeds.iter().sum::<f64>() / speeds.len().max(1) as f64,
@@ -447,6 +476,25 @@ impl Landing<'_> {
         })
     }
 }
+
+/// How far a craft that `gravity` (m/s²) pulls on may slide, m, down ground
+/// of `slope` (rad) that it moves along at `speed`: as far as friction takes
+/// to stop it. The ground bears its weight, and at first its fall besides, so
+/// on average from the first strike on friction has no less than its weight
+/// to work with, though it rocks and hops meanwhile.
+pub fn slides(speed: f64, gravity: f64, slope: f64) -> f64 {
+    let slows = gravity * (FRICTION * slope.cos() - slope.sin());
+    if slows <= 0.0 {
+        return f64::INFINITY;
+    }
+    speed * speed / (2.0 * slows) + SETTLES_M
+}
+
+/// What a craft's foot may shift without sliding, m: feet 2 m out that come
+/// down square on 3° go 2 to 3 mm to the side, and in the tick it touches in
+/// a craft goes 1 mm along such a slope and 2 mm at the 0.1 m/s sideways that
+/// is still fair; to the next centimetre.
+const SETTLES_M: f64 = 0.01;
 
 impl Figures {
     /// Check 1: whether the pilot brought it down as asked.
@@ -460,7 +508,8 @@ impl Figures {
         self.thrust_after == 0.0 && (sas || self.moment_after == 0.0)
     }
 
-    /// Checks 3 to 6: whether each holds, and what it found.
+    /// Checks 3 to 6 and how far it slid: whether each holds, and what it
+    /// found.
     /// A craft `on_legs` springs back by what they had stored.
     pub fn judged(&self, on_legs: bool) -> Vec<(bool, String)> {
         let rest = self.rest_after.map_or(format!("not at rest for a second at any time in {:.0} s", self.rest_within + self.watched), |t| format!("at rest after {t:.2} s"));
@@ -475,8 +524,8 @@ impl Figures {
         vec![
             energy,
             (
-                self.sideways_after <= self.sideways + self.tipping,
-                format!("4. its centre of mass goes sideways no faster than at contact and tipping flat account for ({:.4} m/s; {:.4} and {:.4})", self.sideways_after, self.sideways, self.tipping),
+                self.sideways_after <= self.along + self.tipping,
+                format!("4. its centre of mass goes sideways no faster than at contact and tipping flat account for ({:.4} m/s; {:.4} and {:.4})", self.sideways_after, self.along, self.tipping),
             ),
             (
                 self.rest_after.is_some_and(|t| t <= self.rest_within) && self.off_square < SQUARE_DEG,
@@ -485,6 +534,10 @@ impl Figures {
             (
                 self.creep < CREEP_M && self.rocking < REST_M_S && self.watched > STANDS_S - 0.1,
                 format!("6. for the next {STANDS_S} s it creeps under 1 mm and moves under 1 mm/s ({:.3} mm; {:.3} mm/s at most, {:.3} on average, over {:.1} s)", self.creep * 1e3, self.rocking * 1e3, self.rocking_mean * 1e3, self.watched),
+            ),
+            (
+                self.slid <= self.may_slide,
+                format!("from contact to rest it slides no farther than friction takes to stop it from the speed check 4 allows ({:.1} mm; {:.1})", self.slid * 1e3, self.may_slide * 1e3),
             ),
         ]
     }
@@ -553,7 +606,7 @@ mod tests {
         flown(then, 0.0).touchdown(0.0, 68.0).unwrap().figures(&inertia(), &ground(), false).unwrap()
     }
 
-    /// Which of checks 3 to 6 fail.
+    /// Which of checks 3 to 6 fail, and 7 for a slide.
     fn failing(f: &Figures) -> Vec<usize> {
         f.judged(false).iter().enumerate().filter(|(_, (ok, _))| !ok).map(|(i, _)| i + 3).collect()
     }
@@ -630,9 +683,62 @@ mod tests {
         assert!(failing(&f).contains(&4), "{f:?}");
     }
 
+    /// Straight down on a slope is sideways along it: that speed it had.
+    #[test]
+    fn what_a_slope_makes_of_a_fall_is_no_kick() {
+        let slope = 0.05f64;
+        let g = Ground { normal: Vec3d::new(slope.cos(), slope.sin(), 0.0), ..ground() };
+        let t = flown(|_| (0.0, 0.0, 0.0), 0.0);
+        let f = t.touchdown(0.0, 68.0).unwrap().figures(&inertia(), &g, false).unwrap();
+        assert!(f.sideways < 1e-6 && f.fair(1.0), "to the pilot it came straight down: {f:?}");
+        assert!((f.along - slope.sin()).abs() < 1e-6, "{f:?}");
+        let after = |v: f64| !failing(&Figures { sideways_after: v, ..f }).contains(&4);
+        assert!(after(f.tipping + 0.9 * slope.sin()) && !after(f.tipping + 1.1 * slope.sin()), "{f:?}");
+    }
+
+    /// Slower than check 4 allows, and at rest in time: a slide all the same.
+    #[test]
+    fn a_craft_that_slides_a_while_and_stops_has_slid() {
+        let f = figures(|t| (0.05 * t.min(3.0), 0.0, 0.0));
+        assert!((f.slid - 0.15).abs() < 1e-3, "{f:?}");
+        assert_eq!(failing(&f), vec![7], "{f:?}");
+        // Rocking on a foot that stays where it is is none.
+        let f = figures(|t| {
+            let lean = if t < 3.0 { 0.01 * (t * 4.0).sin() } else { 0.01 * 12f64.sin() };
+            (FOOT * lean, 0.0, lean)
+        });
+        assert!(f.slid < 1e-3 && !failing(&f).contains(&7), "{f:?}");
+    }
+
+    /// As far as friction lets it go from the speed it may have: a quarter
+    /// for half the speed, farther where it weighs less or the ground falls,
+    /// and nowhere at rest where the ground is as steep as friction holds.
+    #[test]
+    fn a_slide_may_be_as_long_as_friction_makes_it() {
+        let d = |v, g, slope| slides(v, g, slope) - SETTLES_M;
+        assert!((d(1.0, 9.81, 0.0) - 1.0 / (2.0 * FRICTION * 9.81)).abs() < 1e-12);
+        assert!((d(0.5, 9.81, 0.0) * 4.0 - d(1.0, 9.81, 0.0)).abs() < 1e-12);
+        assert!((d(1.0, 1.635, 0.0) - 6.0 * d(1.0, 9.81, 0.0)).abs() < 1e-9);
+        assert!(d(1.0, 1.6, 0.05) > d(1.0, 1.6, 0.0));
+        assert!(slides(0.1, 1.6, FRICTION.atan() + 0.01).is_infinite());
+    }
+
+    #[test]
+    fn a_vessel_never_in_the_physics_has_no_steps_and_a_torn_trace_is_an_error() {
+        let b = body();
+        let other = r#"{"kind": "crash", "vessel": 8, "ut": 1.0}"#;
+        assert!(Traced::any(other.as_bytes(), &b, 7).unwrap().steps.is_empty());
+        assert!(Traced::read(other.as_bytes(), &b, 7).is_err());
+        assert!(Traced::any(&br#"{"kind": "step", "vess"#[..], &b, 7).is_err());
+    }
+
     #[test]
     fn a_craft_left_leaning_is_not_square() {
-        let f = figures(|t| (0.0, 0.0, 0.01 * (t / 0.5).min(1.0)));
+        // About its foot, which stays where it is.
+        let f = figures(|t| {
+            let lean = 0.01 * (t / 0.5).min(1.0);
+            (FOOT * lean, 0.0, lean)
+        });
         assert!((f.off_square - 0.573).abs() < 0.01, "{f:?}");
         assert_eq!(failing(&f), vec![5], "{f:?}");
     }

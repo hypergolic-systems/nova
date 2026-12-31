@@ -200,6 +200,9 @@ pub fn landing(m: &mut Mission) -> Result<()> {
     m.report.judge(off <= HOVERS_WITHIN, format!("it hovers {off:.0} m from where the way down was flown to beforehand, at most {HOVERS_WITHIN:.0}"));
     m.report.judge(least.get() >= HOVER / 2.0, format!("on the way it came no nearer the ground than {:.0} m, at least half the hover's {HOVER} m", least.get()));
 
+    // Where it comes down is known before the stage that holds it up goes.
+    let to = beside(&terrain, mun.radius, hover).map_err(anyhow::Error::msg)?;
+
     // The lander alone from here.
     let staging = m.staging()?;
     if rules::stages_to_fire(&super::thrusts(&staging)).is_some() {
@@ -209,7 +212,6 @@ pub fn landing(m: &mut Mission) -> Result<()> {
         m.report.metric("stage_dropped", format!("at {:.1} s, {HOVER} m up, with {had:.0} m/s left in it", s.ut));
     }
     m.legs_out()?;
-    let to = beside(&terrain, mun.radius, hover).map_err(anyhow::Error::msg)?;
     m.report.metric("site", format!("{}, {:.0} m from the hover, {:.0} m high", told(to), apart(mun.radius, to, hover), m.ground(&mun, to)));
     let limits = Limits { max_lean: LEAN.to_radians(), sideways_speed: ACROSS, descent_speed: DOWN, ..Limits::default() };
     m.fly(vec![Program::Translate { to }], limits)?;
@@ -242,18 +244,22 @@ pub fn landing(m: &mut Mission) -> Result<()> {
     for (ok, what) in f.judged(true) {
         m.report.judge(ok, what);
     }
+    // Square to its feet it would be too with one of them in a hole.
+    let leans = f.stands_at;
+    m.report.judge(leans <= site::leans().to_degrees(), format!("it stands {leans:.2} degrees from upright, at most the {:.2} that ground judged level can give it", site::leans().to_degrees()));
     m.report.metric("touchdown_swing", touched.stood(&on));
 
     // Whatever became of the stage, and of the pieces it broke into.
     let mut others: Vec<u32> = m.flown.client.separations[parted..].iter().flat_map(|s| s.result.iter().map(|v| v.vessel)).filter(|v| *v != ours).collect();
+    others.sort_unstable();
     others.dedup();
     let (mut nearest, mut ends) = (f64::INFINITY, vec![]);
     for v in others {
-        // A vessel on its rails, or gone as it came to be, has no steps.
-        let Ok(t) = replay.of(&body, v) else { continue };
+        let t = replay.any(&body, v)?;
+        // On its rails, or gone as it came to be.
+        let Some(s) = t.steps.last() else { continue };
         let off = |c: Vec3d| up(to).cross(c.normalize()).norm() * mun.radius;
         nearest = t.steps.iter().map(|s| off(s.com)).fold(nearest, f64::min);
-        let s = t.steps.last().context("an empty trace")?;
         ends.push(if s.ut < last.ut { format!("gone at {:.1} s, {:.0} m from the place", s.ut, off(s.com)) } else { format!("lying {:.0} m from it", off(s.com)) });
     }
     m.report.metric("stage_fell", ends.join("; "));

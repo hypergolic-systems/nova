@@ -104,6 +104,15 @@ pub fn ground_at(terrain: &Terrain, at: V) -> Option<V> {
     })
 }
 
+/// The most a craft on four legs can lean from upright standing on ground
+/// judged level, rad. The ground under each foot may be [`SLOPE_DEG`] up or
+/// down as seen from the middle, and it stands on three of them: the
+/// steepest there is, is two opposite ones up and the one between down,
+/// which is twice the slope from the middle to a foot.
+pub fn leans() -> f64 {
+    (2.0 * SLOPE_DEG.to_radians().tan()).atan()
+}
+
 enum Ground {
     Level,
     /// Its slope, degrees: less than any before it.
@@ -315,6 +324,25 @@ mod tests {
         assert!(said.contains("3°") && said.contains("10 m") && said.contains("20 m"), "{said}");
         let told: f64 = said.rsplit_once('°').and_then(|(a, _)| a.rsplit(' ').next()?.parse().ok()).unwrap_or_else(|| panic!("no slope in: {said}"));
         assert!(told >= 3.0 && told <= slope(&MUN, wall) + 1.0, "{said}");
+    }
+
+    /// Whichever three of four feet it stands on, with the ground under each
+    /// as far up or down as judged ground may be; and no less than the worst.
+    #[test]
+    fn a_craft_on_level_ground_leans_no_more_than_its_feet_can_make_it() {
+        // On feet 1 m from the middle: a slope is a height.
+        let h = SLOPE_DEG.to_radians().tan();
+        let feet = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        let mut most = 0.0f64;
+        for lifted in 0..4 {
+            for heights in 0..27 {
+                let on: Vec<V> = (0..4).filter(|i| *i != lifted).enumerate().map(|(n, i)| [feet[i][0], feet[i][1], h * (heights / 3i32.pow(n as u32) % 3 - 1) as f64]).collect();
+                let n = normalize(cross(sub(on[1], on[0]), sub(on[2], on[0])));
+                most = most.max(n[2].abs().acos());
+            }
+        }
+        assert!((most - leans()).abs() < 1e-9, "{:.2} degrees, {:.2} allowed", most.to_degrees(), leans().to_degrees());
+        assert!(leans() < 10f64.to_radians(), "one foot in a hole passes");
     }
 
     #[test]
