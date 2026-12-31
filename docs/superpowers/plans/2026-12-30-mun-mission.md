@@ -28,7 +28,7 @@
 | Lander | fuelTank, liquidEngine3.v2, 4 landingLeg1-2, solar panels | 3.9 t | 2020 m/s (1960 after 4 % boil-off) |
 | Pod | mk1pod.v2, parachuteSingle, on Decoupler.1 | 1.0 t | none |
 
-Needed: about 3400 to orbit, 860 to the Mun, 310 to capture (4570 of 5850); then 700 to land, 720 to orbit, 280 home (1700 of 1960). The least an ascent from the Mun can cost is about 590; `Ascend` spends its first 60 m/s straight up.
+Needed: about 3400 to orbit, 860 to the Mun, 310 to capture (4570 of 5850); then 790 to land, 720 to orbit, 280 home (1790 of 1960). What the transfer stage has left after the capture, up to about 1200, goes to the way down first, and is the real reserve. The least an ascent from the Mun can cost is about 590; `Ascend` spends its first 60 m/s straight up.
 
 The pod's battery runs its avionics for 3.3 h and the way to the Mun takes about 8, so the lander carries panels (eight solarPanels5, 90 W each in full sun, round the tank: some always face it). The adapter is a tank too, and is counted as one.
 
@@ -116,7 +116,7 @@ AERO-16 becomes: "... armed, it opens to its semi-deployed share when the air is
 
 **Produces:** craft `mun-rocket`, firing order: Skipper; Decoupler.1 with the transfer engine; Decoupler.1 with the lander engine; the pod's Decoupler.1; the parachute.
 
-- [ ] Write `the_mun_rocket_has_the_figures_its_mission_needs`: `preview::craft_stages` with a pilot gives at least 5130 m/s before the lander's stage (4570 + 12 %) and 1900 m/s in it (1700 + 12 %), and the first stage over 1.2 g. It fails: no such craft.
+- [ ] Write `the_mun_rocket_has_the_figures_its_mission_needs`: `preview::craft_stages` with a pilot gives at least 5130 m/s before the lander's stage (4570 + 12 %) and 1900 m/s in it (1790 + 6 %, less than elsewhere because of the transfer stage's rest), and the first stage over 1.2 g. It fails: no such craft.
 - [ ] Build the craft with `stack` and `on_surface`. The test passes; `client/launch`'s fixture is untouched.
 - [ ] Commit.
 
@@ -166,6 +166,8 @@ Limits: propellant within 2 % of the rocket equation over a burn in vacuum; a ti
 
 **Consumes:** `Program::Brake`, `site::level_near`.
 
+- [ ] Before the deorbit burn, check the ground along the way in: `Brake` clears only what rises by less than its height over ground already crossed. Pick a site and a side to come from where that holds.
+- [ ] The deorbit burn and the first of the braking are flown on the transfer stage, dropped when spent, or before the hover ends if it is not: never landed on.
 - [ ] Fly: a site in daylight near the equator; deorbit burn; `Brake` to 500 m; legs; `Translate` to the level place; `Descend` at 1 m/s. Judge it with `touchdown.rs`'s `judged(true)` and `fair`.
 - [ ] Stay: 60 s at real time, then one hour of warp: moved under 1 cm over the ground, all parts there, battery not empty.
 - [ ] `just scenario mission/landing` passes. This is the first powered landing on Nova's ground: comment on #263. Commit.
