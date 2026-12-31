@@ -53,10 +53,10 @@ pub fn height(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> f64 {
     }
 }
 
-/// The height above `body`'s radius of what a vessel over the body-fixed
-/// direction `dir` (unit) would land on: a site's pad where there is one,
-/// else the ground, or the sea over it.
-pub fn top(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> f64 {
+/// The height above `body`'s radius of the pad under the body-fixed
+/// direction `dir` (unit), if it is over one of `sites`' ([`site_scenery`]):
+/// the same whosever ground the pad is on.
+pub fn pad_top(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> Option<f64> {
     for s in sites.iter().filter(|s| s.body == body.id.0) {
         let up_v = up(s.latitude, s.longitude);
         let east = V3::new(-s.longitude.sin(), s.longitude.cos(), 0.0);
@@ -65,8 +65,18 @@ pub fn top(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> f64 {
         let across = dir.dot(up_v);
         let at = dir * ((body.radius + s.altitude) / across);
         if across > 0.0 && at.dot(east).abs() <= PAD_HALF_M && at.dot(north).abs() <= PAD_HALF_M {
-            return at.length() - body.radius;
+            return Some(at.length() - body.radius);
         }
+    }
+    None
+}
+
+/// The height above `body`'s radius of what a vessel over the body-fixed
+/// direction `dir` (unit) would land on: a site's pad where there is one,
+/// else the ground, or the sea over it.
+pub fn top(body: &nova_sim::Body, sites: &[LaunchSite], dir: V3) -> f64 {
+    if let Some(pad) = pad_top(body, sites, dir) {
+        return pad;
     }
     let ground = height(body, sites, dir);
     if body.surface.ocean {

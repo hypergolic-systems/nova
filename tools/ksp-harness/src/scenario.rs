@@ -4,6 +4,7 @@
 //! [`crate::runner`]'s.
 
 use crate::driver::{Driver, WaitTimeout};
+use crate::flight::mission::Mission;
 use crate::flight::Flight;
 use crate::process::{ksp_log_problems, Ksp, LaunchOptions};
 use anyhow::{bail, Context, Result};
@@ -29,6 +30,9 @@ pub enum Run {
     Ksp(fn(&mut Ctx) -> Result<()>),
     /// A flight, on whichever backend was asked for ([`crate::flight`]).
     Flight(fn(&mut Flight) -> Result<()>),
+    /// A mission, or a part of one, on Nova's own ground: never with KSP
+    /// ([`crate::flight::mission`]).
+    Mission(fn(&mut Mission) -> Result<()>),
 }
 
 impl Scenario {
@@ -42,6 +46,11 @@ impl Scenario {
     /// synthetic ones without a KSP ([`crate::flight`]).
     pub const fn flight(run: fn(&mut Flight) -> Result<()>) -> Scenario {
         Scenario { name: "", about: "", needs: Needs::STOCKS_GROUND, blocked_by: None, run: Run::Flight(run) }
+    }
+
+    /// The rest of a mission, for `..`. It needs nothing of a KSP.
+    pub const fn mission(run: fn(&mut Mission) -> Result<()>) -> Scenario {
+        Scenario { name: "", about: "", needs: Needs::PRUNED, blocked_by: None, run: Run::Mission(run) }
     }
 
     pub fn suite(&self) -> &'static str {
@@ -446,6 +455,7 @@ fn run_one(ctx: &mut Ctx, scenario: &Scenario, allow_log_errors: bool) -> Result
     match scenario.run {
         Run::Ksp(run) => run(ctx)?,
         Run::Flight(run) => crate::flight::in_ksp(ctx, run)?,
+        Run::Mission(_) => bail!("{} is flown with no KSP: `just scenario {}`", scenario.name, scenario.name),
     }
 
     let log = ctx.call("log", json!({"since": baseline["seq"], "limit": 100}))?;

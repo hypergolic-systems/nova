@@ -1,6 +1,6 @@
 //! The scenario registry. Add a scenario by writing a `fn(&mut Ctx) ->
-//! Result<()>` (or, for a flight, a `fn(&mut Flight) -> Result<()>`) and
-//! listing it, with what it needs, in its module's `ALL`. One that runs in
+//! Result<()>` (for a flight a `fn(&mut Flight) -> Result<()>`, for a mission
+//! a `fn(&mut Mission) -> Result<()>`) and listing it, with what it needs, in its module's `ALL`. One that runs in
 //! KSP starts at the main menu of a freshly booted (or freshly
 //! returned-to-menu) KSP.
 
@@ -42,6 +42,7 @@ pub fn all() -> impl Iterator<Item = &'static Scenario> {
         crate::nova_editor::ALL,
         crate::nova_thermal::ALL,
         crate::flight::landing::ALL,
+        crate::flight::mission::proof::ALL,
     ];
     suites.into_iter().flatten()
 }

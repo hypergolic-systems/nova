@@ -7,7 +7,7 @@ use crate::flight::{kept_dir, Over};
 use crate::install::{copy_dir, prepare, repository};
 use crate::plan::{plan, Group};
 use crate::process::{LaunchOptions, FASTBOOT_ENV};
-use crate::scenario::{run_in_ksp, summarise, Before, Finished, Install, Job, Needs, RunOptions, Scenario};
+use crate::scenario::{run_in_ksp, summarise, Before, Finished, Install, Job, Needs, Run, RunOptions, Scenario};
 use anyhow::{bail, Context, Result};
 use nova_scripted_client::ServerProcess;
 use nova_server::scenery_cache;
@@ -30,7 +30,7 @@ pub struct Options {
 
 /// Where runs leave their files: `target/scenarios/<time>/<suite>/<name>/<repeat>`,
 /// the newest under `target/scenarios/latest`.
-fn results_dir() -> Result<PathBuf> {
+pub fn results_dir() -> Result<PathBuf> {
     let root = repository().join("target/scenarios");
     let dir = root.join(nova_server::journal::file::run_name(std::time::SystemTime::now(), std::process::id()));
     std::fs::create_dir_all(&dir)?;
@@ -52,7 +52,7 @@ pub fn run(selected: &[&'static Scenario], options: &Options) -> Result<bool> {
     println!("results: {}", dir.display());
     let groups = plan(selected, options.ksp, options.repeat);
     // Said at the end too, where the results are read.
-    let synthetic = (options.flight.over == Over::Any && groups.iter().any(|g| g.ksp.is_none()) && !kept_dir().is_dir())
+    let synthetic = (options.flight.over == Over::Any && groups.iter().any(|g| g.ksp.is_none() && g.runs.iter().any(|(s, _)| matches!(s.run, Run::Flight(_)))) && !kept_dir().is_dir())
         .then(|| format!("!!! flights are over SYNTHETIC ground: no real ground is kept in {}", kept_dir().display()));
     synthetic.iter().for_each(|s| println!("{s}"));
     let mut installs: BTreeMap<Install, PathBuf> = BTreeMap::new();
