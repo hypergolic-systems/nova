@@ -97,7 +97,7 @@ import "nova.proto";
 // Bump on every change to this file. Compared for equality in the handshake.
 enum ProtocolVersion {
   PROTOCOL_VERSION_UNSPECIFIED = 0;
-  PROTOCOL_VERSION_CURRENT = 47;
+  PROTOCOL_VERSION_CURRENT = 48;
 }
 
 // ---------------------------------------------------------------------------
@@ -459,11 +459,12 @@ message PartOutput {
   // physics applies it; the server burns propellant for exactly this.
   repeated double rcs_thrust = 9;
   // Parachutes (aero.md AERO-16): the share of the canopy's full drag it
-  // makes, as a ramp in UT (clamp to 0..1),
-  // sent when it changes: 0 stowed or armed, the definition's semi-deployed
-  // fraction semi-deployed, rising from it to 1 over its deploy time once
-  // fully deploying. The client evaluates it at its own UT and draws the
-  // canopy from it. Unset for a part with no parachute.
+  // makes, as a ramp in UT, sent as each opening begins: 0 stowed or armed;
+  // semi-deploying, rising to the definition's semi-deployed fraction
+  // (clamp to 0..ParachuteDrawing.semi_deployed_fraction); fully deploying,
+  // rising from the share it had then to 1 (clamp to 0..1). The client
+  // evaluates it at its own UT and draws the canopy from it. Unset for a
+  // part with no parachute.
   Ramp chute = 10;
   ChuteState chute_state = 11;
   // The load on the joint to the part's parent, as shares of its strength
@@ -500,8 +501,8 @@ enum ChuteState {
   CHUTE_STATE_UNSPECIFIED = 0;  // not a parachute
   CHUTE_STATE_STOWED = 1;
   CHUTE_STATE_ARMED = 2;        // its stage has fired; waiting for air
-  CHUTE_STATE_SEMI = 3;         // semi-deployed in air dense enough
-  CHUTE_STATE_FULL = 4;         // fully deploying, below its altitude
+  CHUTE_STATE_SEMI = 3;         // semi-deploying, in air dense enough, or semi-deployed
+  CHUTE_STATE_FULL = 4;         // fully deploying, near enough the ground, or open
 }
 
 // ---------------------------------------------------------------------------
@@ -1435,14 +1436,16 @@ message SimulatedPart {
 }
 
 // How KSP draws a parachute's canopy, as its definition names it: the
-// animations posed at the part's `PartOutput.chute` share (semi-deployed,
-// then fully), and the model's object that is the canopy, hidden while
-// the chute is stowed and left out of the part's shape. Empty where the
-// definition names none.
+// animations posed at the part's `PartOutput.chute` share (the first from
+// none to the semi-deployed fraction, the second from there to all), and the
+// model's object that is the canopy, hidden while the chute is stowed and
+// left out of the part's shape. Empty where the definition names none.
 message ParachuteDrawing {
   string semi_animation = 1;
   string full_animation = 2;
   string canopy_transform = 3;
+  // The definition's share of the full drag semi-deployed, in (0, 1].
+  double semi_deployed_fraction = 4;
 }
 
 message SolarModel {

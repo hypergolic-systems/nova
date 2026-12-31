@@ -311,13 +311,13 @@ pub fn vessel_to_proto(v: &Vessel, ut: f64) -> pb::Vessel {
                 activated: p.fired,
                 seat_titles: p.seat_titles.clone(),
                 parachute: p.chute.map(|c| {
-                    let (stage, since) = match c {
-                        crate::world::ChuteState::Stowed => (pb::ChuteStage::Stowed, 0.0),
-                        crate::world::ChuteState::Armed => (pb::ChuteStage::Armed, 0.0),
-                        crate::world::ChuteState::Semi => (pb::ChuteStage::Semi, 0.0),
-                        crate::world::ChuteState::Full { since } => (pb::ChuteStage::Full, since),
+                    let (stage, since, from) = match c {
+                        crate::world::ChuteState::Stowed => (pb::ChuteStage::Stowed, 0.0, 0.0),
+                        crate::world::ChuteState::Armed => (pb::ChuteStage::Armed, 0.0, 0.0),
+                        crate::world::ChuteState::Semi { since } => (pb::ChuteStage::Semi, since, 0.0),
+                        crate::world::ChuteState::Full { since, from } => (pb::ChuteStage::Full, since, from),
                     };
-                    pb::ParachuteState { stage: stage as i32, since }
+                    pb::ParachuteState { stage: stage as i32, since, from }
                 }),
                 ..Default::default()
             })
@@ -695,14 +695,19 @@ fn vessel_from_proto(catalog: &Catalog, pv: &pb::Vessel, ut: f64) -> Result<(Ves
             None => None,
         };
         // A parachute's deployment (AERO-16); one saved with no state is
-        // stowed, one saved with a stage that is none is refused.
+        // stowed, one saved with a stage or a share that is none is refused.
         let chute = match def.as_deref().and_then(|d| d.parachute.as_ref()) {
             Some(_) => Some(match st.and_then(|s| s.parachute.as_ref()) {
                 None => crate::world::ChuteState::Stowed,
                 Some(c) => match pb::ChuteStage::try_from(c.stage) {
                     Ok(pb::ChuteStage::Armed) => crate::world::ChuteState::Armed,
-                    Ok(pb::ChuteStage::Semi) => crate::world::ChuteState::Semi,
-                    Ok(pb::ChuteStage::Full) => crate::world::ChuteState::Full { since: finite(c.since, "parachute")? },
+                    Ok(pb::ChuteStage::Semi) => crate::world::ChuteState::Semi { since: finite(c.since, "parachute")? },
+                    Ok(pb::ChuteStage::Full) => {
+                        if !(0.0..=1.0).contains(&c.from) {
+                            return Err(SaveError::Invalid(format!("a parachute opening from a share of {}", c.from)));
+                        }
+                        crate::world::ChuteState::Full { since: finite(c.since, "parachute")?, from: c.from }
+                    }
                     Ok(pb::ChuteStage::Stowed) => crate::world::ChuteState::Stowed,
                     Ok(pb::ChuteStage::Unspecified) | Err(_) => return Err(SaveError::Invalid(format!("parachute stage {} is not one", c.stage))),
                 },

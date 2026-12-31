@@ -51,6 +51,8 @@ namespace Nova.Client {
     public string semiAnimation = "";
     public string fullAnimation = "";
     public string canopyTransform = "";
+    // The share of its full drag it makes semi-deployed.
+    public double semiShare;
 
     // A landing leg's strut and foot (Install, from Legs.Rig); empty
     // strut: none.
@@ -187,32 +189,44 @@ namespace Nova.Client {
       Pose((float)Math.Min(1.0, Math.Max(0.0, at)));
     }
 
+    // The share of its canopy's full drag a parachute makes at `ut`, from
+    // the ramp the server sent (PartOutput.chute): it ends at the
+    // semi-deployed share until the chute deploys fully.
+    public double ChuteShare(P.PartOutput output, double ut) {
+      if (output == null || output.Chute == null) return 0.0;
+      P.Ramp r = output.Chute;
+      double end = output.ChuteState == P.ChuteState.ChuteStateSemi ? semiShare : 1.0;
+      return Math.Min(end, Math.Max(0.0, r.Value + r.Rate * Math.Max(0.0, ut - r.Ut)));
+    }
+
     // A parachute's canopy (aero plan Decision 14), from the server's
-    // state and share: hidden stowed and armed; semi-deployed, the semi
-    // clip held at its end; fully deploying, the full clip sampled at how
-    // far the share has gone from the semi-deployed value (the ramp's
-    // start) to 1. Picture only.
-    P.ChuteState drawnState = P.ChuteState.ChuteStateUnspecified;
-    float drawnFull = -1f;
+    // state and share: hidden stowed and armed; out, the semi clip sampled
+    // at how far the share is from 0 to the semi-deployed share, and past
+    // that the full clip at how far it is from there to 1. Picture only.
+    float drawnSemi = -1f, drawnFull = -1f;
     void DrawCanopy(P.PartOutput output) {
       if (canopy == null && semiAnim == null && fullAnim == null) return;
       P.ChuteState state = output != null ? output.ChuteState : P.ChuteState.ChuteStateUnspecified;
       bool out_ = state == P.ChuteState.ChuteStateSemi || state == P.ChuteState.ChuteStateFull;
       if (canopy != null && canopy.gameObject.activeSelf != out_) canopy.gameObject.SetActive(out_);
-      if (state == P.ChuteState.ChuteStateSemi) {
-        if (drawnState != state) Sample(semiAnim, semiAnimation, 1f);
-        drawnFull = -1f;
-      } else if (state == P.ChuteState.ChuteStateFull && output.Chute != null) {
-        P.Ramp r = output.Chute;
-        double share = r.Value + r.Rate * Math.Max(0.0, Planetarium.GetUniversalTime() - r.Ut);
-        double span = 1.0 - r.Value;
-        float progress = (float)(span > 0.0 ? Math.Min(1.0, Math.Max(0.0, (share - r.Value) / span)) : 1.0);
-        if (progress != drawnFull) Sample(fullAnim, fullAnimation, progress);
-        drawnFull = progress;
-      } else {
-        drawnFull = -1f;
+      if (!out_) {
+        drawnSemi = drawnFull = -1f;
+        return;
       }
-      drawnState = state;
+      double share = ChuteShare(output, Planetarium.GetUniversalTime());
+      float semi = semiShare > 0.0 ? (float)Math.Min(1.0, share / semiShare) : 1f;
+      float full = semiShare < 1.0 ? (float)Math.Max(0.0, (share - semiShare) / (1.0 - semiShare)) : 0f;
+      if (semi == drawnSemi && full == drawnFull) return;
+      // The two clips move the same canopy: the one it is in is sampled last.
+      if (full > 0f) {
+        if (semi != drawnSemi) Sample(semiAnim, semiAnimation, semi);
+        Sample(fullAnim, fullAnimation, full);
+      } else {
+        if (drawnFull > 0f) Sample(fullAnim, fullAnimation, 0f);
+        Sample(semiAnim, semiAnimation, semi);
+      }
+      drawnSemi = semi;
+      drawnFull = full;
     }
 
     // A clip held at `fraction` of its length, as Pose holds the deploy clip.

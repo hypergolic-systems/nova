@@ -121,11 +121,11 @@
 //!
 //! [parachute]                 # AERO-16
 //! min_pressure_atm = 0.04
-//! deploy_altitude_m = 1000
+//! deploy_altitude_m = 1000    # above the ground or the sea beneath it
 //! canopy_area_m2 = 50
 //! drag_coefficient = 0.8
 //! semi_deployed_fraction = 0.02
-//! deploy_s = 2                # semi to full
+//! deploy_s = 2                # each opening: to semi-deployed, and to full
 //! max_deploy_q_pa = 5000      # optional: out above this, it breaks off (AERO-17)
 //! semi_animation = "semiDeploySmall"     # optional, drawing only
 //! full_animation = "fullyDeploySmall"    # optional, drawing only

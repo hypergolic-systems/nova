@@ -520,6 +520,7 @@ namespace Nova.Client {
         nova.semiAnimation = chute != null ? chute.SemiAnimation ?? "" : "";
         nova.fullAnimation = chute != null ? chute.FullAnimation ?? "" : "";
         nova.canopyTransform = chute != null ? chute.CanopyTransform ?? "" : "";
+        nova.semiShare = chute != null ? chute.SemiDeployedFraction : 0.0;
         // Stock staging has nothing to stage on this part.
         prefab.stagingIcon = "";
         prefab.inverseStage = -1;

@@ -263,6 +263,32 @@ pub fn ground_mesh(quad: &TerrainQuad, sea_radius: Option<f64>) -> (Vec<V3>, Vec
     (vertices, quad.triangles.clone())
 }
 
+/// The height above `body_radius` of the ground `quad` gives, or of the sea
+/// over it (`sea`), in a body-fixed direction it lies under: where the line
+/// from the body's centre meets its mesh. `None` if it lies nowhere there.
+pub fn quad_height(quad: &TerrainQuad, body_radius: f64, sea: bool, dir: V3) -> Option<f64> {
+    /// Quads are drawn centimetres off the lattice (single precision), so a
+    /// direction the lattice puts in a quad can be that far beyond its
+    /// mesh: the triangle it is nearest to is taken, if it is not beyond it
+    /// by more than this share of its size.
+    const BEYOND: f64 = 0.01;
+    let (vertices, triangles) = ground_mesh(quad, sea.then_some(body_radius));
+    triangles
+        .iter()
+        .filter_map(|t| {
+            let [a, b, c] = t.map(|i| vertices.get(i as usize).copied());
+            let (a, b, c) = (a?, b?, c?);
+            // `dir` as a sum of the corners; the weights' sum is one over
+            // the distance.
+            let weights = [dir.dot(b.cross(c)), dir.dot(c.cross(a)), dir.dot(a.cross(b))].map(|w| w / a.dot(b.cross(c)));
+            let sum: f64 = weights.iter().sum();
+            let least = weights.iter().map(|w| w / sum).fold(f64::INFINITY, f64::min);
+            (sum > 0.0 && sum.is_finite() && least >= -BEYOND).then_some((least, 1.0 / sum - body_radius))
+        })
+        .max_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, height)| height)
+}
+
 /// A disc of a body's surface: every point within `radius_m`, along the
 /// surface, of the point under `centre` (a unit vector, body-fixed).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -467,6 +493,42 @@ mod tests {
 
     fn lattice() -> QuadLattice {
         QuadLattice::cube(9)
+    }
+
+    /// [`quad_height`] is the mesh's own: at a vertex the vertex's, also a
+    /// little beyond the quad's edge, between vertices no higher nor lower
+    /// than those around, and nothing where the quad is not. Over the sea it
+    /// is the sea's.
+    #[test]
+    fn the_height_of_a_quad_is_its_meshs() {
+        let l = lattice();
+        let (n, key) = (STOCK_SIDE, QuadKey { face: 2, level: 9, x: 200, y: 311 });
+        let ground = |d: V3| 900.0 * (3000.0 * d.x).sin() + 700.0 * (2500.0 * d.z).cos();
+        let quad = build_quad(&l, key, &|d| R + ground(d));
+        let centre = quad_centre(&l, key).normalize();
+        let vertex = |i, j| quad_vertex_direction(&l, key, n, i, j).normalize();
+        for i in 0..n {
+            for j in 0..n {
+                let d = vertex(i, j);
+                let beyond = (d + (d - centre) * 1e-5).normalize();
+                for at in [d, beyond] {
+                    for (sea, height) in [(false, ground(d)), (true, ground(d).max(0.0))] {
+                        let h = quad_height(&quad, R, sea, at).expect("on the quad");
+                        assert!((h - height).abs() < 0.1, "({i}, {j}), sea {sea}: {h} for {height}");
+                    }
+                }
+                if i + 1 < n && j + 1 < n {
+                    let corners = [vertex(i, j), vertex(i + 1, j), vertex(i, j + 1), vertex(i + 1, j + 1)];
+                    let h = quad_height(&quad, R, false, corners.iter().sum::<V3>().normalize()).expect("on the quad");
+                    let heights = corners.map(ground);
+                    let (low, high) = (heights.iter().copied().fold(f64::MAX, f64::min), heights.iter().copied().fold(f64::MIN, f64::max));
+                    assert!(h > low - 0.1 && h < high + 0.1, "{h} between {low} and {high}");
+                }
+            }
+        }
+        let next = quad_centre(&l, QuadKey { x: key.x + 1, ..key }).normalize();
+        assert_eq!(quad_height(&quad, R, false, next), None, "another quad's");
+        assert_eq!(quad_height(&quad, R, false, -centre), None, "the other side of the body");
     }
 
     /// The lattice (`nova_control.proto`, QuadLattice): every quad's centre

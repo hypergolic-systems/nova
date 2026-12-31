@@ -454,7 +454,8 @@ enum ChuteStage {
 
 message ParachuteState {
   ChuteStage stage = 1;
-  double since = 2;  // UT full deployment began (CHUTE_STAGE_FULL)
+  double since = 2;  // UT the opening began (CHUTE_STAGE_SEMI, CHUTE_STAGE_FULL)
+  double from = 3;   // the share of its full drag it had then, 0..1 (CHUTE_STAGE_FULL)
 }
 
 message TankVolumeState {

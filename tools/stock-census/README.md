@@ -38,7 +38,7 @@ The judgement in this document is data in `tools/stock-census/src/matrix.rs`: on
 | … not offered (kerbals, flag, asteroid, comet, parts hidden from the tech tree) | 22 |
 | Distinct stock modules named by those parts | 119 |
 | Player parts with no `MODULE` at all | 22 |
-| Stock parts with a designed Nova definition (`data/Parts/Stock`; §1.1) | 146 |
+| Stock parts with a designed Nova definition (`data/Parts/Stock`; §1.1) | 151 |
 | *Analysis only:* player parts whose every blocking stock behaviour the server already has | 165 |
 | *Analysis only:* player parts whose stock config the generator can restate *completely* in the simulated subset of the schema | 61 |
 | *Analysis only:* … *functionally* (losses listed in the draft) | 118 |
@@ -52,20 +52,20 @@ The four *analysis only* rows are about **stock's behaviour, not about Nova part
 <!-- census:designed -->
 | | Count |
 |---|---:|
-| Parts with a designed Nova definition (`data/Parts`) | 226 |
-| … stock parts (`data/Parts/Stock`) | 146 |
-| …… offered to the player, of 461 | 144 |
+| Parts with a designed Nova definition (`data/Parts`) | 232 |
+| … stock parts (`data/Parts/Stock`) | 151 |
+| …… offered to the player, of 461 | 149 |
 | …… not offered (`HighGainAntenna5`, `Size2LFB`) | 2 |
 | … ReStock Plus parts (`data/Parts/Restock`) | 77 |
-| … Nova's own parts (`data/Parts/Nova`) | 3 |
-| Of the 144 player stock parts with a design: everything in the definition is simulated today | 68 |
+| … Nova's own parts (`data/Parts/Nova`) | 4 |
+| Of the 149 player stock parts with a design: everything in the definition is simulated today | 73 |
 | … every component is simulated; some attributes are declared and unused | 67 |
 | … at least one component is declared and inert | 9 |
 | Player stock parts the old design removed from the game (`!PART`) | 16 |
-| Player stock parts with no design: not Nova parts (the backlog) | 301 |
+| Player stock parts with no design: not Nova parts (the backlog) | 296 |
 <!-- /census:designed -->
 
-Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were removed from the game by the old design (§1.4), and **301 have none**: they are the backlog for the owner to design (§1.3). Two more designed stock parts are not offered to the player (`HighGainAntenna5`, the old model of the HG-5; `Size2LFB`, the old Twin-Boar). 77 further definitions are for ReStock Plus parts; they are kept apart in `data/Parts/Restock`, and on an install without ReStock Plus the server warns once for each and does not use it.
+Of the 461 parts stock offers the player, **149 have a Nova design**, 16 were removed from the game by the old design (§1.4), and **296 have none**: they are the backlog for the owner to design (§1.3). Two more designed stock parts are not offered to the player (`HighGainAntenna5`, the old model of the HG-5; `Size2LFB`, the old Twin-Boar). 77 further definitions are for ReStock Plus parts; they are kept apart in `data/Parts/Restock`, and on an install without ReStock Plus the server warns once for each and does not use it.
 
 "Everything in the definition is simulated" is **20**: the four stack decouplers, 15 electrical parts and one light. Every other ported definition declares at least one thing the server does not act on yet, if only a tank's volume. The useful split is the next two rows: **86** player parts (those 20 and 66 more) have every *component* simulated and only attributes unused; **58** carry at least one component that is inert.
 
@@ -88,8 +88,8 @@ Of the 461 parts stock offers the player, **144 have a Nova design**, 16 were re
 | Science | 17 | 2 | 1 | 0 | 1 | 0 | 15 |
 | Structural | 51 | 0 | 0 | 0 | 0 | 0 | 51 |
 | Thermal | 12 | 6 | 6 | 0 | 0 | 0 | 6 |
-| Utility | 32 | 1 | 1 | 0 | 0 | 0 | 31 |
-| **All** | **461** | **144** | **68** | **67** | **9** | **16** | **301** |
+| Utility | 32 | 6 | 6 | 0 | 0 | 0 | 26 |
+| **All** | **461** | **149** | **73** | **67** | **9** | **16** | **296** |
 <!-- /census:designed-categories -->
 
 No part of the airframe has a design: no wing, fin, nose cone, adapter without propellant, strut, truss, fairing, bay or wheel. The old design covered what its simulation covered (propulsion, power, command, comms, a little science and thermal) and left structure to stock.
@@ -135,7 +135,7 @@ Worth knowing before flying the ported parts:
 | Science | 15 | `InfraredTelescope`, `Large.Crewed.Lab`, `Magnetometer`, `OrbitalScanner`, `RobotArmScanner.S1`, `RobotArmScanner.S2`, `RobotArmScanner.S3`, `ScienceBox`, `SurfaceScanner`, `SurveyScanner`, `science.module`, `sensorAccelerometer`, `sensorAtmosphere`, `sensorBarometer`, `sensorGravimeter` |
 | Structural | 51 | `EquiTriangle0`, `EquiTriangle1`, `EquiTriangle1p5`, `EquiTriangle2`, `Mk1FuselageStructural`, `Panel0`, `Panel1`, `Panel1p5`, `Panel2`, `Triangle0`, `Triangle1`, `Triangle1p5`, `Triangle2`, `Tube1`, `Tube1p5`, `Tube2`, `Tube3`, `Tube4`, `adapterEngines`, `adapterLargeSmallBi`, `adapterLargeSmallQuad`, `adapterLargeSmallTri`, `adapterSmallMiniShort`, `adapterSmallMiniTall`, `lGripPad`, `lGripStrip`, `largeAdapter`, `largeAdapter2`, `launchClamp1`, `mGripPad`, `sGripPad`, `sGripStrip`, `smallHardpoint`, `stackBiCoupler.v2`, `stackPoint1`, `stackQuadCoupler`, `stackTriCoupler.v2`, `stationHub`, `structuralIBeam1`, `structuralIBeam2`, `structuralIBeam3`, `structuralMiniNode`, `structuralPanel1`, `structuralPanel2`, `structuralPylon`, `strutConnector`, `strutCube`, `strutOcto`, `trussAdapter`, `trussPiece1x`, `trussPiece3x` |
 | Thermal | 6 | `HeatShield0`, `HeatShield1`, `HeatShield1p5`, `HeatShield2`, `HeatShield3`, `InflatableHeatShield` |
-| Utility | 31 | `ISRU`, `LaunchEscapeSystem`, `MK1CrewCabin`, `MiniDrill`, `MiniISRU`, `RadialDrill`, `crewCabin`, `domeLight1`, `fireworksLauncherBig`, `fireworksLauncherSmall`, `flagPartFlat`, `flagPartSize0`, `flagPartSize1`, `flagPartSize1p5`, `flagPartSize2`, `flagPartSize3`, `flagPartSize4`, `ladder1`, `mk2CrewCabin`, `mk3CrewCabin`, `navLight1`, `parachuteDrogue`, `parachuteLarge`, `parachuteRadial`, `parachuteSingle`, `radialDrogue`, `spotLight2.v2`, `spotLight3`, `stripLight1`, `telescopicLadder`, `telescopicLadderBay` |
+| Utility | 26 | `ISRU`, `LaunchEscapeSystem`, `MK1CrewCabin`, `MiniDrill`, `MiniISRU`, `RadialDrill`, `crewCabin`, `domeLight1`, `fireworksLauncherBig`, `fireworksLauncherSmall`, `flagPartFlat`, `flagPartSize0`, `flagPartSize1`, `flagPartSize1p5`, `flagPartSize2`, `flagPartSize3`, `flagPartSize4`, `ladder1`, `mk2CrewCabin`, `mk3CrewCabin`, `navLight1`, `spotLight2.v2`, `spotLight3`, `stripLight1`, `telescopicLadder`, `telescopicLadderBay` |
 <!-- /census:backlog -->
 
 Two parts are in the backlog by decision, not by omission. The old design had a nuclear thermal engine for them; it is **not carried over** (the spec's decision 10), and nothing in the format or `data/` models one:
@@ -638,16 +638,16 @@ prints the count, and what the remaining parts are blocked on.
 ### 6.1 Proposed milestones
 
 <!-- census:milestones -->
-| After | Adds | Parts whose stock behaviour is covered ("work") | … complete | … of the 144 with a Nova design: work | … complete | Newly working | Newly working, by category |
+| After | Adds | Parts whose stock behaviour is covered ("work") | … complete | … of the 149 with a Nova design: work | … complete | Newly working | Newly working, by category |
 |---|---|---:|---:|---:|---:|---:|---|
 | **S0** Today: what the server already simulates | (exists) | 165 | 52 | 67 | 19 | 165 | Aero 15, Coupling 7, Electrical 10, Engine 24, FuelTank 39, Pods 11, Propulsion 14, Structural 44, Utility 1 |
 | **S1** Airframe: definitions for parts that need nothing else, kept stock aero/visual modules, all decouplers | `defs`, `keep`, `decoupler-radial`, `decoupler-omni`, `jettison`, `strut`, `variants` | 224 | 183 | 82 | 52 | 59 | Aero 20, Coupling 9, Engine 1, FuelTank 13, Pods 1, Propulsion 2, Structural 6, Utility 7 |
-| **S2** Uncrewed orbital rocket with attitude control: gimbal, reaction wheels, RCS, SAS, SRBs, atmosphere, effects, parachute, clamps | `engine-atm`, `engine-fx`, `attitude`, `gimbal`, `alternator`, `srb`, `reaction-wheel`, `rcs`, `sas`, `command-full`, `parachute`, `launch-clamp`, `ablator`, `resource-ops` | 257 | 243 | 99 | 86 | 33 | Control 9, Engine 10, FuelTank 2, Structural 1, Thermal 5, Utility 6 |
-| **S3** Crewed capsules and payloads: pods, EVA, fairings, bays, engine plates | `crew`, `eva`, `deploy`, `fairing`, `cargo-bay`, `engine-plate` | 296 | 266 | 109 | 86 | 39 | Coupling 5, Payload 15, Pods 16, Thermal 1, Utility 2 |
-| **S4** Probes: deployable solar, lights, legs, ion, thermal, comms, science | `solar-deploy`, `light`, `legs`, `ion`, `thermal`, `comms`, `science` | 343 | 327 | 138 | 128 | 47 | Communication 9, Electrical 9, Engine 1, Ground 3, Payload 1, Science 12, Thermal 6, Utility 6 |
-| **S5** Spaceplanes and rovers: control surfaces, jets, multi-mode engines, wheels | `control-surface`, `jet`, `multimode`, `wheels` | 394 | 378 | 138 | 128 | 51 | Aero 34, Engine 6, Ground 11 |
-| **S6** Stations: docking, claw, life support, inventories | `docking`, `grapple`, `life-support`, `inventory` | 420 | 420 | 144 | 144 | 26 | Cargo 12, Coupling 9, Science 1, Utility 4 |
-| **S7** ISRU, robotics, deployed science, asteroids, fireworks | `isru`, `robotics`, `deployed-science`, `asteroids`, `firework` | 460 | 460 | 144 | 144 | 40 | Cargo 8, Robotics 22, Science 4, Utility 6 |
+| **S2** Uncrewed orbital rocket with attitude control: gimbal, reaction wheels, RCS, SAS, SRBs, atmosphere, effects, parachute, clamps | `engine-atm`, `engine-fx`, `attitude`, `gimbal`, `alternator`, `srb`, `reaction-wheel`, `rcs`, `sas`, `command-full`, `parachute`, `launch-clamp`, `ablator`, `resource-ops` | 257 | 243 | 104 | 91 | 33 | Control 9, Engine 10, FuelTank 2, Structural 1, Thermal 5, Utility 6 |
+| **S3** Crewed capsules and payloads: pods, EVA, fairings, bays, engine plates | `crew`, `eva`, `deploy`, `fairing`, `cargo-bay`, `engine-plate` | 296 | 266 | 114 | 91 | 39 | Coupling 5, Payload 15, Pods 16, Thermal 1, Utility 2 |
+| **S4** Probes: deployable solar, lights, legs, ion, thermal, comms, science | `solar-deploy`, `light`, `legs`, `ion`, `thermal`, `comms`, `science` | 343 | 327 | 143 | 133 | 47 | Communication 9, Electrical 9, Engine 1, Ground 3, Payload 1, Science 12, Thermal 6, Utility 6 |
+| **S5** Spaceplanes and rovers: control surfaces, jets, multi-mode engines, wheels | `control-surface`, `jet`, `multimode`, `wheels` | 394 | 378 | 143 | 133 | 51 | Aero 34, Engine 6, Ground 11 |
+| **S6** Stations: docking, claw, life support, inventories | `docking`, `grapple`, `life-support`, `inventory` | 420 | 420 | 149 | 149 | 26 | Cargo 12, Coupling 9, Science 1, Utility 4 |
+| **S7** ISRU, robotics, deployed science, asteroids, fireworks | `isru`, `robotics`, `deployed-science`, `asteroids`, `firework` | 460 | 460 | 149 | 149 | 40 | Cargo 8, Robotics 22, Science 4, Utility 6 |
 
 Of 461 player parts. "Works": every need that would leave the part unable to do its job is built. "Complete": every need is built, looks and secondary functions included. Never working: `fuelLine`.
 
@@ -825,7 +825,7 @@ Why the rest are not written (a part can have several reasons): `deploy` 42, `ke
 - **Functional** means: what could be said is right as far as it goes and the part would do its job, with listed losses.
 - It does **not** write: anything with a blocking need that does not exist (the list above), a tank that starts empty, an engine with two modules or one that burns ElectricCharge or IntakeAir, crewed command, any part KSP does not offer the player.
 
-What this says about the backlog (§1.3): of the 301 player parts with no design, the structural ones, the adapters, the nose cones and the Making History tanks need nothing the server lacks, only a design decision (for a structural part: that its mass is stock's). Three cautions apply to designing them, as they do to the parts already ported:
+What this says about the backlog (§1.3): of the 296 player parts with no design, the structural ones, the adapters, the nose cones and the Making History tanks need nothing the server lacks, only a design decision (for a structural part: that its mass is stock's). Three cautions apply to designing them, as they do to the parts already ported:
 
 1. **Lift.** A taken-over part loses every stock module, kept-class ones included, until the keep-list exists (the spec's §8.3): Mk2 fuselages and adapters lose body lift, engines and legs lose model rigging, nose cones lose heat glow. Do the keep-list (S) before anything a spaceplane is built from.
 2. **Variants.** What a part with model-switching variants looks like once `ModulePartVariants` is off its prefab is not known without running the game (§12): 51 player parts switch model objects, and many ported parts are among them.
@@ -947,7 +947,7 @@ These are unfinished rather than mis-scaled, and stay as the old design had them
 12. **Waterfall plumes** were configured for the Skipper and the Dawn only (and the two nuclear engines, now dropped); the rest relied on other mods' patches. Kept as `[effects]`.
 13. **The Oscar-B on a ReStock Plus install** is half the tank it is in stock: ReStock Plus patches it to 18 units and 11.25 kg (`restock-oscar-b-volume-fix.cfg`) to fit its smaller model. The old design gave it stock's 40 units' worth (200 L, 25 kg) whatever is installed, and so does the definition.
 
-Not in the old data at all, and so not in any definition: atmospheric performance, throttle limits and spool-up, alternators, engine shrouds, variants, crew behaviour beyond a seat count, life support, parachutes, heat shields, wheels, anything aerodynamic.
+Not in the old data at all, and so not in any definition ported from it: atmospheric performance, throttle limits and spool-up, alternators, engine shrouds, variants, crew behaviour beyond a seat count, life support, parachutes (their definitions are Nova's own design), heat shields, wheels, anything aerodynamic.
 
 ## 12. What could not be determined without running the game
 
@@ -1378,10 +1378,10 @@ Proposed changes to `specs/architecture.md` (not made here; that document is edi
 | `noseconeVS` | Very Small Nosecone | Aero | BG | 0.004 |  |  |  | S0 | S0 | complete |
 | `nuclearEngine` | LV-N "Nerv" Atomic Rocket Motor | Engine |  | 3 |  |  | alternator engine-atm engine-fx jettison keep | S0 | S2 | functional |
 | `omsEngine` | O-10 "Puff" MonoPropellant Fuel Engine | Engine |  | 0.09 | **yes** | defs | engine-atm engine-fx gimbal | S1 | S2 | functional |
-| `parachuteDrogue` | Mk25 Parachute | Utility |  | 0.2 |  | parachute |  | S2 | S2 |  |
-| `parachuteLarge` | Mk16-XL Parachute | Utility |  | 0.3 |  | parachute |  | S2 | S2 |  |
-| `parachuteRadial` | Mk2-R Radial-Mount Parachute | Utility |  | 0.1 |  | parachute |  | S2 | S2 |  |
-| `parachuteSingle` | Mk16 Parachute | Utility |  | 0.1 |  | parachute |  | S2 | S2 |  |
+| `parachuteDrogue` | Mk25 Parachute | Utility |  | 0.2 | **yes** | parachute |  | S2 | S2 |  |
+| `parachuteLarge` | Mk16-XL Parachute | Utility |  | 0.3 | **yes** | parachute |  | S2 | S2 |  |
+| `parachuteRadial` | Mk2-R Radial-Mount Parachute | Utility |  | 0.1 | **yes** | parachute |  | S2 | S2 |  |
+| `parachuteSingle` | Mk16 Parachute | Utility |  | 0.1 | **yes** | parachute |  | S2 | S2 |  |
 | `piston.01` | 3P6 Hydraulic Cylinder | Robotics | BG | 0.16 |  | robotics | variants | S7 | S7 |  |
 | `piston.02` | 1P2 Hydraulic Cylinder | Robotics | BG | 0.032 |  | robotics | variants | S7 | S7 |  |
 | `piston.03` | 3PT Telescoping Hydraulic Cylinder | Robotics | BG | 0.3 |  | robotics | variants | S7 | S7 |  |
@@ -1402,7 +1402,7 @@ Proposed changes to `specs/architecture.md` (not made here; that document is edi
 | `radialDecoupler` | TT-38K Radial Decoupler | Coupling |  | 0.025 | **yes** | decoupler-radial |  | S1 | S1 |  |
 | `radialDecoupler1-2` | Hydraulic Detachment Manifold | Coupling |  | 0.4 | **yes** | decoupler-radial |  | S1 | S1 |  |
 | `radialDecoupler2` | TT-70 Radial Decoupler | Coupling |  | 0.05 | **yes** | decoupler-radial |  | S1 | S1 |  |
-| `radialDrogue` | Mk12-R Radial-Mount Drogue Chute | Utility |  | 0.075 |  | parachute |  | S2 | S2 |  |
+| `radialDrogue` | Mk12-R Radial-Mount Drogue Chute | Utility |  | 0.075 | **yes** | parachute |  | S2 | S2 |  |
 | `radialEngineBody` | Engine Pre-cooler | Aero |  | 0.15 |  | jet | keep | S5 | S5 |  |
 | `radialEngineMini.v2` | LV-1R "Spider" Liquid Fuel Engine | Engine |  | 0.02 | **yes** |  | engine-atm engine-fx gimbal keep variants | S0 | S2 | functional |
 | `radialLiquidEngine1-2` | Mk-55 "Thud" Liquid Fuel Engine | Engine |  | 0.9 | **yes** |  | engine-atm engine-fx gimbal | S0 | S2 | functional |

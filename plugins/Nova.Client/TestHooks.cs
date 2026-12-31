@@ -1223,7 +1223,7 @@ namespace Nova.Client {
                   ? new List<object> { output.WheelTorque.X, output.WheelTorque.Y, output.WheelTorque.Z } : new List<object> { 0.0, 0.0, 0.0 },
                 // A parachute's share of its canopy's drag at this UT, and
                 // its state, as the server sent them.
-                ["chute"] = output != null && output.Chute != null ? output.Chute.Value + output.Chute.Rate * (ut - output.Chute.Ut) : 0.0,
+                ["chute"] = nova != null ? nova.ChuteShare(output, ut) : 0.0,
                 ["chute_state"] = output != null ? output.ChuteState.ToString() : P.ChuteState.ChuteStateUnspecified.ToString(),
                 // The AudioSources behind its sounds (Sounds.cs).
                 ["sounds"] = nova != null && nova.Sound != null ? nova.Sound.Describe() : null,

@@ -17,6 +17,22 @@ nodes = []
 surface = { position = [0.0, 0.0, 0.0], orientation = [0.625, 0.0, 0.0], size = 1 }
 
 [[attach_nodes]]
+part = "Rockomax64.BW"
+nodes = [
+  { id = "top", kind = "stack", position = [0.0, 3.73, 0.0], orientation = [0.0, 1.0, 0.0], size = 2 },
+  { id = "bottom", kind = "stack", position = [0.0, -3.73, 0.0], orientation = [0.0, -1.0, 0.0], size = 2 },
+]
+surface = { position = [1.25, 0.0, 0.0], orientation = [1.0, 0.0, 0.0], size = 1 }
+
+[[attach_nodes]]
+part = "adapterSize2-Size1"
+nodes = [
+  { id = "top", kind = "stack", position = [0.0, 1.25, 0.0], orientation = [0.0, 1.0, 0.0], size = 1 },
+  { id = "bottom", kind = "stack", position = [0.0, -1.25, 0.0], orientation = [0.0, -1.0, 0.0], size = 2 },
+]
+surface = { position = [0.0, 0.0, 1.25], orientation = [0.0, 0.0, -1.0], size = 1 }
+
+[[attach_nodes]]
 part = "batteryBankMini"
 nodes = [
   { id = "top", kind = "stack", position = [0.0, 0.1, 0.0], orientation = [0.0, 1.0, 0.0], size = 0 },
@@ -24,10 +40,32 @@ nodes = [
 ]
 
 [[attach_nodes]]
+part = "engineLargeSkipper.v2"
+nodes = [
+  { id = "top", kind = "stack", position = [0.0, 1.013, 0.0], orientation = [0.0, 1.0, 0.0], size = 2 },
+  { id = "bottom", kind = "stack", position = [0.0, -1.362, 0.0], orientation = [0.0, -1.0, 0.0], size = 2 },
+]
+
+[[attach_nodes.variant]]
+name = "Bare"
+nodes = [
+  { id = "top", kind = "stack", position = [0.0, 0.583, 0.0], orientation = [0.0, 1.0, 0.0], size = 2 },
+  { id = "bottom", kind = "stack", position = [0.0, -1.362, 0.0], orientation = [0.0, -1.0, 0.0], size = 2 },
+]
+
+[[attach_nodes]]
 part = "fuelTank"
 nodes = [
   { id = "top", kind = "stack", position = [0.0, 0.981725, 0.0], orientation = [0.0, 1.0, 0.0], size = 1 },
   { id = "bottom", kind = "stack", position = [0.0, -0.9125, 0.0], orientation = [0.0, -1.0, 0.0], size = 1 },
+]
+surface = { position = [0.625, 0.0, 0.0], orientation = [1.0, 0.0, 0.0], size = 1 }
+
+[[attach_nodes]]
+part = "fuelTank.long"
+nodes = [
+  { id = "top", kind = "stack", position = [0.0, 1.875, 0.0], orientation = [0.0, 1.0, 0.0], size = 1 },
+  { id = "bottom", kind = "stack", position = [0.0, -1.8875, 0.0], orientation = [0.0, -1.0, 0.0], size = 1 },
 ]
 surface = { position = [0.625, 0.0, 0.0], orientation = [1.0, 0.0, 0.0], size = 1 }
 
@@ -97,6 +135,29 @@ nodes = [
 ]
 
 [[attach_nodes]]
+part = "parachuteDrogue"
+nodes = [
+  { id = "bottom", kind = "stack", position = [0.0, -0.0020649, 0.0], orientation = [0.0, -0.1, 0.0], size = 1 },
+]
+
+[[attach_nodes]]
+part = "parachuteLarge"
+nodes = [
+  { id = "bottom", kind = "stack", position = [0.0, -0.0020649, 0.0], orientation = [0.0, -0.1, 0.0], size = 1 },
+]
+
+[[attach_nodes]]
+part = "parachuteRadial"
+nodes = []
+surface = { position = [0.0, 0.0, 0.0], orientation = [0.0, 0.0, -1.0], size = 1 }
+
+[[attach_nodes]]
+part = "parachuteSingle"
+nodes = [
+  { id = "bottom", kind = "stack", position = [0.0, -0.015081125, 0.0], orientation = [0.0, -0.125, 0.0], size = 0 },
+]
+
+[[attach_nodes]]
 part = "probeCoreOcto.v2"
 nodes = [
   { id = "bottom", kind = "stack", position = [0.0, -0.1870818, 0.0], orientation = [0.0, -1.0, 0.0], size = 0 },
@@ -104,6 +165,16 @@ nodes = [
 ]
 
 [[attach_nodes]]
+part = "radialDrogue"
+nodes = []
+surface = { position = [0.0, 0.0, 0.0], orientation = [0.0, 0.0, -0.5], size = 1 }
+
+[[attach_nodes]]
 part = "radialRCSTank"
 nodes = []
 surface = { position = [0.0, 0.0, 0.22], orientation = [0.0, 0.0, -1.0], size = 1 }
+
+[[attach_nodes]]
+part = "solarPanels5"
+nodes = []
+surface = { position = [0.0, 0.0, 0.0], orientation = [0.0, 0.0, 1.0], size = 1 }

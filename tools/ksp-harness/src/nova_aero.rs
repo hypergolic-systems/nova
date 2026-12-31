@@ -5,18 +5,21 @@
 //! model's force, the air's among it), the parts' state it sends (a
 //! parachute's), and Nova's air from the body files in the clone.
 //!
-//! They run on an install of their own (`Install::Aero`): the pruned
-//! install's parts with stock's Mk16 parachute added, given a
-//! stand-in definition (`tools/ksp-harness/fixtures/aero/parachuteSingle.toml`,
-//! never in `data/`). `client/launch` compares the checked-in attach nodes
-//! with every simulated part KSP reports, so it is not run on that clone.
+//! They run on an install of their own (`Install::Aero`), of the pruned
+//! install's parts. What a parachute is held to is its definition's, read
+//! from the clone.
 
 use crate::nova::{command_ok, eval_numbers, f, finish, new_game, nova, part, ready, server_log_lines, set_throttle, switch, to_pad, vec3, vessel, wait_vessels};
 use crate::nova_fleet::{enter, ephemeris_of};
+use crate::nova_viewer::player_warp;
 use crate::scenario::{Ctx, Needs, Scenario};
 use anyhow::{anyhow, bail, Result};
+use nova_physics::{Q, V3};
+use nova_server::catalog::Catalog;
+use nova_server::made_ground::surface_height;
 use nova_server::{aero, orbit, trajectory};
 use nova_sim::Atmosphere;
+use nova_terrain::Terrain;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -28,7 +31,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "aero/chute",
-        about: "a probe on a Mk16 placed by DevPlace falling through 8 km: staged, the server opens its chute semi-deployed above 1,000 m and fully below, KSP shows the canopy, and it comes down at the speed where the air's drag equals its weight (AERO-16); dropped again faster, the server breaks the chute off (AERO-17)",
+        about: "a probe on a Mk16 placed by DevPlace falling through 8 km: staged, the server opens its chute semi-deployed above its definition's height over the ground and fully below, KSP shows the canopy opening, and it comes down at the speed where the air's drag equals its weight (AERO-16); dropped again faster, the server breaks the chute off (AERO-17)",
         ..Scenario::ksp(Needs::AERO, chute)
     },
 ];
@@ -39,11 +42,8 @@ const COAST_SPEED: f64 = 250.0;
 /// The vessel's acceleration beyond gravity against the server's force
 /// over its mass, relative to that force.
 const ACCELERATION_TOLERANCE: f64 = 0.05;
-/// The stand-in Mk16's (tools/ksp-harness/fixtures/aero/parachuteSingle.toml):
-/// fully out below this altitude, m.
-const DEPLOY_ALTITUDE: f64 = 1000.0;
-/// Its strength, Pa (AERO-17).
-const MAX_DEPLOY_Q: f64 = 20_000.0;
+/// The drop's parachute.
+const CHUTE: &str = "parachuteSingle";
 /// Where the descent is compared with the terminal speed, m.
 const TERMINAL_CHECK_ALTITUDE: f64 = 300.0;
 const TERMINAL_TOLERANCE: f64 = 0.05;
@@ -61,10 +61,14 @@ const SLOW_LEAD: f64 = 20.0;
 /// chute's strength within a few seconds.
 const FAST_MARGIN: f64 = 8.0;
 
+/// Nova's definitions in the clone.
+fn definitions(ctx: &Ctx) -> Catalog {
+    Catalog::from_dirs(None, &[ctx.ksp.ksp_dir.join("GameData/Nova/Data")])
+}
+
 /// The air in Nova's body files in the clone, for one body.
 fn atmosphere(ctx: &Ctx, body: &str) -> Result<Atmosphere> {
-    let catalog = nova_server::catalog::Catalog::from_dirs(None, &[ctx.ksp.ksp_dir.join("GameData/Nova/Data")]);
-    catalog.atmospheres().get(body).cloned().ok_or_else(|| anyhow!("no atmosphere for {body} in the clone's definitions"))
+    definitions(ctx).atmospheres().get(body).cloned().ok_or_else(|| anyhow!("no atmosphere for {body} in the clone's definitions"))
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -126,6 +130,12 @@ fn through_air(b: &nova_sim::Body, t: &Truth) -> ([f64; 3], f64) {
     let w = nova_server::world::spin(b);
     let r = t.position;
     ([t.velocity[0] + w * r[1], t.velocity[1] - w * r[0], t.velocity[2]], norm(r) - b.radius)
+}
+
+/// The vessel's height above Nova's ground beneath it, or the sea.
+fn above_ground(b: &nova_sim::Body, ground: &Terrain, t: &Truth) -> f64 {
+    let at = Q::from_rotation_z(-nova_server::world::meridian(b, t.ut)) * V3::from_array(t.position);
+    at.length() - b.radius - surface_height(ground, at.normalize())
 }
 
 fn wait_until<T>(ctx: &mut Ctx, what: &str, secs: u64, mut done: impl FnMut(&mut Ctx) -> Result<Option<T>>) -> Result<T> {
@@ -297,20 +307,21 @@ fn fly_drop(ctx: &mut Ctx, id: u32) -> Result<(u32, u32, f64)> {
     let v = wait_vessels(ctx, "the drop in the server's physics with the server's mass", 60, |v| vessel(v, id).is_ok_and(|x| crate::nova::in_physics(x) && x["server_mass"].is_number()))?;
     let v = vessel(&v, id)?;
     let named = |name: &str| v["parts"].as_array().and_then(|a| a.iter().find(|p| p["name"] == name)).map(|p| f(&p["id"]) as u32);
-    let (chute, probe) = (named("parachuteSingle"), named("probeCoreOcto.v2"));
+    let (chute, probe) = (named(CHUTE), named("probeCoreOcto.v2"));
     let (Some(chute), Some(probe)) = (chute, probe) else { bail!("the drop is not a Mk16 on an OKTO: {v}") };
     Ok((chute, probe, f(&ctx.driver.status()?["ut"])))
 }
 
-/// Whether KSP shows the chute's canopy.
-fn canopy_shown(ctx: &mut Ctx, chute: u32) -> Result<bool> {
+/// How large KSP draws the chute's canopy, as its transform's scales
+/// multiplied; `None` while it is hidden.
+fn canopy_drawn(ctx: &mut Ctx, chute: u32) -> Result<Option<f64>> {
     let code = format!(
         "var p = FlightGlobals.ActiveVessel.parts.Find(x => x.persistentId == {chute}u); var t = p == null ? null : p.FindModelTransform(\"canopy\"); \
-         new double[] {{ t == null ? -1 : (t.gameObject.activeInHierarchy ? 1 : 0) }}"
+         new double[] {{ t == null ? -1 : (t.gameObject.activeInHierarchy ? 1 : 0), t == null ? 0 : t.lossyScale.x * t.lossyScale.y * t.lossyScale.z }}"
     );
     let x = eval_numbers(ctx, &code)?;
-    match x.first() {
-        Some(v) if *v >= 0.0 => Ok(*v == 1.0),
+    match x[..] {
+        [shown, size] if shown >= 0.0 => Ok((shown == 1.0).then_some(size.abs())),
         _ => bail!("KSP's chute {chute} has no canopy transform ({x:?})"),
     }
 }
@@ -328,6 +339,9 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
     let log_from = server_log_lines(ctx).unwrap_or(0);
     let warnings = f(&ready(ctx)?["warnings"]);
     let air = atmosphere(ctx, "Kerbin")?;
+    let def = definitions(ctx).part(CHUTE).and_then(|p| p.parachute.clone()).ok_or_else(|| anyhow!("no definition of {CHUTE} in the clone"))?;
+    let strength = def.max_deploy_q_pa.ok_or_else(|| anyhow!("{CHUTE} has no strength"))?;
+    let ground = Terrain::new(nova_terrain::recipe::by_name("Kerbin").ok_or_else(|| anyhow!("Nova makes no Kerbin"))?, Vec::new());
     new_game(ctx)?;
     let b = kerbin(ctx)?;
 
@@ -338,38 +352,55 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
     ctx.metric("drop_placed_to_flown_s", format!("{delay:.2}"));
     let s = chute_part(ctx, id, chute)?;
     ctx.check(s["chute_state"] == "ChuteStateStowed" && f(&s["chute"]) == 0.0, format!("the chute is stowed until staged ({})", s["chute_state"]))?;
-    let shown = canopy_shown(ctx, chute)?;
-    ctx.check(!shown, "and KSP shows no canopy")?;
+    let drawn = canopy_drawn(ctx, chute)?;
+    ctx.check(drawn.is_none(), "and KSP shows no canopy")?;
 
-    ctx.step("staged: the server opens it semi-deployed above 1,000 m, fully below; KSP shows the canopy (AERO-16)");
+    ctx.step(format!("staged: the server opens it semi-deployed above {} m, fully below; KSP shows the canopy opening (AERO-16)", def.deploy_altitude_m));
     command_ok(ctx, "stage", "stage", json!({}))?;
+    // Under this canopy a probe falls slowly.
+    player_warp(ctx, true, 3, 4.0)?;
+    // The chute's share as KSP has it and the canopy's size as it draws it,
+    // at each reading with the canopy out.
+    let mut openings: Vec<(f64, f64)> = Vec::new();
     let (mut wrong, mut samples, mut semi_seen, mut full_seen, mut hidden, mut seen_open) = (Vec::new(), 0, false, false, 0, false);
     let at_check = wait_until(ctx, &format!("the drop to come down to {TERMINAL_CHECK_ALTITUDE} m"), 600, |ctx| {
         let t = truth(ctx, id)?;
-        let (_, altitude) = through_air(&b, &t);
+        let height = above_ground(&b, &ground, &t);
         let p = chute_part(ctx, id, chute)?;
         let state = p["chute_state"].as_str().unwrap_or("").to_string();
         samples += 1;
         let open = state == "ChuteStateSemi" || state == "ChuteStateFull";
         seen_open |= open;
         if seen_open {
-            // A reading's fall either side of the deploy altitude may read
+            // A reading's fall either side of the deploy height may read
             // either state (the state and the snapshot are read a moment
             // apart).
-            let near = (altitude - DEPLOY_ALTITUDE).abs() < 20.0;
+            let near = (height - def.deploy_altitude_m).abs() < 20.0;
             match state.as_str() {
-                "ChuteStateSemi" if altitude > DEPLOY_ALTITUDE || near => semi_seen = true,
-                "ChuteStateFull" if altitude < DEPLOY_ALTITUDE || near => full_seen = true,
-                _ => wrong.push(format!("{state} at {altitude:.0} m")),
+                "ChuteStateSemi" if height > def.deploy_altitude_m || near => semi_seen = true,
+                "ChuteStateFull" if height < def.deploy_altitude_m || near => full_seen = true,
+                _ => wrong.push(format!("{state} at {height:.0} m")),
             }
-            if !canopy_shown(ctx, chute)? {
-                hidden += 1;
+            match canopy_drawn(ctx, chute)? {
+                Some(size) => openings.push((f(&p["chute"]), size)),
+                None => hidden += 1,
             }
         }
-        Ok((altitude <= TERMINAL_CHECK_ALTITUDE).then_some(t))
+        Ok((height <= TERMINAL_CHECK_ALTITUDE).then_some(t))
     })?;
-    ctx.check(semi_seen && full_seen && wrong.is_empty(), format!("SEMI above {DEPLOY_ALTITUDE} m and FULL below at every one of {samples} readings {wrong:?}"))?;
+    ctx.check(semi_seen && full_seen && wrong.is_empty(), format!("SEMI above {} m and FULL below at every one of {samples} readings {wrong:?}", def.deploy_altitude_m))?;
     ctx.check(hidden == 0, format!("the canopy is shown in KSP from SEMI on ({hidden} readings without it)"))?;
+    player_warp(ctx, true, 0, 1.0)?;
+    let semi = def.semi_deployed_fraction;
+    ctx.check(openings.windows(2).all(|w| w[1].0 >= w[0].0) && openings.last().is_some_and(|o| o.0 == 1.0), "KSP has its share only ever growing, to all of it")?;
+    ctx.check(openings.iter().any(|o| o.0 == semi), format!("resting semi-deployed at {semi} on the way"))?;
+    let size = |share: f64| openings.iter().find(|o| o.0 == share).map_or(f64::NAN, |o| o.1);
+    ctx.metric("canopy_semi_size", format!("{:.3e}", size(semi)));
+    ctx.metric("canopy_full_size", format!("{:.3e}", size(1.0)));
+    ctx.metric("canopy_first_size", format!("{:.3e} at a share of {:.4}", openings[0].1, openings[0].0));
+    // A thousandth: the scales are single precision and turn with the part.
+    let shrank = openings.windows(2).filter(|w| w[1].1 < 0.999 * w[0].1).count();
+    ctx.check(shrank == 0 && openings[0].1 < size(semi) && size(semi) < size(1.0), format!("and KSP draws the canopy growing through both openings, never smaller ({shrank} times)"))?;
 
     ctx.step(format!("at {TERMINAL_CHECK_ALTITUDE} m: it falls at the speed where the air's drag equals its weight"));
     let (air_velocity, altitude) = through_air(&b, &at_check);
@@ -424,7 +455,7 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
     // Staged once the air is thick enough to break it: the dynamic
     // pressure in the server's air at the server's motion.
     let mut seen = Vec::new();
-    let q = wait_until(ctx, &format!("dynamic pressure above {MAX_DEPLOY_Q} Pa"), 60, |ctx| {
+    let q = wait_until(ctx, &format!("dynamic pressure above {strength} Pa"), 60, |ctx| {
         // Held a moment while the ground under its new place is asked for
         // (architecture §5.10): not yet in the physics, no response model.
         let Ok(t) = truth(ctx, fast) else { return Ok(None) };
@@ -433,7 +464,7 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
         if seen.len() < 400 {
             seen.push((altitude.round(), norm(v).round(), q.round()));
         }
-        Ok((q > 1.1 * MAX_DEPLOY_Q).then_some(q))
+        Ok((q > 1.1 * strength).then_some(q))
     });
     let q = match q {
         Ok(q) => q,
