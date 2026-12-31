@@ -100,6 +100,45 @@ pub enum Program {
     /// The plane is the one over the place it begins at, on its northward
     /// way. Where none so flat passes over it, it is the flattest that does.
     Ascend { apoapsis: f64, air: f64, inclination: f64 },
+    /// From a path that meets the ground, such as a deorbit burn leaves, to
+    /// a hover `height` m over it. For a body with no air: drag is not
+    /// reckoned with. It coasts with its engine toward the way it goes
+    /// ([`Doing::Waiting`] says until when, so that the caller may warp near
+    /// there), brakes against its speed over the turning ground, and stands
+    /// up over the last seconds. Done within 5 m of the height, slower than
+    /// 0.5 m/s, hardly turning and leaning no more than
+    /// [`Limits::max_lean`], for a
+    /// [`Program::Translate`] or [`Program::Descend`] to go on from. The
+    /// limits' speeds and accelerations do not hold it.
+    ///
+    /// The braking begins as late as 0.8 of full thrust allows, by the
+    /// thrust and mass of that moment; from then on the throttle is what
+    /// ends it at the height, up to full. The vessel grows lighter as it
+    /// burns, so what is left in hand only grows.
+    ///
+    /// **It knows the ground beneath it and none of what is ahead.** Its
+    /// path only goes down, to `height` over the ground it has beneath it,
+    /// so it clears whatever rises by less than `height` above any ground it
+    /// has crossed before it. It may hit what rises by more: ask for a
+    /// height above the relief along the way, valleys counted.
+    ///
+    /// Where full thrust against the speed would no longer stop it above the
+    /// ground (it begins late, the next stage is weaker, the ground rises
+    /// faster than it can follow), it stands up early instead, for good: it
+    /// holds itself up first, climbing with ground that rises, and gives
+    /// what thrust is left to its speed sideways. That costs more, and the
+    /// path may then pass lower over the ground than is said above.
+    ///
+    /// The engines are a [`Fault::Thrust`] when for a second they have been
+    /// too weak to hold the vessel up at the end, or, standing up early, not
+    /// sure to stop its fall before the ground: with 0.8 of their thrust,
+    /// and the ground going on rising as it does. So it means that this may
+    /// not end well. A vessel that leaves the plan with thrust to spare has
+    /// no fault; one that had it keeps it, though it is saved in the end.
+    ///
+    /// A stage that runs dry is said to be ([`Status::spent`]), and the next
+    /// one brakes on.
+    Brake { height: f64 },
 }
 
 /// What a flight keeps within.
@@ -179,7 +218,10 @@ pub enum Doing {
     /// The last metres, at the touchdown speed.
     Landing,
     Resting,
-    /// Pointing along a maneuver and waiting; the burn starts at this UT.
+    /// Pointing along a maneuver, or against the speed to brake from, and
+    /// waiting; the burn starts at this UT. A braking's, never before the
+    /// vessel falls, is worked out again every second, over the ground then
+    /// beneath the vessel: higher ground ahead makes it earlier.
     Waiting { burn_at: f64 },
     /// Burning; this much change of velocity is left, m/s.
     Burning { left: f64 },
@@ -187,6 +229,8 @@ pub enum Doing {
     Ascending,
     /// Its apoapsis reached, rising out of the air with the engine cut.
     Coasting,
+    /// Braking to a hover.
+    Braking,
     /// Every program is done.
     Finished,
 }
@@ -199,10 +243,10 @@ pub enum Fault {
     /// second, or time ran backwards (another timeline). Hands off, for
     /// good: it flies blind. A shorter spell repeats the last command.
     State,
-    /// The engines cannot hold the vessel up (none lit, none left); or, in
-    /// an ascent or a maneuver, there has been no thrust for the 5 s a
-    /// caller has to stage in. The guidance goes on, with what thrust there
-    /// is.
+    /// The engines cannot hold the vessel up (none lit, none left), or may
+    /// not stop a braking's fall before the ground; or, in an ascent, a maneuver or a braking,
+    /// there has been no thrust for the 5 s a caller has to stage in. The
+    /// guidance goes on, with what thrust there is.
     Thrust,
     /// It leans past 45° in a program flown on its thrust. The guidance goes
     /// on trying to right it.
@@ -216,7 +260,8 @@ pub enum Fault {
     Program,
     /// The maneuver cannot be flown from where the vessel is: its time has
     /// passed, or there is no orbit to make it on. Or an ascent's apoapsis
-    /// is below the vessel or inside the air. The program is skipped.
+    /// is below the vessel or inside the air, or the path a braking is to
+    /// begin from does not come down to its height. The program is skipped.
     Maneuver,
 }
 

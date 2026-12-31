@@ -7,11 +7,11 @@
 //! Each speed is one the vessel can stop from in the distance left, and the
 //! thrust never leans further than [`Limits::max_lean`].
 
-use nova_sim::{kepler, Vec3d};
+use nova_sim::{kepler, OrbitalElements, Vec3d};
 
 use crate::flight::{Aim, Doing, Fault, Limits, Place, Program, Status, Touchdown};
 use crate::plan;
-use crate::state::{angle, rotate, VesselState};
+use crate::state::{angle, rotate, Body, VesselState};
 
 /// Per second: a sideways speed for each metre left, and an acceleration for
 /// each m/s of its error.
@@ -130,6 +130,41 @@ const ACROSS_FIRST: f64 = 2.0;
 /// some 200 m of apoapsis at Kerbin).
 const LEAST_CLIMB: f64 = 0.2;
 
+/// A braking begins when this share of full thrust would only just stop it
+/// at its height: later costs less, and the rest is for ground that rises.
+const BRAKE_SHARE: f64 = 0.8;
+/// It stands up from the speed [`DRIFT_GAIN`] takes out with that share, and
+/// stops its fall on this share of what the thrust has over the weight: the
+/// sideways speed and the turn upright want the rest. A half is a guess.
+const STAND_UP_SHARE: f64 = 0.5;
+/// How fast a vessel is taken to turn upright, rad/s: a guess, and a slow
+/// one (a quarter turn in 3 s), for a doubt is to be said too soon rather
+/// than too late.
+const TURNS_UP: f64 = 0.5;
+/// What a thrust with next to nothing over the weight is taken to have, as
+/// a share of the weight: a fall is planned on something.
+const LEAST_OVER: f64 = 0.01;
+/// A braking is flown ahead in steps that change its speed by this share at
+/// most: steps of half that changed what a landing cost by 3 m/s at most, and
+/// each new state puts right what they got wrong. It takes some fifty of them
+/// from orbital speed; after this many it is not coming down at all.
+const BRAKE_STEP: f64 = 0.1;
+const BRAKE_STEPS: usize = 1000;
+/// Halvings of the throttle's range: to a thousandth, finer than anything it
+/// stands for. And of the time a coast has left (an hour or so): to a
+/// hundredth of a second.
+const THROTTLE_HALVINGS: usize = 10;
+const COAST_HALVINGS: usize = 20;
+/// How often the time it will begin is worked out again, s: the ground
+/// beneath changes, but not faster than a caller could act on.
+const RECKONED_EVERY: f64 = 1.0;
+/// Near enough to the height, m, and slow enough, m/s, for what comes next
+/// to take over: it takes that out in seconds, with the little it may lean.
+const BRAKED_HEIGHT: f64 = 5.0;
+const BRAKED_SPEED: f64 = 0.5;
+/// And turning no faster than this, rad/s: about what it may lean, a second.
+const BRAKED_TURN: f64 = 0.1;
+
 /// A program under way.
 #[derive(Clone, Copy, Debug)]
 struct Running {
@@ -147,6 +182,21 @@ struct Running {
     /// The maneuver, inertial.
     burn: Option<Burn>,
     ascent: Option<Ascent>,
+    brake: Option<Braking>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Braking {
+    /// When it will begin (UT), and when that was worked out.
+    begins: f64,
+    reckoned: f64,
+    /// It has begun; and has slowed so far that it stands up.
+    begun: bool,
+    standing: bool,
+    /// It stands up early: against its speed it would have met the ground.
+    saving: bool,
+    /// The engines lit are too weak for it.
+    weak: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -244,6 +294,153 @@ fn short_of(s: &VesselState, apoapsis: f64) -> f64 {
     (2.0 * s.body.mu * (1.0 / r - 1.0 / apoapsis) / (1.0 - share * share)).sqrt() - speed
 }
 
+/// What a braking is planned on, by the thrust and mass of one moment.
+#[derive(Clone, Copy, Debug)]
+struct Stopping {
+    body: Body,
+    /// What full thrust gives, m/s².
+    most: f64,
+    /// The speed over the ground it stands up from, m/s, and what it then
+    /// stops its fall with, m/s².
+    slow: f64,
+    slowing: f64,
+}
+
+impl Stopping {
+    /// Down to `floor` (m from the body's centre), where the weight counts.
+    fn of(s: &VesselState, floor: f64) -> Stopping {
+        let most = s.thrust.norm() / s.mass;
+        let weight = s.body.mu / (floor * floor);
+        Stopping {
+            body: s.body,
+            most,
+            slow: BRAKE_SHARE * most / DRIFT_GAIN,
+            slowing: (STAND_UP_SHARE * (most - weight)).max(LEAST_OVER * weight),
+        }
+    }
+
+    /// The speed to fall at with `left` metres to go, and what slows it
+    /// along that: at a steady rate, then easing to a stop.
+    fn fall(&self, left: f64) -> (f64, f64) {
+        let eases = self.slowing / (HEIGHT_GAIN * HEIGHT_GAIN);
+        if left <= eases {
+            (HEIGHT_GAIN * left, HEIGHT_GAIN * HEIGHT_GAIN * left)
+        } else {
+            ((2.0 * self.slowing * (left - eases / 2.0)).sqrt(), self.slowing)
+        }
+    }
+
+    /// The metres it takes to stop a fall of `down` that way.
+    fn drop(&self, down: f64) -> f64 {
+        let eases = self.slowing / (HEIGHT_GAIN * HEIGHT_GAIN);
+        let left = down.max(0.0) / HEIGHT_GAIN;
+        if left <= eases {
+            left
+        } else {
+            down * down / (2.0 * self.slowing) + eases / 2.0
+        }
+    }
+
+    /// Whether `share` of full thrust, held against the speed over the
+    /// ground from `at` and `v` on, stops it no lower than `floor`. Flown
+    /// ahead step by step: gravity turns the path down as it slows, and no
+    /// formula has the end of that.
+    fn stops_above(&self, mut at: Vec3d, mut v: Vec3d, share: f64, floor: f64) -> bool {
+        let pull = |at: Vec3d, v: Vec3d| {
+            let over = v - self.body.ground_velocity(at);
+            self.body.gravity(at) - over.normalize() * (share * self.most)
+        };
+        for _ in 0..BRAKE_STEPS {
+            let r = at.norm();
+            if !(r >= floor) {
+                return false;
+            }
+            let over = v - self.body.ground_velocity(at);
+            let speed = over.norm();
+            if speed <= self.slow {
+                return r - self.drop(-over.dot(at) / r) >= floor;
+            }
+            let h = BRAKE_STEP * speed / (share * self.most + self.body.mu / (r * r));
+            let half = v + pull(at, v) * (h / 2.0);
+            v += pull(at + v * (h / 2.0), half) * h;
+            at += half * h;
+        }
+        true
+    }
+
+    /// Whether it surely stops the fall above `ground`, which is `rising`
+    /// (m/s) under it, when that comes first: with [`BRAKE_SHARE`] of its
+    /// thrust, once it has turned up from `off` (rad) away. The speed
+    /// sideways holds it up a little too.
+    fn catches(&self, at: Vec3d, v: Vec3d, rising: f64, off: f64, ground: f64) -> bool {
+        let r = at.norm();
+        let up = at / r;
+        let down = rising - v.dot(up);
+        let weight = self.body.mu / (r * r) - sideways(v, up).norm_squared() / r;
+        let over = BRAKE_SHARE * self.most - weight;
+        let turning = off / TURNS_UP;
+        let (then, fallen) = (down + weight * turning, (down + weight * turning / 2.0) * turning);
+        over > 0.0 && fallen + then.max(0.0).powi(2) / (2.0 * over) < r - ground
+    }
+
+    /// The least share of full thrust that stops it no lower than `floor`,
+    /// held against its speed; 1 if none does.
+    fn share(&self, at: Vec3d, v: Vec3d, floor: f64) -> f64 {
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..THROTTLE_HALVINGS {
+            let middle = (low + high) / 2.0;
+            if self.stops_above(at, v, middle, floor) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    }
+
+    /// When a vessel that coasts from `s` has to begin, UT: not before it
+    /// falls, if it still rises.
+    fn begins(&self, s: &VesselState, floor: f64) -> f64 {
+        let Some(orbit) = orbit_of(s) else { return s.ut };
+        let rises = s.mass_velocity().dot(s.up()) > 0.0;
+        let mut early = if rises { plan::next_apoapsis(s.body.mu, &orbit, s.ut).unwrap_or(s.ut) } else { s.ut };
+        // Not up to the height: as soon as it falls.
+        let Some(mut late) = kepler::radius_crossing(s.body.mu, &orbit, floor, false, early) else { return early };
+        for _ in 0..COAST_HALVINGS {
+            let middle = (early + late) / 2.0;
+            let stops = kepler::state_at(s.body.mu, &orbit, middle).is_some_and(|(r, v)| {
+                self.stops_above(Vec3d::new(r[0], r[1], r[2]), Vec3d::new(v[0], v[1], v[2]), BRAKE_SHARE, floor)
+            });
+            if stops {
+                early = middle;
+            } else {
+                late = middle;
+            }
+        }
+        early
+    }
+}
+
+/// The orbit its centre of mass is on. One straight up or down has no
+/// elements, and near it they are no good: it is given 1 m/s sideways, which
+/// changes nothing that is read from it by as much as a second.
+fn orbit_of(s: &VesselState) -> Option<OrbitalElements> {
+    let (r, mut v) = (s.mass_position(), s.mass_velocity());
+    if sideways(v, s.up()).norm() < 1.0 {
+        let up = s.up();
+        let any = if up.z.abs() < 0.5 { Vec3d::new(0.0, 0.0, 1.0) } else { Vec3d::new(1.0, 0.0, 0.0) };
+        v = up * v.dot(up) + up.cross(any).normalize();
+    }
+    kepler::from_state(s.body.mu, [r.x, r.y, r.z], [v.x, v.y, v.z], s.ut)
+}
+
+/// How far from the body's centre the ground under it would hold its centre
+/// of mass, were it upright, m.
+fn standing(s: &VesselState) -> f64 {
+    let forward = rotate(s.control, Vec3d::new(0.0, 0.0, 1.0));
+    s.body.radius + s.ground + (s.centre_of_mass - s.foot).dot(forward)
+}
+
 /// Where a vessel standing up for a touch should be.
 struct Course {
     /// From where it should touch to where it should be, m; its drift, m/s;
@@ -338,6 +535,7 @@ impl Guidance {
                 Program::Ascend { apoapsis, air, inclination } => {
                     positive(*apoapsis) && air.is_finite() && *air >= 0.0 && (0.0..=std::f64::consts::PI).contains(inclination)
                 }
+                Program::Brake { height } => positive(*height),
             })
     }
 
@@ -423,6 +621,7 @@ impl Guidance {
                 }
                 Program::Execute { maneuver, exhaust_velocity } => self.execute(now, acting, &mut run, maneuver.ut, exhaust_velocity),
                 Program::Ascend { apoapsis, air, inclination } => self.ascend(now, acting, &mut run, apoapsis, air, inclination),
+                Program::Brake { height } => self.brake(now, acting, &mut run, height),
             };
             self.running = Some(run);
             match aim {
@@ -457,6 +656,10 @@ impl Guidance {
             if now.ut - *self.weak_since.get_or_insert(now.ut) > LIGHTING {
                 self.fault(Fault::Thrust);
             }
+        } else if now.thrust != Vec3d::ZERO && self.running.and_then(|r| r.brake).is_some_and(|b| b.weak) {
+            if now.ut - *self.weak_since.get_or_insert(now.ut) > LIGHTING {
+                self.fault(Fault::Thrust);
+            }
         } else {
             self.weak_since = None;
         }
@@ -476,6 +679,7 @@ impl Guidance {
         let mut over = under;
         let mut burn = None;
         let mut ascent = None;
+        let mut brake = None;
         let time = match *program {
             Program::Climb { height: to } => 2.0 * (to - height).abs() / l.climb_speed.min(l.descent_speed) + 30.0,
             Program::Translate { to } => {
@@ -509,14 +713,26 @@ impl Guidance {
                 // of that, which leaves the rest for the climb.
                 std::f64::consts::TAU * (apoapsis * apoapsis * apoapsis / now.body.mu).sqrt()
             }
+            Program::Brake { height } => {
+                let floor = standing(now) + height;
+                let orbit = orbit_of(now)?;
+                let leaving = !kepler::closed(&orbit) && now.mass_velocity().dot(now.up()) > 0.0;
+                if kepler::periapsis(&orbit) > floor || leaving {
+                    return None;
+                }
+                brake = Some(Braking { begins: now.ut, reckoned: f64::NEG_INFINITY, begun: false, standing: false, saving: false, weak: false });
+                // Set as it begins: a coast is as long as it is.
+                f64::INFINITY
+            }
         };
         // A NaN here is never late.
-        Some(Running { since: now.ut, due: now.ut + time, over, height, committed: false, landing: false, burn, ascent })
+        Some(Running { since: now.ut, due: now.ut + time, over, height, committed: false, landing: false, burn, ascent, brake })
     }
 
-    /// The thrust that accelerates the vessel by `up_by` up and `along`
-    /// sideways, against the turning ground, m/s².
-    fn thrust(&self, s: &VesselState, up_by: f64, along: Vec3d) -> Aim {
+    /// The push that accelerates the vessel by `up_by` up and `along`
+    /// sideways, against the turning ground, m/s²: its lift, and the rest of
+    /// it, sideways.
+    fn push(&self, s: &VesselState, up_by: f64, along: Vec3d) -> (f64, Vec3d) {
         let up = s.up();
         let r = s.mass_position();
         let spin = Vec3d::new(0.0, 0.0, s.body.spin);
@@ -525,11 +741,16 @@ impl Guidance {
         let turning = spin.cross(spin.cross(r)) + spin.cross(s.ground_velocity()) * 2.0;
         let gravity = s.body.gravity(r);
         let push = up * up_by + along + turning - gravity;
-        let lift = push.dot(up).max(LEAST_LIFT * gravity.norm());
+        (push.dot(up).max(LEAST_LIFT * gravity.norm()), sideways(push, up))
+    }
+
+    /// The thrust that gives that push, within the lean there may be.
+    fn thrust(&self, s: &VesselState, up_by: f64, along: Vec3d) -> Aim {
+        let (lift, aside) = self.push(s, up_by, along);
         // The lean is the vessel's: its thrust may stand a little off it.
         let trim = if s.thrust == Vec3d::ZERO { 0.0 } else { angle(rotate(s.rotation, s.thrust), s.forward()) };
         let lean = (self.limits.max_lean * LEAN_SHARE - trim).max(0.0);
-        let push = up * lift + within(sideways(push, up), lift * lean.tan());
+        let push = s.up() * lift + within(aside, lift * lean.tan());
         Aim::Thrust { direction: push.normalize(), newtons: s.mass * push.norm(), turning: Vec3d::ZERO }
     }
 
@@ -692,10 +913,9 @@ impl Guidance {
             }
             burn.started = true;
         }
-        let points = if acting.thrust == Vec3d::ZERO { acting.forward() } else { rotate(acting.rotation, acting.thrust) };
         // Pointing elsewhere it holds its thrust; with none to hold, it goes
         // on wanting it, however it drifts, until the next stage is lit.
-        let newtons = if acting.thrust == Vec3d::ZERO || angle(points, burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
+        let newtons = if acting.thrust == Vec3d::ZERO || angle(points(acting), burn.along) < BURN_OFF { acting.mass * left.dot(burn.along).max(0.0) / BURN_TAIL } else { 0.0 };
         Some(Aim::Thrust { direction: burn.along, newtons, turning: Vec3d::ZERO })
     }
 
@@ -740,6 +960,98 @@ impl Guidance {
         };
         let newtons = if ascent.coasting { 0.0 } else { (acting.mass * short / BURN_TAIL).max(LEAST_CLIMB * acting.thrust.norm()) };
         Some(Aim::Thrust { direction, newtons, turning: Vec3d::ZERO })
+    }
+
+    fn brake(&mut self, now: &VesselState, acting: &VesselState, run: &mut Running, height: f64) -> Option<Aim> {
+        self.status.off_place = 0.0;
+        let brake = run.brake.as_mut()?;
+        let (at, v, over, up) = (acting.mass_position(), acting.mass_velocity(), acting.ground_velocity(), acting.up());
+        let ground = standing(acting);
+        let floor = ground + height;
+        let stopping = Stopping::of(acting, floor);
+        let falling = over.dot(up) < 0.0;
+        // Against the speed, once it falls: while it still rises, the way
+        // that will be, for a push would only take it down.
+        let back = up * over.dot(up).abs() - sideways(over, up);
+        let direction = if back == Vec3d::ZERO { up } else { back.normalize() };
+        brake.weak = stopping.most < acting.body.mu / (floor * floor);
+        if now.thrust == Vec3d::ZERO {
+            // Nothing to plan on, and nothing to wait for either: what is
+            // next has to be lit for it.
+            self.status.doing = Doing::Braking;
+            return Some(Aim::Thrust { direction, newtons: acting.mass * acting.body.gravity(at).norm(), turning: Vec3d::ZERO });
+        }
+        // A new stage has its own time for what is left. Thrust back from a
+        // shorter gap is the same stage's.
+        let mut timed = self.status.spent;
+        if !brake.begun {
+            let slow = over.norm() <= stopping.slow;
+            if (!falling && !slow) || stopping.stops_above(at, v, BRAKE_SHARE, floor) {
+                if !(now.ut - brake.reckoned < RECKONED_EVERY) {
+                    (brake.begins, brake.reckoned) = (stopping.begins(acting, floor), now.ut);
+                }
+                self.status.doing = Doing::Waiting { burn_at: brake.begins };
+                return Some(Aim::Thrust { direction, newtons: 0.0, turning: Vec3d::ZERO });
+            }
+            brake.begun = true;
+            timed = true;
+        }
+        if timed {
+            // Twice as long as it takes with what is over the weight, and
+            // the stop, and time to settle.
+            let time = (over.norm() + stopping.fall((at.norm() - floor).max(0.0)).0) / stopping.slowing + 60.0;
+            run.due = if run.due.is_finite() { run.due.max(now.ut + time) } else { now.ut + time };
+        }
+        self.status.doing = Doing::Braking;
+        brake.standing |= over.norm() <= stopping.slow;
+        if !brake.standing {
+            let share = stopping.share(at, v, floor);
+            if share < 1.0 || stopping.stops_above(at, v, 1.0, ground) {
+                return Some(Aim::Thrust { direction, newtons: share * acting.thrust.norm(), turning: Vec3d::ZERO });
+            }
+            // Held up first, it has longer to lose its speed in: it stands
+            // up now, and for good, so as not to go to and fro.
+            (brake.standing, brake.saving) = (true, true);
+        }
+        let mut follows = 0.0;
+        brake.saving &= over.norm() > stopping.slow;
+        if brake.saving {
+            // Ground that has been rising is taken to go on.
+            let rising = self.lately.first().filter(|s| s.ut < now.ut).map_or(0.0, |s| (now.ground - s.ground) / (now.ut - s.ut)).max(0.0);
+            brake.weak |= !stopping.catches(at, v, rising, angle(points(acting), up), ground);
+            // It climbs with it, the more the nearer it is.
+            follows = rising * ((floor - at.norm()) / height).clamp(0.0, 1.0);
+        }
+        let still = now.ground_velocity().norm() < BRAKED_SPEED && angle(points(now), now.up()) < self.limits.max_lean;
+        let steady = now.angular_velocity.norm() < BRAKED_TURN;
+        if still && steady && (now.height() - height).abs() < BRAKED_HEIGHT {
+            return None;
+        }
+        let left = at.norm() - floor;
+        let climbing = over.dot(up);
+        let (speed, slowing) = if left > 0.0 {
+            let (speed, slowing) = stopping.fall(left);
+            (-speed, slowing)
+        } else {
+            // Its weight stops a climb.
+            let stop = (2.0 * STOP_SHARE * acting.body.gravity(at).norm() * -left).sqrt();
+            ((HEIGHT_GAIN * -left).min(stop), 0.0)
+        };
+        let up_by = CLIMB_GAIN * (speed + follows - climbing) + slowing;
+        let (lift, aside) = self.push(acting, up_by, sideways(over, up) * -DRIFT_GAIN);
+        // Holding it up comes first.
+        let lift = lift.min(stopping.most);
+        let push = up * lift + within(aside, (stopping.most * stopping.most - lift * lift).sqrt());
+        Some(Aim::Thrust { direction: push.normalize(), newtons: acting.mass * push.norm(), turning: Vec3d::ZERO })
+    }
+}
+
+/// The way its thrust points, or the vessel with none; inertial.
+fn points(s: &VesselState) -> Vec3d {
+    if s.thrust == Vec3d::ZERO {
+        s.forward()
+    } else {
+        rotate(s.rotation, s.thrust)
     }
 }
 
