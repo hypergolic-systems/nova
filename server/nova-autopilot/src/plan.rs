@@ -327,7 +327,7 @@ pub fn hohmann(mu: f64, from: &OrbitalElements, to: &OrbitalElements, depart: f6
 
 /// When a transfer leaving `from` at `depart` is half a turn on, and `to`'s
 /// radius there.
-fn half_turn(mu: f64, from: &OrbitalElements, to: &OrbitalElements, depart: f64) -> Result<(f64, f64), PlanError> {
+pub(crate) fn half_turn(mu: f64, from: &OrbitalElements, to: &OrbitalElements, depart: f64) -> Result<(f64, f64), PlanError> {
     let (r, v) = state(mu, from, depart)?;
     let (tr, tv) = state(mu, to, depart)?;
     let (h, th) = (r.cross(v), tr.cross(tv));

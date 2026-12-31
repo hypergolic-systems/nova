@@ -27,6 +27,11 @@ fn mun() -> Moon {
     Moon { mu: b.mu, sphere: b.soi_radius, orbit: b.orbit.unwrap() }
 }
 
+fn minmus() -> Moon {
+    let b = body(ids::MINMUS);
+    Moon { mu: b.mu, sphere: b.soi_radius, orbit: b.orbit.unwrap() }
+}
+
 fn orbit(a: f64, e: f64, i: f64, lan: f64, argp: f64, m: f64) -> OrbitalElements {
     OrbitalElements { semi_major_axis: a, eccentricity: e, inclination: i, lan, arg_periapsis: argp, mean_anomaly_at_epoch: m, epoch: 0.0 }
 }
@@ -189,6 +194,71 @@ fn a_transfer_passes_the_mun_at_the_periapsis_asked() {
     }
 }
 
+/// A far, small moon that a faster transfer meets much sooner, so that the
+/// time to leave moves with the size of the burn; from all round the parking
+/// orbit, in Minmus's plane.
+#[test]
+fn a_transfer_passes_minmus_at_the_periapsis_asked() {
+    let (k, moon) = (kerbin(), minmus());
+    let r = 700_000.0;
+    let reaching = |far: f64| at_apsis(k.mu, r, far) - (k.mu / r).sqrt();
+    for phase in 0..6 {
+        let from = orbit(r, 0.0, moon.orbit.inclination, moon.orbit.lan, 0.0, TAU * phase as f64 / 6.0);
+        for after in [0.0, 5.0e5] {
+            let asked = body(ids::MINMUS).radius + 20_000.0;
+            let m = to_moon(k.mu, &from, &moon, asked, after).unwrap_or_else(|e| panic!("{e:?}: {from:?} after {after}"));
+            assert!(m.ut >= after);
+            let got = Vessel::after(k.mu, &from, &m).at_the_mun(&moon).expect("reaches Minmus").r.norm();
+            assert!((got - asked).abs() < NEAR, "{got} at Minmus, asked {asked}: {m:?} on {from:?}");
+            // Between reaching the near edge of its sphere and the far one.
+            let a = moon.orbit.semi_major_axis;
+            assert!(m.size() > reaching(a - moon.sphere) && m.size() < reaching(a + moon.sphere), "{} m/s", m.size());
+        }
+    }
+}
+
+/// From long orbits, at the times that fell between the turns looked at, or
+/// where the cheapest burn just overshoots.
+#[test]
+fn a_transfer_from_a_long_orbit_passes_minmus_at_the_periapsis_asked() {
+    let (k, moon) = (kerbin(), minmus());
+    for (e, i) in [(0.1, 33.0), (0.2, 13.0), (0.25, 19.0), (0.7, 0.0)] {
+        let from = orbit(700_000.0 / (1.0 - e), e, moon.orbit.inclination, moon.orbit.lan, 0.7 * i, 1.3 * i);
+        let after = 7777.0 * i;
+        let m = to_moon(k.mu, &from, &moon, 80_000.0, after).unwrap_or_else(|x| panic!("{x:?}: {from:?}"));
+        assert!(m.ut >= after);
+        let got = Vessel::after(k.mu, &from, &m).at_the_mun(&moon).expect("reaches Minmus").r.norm();
+        assert!((got - 80_000.0).abs() < NEAR, "{got} at Minmus: {m:?} on {from:?}");
+    }
+}
+
+/// From long orbits too, however they lie to the Mun: a turn always has a
+/// place to leave from, if not always at the periapsis.
+#[test]
+fn a_transfer_from_a_long_orbit_passes_the_mun_at_the_periapsis_asked() {
+    let (k, moon) = (kerbin(), mun());
+    for e in [0.2, 0.3, 0.6] {
+        for lies in 0..12 {
+            let from = orbit(700_000.0 / (1.0 - e), e, 0.0, 0.0, TAU * lies as f64 / 12.0, 1.0);
+            let m = to_moon(k.mu, &from, &moon, 230_000.0, 0.0).unwrap_or_else(|x| panic!("{x:?}: {from:?}"));
+            let got = Vessel::after(k.mu, &from, &m).at_the_mun(&moon).expect("reaches the Mun").r.norm();
+            assert!((got - 230_000.0).abs() < NEAR, "{got} at the Mun: {m:?} on {from:?}");
+            // Nowhere on the turn does a slightly smaller burn do, but for
+            // those that overshoot and meet the Mun coming back.
+            for i in 0..if lies % 4 == 0 { 90 } else { 0 } {
+                let ut = kepler::period(k.mu, &from) * i as f64 / 90.0;
+                let less = Maneuver { ut, prograde: m.prograde * 0.995, ..m };
+                let path = less.after(k.mu, &from).unwrap();
+                let overshoots = kepler::apoapsis(&path) > moon.orbit.semi_major_axis + moon.sphere;
+                let most = kepler::period(k.mu, &path) * if overshoots { 0.5 } else { 1.0 };
+                let there = Vessel::after(k.mu, &from, &less).at_the_mun(&moon);
+                let low = there.filter(|x| x.ut < ut + most).map(|x| x.r.norm());
+                assert!(low.is_none_or(|low| low > 230_000.0), "{less:?} comes to {low:?}, for less than {m:?} on {from:?}");
+            }
+        }
+    }
+}
+
 /// What it costs lies between reaching the near edge of the Mun's sphere
 /// and reaching the far one, from the same place: less does not arrive, and
 /// more is not needed. From 100 km up that is 820 to 856 m/s, and the
@@ -243,6 +313,38 @@ fn a_return_costs_what_falling_to_kerbin_does() {
     }
 }
 
+/// From a long orbit it matters where on it the burn is made, and when: over
+/// the month the plan looks at, no place on any turn does it for less than
+/// the 5 m/s the plan does not wait for.
+#[test]
+fn a_return_from_a_long_orbit_is_the_cheapest_of_the_month() {
+    let (k, moon) = (kerbin(), mun());
+    let asked = 630_000.0;
+    for lies in 0..8 {
+        let from = orbit(1.1e6, 0.8, 0.0, 0.0, TAU * lies as f64 / 8.0, 1.0);
+        let m = from_moon(k.mu, &from, &moon, asked, 0.0).unwrap();
+        let got = Vessel::after(moon.mu, &from, &m).home(&moon).expect("comes home").r.norm();
+        assert!((got - asked).abs() < NEAR, "{got}: {m:?} on {from:?}");
+        // The path across the edge by its elements here: stepping it from
+        // thousands of places would take minutes.
+        let lowest = |m: &Maneuver| {
+            let v = Vessel::after(moon.mu, &from, m);
+            let path = kepler::from_state(moon.mu, [v.r.x, v.r.y, v.r.z], [v.v.x, v.v.y, v.v.z], v.ut)?;
+            let ut = kepler::radius_crossing(moon.mu, &path, moon.sphere, true, v.ut)?;
+            let (r, v) = at(moon.mu, &path, ut);
+            let out = Vessel { ut, r, v }.out_of(&moon);
+            kepler::from_state(k.mu, [out.r.x, out.r.y, out.r.z], [out.v.x, out.v.y, out.v.z], ut).map(|o| kepler::periapsis(&o))
+        };
+        let month = kepler::period(k.mu, &moon.orbit);
+        for less in [5.1, 15.0] {
+            for i in 0..1000 {
+                let it = Maneuver { ut: month * i as f64 / 1000.0, prograde: m.size() - less, ..m };
+                assert!(lowest(&it).is_none_or(|low| low > asked), "{it:?} does it for less than {m:?} on {from:?}");
+            }
+        }
+    }
+}
+
 /// From an orbit in the Mun's own plane every revolution is as good as any
 /// other, so the plan does not wait for a later one.
 #[test]
@@ -256,8 +358,11 @@ fn a_return_does_not_wait_for_nothing() {
 /// A transfer to 30 km over the Mun, spoiled at the burn by `by` m/s, and a
 /// time halfway along it.
 fn spoiled(moon: &Moon, by: f64) -> (OrbitalElements, f64) {
+    spoiled_on(moon, orbit(700_000.0, 0.0, 0.001, 1.0, 0.0, 1.0), by)
+}
+
+fn spoiled_on(moon: &Moon, from: OrbitalElements, by: f64) -> (OrbitalElements, f64) {
     let mu = kerbin().mu;
-    let from = orbit(700_000.0, 0.0, 0.001, 1.0, 0.0, 1.0);
     let m = to_moon(mu, &from, moon, 230_000.0, 0.0).unwrap();
     let there = Vessel::after(mu, &from, &m).at_the_mun(moon).unwrap();
     let off = Maneuver { prograde: m.prograde + by, ..m };
@@ -290,6 +395,49 @@ fn a_badly_spoiled_transfer_still_gets_there() {
         let got = Vessel::after(k.mu, &path, &fix).at_the_mun(&moon).expect("reaches the Mun").r.norm();
         assert!((got - 230_000.0).abs() < NEAR, "{got} after {fix:?}");
     }
+}
+
+/// Aimed almost at the Mun's centre, a path is as well put out to one side
+/// as to the other. A tenth of the way along, and halfway.
+#[test]
+fn a_path_aimed_at_the_centre_is_put_right() {
+    let (k, moon) = (kerbin(), mun());
+    let mut lowest = f64::INFINITY;
+    for lies in 0..3 {
+        for by in 0..9 {
+            let from = orbit(700_000.0, 0.0, 0.0045 * lies as f64, lies as f64, 0.0, 1.0);
+            let (path, half) = spoiled_on(&moon, from, 4.0 + 0.25 * by as f64);
+            let (r, v) = at(k.mu, &path, half);
+            lowest = lowest.min(Vessel { ut: half, r, v }.at_the_mun(&moon).unwrap().r.norm());
+            for ut in [path.epoch + 0.2 * (half - path.epoch), half] {
+                let fix = correct(k.mu, &path, &moon, 230_000.0, ut).unwrap_or_else(|e| panic!("{e:?} for {by}, {lies} at {ut}"));
+                let got = Vessel::after(k.mu, &path, &fix).at_the_mun(&moon).expect("reaches the Mun").r.norm();
+                assert!((got - 230_000.0).abs() < NEAR, "{got} after {fix:?}");
+            }
+        }
+    }
+    assert!(lowest < 1000.0, "one was aimed at the centre: {lowest}");
+}
+
+/// Late, and far out: three quarters of the way there a burn 10 m/s short is
+/// still put right, and one 14 m/s short, whose path misses the sphere. Once
+/// the vessel is in the sphere its path is about the Mun, and correcting the
+/// old one is refused.
+#[test]
+fn a_late_correction_is_made_until_the_sphere_is_entered() {
+    let (k, moon) = (kerbin(), mun());
+    for by in [-10.0, -14.0] {
+        let (path, half) = spoiled_on(&moon, orbit(700_000.0, 0.0, 0.0, 0.0, 0.0, 1.0), by);
+        let late = path.epoch + 1.5 * (half - path.epoch);
+        let fix = correct(k.mu, &path, &moon, 230_000.0, late).unwrap_or_else(|e| panic!("{e:?} for {by}"));
+        let got = Vessel::after(k.mu, &path, &fix).at_the_mun(&moon).expect("reaches the Mun").r.norm();
+        assert!((got - 230_000.0).abs() < NEAR, "{got} after {fix:?}");
+    }
+    let (path, half) = spoiled(&moon, 10.0);
+    let inside = path.epoch + 1.8 * (half - path.epoch);
+    let apart = (at(k.mu, &path, inside).0 - at(k.mu, &moon.orbit, inside).0).norm();
+    assert!(apart < moon.sphere, "it is in the sphere: {apart}");
+    assert_eq!(correct(k.mu, &path, &moon, 230_000.0, inside), Err(PlanError::Orbit));
 }
 
 /// No change a tenth smaller, whichever way it points, gets there: they all

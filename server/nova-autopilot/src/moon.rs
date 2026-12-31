@@ -17,16 +17,25 @@
 
 use crate::plan::{self, state, Maneuver, PlanError};
 use nova_sim::{kepler, OrbitalElements, Vec3d};
-use std::f64::consts::TAU;
+use std::f64::consts::FRAC_PI_2;
 
 /// How far a plan's periapsis may be from the one asked for, m. A search
 /// that finds one ends within a metre; one that ends farther off has come to
 /// a jump, not to an answer.
 const TRUE_TO: f64 = 10.0;
 
-/// Steps one search for the moon's sphere may take: a transfer takes some
-/// hundreds, and an orbit that shares the Mun's about twelve hundred.
+/// Steps one search for a moon's sphere may take. It only bounds the work: a
+/// path that needs more (about a moon whose sphere is a speck on its orbit)
+/// is not followed.
 const MOST_STEPS: usize = 2_000;
+
+/// The stretches of a path at the moon's distance in one turn: out and back,
+/// and a third where it begins inside one.
+const ONCE_ROUND: usize = 3;
+
+/// Rounds a correction may take. It only bounds the work: one that has not
+/// settled by then is not going to.
+const MOST_ROUNDS: usize = 40;
 
 /// What waiting for a later chance to leave a moon has to save, m/s: less
 /// than a fiftieth of what leaving the Mun takes is not worth hours.
@@ -90,13 +99,7 @@ fn usable(mu: f64, moon: &Moon) -> Result<(), PlanError> {
 pub fn periapsis_after(mu: f64, orbit: &OrbitalElements, moon: &Moon, way: Crossing, from: f64) -> Result<Passage, PlanError> {
     usable(mu, moon)?;
     match way {
-        Crossing::Into => {
-            let (ut, nearest) = meeting(mu, orbit, moon, from)?;
-            let Some(ut) = ut else { return Ok(Passage { ut: None, periapsis: nearest }) };
-            let (r, v) = state(mu, orbit, ut)?;
-            let (mr, mv) = state(mu, &moon.orbit, ut)?;
-            across(moon.mu, r - mr, v - mv, ut)
-        }
+        Crossing::Into => coming_by(mu, orbit, moon, from, ONCE_ROUND),
         Crossing::OutOf => {
             state(moon.mu, orbit, from)?;
             let ut = kepler::radius_crossing(moon.mu, orbit, moon.sphere, true, from).ok_or(PlanError::Never)?;
@@ -105,6 +108,18 @@ pub fn periapsis_after(mu: f64, orbit: &OrbitalElements, moon: &Moon, way: Cross
             across(mu, r + mr, v + mv, ut)
         }
     }
+}
+
+/// [`periapsis_after`] into the moon's sphere, on the first `stretches` of
+/// the path that are at the moon's distance ([`meeting`]).
+fn coming_by(mu: f64, orbit: &OrbitalElements, moon: &Moon, from: f64, stretches: usize) -> Result<Passage, PlanError> {
+    let near = meeting(mu, orbit, moon, from, stretches)?;
+    if !near.inside {
+        return Ok(Passage { ut: None, periapsis: near.distance });
+    }
+    let (r, v) = state(mu, orbit, near.ut)?;
+    let (mr, mv) = state(mu, &moon.orbit, near.ut)?;
+    across(moon.mu, r - mr, v - mv, near.ut)
 }
 
 /// The passage of what is at `r`, moving at `v`, about the body it has
@@ -117,10 +132,20 @@ fn across(mu: f64, r: Vec3d, v: Vec3d, ut: f64) -> Result<Passage, PlanError> {
     Ok(Passage { ut: Some(ut), periapsis: kepler::periapsis(&el) })
 }
 
-/// When a vessel on `orbit` about the parent first enters the moon's sphere
-/// after `from`, if it does, and the nearest it comes to the moon's centre
-/// up to then.
-fn meeting(mu: f64, orbit: &OrbitalElements, moon: &Moon, from: f64) -> Result<(Option<f64>, f64), PlanError> {
+/// Where a path about the parent enters the moon's sphere, or, if it does
+/// not, is nearest to the moon.
+#[derive(Clone, Copy)]
+struct Near {
+    ut: f64,
+    /// From the moon's centre, m: the sphere's radius where it enters.
+    distance: f64,
+    inside: bool,
+}
+
+/// Where a vessel on `orbit` about the parent first enters the moon's sphere
+/// after `from`, or is nearest to the moon, on the first `stretches` of its
+/// path that are as far from the parent as the sphere comes.
+fn meeting(mu: f64, orbit: &OrbitalElements, moon: &Moon, from: f64, stretches: usize) -> Result<Near, PlanError> {
     // The sphere sweeps the shell between these two radii, and only there
     // can it be met.
     let inner = kepler::periapsis(&moon.orbit) - moon.sphere;
@@ -134,33 +159,41 @@ fn meeting(mu: f64, orbit: &OrbitalElements, moon: &Moon, from: f64) -> Result<(
         return Err(PlanError::Orbit); // about the wrong body
     }
 
-    // The stretches of the path in the shell: until it falls out of it
-    // inward, and from where it climbs into it again; no further than once
-    // round, or, if it is open, out of the far side.
-    let crossing = |r: f64, outbound: bool, after: f64| kepler::radius_crossing(mu, orbit, r, outbound, after).unwrap_or(f64::INFINITY);
-    let last = if kepler::closed(orbit) { from + kepler::period(mu, orbit) } else { crossing(outer, true, from) };
-    let falls = if radius < inner { from } else { crossing(inner, false, from) };
-    let stretches = [(from, falls.min(last)), (crossing(inner, true, falls.min(last)), last)];
-
     // The two close at no more than the sum of their greatest speeds there.
     let fastest = |el: &OrbitalElements, r: f64| (mu * (2.0 / r - 1.0 / el.semi_major_axis)).max(0.0).sqrt();
     let closing = fastest(orbit, inner.max(kepler::periapsis(orbit))) + fastest(&moon.orbit, kepler::periapsis(&moon.orbit));
-    // A step that skips no more than this of the sphere's breadth sees every
-    // dip towards it; the bottom of the dip is then looked for by itself.
-    let least_step = moon.sphere / 20.0 / closing;
+    // In a step of a quarter of the sphere's radius the distance has no more
+    // than one dip, so three samples show it; the bottom of the dip is then
+    // looked for by itself.
+    let least_step = moon.sphere / 4.0 / closing;
 
-    let mut nearest = f64::INFINITY;
+    // Once round, or, if it is open, until it is past the moon's orbit; and
+    // of that only the stretches in the shell. The next edge of the shell
+    // the path crosses ends one or begins one.
+    let crossing = |r: f64, outbound: bool, after: f64| kepler::radius_crossing(mu, orbit, r, outbound, after).unwrap_or(f64::INFINITY);
+    let last = from + kepler::period(mu, orbit);
+    let mut nearest = Near { ut: from, distance: f64::INFINITY, inside: false };
     let mut left = MOST_STEPS;
-    for (start, end) in stretches {
-        if !(start < end) {
-            continue;
+    let mut start = if radius < inner {
+        crossing(inner, true, from)
+    } else if radius > outer {
+        crossing(outer, false, from)
+    } else {
+        from
+    };
+    for _ in 0..stretches {
+        if !(start < last) {
+            break;
         }
+        let end = crossing(inner, false, start).min(crossing(outer, true, start)).min(last);
         if !end.is_finite() {
-            return Err(PlanError::NoWindow); // open, and past the moon's orbit
+            break;
         }
         let mut before = (start, distance(start)?);
         let mut now = before;
-        nearest = nearest.min(now.1);
+        if now.1 < nearest.distance {
+            nearest = Near { ut: now.0, distance: now.1, inside: false };
+        }
         while now.0 < end {
             left -= 1;
             if left == 0 {
@@ -169,14 +202,12 @@ fn meeting(mu: f64, orbit: &OrbitalElements, moon: &Moon, from: f64) -> Result<(
             let t = (now.0 + ((now.1 - moon.sphere) / closing).max(least_step)).min(end);
             let next = (t, distance(t)?);
             // Where it is inside, or, between three steps, nearest.
-            let mut inside = (next.1 < moon.sphere).then_some(t);
-            if inside.is_none() && now.1 <= before.1 && now.1 <= next.1 {
-                let (t, d) = least(&|t| distance(t).unwrap_or(f64::INFINITY), before.0, t);
-                nearest = nearest.min(d);
-                inside = (d < moon.sphere).then_some(t);
+            let mut low = next;
+            if next.1 >= moon.sphere && now.1 <= before.1 && now.1 <= next.1 {
+                low = least(&|t| distance(t).unwrap_or(f64::INFINITY), before.0, t, moon.sphere);
             }
-            if let Some(inside) = inside {
-                let (mut lo, mut hi) = (if inside < now.0 { before.0 } else { now.0 }, inside);
+            if low.1 < moon.sphere {
+                let (mut lo, mut hi) = (if low.0 < now.0 { before.0 } else { now.0 }, low.0);
                 for _ in 0..60 {
                     let mid = 0.5 * (lo + hi);
                     if distance(mid)? < moon.sphere {
@@ -185,23 +216,34 @@ fn meeting(mu: f64, orbit: &OrbitalElements, moon: &Moon, from: f64) -> Result<(
                         lo = mid;
                     }
                 }
-                return Ok((Some(hi), moon.sphere));
+                return Ok(Near { ut: hi, distance: moon.sphere, inside: true });
             }
-            nearest = nearest.min(next.1);
+            if low.1 < nearest.distance {
+                nearest = Near { ut: low.0, distance: low.1, inside: false };
+            }
             (before, now) = (now, next);
         }
+        start = crossing(inner, true, end).min(crossing(outer, false, end));
     }
-    Ok((None, nearest))
+    if nearest.distance.is_finite() {
+        Ok(nearest)
+    } else {
+        Err(PlanError::NoWindow) // open, and past the moon's orbit
+    }
 }
 
 /// Where between `lo` and `hi` a function with one dip there is least, and
-/// what it is there: the golden section.
-fn least(f: &impl Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> (f64, f64) {
+/// what it is there, or the first place found where it is under `enough`:
+/// the golden section.
+fn least(f: &impl Fn(f64) -> f64, mut lo: f64, mut hi: f64, enough: f64) -> (f64, f64) {
     const SHARE: f64 = 0.618_033_988_749_894_9;
     let (mut a, mut b) = (hi - SHARE * (hi - lo), lo + SHARE * (hi - lo));
     let (mut fa, mut fb) = (f(a), f(b));
     // Thirty leave 5e-7 of the span, and a dip is flat at its bottom.
     for _ in 0..30 {
+        if fa.min(fb) < enough {
+            break;
+        }
         if fa <= fb {
             (hi, b, fb) = (b, a, fa);
             a = hi - SHARE * (hi - lo);
@@ -219,49 +261,67 @@ fn least(f: &impl Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> (f64, f64) {
     }
 }
 
-/// The cheapest prograde burn on `orbit` (about a body of `mu`), made
-/// between `start` and `end`, whose path comes as low as `asked`, if one of
-/// at most `most` m/s does. `lowest` says how low the path after a burn
-/// comes.
+/// The cheapest prograde burn on `orbit` (a closed one about a body of `mu`),
+/// made in the `span` seconds after `start`, whose path comes as low as
+/// `asked`, if one of `most` m/s does. `lowest` says how low the path after a
+/// burn comes.
 ///
-/// How low a burn of one size can come has one dip over the time it is made
-/// at, and the dip deepens as the burn grows. So the cheapest is the size
-/// whose dip just touches `asked`; and there, at the bottom of the dip, a
-/// burn made a little early or late matters least.
-fn cheapest(mu: f64, orbit: &OrbitalElements, (start, end): (f64, f64), most: f64, asked: f64, lowest: impl Fn(&OrbitalElements, f64) -> Result<Passage, PlanError>) -> Option<Maneuver> {
+/// How low a burn of one size can come dips where it is made at the right
+/// time, and a bigger burn has a deeper dip, at another time. So `span` has
+/// to be long enough that every size finds its time in it: once round
+/// everything there is to line up with. The cheapest is then the size whose
+/// dip just touches `asked`; and there, at the bottom of the dip, a burn made
+/// a little early or late matters least.
+fn cheapest(mu: f64, orbit: &OrbitalElements, (start, span): (f64, f64), most: f64, asked: f64, lowest: impl Fn(&OrbitalElements, f64) -> Result<Passage, PlanError>) -> Option<Maneuver> {
     let burn = |ut: f64, prograde: f64| Maneuver { ut, prograde, normal: 0.0, radial: 0.0 };
-    let height = |ut: f64, prograde: f64| {
-        let path = burn(ut, prograde).after(mu, orbit)?;
-        lowest(&path, ut).ok().map(|p| p.periapsis)
-    };
-    // Ten degrees apart where a whole turn of a round orbit is searched; a
-    // dip is broader than that, so a sample falls in it.
+    // Ten degrees of a turn apart, in eccentric anomaly: evenly in time they
+    // would crowd at the far end of a long orbit and leave out the near one,
+    // where the cheapest burns are.
     const SAMPLES: usize = 36;
-    let step = (end - start) / SAMPLES as f64;
-    let dip = |prograde: f64| {
-        let f = |ut: f64| height(ut, prograde).unwrap_or(f64::INFINITY);
-        let mut best = (start, f64::INFINITY);
-        for i in 0..=SAMPLES {
-            let ut = start + step * i as f64;
-            let h = f(ut);
-            if h < best.1 {
-                best = (ut, h);
+    let mut times = [start; SAMPLES + 1];
+    let (e, n) = (orbit.eccentricity, kepler::mean_motion(mu, orbit));
+    let at_periapsis = kepler::periapsis_time(mu, orbit, start);
+    // Kepler's equation, whose left side grows with the anomaly.
+    let anomaly = |ut: f64| {
+        let mean = (ut - at_periapsis) * n;
+        let (mut lo, mut hi) = (mean - 1.0, mean + 1.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if mid - e * mid.sin() < mean {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
-        if !best.1.is_finite() {
-            return best;
-        }
-        let finer = least(&f, (best.0 - step).max(start), (best.0 + step).min(end));
-        if finer.1 < best.1 {
-            finer
-        } else {
-            best
-        }
+        lo
     };
-    let mut at = dip(most);
-    if !(at.1 <= asked) {
-        return None;
+    let (first, last) = (anomaly(start), anomaly(start + span));
+    for (i, t) in times.iter_mut().enumerate() {
+        let x = first + (last - first) * i as f64 / SAMPLES as f64;
+        *t = (at_periapsis + (x - e * x.sin()) / n).clamp(start, start + span);
     }
+    let height = |ut: f64, prograde: f64| {
+        let path = burn(ut, prograde).after(mu, orbit);
+        path.and_then(|path| lowest(&path, ut).ok()).map_or(f64::INFINITY, |p| p.periapsis)
+    };
+    // When a burn of this size comes as low as asked, if ever: at a sample,
+    // or in a dip between three.
+    let reaches = |prograde: f64| -> Option<f64> {
+        let f = |ut: f64| height(ut, prograde);
+        let lows = times.map(f);
+        if let Some(i) = lows.iter().position(|low| *low <= asked) {
+            return Some(times[i]);
+        }
+        (0..=SAMPLES).find_map(|i| {
+            let (before, after) = (i.saturating_sub(1), (i + 1).min(SAMPLES));
+            if !lows[i].is_finite() || lows[before] < lows[i] || lows[after] < lows[i] {
+                return None;
+            }
+            let (ut, low) = least(&f, times[before], times[after], asked);
+            (low <= asked).then_some(ut)
+        })
+    };
+    let mut at = reaches(most)?;
     let (mut lo, mut hi) = (0.0, most);
     // To a millionth of a metre per second, which is a tenth of a metre at
     // the other end.
@@ -270,20 +330,47 @@ fn cheapest(mu: f64, orbit: &OrbitalElements, (start, end): (f64, f64), most: f6
         if mid <= lo || mid >= hi {
             break;
         }
-        let d = dip(mid);
-        if d.1 <= asked {
-            (hi, at) = (mid, d);
-        } else {
-            lo = mid;
+        match reaches(mid) {
+            Some(ut) => (hi, at) = (mid, ut),
+            None => lo = mid,
         }
     }
-    Some(burn(at.0, hi))
+    if asked - height(at, hi) <= TRUE_TO {
+        return Some(burn(at, hi));
+    }
+    // The dip was cut off, where a little less no longer counts as reaching
+    // the moon on the way out, and what is left goes lower than asked. Its
+    // other side is whole: up that, to the height asked.
+    [-1.0, 1.0].into_iter().find_map(|way| {
+        let mut below = at;
+        let mut step = way * span * 1e-6;
+        while height(below + step, hi) <= asked {
+            below += step;
+            step *= 2.0;
+        }
+        let mut above = below + step;
+        for _ in 0..60 {
+            let mid = 0.5 * (below + above);
+            if height(mid, hi) <= asked {
+                below = mid;
+            } else {
+                above = mid;
+            }
+        }
+        ((start..=start + span).contains(&below) && asked - height(below, hi) <= TRUE_TO).then_some(burn(below, hi))
+    })
 }
 
 /// The burn on `from`, an orbit about the parent below the moon's, after
-/// which the path comes by the moon at `periapsis`: the cheapest prograde
-/// one at the first [`plan::hohmann_window`] after `after`. For orbits in
-/// one plane, or nearly ([`plan::SAME_PLANE`]).
+/// which the path comes by the moon at `periapsis`, on its way out: the
+/// cheapest prograde one in the first turn after `after` that has any. For
+/// orbits in one plane, or nearly ([`plan::SAME_PLANE`]): a prograde burn
+/// stays in its own plane, so a moon that is farther out of it than its pull
+/// makes up for has no window.
+///
+/// On a round orbit every turn is as good. On a long one the time to leave
+/// comes at another place each turn, and a burn costs least near the
+/// periapsis; this does not wait for that.
 ///
 /// Which side of the moon it passes on is not chosen, and either can be
 /// captured from for the same.
@@ -294,25 +381,29 @@ pub fn to_moon(mu: f64, from: &OrbitalElements, moon: &Moon, periapsis: f64, aft
     if !kepler::closed(from) {
         return Err(PlanError::Never);
     }
-    if kepler::apoapsis(from) >= kepler::periapsis(&moon.orbit) - moon.sphere {
+    let far = kepler::apoapsis(from);
+    if far >= kepler::periapsis(&moon.orbit) - moon.sphere {
         return Err(PlanError::NoWindow); // it does not climb to the moon
     }
-    // The sphere's breadth, seen from the parent, is what leaving early or
-    // late can make up for; twice that to either side of the window.
-    let either_side = 2.0 * moon.sphere / kepler::periapsis(&moon.orbit) / TAU * kepler::period(mu, from);
-    let window = plan::hohmann_window(mu, from, &moon.orbit, after + either_side)?;
-    // No more than what reaches the far edge of the sphere.
-    let (r, v) = state(mu, from, window)?;
-    let most = plan::speed_at_apsis(mu, r.norm(), kepler::apoapsis(&moon.orbit) + moon.sphere) - v.norm();
-    let lowest = |path: &OrbitalElements, ut: f64| periapsis_after(mu, path, moon, Crossing::Into, ut);
-    let m = cheapest(mu, from, (window - either_side, window + either_side), most, periapsis, lowest).ok_or(PlanError::NoWindow)?;
-    let path = m.after(mu, from).ok_or(PlanError::Orbit)?;
-    let there = lowest(&path, m.ut)?;
-    if there.ut.is_some() && (there.periapsis - periapsis).abs() <= TRUE_TO {
-        Ok(m)
-    } else {
-        Err(PlanError::NoWindow)
-    }
+    plan::half_turn(mu, from, &moon.orbit, after)?; // for the planes
+    // Once round, and as much more as the moon has gone on meanwhile.
+    let turn = 1.0 / (1.0 / kepler::period(mu, from) - 1.0 / kepler::period(mu, &moon.orbit));
+    // No more than what escapes, which gets to the moon's orbit from
+    // anywhere; from the apoapsis that takes the most. A hundredth over,
+    // since a path that only just escapes is a parabola and has no elements.
+    let most = 1.01 * (2.0 * mu / far).sqrt() - plan::speed_at_apsis(mu, far, kepler::periapsis(from));
+    // On the way out: up to where the path leaves the moon's distance on the
+    // far side. A burn that overshoots and meets the moon coming back can be
+    // a little cheaper, but it takes days, and small errors grow with them.
+    let lowest = |path: &OrbitalElements, ut: f64| coming_by(mu, path, moon, ut, 1);
+    let on_turn = |i: usize| {
+        let m = cheapest(mu, from, (after + turn * i as f64, turn), most, periapsis, lowest)?;
+        let there = lowest(&m.after(mu, from)?, m.ut).ok()?;
+        (there.ut.is_some() && (there.periapsis - periapsis).abs() <= TRUE_TO).then_some(m)
+    };
+    // The time to leave moves with the size of the burn. On a long orbit it
+    // can move out over the end of the one turn, and then it is in the next.
+    on_turn(0).or_else(|| on_turn(1)).ok_or(PlanError::NoWindow)
 }
 
 /// A periapsis at the moon is above its centre and inside its sphere.
@@ -354,7 +445,7 @@ pub fn from_moon(mu: f64, orbit: &OrbitalElements, moon: &Moon, periapsis: f64, 
     for i in 0..chances {
         let start = after + between * i as f64;
         let within = chosen.map_or(most, |m| m.prograde - WORTH_WAITING);
-        let Some(m) = cheapest(moon.mu, orbit, (start, start + turn), within, periapsis, lowest) else { continue };
+        let Some(m) = cheapest(moon.mu, orbit, (start, turn), within, periapsis, lowest) else { continue };
         if m.after(moon.mu, orbit).is_some_and(|path| falls_to(mu, &path, moon, periapsis, m.ut)) {
             chosen = Some(m);
         }
@@ -374,55 +465,146 @@ fn falls_to(mu: f64, path: &OrbitalElements, moon: &Moon, periapsis: f64, from: 
         let home = kepler::from_state(mu, [r.x, r.y, r.z], [v.x, v.y, v.z], ut).ok_or(PlanError::Orbit)?;
         let low = plan::next_periapsis(mu, &home, ut)?;
         // Ten seconds on it is clear of the edge it has just crossed.
-        let again = meeting(mu, &home, moon, ut + 10.0)?.0;
-        Ok((out.periapsis - periapsis).abs() <= TRUE_TO && again.is_none_or(|t| t > low))
+        let again = meeting(mu, &home, moon, ut + 10.0, ONCE_ROUND)?;
+        Ok((out.periapsis - periapsis).abs() <= TRUE_TO && !(again.inside && again.ut <= low))
     };
     fall().unwrap_or(false)
 }
 
 /// The smallest change of velocity at `at` on `on`, a path about the parent,
-/// after which it comes by the moon at `periapsis`, on the side it would
-/// have passed on. `on` need not quite reach the moon's sphere, but has to
-/// come to the shell the sphere sweeps.
+/// after which it comes by the moon at `periapsis`, on whichever side takes
+/// less. `on` need not quite reach the moon's sphere, but has to come to the
+/// shell the sphere sweeps, and `at` has to be before it is met.
 pub fn correct(mu: f64, on: &OrbitalElements, moon: &Moon, periapsis: f64, at: f64) -> Result<Maneuver, PlanError> {
     usable(mu, moon)?;
     asked_at_moon(moon, periapsis)?;
-    let (_, moving) = state(mu, &moon.orbit, at)?;
-    let speed = state(mu, on, at)?.1.norm();
-    // The periapsis grows with the square of how far to the side the path is
-    // aimed, near the moon's centre, and in step with it far out. This grows
-    // in step with it all the way, which is what the steps below need. The
-    // moon's own speed stands for the speed the two meet at.
-    let bend = 2.0 * moon.mu / moving.norm_squared();
-    let aside = |low: f64| (low * (low + bend)).sqrt();
-    let change = |d: Vec3d| Maneuver { ut: at, prograde: d.x, normal: d.y, radial: d.z };
-    let passage = |d: Vec3d| periapsis_after(mu, &change(d).after(mu, on).ok_or(PlanError::Orbit)?, moon, Crossing::Into, at);
+    let still = Aimed::after(mu, on, moon, at, Vec3d::ZERO)?;
+    // A path can be moved out from the moon's centre to either side. Aimed
+    // almost at the centre both take about as much, and each is tried.
+    let turn = 0.5 * (2.0 * still.slopes[0].dot(still.slopes[1])).atan2(still.slopes[0].norm_squared() - still.slopes[1].norm_squared());
+    let easy = still.slopes[0] * turn.cos() + still.slopes[1] * turn.sin();
+    let (one, other) = (correct_towards(mu, on, moon, periapsis, at, easy), correct_towards(mu, on, moon, periapsis, at, -easy));
+    match (one, other) {
+        (Ok(a), Ok(b)) => Ok(if a.size() <= b.size() { a } else { b }),
+        (Ok(a), Err(_)) | (Err(_), Ok(a)) => Ok(a),
+        (Err(e), Err(_)) => Err(e),
+    }
+}
 
-    // Newton's method on one equation in three unknowns: each round goes to
-    // the point nearest to no change at all on the plane that touches it.
-    const PROBE: f64 = 0.01; // m/s: hundreds of metres at the moon, against a rounding of less than one
-    // Where the paths wanted curve round more tightly than they are far off
-    // (a large correction), whole steps swing to and fro across the nearest:
-    // a step not half the last is halved.
-    let mut d = Vec3d::ZERO;
+/// [`correct`], to the side of the moon that a change `towards` moves the
+/// path to.
+///
+/// The periapsis asked for is a circle of what [`Aimed`] says. Each round
+/// takes that as linear in the change of velocity (Newton's method) and goes
+/// to the smallest change that is on the circle.
+fn correct_towards(mu: f64, on: &OrbitalElements, moon: &Moon, periapsis: f64, at: f64, towards: Vec3d) -> Result<Maneuver, PlanError> {
+    let speed = state(mu, on, at)?.1.norm();
+    let (mut d, mut good) = (Vec3d::ZERO, Vec3d::ZERO);
     let mut last = f64::INFINITY;
-    // Small corrections take under ten rounds; one still going after forty
-    // goes nowhere.
-    for _ in 0..40 {
-        let here = passage(d)?;
-        let slope = |axis: Vec3d| Ok::<f64, PlanError>((aside(passage(d + axis * PROBE)?.periapsis) - aside(here.periapsis)) / PROBE);
-        let g = Vec3d::new(slope(Vec3d::new(1.0, 0.0, 0.0))?, slope(Vec3d::new(0.0, 1.0, 0.0))?, slope(Vec3d::new(0.0, 0.0, 1.0))?);
-        let next = g * ((aside(periapsis) - aside(here.periapsis) + g.dot(d)) / g.norm_squared());
-        // Farther off than its own speed it is no correction. (Nor is a NaN.)
-        if !(next.norm() < speed) {
+    for _ in 0..MOST_ROUNDS {
+        let Ok(here) = Aimed::after(mu, on, moon, at, d) else {
+            // A step to a path that does not come to the moon's distance at
+            // all was too long.
+            d = (d + good) / 2.0;
+            continue;
+        };
+        good = d;
+        // The angular momentum of a path with this energy and periapsis.
+        let asked = (2.0 * periapsis * (moon.mu + here.energy * periapsis)).sqrt();
+        let next = here.smallest_onto(asked, d, towards);
+        if !next.norm().is_finite() {
             return Err(PlanError::NoWindow);
         }
+        // A change greater than the speed there is would be another transfer,
+        // not a correction.
+        let next = if next.norm() > speed { next.normalize() * speed } else { next };
         let step = (next - d).norm();
-        if here.ut.is_some() && (here.periapsis - periapsis).abs() <= TRUE_TO && step < 1e-3 {
-            return Ok(change(d));
+        if step < 1e-3 && here.low.ut.is_some() && (here.low.periapsis - periapsis).abs() <= TRUE_TO {
+            return Ok(change(at, d));
         }
+        // Large changes are not linear, and whole steps can swing to and fro
+        // across the answer: a step not half the last is halved.
         d = if step > last / 2.0 { (d + next) / 2.0 } else { next };
         last = step;
     }
     Err(PlanError::NoWindow)
+}
+
+/// The maneuver at `ut` with `d` along prograde, normal and radial.
+fn change(ut: f64, d: Vec3d) -> Maneuver {
+    Maneuver { ut, prograde: d.x, normal: d.y, radial: d.z }
+}
+
+/// How a path about the parent is aimed at the moon: its angular momentum
+/// about the moon at the sphere's edge (or where it is nearest). That says
+/// how far to the side of the centre it is aimed, and to which side. It lies
+/// square to the approach, so it has two components, and unlike the
+/// periapsis it changes evenly with the path's velocity, through the centre
+/// as anywhere.
+struct Aimed {
+    /// m²/s.
+    aim: [f64; 2],
+    /// What a change of velocity (prograde, normal, radial) does to it.
+    slopes: [Vec3d; 2],
+    /// Of the path about the moon, for each kilogram, J/kg.
+    energy: f64,
+    low: Passage,
+}
+
+impl Aimed {
+    /// Of `on` after the change `d` at `at`.
+    fn after(mu: f64, on: &OrbitalElements, moon: &Moon, at: f64, d: Vec3d) -> Result<Aimed, PlanError> {
+        let passing = |d: Vec3d| {
+            let path = change(at, d).after(mu, on).ok_or(PlanError::Orbit)?;
+            let near = meeting(mu, &path, moon, at, ONCE_ROUND)?;
+            let (r, v) = state(mu, &path, near.ut)?;
+            let (mr, mv) = state(mu, &moon.orbit, near.ut)?;
+            Ok::<_, PlanError>((near, r - mr, v - mv))
+        };
+        let (near, r, v) = passing(d)?;
+        let low = if near.inside { across(moon.mu, r, v, near.ut)? } else { Passage { ut: None, periapsis: near.distance } };
+        let h = r.cross(v);
+        // Two directions square to the approach, from the axis farthest from
+        // it.
+        let axes = [Vec3d::new(1.0, 0.0, 0.0), Vec3d::new(0.0, 1.0, 0.0), Vec3d::new(0.0, 0.0, 1.0)];
+        let away = if v.x.abs() <= v.y.abs() && v.x.abs() <= v.z.abs() {
+            axes[0]
+        } else if v.y.abs() <= v.z.abs() {
+            axes[1]
+        } else {
+            axes[2]
+        };
+        let one = v.cross(away).normalize();
+        let two = v.normalize().cross(one);
+        // Hundreds of metres at the moon, against a rounding of less than one.
+        const PROBE: f64 = 0.01; // m/s
+        let mut slopes = [Vec3d::ZERO; 2];
+        for axis in axes {
+            let (_, r, v) = passing(d + axis * PROBE)?;
+            let by = (r.cross(v) - h) / PROBE;
+            slopes[0] += axis * by.dot(one);
+            slopes[1] += axis * by.dot(two);
+        }
+        Ok(Aimed { aim: [h.dot(one), h.dot(two)], slopes, energy: v.norm_squared() / 2.0 - moon.mu / r.norm(), low })
+    }
+
+    /// The smallest change in all, `d` having been made, that takes the aim
+    /// to `radius` from the centre, within a quarter turn of the way a change
+    /// `towards` takes it.
+    fn smallest_onto(&self, radius: f64, d: Vec3d, towards: Vec3d) -> Vec3d {
+        let [one, two] = self.slopes;
+        // The aim with no change made.
+        let none = [self.aim[0] - one.dot(d), self.aim[1] - two.dot(d)];
+        // The smallest change that moves the aim by (x, y) is made of the two
+        // slopes.
+        let (p, q, s) = (one.norm_squared(), one.dot(two), two.norm_squared());
+        let whole = p * s - q * q;
+        let onto = |angle: f64| {
+            let (x, y) = (radius * angle.cos() - none[0], radius * angle.sin() - none[1]);
+            one * ((s * x - q * y) / whole) + two * ((p * y - q * x) / whole)
+        };
+        let middle = two.dot(towards).atan2(one.dot(towards));
+        let (angle, _) = least(&|angle| onto(angle).norm(), middle - FRAC_PI_2, middle + FRAC_PI_2, 0.0);
+        onto(angle)
+    }
 }
