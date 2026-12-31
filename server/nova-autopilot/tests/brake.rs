@@ -268,8 +268,8 @@ fn an_engine_too_weak_is_a_fault() {
 }
 
 /// The transfer stage's last propellant goes into the braking, or it has
-/// none left when the program begins: the status says so and the lander
-/// brakes on. With nobody staging it is a fault after 5 s.
+/// none left when the program begins: the status says so until the next is
+/// lit, 2 s later, and the lander brakes on. With nobody staging it is a fault after 5 s.
 #[test]
 fn it_goes_on_over_a_staging() {
     // 8.4 t under the lander's own engine.
@@ -283,7 +283,7 @@ fn it_goes_on_over_a_staging() {
                 m.above = vec![LANDER];
             }
             let mut a = brake(HOVER);
-            let (mut dry, mut fault) = (None, None);
+            let (mut dry, mut fault, mut said) = (None, None, None);
             fly(&mut m, &mut a, (1, 1), level, |m, a| {
                 if m.mass <= m.dry {
                     dry.get_or_insert(m.ut);
@@ -293,10 +293,15 @@ fn it_goes_on_over_a_staging() {
                 }
                 if a.status().spent {
                     assert!(dry.is_some(), "it was not dry");
+                    let since = m.ut - *said.get_or_insert(m.ut);
                     if stages {
                         assert!(!m.above.is_empty(), "it is said of the first stage only");
-                        m.stage();
+                        if since >= 2.0 {
+                            m.stage();
+                        }
                     }
+                } else if said.is_some() {
+                    assert!(m.above.is_empty() && stages, "it is no longer said");
                 }
             });
             let of = format!("{left} m/s left, staged: {stages}");

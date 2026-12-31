@@ -135,7 +135,7 @@ const LEAST_CLIMB: f64 = 0.2;
 const BRAKE_SHARE: f64 = 0.8;
 /// It stands up from the speed [`DRIFT_GAIN`] takes out with that share, and
 /// stops its fall on this share of what the thrust has over the weight: the
-/// sideways speed and the turn upright want the rest.
+/// sideways speed and the turn upright want the rest. A half is a guess.
 const STAND_UP_SHARE: f64 = 0.5;
 /// What a thrust with next to nothing over the weight is taken to have, as
 /// a share of the weight: a fall is planned on something.
@@ -948,8 +948,9 @@ impl Guidance {
             self.status.doing = Doing::Braking;
             return Some(Aim::Thrust { direction, newtons: acting.mass * acting.body.gravity(at).norm(), turning: Vec3d::ZERO });
         }
-        // A new stage has its own time for what is left.
-        let mut timed = self.last.is_some_and(|l| l.thrust == Vec3d::ZERO);
+        // A new stage has its own time for what is left. Thrust back from a
+        // shorter gap is the same stage's.
+        let mut timed = self.status.spent;
         if !brake.begun {
             let slow = over.norm() <= stopping.slow;
             if (!falling && !slow) || stopping.stops_above(at, v, BRAKE_SHARE, floor) {
@@ -965,7 +966,8 @@ impl Guidance {
         if timed {
             // Twice as long as it takes with what is over the weight, and
             // the stop, and time to settle.
-            run.due = now.ut + (over.norm() + stopping.fall((at.norm() - floor).max(0.0)).0) / stopping.slowing + 60.0;
+            let time = (over.norm() + stopping.fall((at.norm() - floor).max(0.0)).0) / stopping.slowing + 60.0;
+            run.due = if run.due.is_finite() { run.due.max(now.ut + time) } else { now.ut + time };
         }
         self.status.doing = Doing::Braking;
         brake.standing |= over.norm() <= stopping.slow;
