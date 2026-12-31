@@ -5,7 +5,7 @@
 //! only ever the thing under test.
 
 use nova_autopilot::moon::{correct, from_moon, periapsis_after, to_moon, Crossing, Moon};
-use nova_autopilot::plan::{Maneuver, PlanError};
+use nova_autopilot::plan::{correct_periapsis, Maneuver, PlanError};
 use nova_autopilot::Vec3d;
 use nova_sim::fixtures::{ids, kerbol_bodies};
 use nova_sim::{kepler, Body, OrbitalElements};
@@ -115,18 +115,27 @@ impl Vessel {
         edge.relative_to(moon).until(moon.mu, 1e6, Vessel::climbing)
     }
 
-    /// From an orbit of the Mun: the vessel at its periapsis at Kerbin. It
-    /// must not hit the Mun first, nor meet its sphere again on the way.
-    fn home(self, moon: &Moon) -> Option<Vessel> {
+    /// From an orbit of the Mun: the vessel about Kerbin, just clear of the
+    /// Mun's sphere. It must not hit the Mun first.
+    fn clear(self, moon: &Moon) -> Option<Vessel> {
         let low = self.r.norm();
         let edge = self.until(moon.mu, 1e6, |x| x.r.norm() > moon.sphere || x.r.norm() < low * 0.9)?;
         assert!(edge.r.norm() >= moon.sphere, "it falls to the Mun");
+        edge.out_of(moon).until(kerbin().mu, 1e6, |x| x.relative_to(moon).r.norm() > moon.sphere * 1.0001)
+    }
+
+    /// From an orbit of the Mun: the vessel at its periapsis at Kerbin.
+    fn home(self, moon: &Moon) -> Option<Vessel> {
+        self.clear(moon)?.falls(moon)
+    }
+
+    /// About Kerbin, clear of the Mun: at its next periapsis. It must not
+    /// meet the Mun's sphere again on the way.
+    fn falls(self, moon: &Moon) -> Option<Vessel> {
         let mu = kerbin().mu;
-        let out = edge.out_of(moon);
-        let clear = out.until(mu, 1e6, |x| x.relative_to(moon).r.norm() > moon.sphere * 1.0001)?;
-        let mut falling = clear;
-        if clear.climbing() {
-            falling = clear.until(mu, 1e6, |x| !x.climbing() || x.relative_to(moon).r.norm() < moon.sphere)?;
+        let mut falling = self;
+        if self.climbing() {
+            falling = self.until(mu, 1e6, |x| !x.climbing() || x.relative_to(moon).r.norm() < moon.sphere)?;
         }
         let end = falling.until(mu, 1e6, |x| x.climbing() || x.relative_to(moon).r.norm() < moon.sphere)?;
         assert!(end.relative_to(moon).r.norm() > moon.sphere, "it meets the Mun again");
@@ -301,6 +310,62 @@ fn a_correction_is_the_smallest() {
             let d = Vec3d::new(up.sin() * round.cos(), up.sin() * round.sin(), up.cos()) * (0.9 * fix.size());
             let m = Maneuver { ut: half, prograde: d.x, normal: d.y, radial: d.z };
             assert_eq!(too_far(&m), was, "{m:?} does it for less than {fix:?}");
+        }
+    }
+}
+
+/// The least change, over directions five degrees apart, that brings the
+/// periapsis of what is at `r`, moving at `v`, to `asked`, m/s; none over
+/// `most`. The periapsis is worked out here, from energy and momentum.
+fn least_by_trying(mu: f64, r: Vec3d, v: Vec3d, asked: f64, most: f64) -> f64 {
+    let lowest = |v: Vec3d| {
+        let (h2, energy) = (r.cross(v).norm_squared(), v.norm_squared() / 2.0 - mu / r.norm());
+        h2 / mu / (1.0 + (1.0 + 2.0 * energy * h2 / (mu * mu)).max(0.0).sqrt())
+    };
+    let was = lowest(v) > asked;
+    let mut least = f64::INFINITY;
+    for i in 0..36 {
+        let up = PI * (i as f64 + 0.5) / 36.0;
+        for j in 0..72 {
+            let round = TAU * j as f64 / 72.0;
+            let d = Vec3d::new(up.sin() * round.cos(), up.sin() * round.sin(), up.cos());
+            // The first size, a hundredth of the most at a time, that is
+            // across, and then the crossing itself.
+            let Some(k) = (1..=100).find(|k| (lowest(v + d * (most * *k as f64 / 100.0)) > asked) != was) else { continue };
+            let (mut lo, mut hi) = (most * (k - 1) as f64 / 100.0, most * k as f64 / 100.0);
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if (lowest(v + d * mid) > asked) == was {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            least = least.min(hi);
+        }
+    }
+    least
+}
+
+#[test]
+fn a_spoiled_return_is_put_right_for_the_least_there_is() {
+    let (k, moon) = (kerbin(), mun());
+    let asked = k.radius + 30_000.0;
+    for from in low_at_the_mun() {
+        let m = from_moon(k.mu, &from, &moon, asked, 0.0).unwrap();
+        for by in [1.0, -1.0] {
+            let off = Maneuver { prograde: m.prograde + by, ..m };
+            let v = Vessel::after(moon.mu, &from, &off).clear(&moon).unwrap();
+            assert!((v.falls(&moon).unwrap().r.norm() - asked).abs() > NEAR, "it is spoiled");
+            let path = kepler::from_state(k.mu, [v.r.x, v.r.y, v.r.z], [v.v.x, v.v.y, v.v.z], v.ut).unwrap();
+            let fix = correct_periapsis(k.mu, &path, asked, v.ut).unwrap();
+            assert_eq!(fix.ut, v.ut);
+            let got = Vessel::after(k.mu, &path, &fix).falls(&moon).expect("comes home").r.norm();
+            assert!((got - asked).abs() < NEAR, "{got} after {fix:?}");
+            // The nearest direction tried is up to 3.5 degrees off the best,
+            // which costs a five-hundredth more.
+            let least = least_by_trying(k.mu, v.r, v.v, asked, 2.0 * fix.size());
+            assert!(fix.size() <= least * (1.0 + 1e-6) && least < 1.005 * fix.size(), "{} m/s, {least} by trying", fix.size());
         }
     }
 }
