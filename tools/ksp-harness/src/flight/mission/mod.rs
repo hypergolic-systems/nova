@@ -104,9 +104,11 @@ pub struct Mission<'a> {
     foot: Option<Vec3d>,
     /// Commands given and not in force yet, oldest first: [`LATE`] less one.
     given: VecDeque<Command>,
-    /// How long each tick was waited for: its UT, and s. A command on the
-    /// control channel (a stage, a warp) is answered between ticks, and that
-    /// time is in none of them; the tick that carries it out is.
+    /// How long each tick was waited for: its UT, and s, with the player's
+    /// commands given after it (a stage, a warp, the legs). The server does
+    /// what those ask before it answers, a split's aerodynamics among it, and
+    /// its clock stands meanwhile. What only the harness asks (a save, a
+    /// topic) is not counted.
     took: Vec<(f64, f64)>,
     burns: Vec<Burn>,
     /// The one going on.
@@ -120,8 +122,8 @@ pub struct Mission<'a> {
     crossed: f64,
     /// How long engines pushed in no burn that can be judged, s.
     unjudged: f64,
-    /// The phase begun, by name.
-    phase: &'static str,
+    /// The phase begun last; until one is, the first.
+    phase: Phase,
     /// What was aboard when the phase began, and how many separations there
     /// had been.
     began: (Aboard, usize),
@@ -138,7 +140,7 @@ impl<'a> Mission<'a> {
         let mut bodies = flown.client.bodies.bodies().to_vec();
         nova_server::catalog::with_air(&mut bodies, &catalog);
         let grounds = made_ground::planets(&mut bodies);
-        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, given: vec![Command::HANDS_OFF; LATE - 1].into(), took: Vec::new(), burns: Vec::new(), burning: None, charge: Vec::new(), boiled: 0.0, crossed: 0.0, unjudged: 0.0, phase: "", began: Default::default() })
+        Ok(Mission { report, flown, bodies: Ephemeris::new(bodies), grounds, catalog, foot: None, given: vec![Command::HANDS_OFF; LATE - 1].into(), took: Vec::new(), burns: Vec::new(), burning: None, charge: Vec::new(), boiled: 0.0, crossed: 0.0, unjudged: 0.0, phase: Phase::Ascent, began: Default::default() })
     }
 
     pub(super) fn server(&self) -> PathBuf {
@@ -220,7 +222,7 @@ impl<'a> Mission<'a> {
 
     fn set_legs(&mut self, extended: bool) -> Result<()> {
         let vessel = self.vessel();
-        self.client().command_ok(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended }))?;
+        self.timed(|c| c.command_ok(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended })))?;
         self.foot = None;
         Ok(())
     }
@@ -321,9 +323,34 @@ impl<'a> Mission<'a> {
         if self.flown.client.separations.len() != separations {
             self.foot = None;
         }
-        self.took.push((self.ut()?, took));
+        let ut = self.ut()?;
+        count(&mut self.took, ut, took);
         let after = self.state().ok();
         self.follow_burn(before, after, command.throttle, self.flown.client.separations.len() == separations)
+    }
+
+    /// Give a player's `command`, its time counted into the tick it comes
+    /// after, where a run of the journal counts it too ([`Mission::again`]).
+    /// How long it took, s.
+    fn timed<T>(&mut self, command: impl FnOnce(&mut ScriptedClient) -> Result<T>) -> Result<f64> {
+        let ut = self.ut()?;
+        let started = Instant::now();
+        command(self.client())?;
+        let s = started.elapsed().as_secs_f64();
+        count(&mut self.took, ut, s);
+        Ok(s)
+    }
+
+    fn warp(&mut self, rate: f64) -> Result<()> {
+        self.timed(|c| c.set_warp(rate)).map(drop)
+    }
+
+    /// Fire the next stage, whatever it is.
+    fn fire(&mut self) -> Result<()> {
+        let ut = self.ut()?;
+        let s = self.timed(|c| c.stage())?;
+        self.report.step(format!("  a stage fired at {ut:.2} s, answered in {:.1} ms", s * 1e3));
+        Ok(())
     }
 
     /// Add a tick to the burn that is going on, or end it.
@@ -506,9 +533,7 @@ impl<'a> Mission<'a> {
         let Some(count) = rules::stages_to_fire(&thrusts(&staging)) else {
             bail!("at {ut:.1} s there is no thrust, and none of the {} stages left gives any", staging.stages.len());
         };
-        for _ in 0..count {
-            self.client().stage()?;
-        }
+        (0..count).try_for_each(|_| self.fire())?;
         self.report.step(format!("  {count} stage(s) fired at {ut:.2} s, {} left", staging.stages.len() - count));
         Ok(())
     }
@@ -535,7 +560,7 @@ impl<'a> Mission<'a> {
             }
             let wanted = if !standing && self.in_air()? { 1.0 } else { rules::rate(left, DT) };
             if wanted != rate {
-                self.client().set_warp(wanted)?;
+                self.warp(wanted)?;
                 (rate, fastest) = (wanted, fastest.max(wanted));
             }
             let body = self.motion()?.0.body;
@@ -546,7 +571,7 @@ impl<'a> Mission<'a> {
             self.see_charge(&mut power)?;
         }
         if rate != 1.0 {
-            self.client().set_warp(1.0)?;
+            self.warp(1.0)?;
         }
         self.held_by(until)?;
         self.boiled += s.mass - self.state()?.mass;
@@ -578,7 +603,7 @@ impl<'a> Mission<'a> {
             bail!("in the air the vessel's path is not one of rails, which leave out drag");
         }
         self.hands_off()?;
-        self.client().set_warp(rules::SLOWEST_ON_RAILS)?;
+        self.warp(rules::SLOWEST_ON_RAILS)?;
         let until = self.ut()? + rules::REAL_TIME_S;
         while self.state().is_ok() {
             if self.ut()? > until {
@@ -590,7 +615,7 @@ impl<'a> Mission<'a> {
         let mut probe = self.flown.probe()?;
         probe.subscribe(TopicKind::VesselOrbit, vessel)?;
         let path = probe.orbits.remove(&vessel).context("the server says nothing of the vessel's path")?.patches;
-        self.client().set_warp(1.0)?;
+        self.warp(1.0)?;
         self.held_by(until + rules::REAL_TIME_S)?;
         Ok(path)
     }
@@ -623,24 +648,35 @@ impl<'a> Mission<'a> {
         self.boiled = 0.0;
         self.crossed = 0.0;
         self.unjudged = 0.0;
-        self.phase = phase.name();
+        self.phase = phase;
         let mut power = self.power()?;
         self.see_charge(&mut power)
     }
 
     /// Judge what must hold in every phase, since it began: the propellant of
-    /// each burn, the vessel whole, its batteries not low, no tick a stall. (Where it got to is the
-    /// phase's own to judge; its save was judged as it began.)
+    /// each burn, and that there was one in a phase that is flown by burning,
+    /// the vessel whole, its batteries not low, no tick a stall. (Where it got
+    /// to is the phase's own to judge; its save was judged as it began.)
     pub fn held(&mut self) -> Result<()> {
+        self.held_with(self.phase.burns())
+    }
+
+    /// The same, of a flight that may or `must_burn` where a burn can be
+    /// judged.
+    fn held_with(&mut self, must_burn: bool) -> Result<()> {
         self.burns.extend(self.burning.take());
         let (judged, short): (Vec<Burn>, Vec<Burn>) = self.burns.iter().partition(|b| b.to - b.from >= JUDGED_S);
         for burn in &judged {
             let (ok, what) = judge::propellant(burn);
             self.report.judge(ok, what);
         }
+        if must_burn {
+            let (ok, what) = judge::burnt(judged.len());
+            self.report.judge(ok, what);
+        }
         // Said, so that a phase that judged none does not look as if it had.
         self.report.metric(
-            &format!("{}_burns", self.phase),
+            &format!("{}_burns", self.phase.name()),
             format!("{} held to the rocket equation; not: {} shorter than {JUDGED_S} s, and {:.1} s of thrust in air, on the ground or as a stage went", judged.len(), short.len(), self.unjudged),
         );
         let staged: BTreeSet<u32> = self.flown.client.separations[self.began.1..]
@@ -654,22 +690,33 @@ impl<'a> Mission<'a> {
         self.see_charge(&mut power)?;
         let (ok, what) = judge::battery(&self.charge);
         self.report.judge(ok, what);
-        let again = if judge::slow(&self.took).is_empty() { Vec::new() } else { self.again("a tick was slow")?.0 };
-        let (ok, what) = judge::ticks(&self.took, &again);
+        if judge::slow(&self.took).is_empty() {
+            let (ok, what) = judge::ticks(&self.took, None);
+            self.report.judge(ok, what);
+            return Ok(());
+        }
+        // Judged also if it cannot be run again: what was slow is said first.
+        let again = self.again("a tick was slow").map(|a| a.0);
+        let (ok, what) = judge::ticks(&self.took, again.as_deref().ok());
         self.report.judge(ok, what);
-        Ok(())
+        again.map(drop)
     }
 
     /// The flight's journal so far fed to a core of this program's own: each
     /// tick's UT, and how long its inputs took it, s; and its last snapshot.
-    /// The same work without the network and at another moment, so that what
-    /// the machine did then is not taken for the server's doing.
+    /// The same work at another moment, so that what the machine did then is
+    /// not taken for the server's doing; and the core's alone, without what
+    /// the server does round it (its sockets, its files). What the harness
+    /// asked at a tick (a save, a topic) counts here with the rest.
     fn again(&self, why: &str) -> Result<(Vec<(f64, f64)>, Option<rp::Snapshot>)> {
         self.report.step(format!("  {why}: the flight's journal, run again"));
         // Its last records may still be on their way to the disk.
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let journal = super::newest(&self.flown.data().join("journal"), "nvj")?;
-        let records = read_journal(&std::fs::read(&journal)?).0;
+        let (records, cut_off) = read_journal(&std::fs::read(&journal)?);
+        if let Some(why) = cut_off {
+            self.report.step(format!("  the journal is cut off: {why}"));
+        }
         let config = match records.first().and_then(|r| r.kind.as_ref()) {
             Some(pj::record::Kind::Header(h)) => h.config.as_ref().context("the journal has no configuration")?.clone(),
             _ => bail!("{} has no header", journal.display()),
@@ -685,11 +732,7 @@ impl<'a> Mission<'a> {
             let Some(mut out) = replay.step() else { break };
             let s = started.elapsed().as_secs_f64();
             // What came between two ticks counts with the one before it.
-            let ut = replay.core().ut();
-            match took.last_mut() {
-                Some(last) if last.0 == ut => last.1 += s,
-                _ => took.push((ut, s)),
-            }
+            count(&mut took, replay.core().ut(), s);
             last = out.realtime.pop().or(last);
         }
         std::fs::remove_dir_all(&out)?;
@@ -763,6 +806,14 @@ impl<'a> Mission<'a> {
     }
 }
 
+/// Count `s` more seconds to the tick at `ut`, the last of `took` or the next.
+fn count(took: &mut Vec<(f64, f64)>, ut: f64, s: f64) {
+    match took.last_mut() {
+        Some(last) if last.0 == ut => last.1 += s,
+        _ => took.push((ut, s)),
+    }
+}
+
 /// What the engines lit have left, up to where the next stage would fire.
 fn lit(staging: &tp::VesselStaging) -> Option<Lit> {
     staging.burning.as_ref().map(|b| Lit { delta_v: b.delta_v, acceleration: b.thrust / b.start_mass })
@@ -826,6 +877,19 @@ pub fn fly_from(from: Phase, save: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stage's time is the tick's it was fired after, and a phase that
+    /// begins with one has it all the same.
+    #[test]
+    fn a_command_is_counted_to_the_tick_before_it() {
+        let mut took = Vec::new();
+        for (ut, s) in [(1.0, 0.06), (1.02, 0.03), (1.02, 0.05), (1.02, 0.04), (1.04, 0.01)] {
+            count(&mut took, ut, s);
+        }
+        let near = |a: (f64, f64), b: (f64, f64)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-12;
+        assert!(took.len() == 3 && near(took[0], (1.0, 0.06)) && near(took[1], (1.02, 0.12)) && near(took[2], (1.04, 0.01)), "{took:?}");
+        assert_eq!(judge::slow(&took), [1.02], "none of the three was slow by itself");
+    }
 
     #[test]
     fn a_phase_nobody_has_written_is_refused_plainly() {

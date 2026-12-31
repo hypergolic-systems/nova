@@ -43,6 +43,12 @@ impl Phase {
         format!("mission-{}", self.name())
     }
 
+    /// Whether it is flown by burning engines above the air: a stay is not,
+    /// and the way home is a fall.
+    pub fn burns(self) -> bool {
+        !matches!(self, Phase::Stay | Phase::Home)
+    }
+
     /// What a vessel must be doing for it to begin.
     fn wants(self) -> &'static str {
         match self {

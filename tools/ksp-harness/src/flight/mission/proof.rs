@@ -114,14 +114,14 @@ fn space(m: &mut Mission) -> Result<()> {
 fn comes_late(m: &mut Mission) -> Result<()> {
     // 10x is the slowest rate that puts it on rails, 0.2 s a tick.
     const RATE: f64 = 10.0;
-    m.client().set_warp(RATE)?;
+    m.warp(RATE)?;
     while m.state().is_ok() {
         m.tick(&Command::HANDS_OFF)?;
     }
     let until = m.ut()? + 5.0;
     let why = m.held_by(until).err().map(|e| e.to_string()).unwrap_or_default();
     let past = m.ut()? - until;
-    m.client().set_warp(1.0)?;
+    m.warp(1.0)?;
     m.held_by(until + rules::REAL_TIME_S)?;
     m.report.judge(why.contains("not back in the server's physics") && past <= RATE * DT, format!("a vessel on its rails when it is to be flown is an error, {past:.2} s after that at most a tick: {why:?}"));
     Ok(())
@@ -148,7 +148,8 @@ fn pad(m: &mut Mission) -> Result<()> {
     m.stand()?;
     let on_legs = foot_is_its_shapes(m, "on its legs")?;
     m.report.judge(on_legs < on_bell, format!("its legs reach lower than its engine, {on_legs:.3} m against {on_bell:.3}"));
-    m.held()
+    // A hop low in the air has no burn to judge.
+    m.held_with(false)
 }
 
 /// Time for legs to come out and lift their craft, s: 3 s to unfold, and then
@@ -208,7 +209,7 @@ fn empty(m: &mut Mission) -> Result<()> {
     ensure!(r.status() == tp::CommandStatus::Ok, "the engine's stage is not changed: {}", r.message);
     m.begin(Phase::Ascent)?;
     let before = m.staging()?.stages.len();
-    // Flat out all the way it topples 5 km up or so; why is not known. So
+    // Flat out all the way it topples 7 km up or so; why is not known. So
     // it keeps to 200 m/s, 25 kPa at the most, up to 12 km, where the air is
     // a tenth of the ground's.
     let climb = || vec![Program::Climb { height: FAR_UP }];

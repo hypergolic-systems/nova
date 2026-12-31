@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 /// stock's does, loses 1.7 % of its push along the way; oxygen boils off by
 /// 1 % a day, nothing in a burn. More is a fault in the server's sums.
 const PROPELLANT: f64 = 0.02;
-/// The longest a tick may take, s: five ticks' time. A player's server that
-/// takes longer is seen to stop.
+/// The longest a tick may take with the commands given after it, s: five
+/// ticks' time. A player's server that takes longer is seen to stop.
 const STALL_S: f64 = 0.1;
 /// A reloaded world's mass, kg, and places, m. The save holds both in double
 /// precision, so what is left is the arithmetic of putting them back.
@@ -92,6 +92,12 @@ pub fn propellant(b: &Burn) -> (bool, String) {
     let due = b.before * (1.0 - (-b.change / b.exhaust_velocity).exp());
     let ok = due > 0.0 && (took - due).abs() <= PROPELLANT * due;
     (ok, format!("the burn from {:.1} to {:.1} s took {took:.1} kg for {:.1} m/s, the rocket equation {due:.1} kg, within {:.0} %", b.from, b.to, b.change, PROPELLANT * 100.0))
+}
+
+/// A phase that is flown by burning had a burn to judge: `held` of them were
+/// held to the rocket equation.
+pub fn burnt(held: usize) -> (bool, String) {
+    (held > 0, format!("{held} of its burns were long enough, and in vacuum, to be held to the rocket equation: at least one"))
 }
 
 /// The stretch at `body` of a path of the server's that comes there before
@@ -182,23 +188,29 @@ pub fn slow(took: &[(f64, f64)]) -> Vec<f64> {
     took.iter().filter(|(_, s)| *s > STALL_S).map(|(ut, _)| *ut).collect()
 }
 
-/// No tick took the server long enough to be seen. The machine may be slow
-/// for reasons of its own, and then at another tick each time; what the
-/// server does is the same each time. So a tick is a stall if it was slow
-/// in `took` and is again in `again`, the same flight run once more (empty
-/// if none was slow, and it was not), or if it is not there to be compared.
-/// The one judge of wall time: its words differ from run to run.
-pub fn ticks(took: &[(f64, f64)], again: &[(f64, f64)]) -> (bool, String) {
+/// No tick, with the commands given after it, took the server long enough to
+/// be seen. The machine may be slow for reasons of its own, and then at
+/// another tick each time; what the server's core does is the same each time.
+/// So a slow tick of `took` is a stall if it is slow in `again` too, the same
+/// inputs run through a core once more, or if it was not run again: `None`
+/// for a flight that was not, a tick that is missing for one whose journal
+/// ends before it. One that is quick there was held up outside the core: by
+/// the machine, or by the server's own sockets and files, which this does not
+/// judge. The one judge of wall time: its words differ from run to run.
+pub fn ticks(took: &[(f64, f64)], again: Option<&[(f64, f64)]>) -> (bool, String) {
     let Some((ut, s)) = took.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
         return (false, "no tick was timed".to_string());
     };
     let seen = slow(took);
     let mut what = format!("{} of {} ticks took over {:.0} ms; the longest {:.0} ms, at {ut:.1} s", seen.len(), took.len(), STALL_S * 1e3, s * 1e3);
-    let stalls: Vec<f64> = seen.iter().copied().filter(|ut| again.iter().find(|(at, _)| (at - ut).abs() < SAME_UT_S).is_none_or(|(_, s)| *s > STALL_S)).collect();
-    if !seen.is_empty() {
-        what += &format!("; run again, {} of them did (at {stalls:.1?} s)", stalls.len());
+    let mut stalls = 0;
+    for ut in seen {
+        let at = |of: &[(f64, f64)]| of.iter().find(|(at, _)| (at - ut).abs() < SAME_UT_S).map(|(_, s)| *s);
+        let then = again.and_then(at);
+        stalls += usize::from(then.is_none_or(|s| s > STALL_S));
+        what += &format!("; {:.0} ms at {ut:.2} s, {}", at(took).unwrap_or(f64::NAN) * 1e3, then.map_or("not run again".to_string(), |s| format!("run again {:.0} ms", s * 1e3)));
     }
-    (stalls.is_empty(), what)
+    (stalls == 0, what)
 }
 
 /// A vessel left alone is at `ut` where its orbit `path` has it, and goes as
@@ -471,6 +483,11 @@ mod tests {
         assert!(!propellant(&Burn { exhaust_velocity: f64::NAN, ..burn(100.0, 1.0) }).0);
     }
 
+    #[test]
+    fn a_phase_flown_by_burning_with_no_burn_judged_does_not_hold() {
+        assert!(!burnt(0).0 && burnt(1).0);
+    }
+
     fn path(end: tp::PatchEnd, bodies: &[(u32, f64)]) -> Vec<tp::OrbitPatch> {
         let next = |i: usize| bodies.get(i + 1).map_or(0, |b| b.0);
         bodies.iter().enumerate().map(|(i, (body, periapsis))| tp::OrbitPatch { body: *body, periapsis: *periapsis, end: end as i32, next_body: next(i), ..Default::default() }).collect()
@@ -532,15 +549,20 @@ mod tests {
 
     #[test]
     fn a_tick_that_is_slow_each_time_is_a_stall() {
-        assert!(ticks(&[(1.0, 0.002), (1.02, 0.099)], &[]).0);
+        assert!(ticks(&[(1.0, 0.002), (1.02, 0.099)], None).0);
         let took = [(1.0, 0.002), (1.02, 0.15), (1.04, 0.002)];
-        let (ok, what) = ticks(&took, &[(1.0, 0.002), (1.02, 0.12), (1.04, 0.002)]);
-        assert!(!ok && what.contains("1 of 3") && what.contains("150 ms, at 1.0 s") && what.contains("1 of them did"), "{what}");
+        let (ok, what) = ticks(&took, Some(&[(1.0, 0.002), (1.02, 0.12), (1.04, 0.002)]));
+        assert!(!ok && what.contains("1 of 3") && what.contains("150 ms at 1.02 s, run again 120 ms"), "{what}");
         // The machine's doing: another tick is slow the next time.
-        let (ok, what) = ticks(&took, &[(1.0, 0.15), (1.02, 0.002), (1.04, 0.002)]);
-        assert!(ok && what.contains("150 ms, at 1.0 s") && what.contains("0 of them did"), "{what}");
-        assert!(!ticks(&took, &[(1.0, 0.002)]).0, "a slow tick with nothing to compare it with is one");
-        assert!(!ticks(&[], &[]).0, "nothing timed proves nothing");
+        let (ok, what) = ticks(&took, Some(&[(1.0, 0.15), (1.02, 0.002), (1.04, 0.002)]));
+        assert!(ok && what.contains("150 ms at 1.02 s, run again 2 ms"), "{what}");
+        // With nothing to compare it with it is one, and is said not to have
+        // been slow again: the journal ends before it, or was not run.
+        for again in [Some(&[(1.0, 0.002)][..]), None] {
+            let (ok, what) = ticks(&took, again);
+            assert!(!ok && what.contains("150 ms at 1.02 s, not run again"), "{what}");
+        }
+        assert!(!ticks(&[], None).0, "nothing timed proves nothing");
     }
 
     #[test]

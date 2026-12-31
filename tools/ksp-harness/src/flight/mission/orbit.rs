@@ -40,8 +40,9 @@ const UP: f64 = 30_000.0;
 /// costs nothing to be generous: one turn's window is as good as another's.
 pub(super) const TURN_S: f64 = 120.0;
 /// A path is corrected when its periapsis is farther than this from the one
-/// asked, m: as far as the orbit made there may be off ([`WITHIN`]), so that
-/// one nearer needs nothing.
+/// asked, m: as far as the orbit made there may be off ([`WITHIN`]).
+/// One nearer is flown on as it is, though it may use up by itself all that
+/// the capture is allowed.
 pub(super) const WORTH_CORRECTING: f64 = 2_000.0;
 /// How far the periapsis at the Mun may be from the plan's, m. What the plan
 /// and the server work out from one path is the same arithmetic of two
@@ -124,7 +125,7 @@ pub(super) fn burn(m: &mut Mission, maneuver: Maneuver) -> Result<Vec<Burn>> {
 /// What a phase has cost, and what it leaves.
 pub(super) fn cost(m: &mut Mission, before: &[f64], budget: f64) -> Result<()> {
     let after = left(m)?;
-    let name = m.phase;
+    let name = m.phase.name();
     let took = before.iter().sum::<f64>() - after.iter().sum::<f64>();
     let burnt: f64 = m.burns.iter().map(|b| b.change).sum();
     m.report.metric(&format!("{name}_took_m_s"), format!("{took:.0}, of it {burnt:.0} in burns; the plan {budget:.0}"));

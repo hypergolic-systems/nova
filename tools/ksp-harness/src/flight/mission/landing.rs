@@ -14,8 +14,9 @@
 
 use super::approach::{self, Lander, Way};
 use super::ascent::left;
-use super::orbit::{burn, cost, mun, no_plan};
+use super::orbit::{burn, cost, mun, no_plan, TURN_S};
 use super::phase::Phase;
+use super::turn::apart;
 use super::{rules, site, Mission};
 use crate::flight::touchdown::{rest_within, Ground, STANDS_S};
 use crate::scenario::Scenario;
@@ -50,9 +51,6 @@ const HOVER: f64 = 500.0;
 /// under its lowest ground (4.2 km down) as far again, so that wherever it
 /// is left for, the path meets the ground, and not at a graze.
 const AIMED_UNDER: f64 = 10_000.0;
-/// The vessel has this long to turn to its burn, s: the pod's wheel turns
-/// it end for end in half of that.
-const TURN_S: f64 = 120.0;
 /// One time to leave the orbit is this share of a round from the next: 5°,
 /// 17 km over the ground, half as far as a braking goes.
 const TRIES: usize = 72;
@@ -107,12 +105,6 @@ fn told(p: Place) -> String {
 fn up(p: Place) -> Vec3d {
     let up = ground::up(p.latitude, p.longitude);
     Vec3d::new(up.x, up.y, up.z)
-}
-
-/// The distance over the ground, m.
-fn apart(radius: f64, a: Place, b: Place) -> f64 {
-    let (a, b) = (up(a), up(b));
-    a.cross(b).norm().atan2(a.dot(b)) * radius
 }
 
 /// Level ground [`ASIDE`] m from under the hover, or why there is none. The
@@ -183,7 +175,7 @@ pub fn landing(m: &mut Mission) -> Result<()> {
     let (_, path) = m.orbit()?;
     let s = m.state()?;
     let expected = approach::way_down(&body, &path, s.ut, &Lander { mass: s.mass, ..ship }, HOVER, |p| m.ground(&mun, p)).map_err(anyhow::Error::msg)?;
-    m.report.metric("way_down_expected", format!("{}; {:.0} m from the one planned", way(&expected), apart(mun.radius, expected.to, planned.to)));
+    m.report.metric("way_down_expected", format!("{}; {:.0} m from the one planned", way(&expected), apart(expected.to, planned.to, mun.radius)));
     m.report.check(expected.is_clear(HOVER), format!("the ground on the way down from here rises {:.0} m, and it comes no nearer than {:.0} m, half the hover's {HOVER} m each", expected.rises, expected.clears))?;
     // From here on whatever is dropped is watched to where it falls.
     let (from, parted) = (s.ut, m.flown.client.separations.len());
@@ -196,7 +188,7 @@ pub fn landing(m: &mut Mission) -> Result<()> {
     let s = m.state()?;
     let hover = Place::under(&body, s.mass_position(), s.ut);
     m.report.metric("braking", format!("{:.0} m/s to a hover {:.1} m up at {:.1} s, {}; never under {:.0} m; {:.0} m/s flown beforehand", had - left(m)?.iter().sum::<f64>(), s.height(), s.ut, told(hover), least.get(), expected.cost));
-    let off = apart(mun.radius, hover, expected.to);
+    let off = apart(hover, expected.to, mun.radius);
     m.report.judge(off <= HOVERS_WITHIN, format!("it hovers {off:.0} m from where the way down was flown to beforehand, at most {HOVERS_WITHIN:.0}"));
     m.report.judge(least.get() >= HOVER / 2.0, format!("on the way it came no nearer the ground than {:.0} m, at least half the hover's {HOVER} m", least.get()));
 
@@ -212,7 +204,7 @@ pub fn landing(m: &mut Mission) -> Result<()> {
         m.report.metric("stage_dropped", format!("at {:.1} s, {HOVER} m up, with {had:.0} m/s left in it", s.ut));
     }
     m.legs_out()?;
-    m.report.metric("site", format!("{}, {:.0} m from the hover, {:.0} m high", told(to), apart(mun.radius, to, hover), m.ground(&mun, to)));
+    m.report.metric("site", format!("{}, {:.0} m from the hover, {:.0} m high", told(to), apart(to, hover, mun.radius), m.ground(&mun, to)));
     let limits = Limits { max_lean: LEAN.to_radians(), sideways_speed: ACROSS, descent_speed: DOWN, ..Limits::default() };
     m.fly(vec![Program::Translate { to }], limits)?;
     let legs = m.legs()?;
@@ -344,11 +336,11 @@ mod tests {
                 Ok(to) => {
                     found += 1;
                     assert!(level(to), "{to:?} is not level");
-                    let off = apart(radius, to, hover);
+                    let off = apart(to, hover, radius);
                     assert!((ASIDE - REACH - 1.0..ASIDE + REACH + 1.0).contains(&off), "{off} m from beneath the hover");
                     let west = hover.offset(radius, -ASIDE, 0.0);
                     if level(west) {
-                        assert!(apart(radius, to, west) < 0.01, "there is level ground the way it came");
+                        assert!(apart(to, west, radius) < 0.01, "there is level ground the way it came");
                     }
                 }
                 Err(why) => {

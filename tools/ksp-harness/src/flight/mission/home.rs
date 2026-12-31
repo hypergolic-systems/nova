@@ -354,7 +354,7 @@ fn down(m: &mut Mission) -> Result<Down> {
     let fired: Vec<_> = m.flown.client.active().context("no vessel is flown")?.parts.iter().filter(|p| stages[0].parts.contains(&p.id)).collect();
     let impulse: f64 = fired.iter().filter_map(|p| m.catalog.part(&p.name)?.decoupler.as_ref()).map(|d| d.ejection_impulse).sum();
     let parted = m.flown.client.separations.len();
-    m.client().stage()?;
+    m.fire()?;
     // The lander's foot is not the pod's, whose height is its root part's, as
     // the server has it for the parachute.
     m.foot = None;
@@ -421,7 +421,7 @@ fn down(m: &mut Mission) -> Result<Down> {
             said = s.ut - alone + 20.0;
         }
         if armed.is_none() && m.in_air()? && speed < ARMED_UNDER {
-            m.client().stage()?;
+            m.fire()?;
             armed = Some(format!("{:.1} km up at {speed:.0} m/s, {:.1} kPa", height / 1e3, q / 1e3));
         }
         // Torn off, it is another vessel's, and has no more to say here.
