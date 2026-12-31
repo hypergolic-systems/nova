@@ -216,10 +216,22 @@ impl Report {
         self.checks.push((ok, what.as_ref().to_string()));
     }
 
+    /// Take in what `other` measured and judged, a flight beside this one,
+    /// as `name`'s.
+    pub fn take_in(&mut self, name: &str, other: Report) {
+        self.metrics.extend(other.metrics.into_iter().map(|(k, v)| (format!("{name}_{k}"), v)));
+        self.checks.extend(other.checks.into_iter().map(|(ok, what)| (ok, format!("{name}: {what}"))));
+    }
+
+    /// Whether everything judged so far holds.
+    pub fn holds(&self) -> bool {
+        self.checks.iter().all(|(ok, _)| *ok)
+    }
+
     fn outcome(&self, result: &Result<()>) -> Outcome {
         match result {
             Err(_) => Outcome::Broke,
-            Ok(()) if self.checks.iter().all(|(ok, _)| *ok) => Outcome::Held,
+            Ok(()) if self.holds() => Outcome::Held,
             Ok(()) => Outcome::Judged,
         }
     }

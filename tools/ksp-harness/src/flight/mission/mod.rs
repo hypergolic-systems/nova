@@ -14,6 +14,7 @@
 pub mod approach;
 pub mod ascent;
 pub mod foot;
+pub mod home;
 pub mod judge;
 pub mod landing;
 pub mod orbit;
@@ -21,6 +22,7 @@ pub mod phase;
 pub mod proof;
 pub mod rules;
 pub mod site;
+pub mod turn;
 
 use super::lockstep::{extracted_nodes, Lockstep};
 use super::{Link, Replayed};
@@ -53,8 +55,8 @@ use std::time::Instant;
 /// How a phase is flown, from a world it can begin in.
 type Fly = fn(&mut Mission) -> Result<()>;
 
-/// The phases written so far, in the order they are flown.
-const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent), (Phase::Transfer, orbit::transfer), (Phase::Capture, orbit::capture), (Phase::Landing, landing::landing), (Phase::Stay, landing::stay)];
+/// Every phase, in the order they are flown.
+const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent), (Phase::Transfer, orbit::transfer), (Phase::Capture, orbit::capture), (Phase::Landing, landing::landing), (Phase::Stay, landing::stay), (Phase::Return, home::back), (Phase::Home, home::home)];
 
 /// Which tick after a state's the command that answers it is for, for a
 /// player's KSP on the same machine as its server; it acts in the step that
@@ -213,8 +215,12 @@ impl<'a> Mission<'a> {
 
     /// Ask for the legs out. They take seconds, and it flies on meanwhile.
     fn legs_out(&mut self) -> Result<()> {
+        self.set_legs(true)
+    }
+
+    fn set_legs(&mut self, extended: bool) -> Result<()> {
         let vessel = self.vessel();
-        self.client().command_ok(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended: true }))?;
+        self.client().command_ok(cp::command::Op::SetLegs(cp::SetLegs { vessel, extended }))?;
         self.foot = None;
         Ok(())
     }
@@ -648,18 +654,18 @@ impl<'a> Mission<'a> {
         self.see_charge(&mut power)?;
         let (ok, what) = judge::battery(&self.charge);
         self.report.judge(ok, what);
-        let again = if judge::slow(&self.took).is_empty() { Vec::new() } else { self.took_again()? };
+        let again = if judge::slow(&self.took).is_empty() { Vec::new() } else { self.again("a tick was slow")?.0 };
         let (ok, what) = judge::ticks(&self.took, &again);
         self.report.judge(ok, what);
         Ok(())
     }
 
     /// The flight's journal so far fed to a core of this program's own: each
-    /// tick's UT, and how long its inputs took it, s. The same work without
-    /// the network and at another moment, so that what the machine did then
-    /// is not taken for the server's doing.
-    fn took_again(&self) -> Result<Vec<(f64, f64)>> {
-        self.report.step("  a tick was slow: the flight's journal, run again");
+    /// tick's UT, and how long its inputs took it, s; and its last snapshot.
+    /// The same work without the network and at another moment, so that what
+    /// the machine did then is not taken for the server's doing.
+    fn again(&self, why: &str) -> Result<(Vec<(f64, f64)>, Option<rp::Snapshot>)> {
+        self.report.step(format!("  {why}: the flight's journal, run again"));
         // Its last records may still be on their way to the disk.
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let journal = super::newest(&self.flown.data().join("journal"), "nvj")?;
@@ -673,12 +679,10 @@ impl<'a> Mission<'a> {
         let mut replay = Replay::open(records, recorded_config(&config, out.clone())).map_err(anyhow::Error::msg)?;
         // A server's own number: one per core.
         replay.core_mut().set_sim_workers(0);
-        let mut took: Vec<(f64, f64)> = Vec::new();
+        let (mut took, mut last): (Vec<(f64, f64)>, _) = (Vec::new(), None);
         loop {
             let started = Instant::now();
-            if replay.step().is_none() {
-                break;
-            }
+            let Some(mut out) = replay.step() else { break };
             let s = started.elapsed().as_secs_f64();
             // What came between two ticks counts with the one before it.
             let ut = replay.core().ut();
@@ -686,9 +690,18 @@ impl<'a> Mission<'a> {
                 Some(last) if last.0 == ut => last.1 += s,
                 _ => took.push((ut, s)),
             }
+            last = out.realtime.pop().or(last);
         }
         std::fs::remove_dir_all(&out)?;
-        Ok(took)
+        Ok((took, last))
+    }
+
+    /// Judge that the flight's journal replays to the end the flight has now.
+    fn replays(&mut self) -> Result<()> {
+        let last = self.again("where it ends")?.1;
+        let (ok, what) = judge::replayed(self.snapshot()?, last.as_ref());
+        self.report.judge(ok, what);
+        Ok(())
     }
 
     /// Save the world as `name`, load it in another server, and judge that it

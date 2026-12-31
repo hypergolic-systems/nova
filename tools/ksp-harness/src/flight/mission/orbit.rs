@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context, Result};
 use nova_autopilot::moon::{self, Crossing, Moon};
 use nova_autopilot::plan::{self, Maneuver, PlanError};
 use nova_autopilot::{Limits, Program};
+use nova_proto::topics as tp;
 use nova_server::crafts::MUN_ROCKET;
 use nova_sim::kepler;
 use nova_sim::orbit::OrbitalElements;
@@ -37,17 +38,17 @@ const UP: f64 = 30_000.0;
 /// moment one is planned for. The pod's wheel alone turns the whole rocket
 /// end for end in about a minute, and a burn's first half is ten seconds. It
 /// costs nothing to be generous: one turn's window is as good as another's.
-const TURN_S: f64 = 120.0;
+pub(super) const TURN_S: f64 = 120.0;
 /// A path is corrected when its periapsis is farther than this from the one
 /// asked, m: as far as the orbit made there may be off ([`WITHIN`]), so that
 /// one nearer needs nothing.
-const WORTH_CORRECTING: f64 = 2_000.0;
+pub(super) const WORTH_CORRECTING: f64 = 2_000.0;
 /// How far the periapsis at the Mun may be from the plan's, m. What the plan
 /// and the server work out from one path is the same arithmetic of two
 /// conics, and differs by metres. What a corrected path is off by is the end
 /// of its burn, cut to 0.02 m/s: a third of this, at the 15 km a m/s moves
 /// it from halfway.
-const AGREES: f64 = 1_000.0;
+pub(super) const AGREES: f64 = 1_000.0;
 /// How far either apsis of the orbit of the Mun may be off, m. A corrected
 /// path came within [`AGREES`], which leaves the burn 1 km, or 0.6 m/s at the
 /// 1.7 km a m/s moves the far side by: taken as given in an instant, it is
@@ -56,7 +57,7 @@ const AGREES: f64 = 1_000.0;
 /// no correction may use up all of this by itself ([`WORTH_CORRECTING`]):
 /// then the capture can fail for it, and the transfer says how far off it
 /// was.
-const WITHIN: f64 = 2_000.0;
+pub(super) const WITHIN: f64 = 2_000.0;
 /// How much of a maneuver may be left or given over when its burn is cut, m/s:
 /// what `nova-autopilot` ends a burn at.
 const CUT: f64 = 0.02;
@@ -74,9 +75,18 @@ pub(super) fn no_plan(what: &'static str) -> impl Fn(PlanError) -> anyhow::Error
     move |e| anyhow!("no {what}: {e:?}")
 }
 
-/// The Mun as the server has it.
+/// A body as the server has it.
+pub(super) fn body(m: &Mission, name: &str) -> Result<nova_sim::Body> {
+    m.bodies.bodies().iter().find(|b| b.name == name).cloned().with_context(|| format!("there is no {name}"))
+}
+
 pub(super) fn mun(m: &Mission) -> Result<nova_sim::Body> {
-    m.bodies.bodies().iter().find(|b| b.name == "Mun").cloned().context("there is no Mun")
+    body(m, "Mun")
+}
+
+/// The Mun as planning sees it.
+pub(super) fn as_moon(mun: &nova_sim::Body) -> Result<Moon> {
+    Ok(Moon { mu: mun.mu, sphere: mun.soi_radius, orbit: mun.orbit.context("the Mun has no orbit")? })
 }
 
 /// The most `burns` fall short of their maneuver, at `ut`, by taking their
@@ -84,20 +94,20 @@ pub(super) fn mun(m: &Mission) -> Result<nova_sim::Body> {
 /// `turning` rad/s, so what is given `t` s from the maneuver's moment is off
 /// the path by the angle `turning * t`, and lost to it by 1 less its cosine.
 /// Each burn is counted as given at its own farthest from that moment.
-fn spread_loss(burns: &[Burn], ut: f64, turning: f64) -> f64 {
+pub(super) fn spread_loss(burns: &[Burn], ut: f64, turning: f64) -> f64 {
     burns.iter().map(|b| b.change * (1.0 - (turning * (ut - b.from).abs().max((b.to - ut).abs())).cos())).sum()
 }
 
 /// A burn left the vessel `short` m/s of its maneuver: at most what its
 /// spread can lose, and never over it but by the cut, for spreading a burn
 /// gains nothing.
-fn fell_short(short: f64, spread: f64) -> (bool, String) {
+pub(super) fn fell_short(short: f64, spread: f64) -> (bool, String) {
     ((-CUT..=spread + CUT).contains(&short), format!("the burn left the vessel {short:.2} m/s short of its maneuver: at most the {spread:.2} its spread can lose, and none over, to {CUT} m/s"))
 }
 
 /// How much slower a vessel on `now` is than on `planned`, m/s, both at the
 /// distance `r` from the body.
-fn slower(mu: f64, planned: &OrbitalElements, now: &OrbitalElements, r: f64) -> f64 {
+pub(super) fn slower(mu: f64, planned: &OrbitalElements, now: &OrbitalElements, r: f64) -> f64 {
     let speed = |o: &OrbitalElements| (mu * (2.0 / r - 1.0 / o.semi_major_axis)).sqrt();
     speed(planned) - speed(now)
 }
@@ -125,27 +135,46 @@ pub(super) fn cost(m: &mut Mission, before: &[f64], budget: f64) -> Result<()> {
     Ok(())
 }
 
-/// Judge the server's own account of the path to the Mun against the plan's,
-/// of the same path; give the server's periapsis there, from the centre.
-fn compare(m: &mut Mission, moon: &Moon, mun: &nova_sim::Body, when: &str) -> Result<Option<f64>> {
+/// Judge the server's own account of the path over the edge of the Mun's
+/// sphere, `way` across it and so to body `to`, against the plan's of the
+/// same path; give the server's of the stretch there.
+pub(super) fn compare(m: &mut Mission, moon: &Moon, way: Crossing, to: &nova_sim::Body, when: &str) -> Result<Option<tp::OrbitPatch>> {
     let path = m.foretold()?;
-    let (ut, mu, (_, orbit)) = (m.ut()?, m.motion()?.1.mu, m.orbit()?);
-    let ours = moon::periapsis_after(mu, &orbit, moon, Crossing::Into, ut).map_err(no_plan("way to the Mun"))?;
+    let (ut, mu, (_, orbit)) = (m.ut()?, body(m, "Kerbin")?.mu, m.orbit()?);
+    let ours = moon::periapsis_after(mu, &orbit, moon, way, ut).map_err(no_plan("way across the edge"))?;
     // One that passes the sphere by has a nearest point and no periapsis.
-    let planned = ours.ut.map(|_| ours.periapsis - mun.radius);
-    let (ok, what) = judge::passage(&path, mun.id.0, planned, AGREES);
+    let planned = ours.ut.map(|_| ours.periapsis - to.radius);
+    let end = match way {
+        Crossing::Into => tp::PatchEnd::Encounter,
+        Crossing::OutOf => tp::PatchEnd::Escape,
+    };
+    let (ok, what) = judge::passage(&path, end, to.id.0, planned, AGREES);
     m.report.judge(ok, format!("{when}, {what}"));
-    if let (Some(edge), Some(ours)) = (judge::passes(&path, mun.id.0).map(|p| p.start_ut), ours.ut) {
+    let there = judge::passes(&path, end, to.id.0).copied();
+    if let (Some(edge), Some(ours)) = (there.map(|p| p.start_ut), ours.ut) {
         m.report.metric(&format!("{}_edge_s", when.replace(' ', "_")), format!("{edge:.3} by the server, {ours:.3} by the plan"));
     }
-    Ok(judge::passes(&path, mun.id.0).map(|p| p.periapsis + mun.radius))
+    Ok(there)
+}
+
+/// Coast over the edge of a sphere, onto the stretch `there` the server
+/// foretold at body `to`, and judge that the vessel comes onto it.
+pub(super) fn cross(m: &mut Mission, there: &tp::OrbitPatch, to: &nova_sim::Body) -> Result<()> {
+    m.coast(there.start_ut + PAST_EDGE_S)?;
+    // Before any program is given a state.
+    let (body, now) = m.orbit()?;
+    m.report.check(body == to.id.0, format!("{:.0} s after the edge the vessel is at {}, body {body}", m.ut()? - there.start_ut, to.name))?;
+    let off = kepler::periapsis(&now) - to.radius - there.periapsis;
+    m.report.judge(off.abs() <= AGREES, format!("the vessel came over the edge onto the path foretold: its periapsis is {off:.2} m from it"));
+    m.report.judge(m.crossed >= rules::SLOWEST_ON_RAILS, format!("the server crossed the edge on rails, at {}x", m.crossed));
+    Ok(())
 }
 
 pub fn transfer(m: &mut Mission) -> Result<()> {
     m.begin(Phase::Transfer)?;
     let before = left(m)?;
     let (mu, mun) = (m.motion()?.1.mu, mun(m)?);
-    let moon = Moon { mu: mun.mu, sphere: mun.soi_radius, orbit: mun.orbit.context("the Mun has no orbit")? };
+    let moon = as_moon(&mun)?;
     let asked = mun.radius + UP;
 
     let (_, from) = m.orbit()?;
@@ -168,16 +197,16 @@ pub fn transfer(m: &mut Mission) -> Result<()> {
 
     // Once, halfway in time: late enough that the burn's error is known for
     // what it is, early enough that a few m/s put it right.
-    let comes = compare(m, &moon, &mun, "after the burn")?;
-    if let Some(off) = comes.map(|p| p - asked).filter(|off| off.abs() <= WORTH_CORRECTING) {
+    let comes = compare(m, &moon, Crossing::Into, &mun, "after the burn")?;
+    if let Some(off) = comes.map(|p| p.periapsis - UP).filter(|off| off.abs() <= WORTH_CORRECTING) {
         m.report.metric("correction_m_s", format!("none: the periapsis is off by {off:.0} m, under {:.1} km", WORTH_CORRECTING / 1e3));
     } else {
         let (_, on) = m.orbit()?;
         let fix = moon::correct(mu, &on, &moon, asked, (maneuver.ut + edge) / 2.0).map_err(no_plan("correction"))?;
         m.report.metric("correction_m_s", format!("{:.2} at {:.1} s", fix.size(), fix.ut));
         burn(m, fix)?;
-        let comes = compare(m, &moon, &mun, "after the correction")?;
-        let off = comes.map_or(f64::INFINITY, |p| p - asked);
+        let comes = compare(m, &moon, Crossing::Into, &mun, "after the correction")?;
+        let off = comes.map_or(f64::INFINITY, |p| p.periapsis - UP);
         m.report.judge(off.abs() <= AGREES, format!("one correction brings the periapsis to {:.0} km over the Mun within {:.1} km: off by {off:.0} m", UP / 1e3, AGREES / 1e3));
     }
     cost(m, &before, TRANSFER_BUDGET)?;
@@ -193,14 +222,8 @@ pub fn capture(m: &mut Mission) -> Result<()> {
     // Begun from a save it may be inside the sphere already.
     if m.motion()?.1.id != mun.id {
         let path = m.foretold()?;
-        let there = *judge::passes(&path, mun.id.0).context("the server's path does not come to the Mun")?;
-        m.coast(there.start_ut + PAST_EDGE_S)?;
-        // Before any program is given a state.
-        let (body, now) = m.orbit()?;
-        m.report.check(body == mun.id.0, format!("{:.0} s after the edge the vessel is at the Mun, body {body}", m.ut()? - there.start_ut))?;
-        let off = kepler::periapsis(&now) - mun.radius - there.periapsis;
-        m.report.judge(off.abs() <= AGREES, format!("the vessel came over the edge onto the path foretold: its periapsis is {off:.2} m from it"));
-        m.report.judge(m.crossed >= rules::SLOWEST_ON_RAILS, format!("the server crossed the edge on rails, at {}x", m.crossed));
+        let there = *judge::passes(&path, tp::PatchEnd::Encounter, mun.id.0).context("the server's path does not come to the Mun")?;
+        cross(m, &there, &mun)?;
     }
     let (_, path) = m.orbit()?;
     let ut = m.ut()?;

@@ -1,5 +1,6 @@
-//! The way down from an orbit, flown beforehand: [`Program::Brake`] by its
-//! own guidance, on a point that thrusts exactly where and as hard as it is
+//! The way down from an orbit ([`way_down`]) and up to one ([`way_up`]),
+//! flown beforehand: [`Program::Brake`] or [`Program::Ascend`] by its own
+//! guidance, on a point that thrusts exactly where and as hard as it is
 //! asked to, over the ground there will be. It says where the way ends and
 //! what it passes over, which the program itself does not know as it flies.
 //! Pure.
@@ -55,27 +56,26 @@ const STEP_S: f64 = 0.1;
 /// nearer its end after this long is not coming down, s.
 const LONGEST_S: f64 = 1_000.0;
 
-/// Fly [`Program::Brake`] to `height` from `orbit`, which `lander` is on at
-/// `from` (UT), over `ground` (m above the body's radius). The error says
-/// why it does not end in a hover.
-pub fn way_down(body: &Body, orbit: &OrbitalElements, from: f64, lander: &Lander, height: f64, ground: impl Fn(Place) -> f64) -> Result<Way, String> {
-    let mut guidance = Guidance::new(vec![Program::Brake { height }], Limits::default());
-    let vector = |a: [f64; 3]| Vec3d::new(a[0], a[1], a[2]);
-    let on_orbit = |ut| kepler::state_at(body.mu, orbit, ut).map(|(r, v)| (vector(r), vector(v))).ok_or("there is no such orbit");
-    let (mut ut, mut mass) = (from, lander.mass);
-    let (mut at, mut v) = on_orbit(ut)?;
-    let mut points = v.normalize() * -1.0;
-    let mut way = Way { brakes: f64::NAN, from: f64::NAN, to: Place::under(body, at, ut), ends: ut, cost: 0.0, rises: 0.0, clears: f64::INFINITY };
-    let mut lowest = f64::INFINITY;
-    loop {
-        way.to = Place::under(body, at, ut);
-        let beneath = ground(way.to);
-        let state = VesselState {
-            ut,
+/// The vessel as a point, and the way it points.
+struct Point {
+    ut: f64,
+    mass: f64,
+    at: Vec3d,
+    v: Vec3d,
+    points: Vec3d,
+}
+
+impl Point {
+    /// What the guidance is told of it, over ground `beneath` m above the
+    /// body's radius.
+    fn state(&self, body: &Body, lander: &Lander, beneath: f64) -> VesselState {
+        let mass = self.mass;
+        VesselState {
+            ut: self.ut,
             body: *body,
-            position: at,
-            velocity: v,
-            rotation: turned_to(points),
+            position: self.at,
+            velocity: self.v,
+            rotation: turned_to(self.points),
             angular_velocity: Vec3d::ZERO,
             mass,
             centre_of_mass: Vec3d::ZERO,
@@ -86,8 +86,42 @@ pub fn way_down(body: &Body, orbit: &OrbitalElements, from: f64, lander: &Lander
             foot: Vec3d::new(0.0, 0.0, -lander.stands),
             ground: beneath,
             contact: false,
-        };
-        let up = state.height();
+        }
+    }
+
+    /// Go on for [`STEP_S`] as `aim` asks. The change of velocity given, m/s.
+    fn step(&mut self, body: &Body, lander: &Lander, aim: Aim) -> f64 {
+        let mut push = 0.0;
+        if let Aim::Thrust { direction, newtons, .. } = aim {
+            (self.points, push) = (direction, newtons.clamp(0.0, lander.thrust) / self.mass);
+        }
+        let points = self.points;
+        let pull = |at: Vec3d| body.gravity(at) + points * push;
+        let half = self.v + pull(self.at) * (STEP_S / 2.0);
+        self.at += half * STEP_S;
+        self.v = half + pull(self.at) * (STEP_S / 2.0);
+        self.mass *= (-push * STEP_S / lander.exhaust_velocity).exp();
+        self.ut += STEP_S;
+        push * STEP_S
+    }
+}
+
+/// Fly [`Program::Brake`] to `height` from `orbit`, which `lander` is on at
+/// `from` (UT), over `ground` (m above the body's radius). The error says
+/// why it does not end in a hover.
+pub fn way_down(body: &Body, orbit: &OrbitalElements, from: f64, lander: &Lander, height: f64, ground: impl Fn(Place) -> f64) -> Result<Way, String> {
+    let mut guidance = Guidance::new(vec![Program::Brake { height }], Limits::default());
+    let vector = |a: [f64; 3]| Vec3d::new(a[0], a[1], a[2]);
+    let on_orbit = |ut| kepler::state_at(body.mu, orbit, ut).map(|(r, v)| (vector(r), vector(v))).ok_or("there is no such orbit");
+    let (at, v) = on_orbit(from)?;
+    let mut p = Point { ut: from, mass: lander.mass, at, v, points: v.normalize() * -1.0 };
+    let mut way = Way { brakes: f64::NAN, from: f64::NAN, to: Place::under(body, at, from), ends: from, cost: 0.0, rises: 0.0, clears: f64::INFINITY };
+    let mut lowest = f64::INFINITY;
+    loop {
+        way.to = Place::under(body, p.at, p.ut);
+        let beneath = ground(way.to);
+        let state = p.state(body, lander, beneath);
+        let (up, ut) = (state.height(), p.ut);
         if up <= 0.0 {
             return Err(format!("it meets the ground at {ut:.0} s, {:.0} m/s fast", state.ground_velocity().norm()));
         }
@@ -103,9 +137,9 @@ pub fn way_down(body: &Body, orbit: &OrbitalElements, from: f64, lander: &Lander
         }
         if let Doing::Waiting { burn_at } = status.doing {
             // Halfway there and looked at again, as the runner warps to it.
-            ut += ((burn_at - ut) / 2.0).max(STEP_S);
-            (at, v) = on_orbit(ut)?;
-            points = v.normalize() * -1.0;
+            p.ut += ((burn_at - ut) / 2.0).max(STEP_S);
+            (p.at, p.v) = on_orbit(p.ut)?;
+            p.points = p.v.normalize() * -1.0;
             continue;
         }
         if way.brakes.is_nan() {
@@ -116,17 +150,75 @@ pub fn way_down(body: &Body, orbit: &OrbitalElements, from: f64, lander: &Lander
         }
         lowest = lowest.min(beneath);
         way.rises = way.rises.max(beneath - lowest);
-        let mut push = 0.0;
-        if let Aim::Thrust { direction, newtons, .. } = aim {
-            (points, push) = (direction, newtons.clamp(0.0, lander.thrust) / mass);
+        way.cost += p.step(body, lander, aim);
+    }
+}
+
+/// A way up, to where it stops rising.
+#[derive(Clone, Copy, Debug)]
+pub struct Up {
+    /// When the engine is cut.
+    pub cut: f64,
+    /// The propellant it takes to there, m/s.
+    pub cost: f64,
+    /// The most the ground beneath rises over where the vessel stood, as a
+    /// share of how far the vessel has risen by then ([`share_risen`]).
+    pub rises: f64,
+}
+
+impl Up {
+    /// Whether the ground leaves the vessel room: it takes up no more than
+    /// half of the vessel's height, and the vessel may fly lower than was
+    /// flown here by the other half.
+    pub fn is_clear(&self) -> bool {
+        self.rises <= 0.5
+    }
+}
+
+/// How far the ground under `s` rises over `stood` (the ground it left, m
+/// above the body's radius), as a share of how far the vessel's foot has
+/// risen over the same: 0 over ground no higher, 1 at the ground.
+pub fn share_risen(s: &VesselState, stood: f64) -> f64 {
+    let ground = s.ground - stood;
+    if ground <= 0.0 { 0.0 } else { ground / (s.height() + ground) }
+}
+
+/// Fly [`Program::Ascend`] with no air, to `apoapsis` in the plane of
+/// `inclination`, from standing at `from` at `ut`, over `ground` (m above the
+/// body's radius), and on to the top of the coast after it. The error says
+/// why it does not get there.
+pub fn way_up(body: &Body, from: Place, ut: f64, lander: &Lander, apoapsis: f64, inclination: f64, ground: impl Fn(Place) -> f64) -> Result<Up, String> {
+    let mut guidance = Guidance::new(vec![Program::Ascend { apoapsis, air: 0.0, inclination }], Limits::default());
+    let (up, stood) = (from.direction(body, ut), ground(from));
+    let at = up * (body.radius + stood + lander.stands);
+    let mut p = Point { ut, mass: lander.mass, at, v: body.ground_velocity(at), points: up };
+    let mut way = Up { cut: f64::NAN, cost: 0.0, rises: 0.0 };
+    // The way to the top is less than half of an orbit lower, and so
+    // quicker, than the round one there.
+    let longest = std::f64::consts::TAU * (apoapsis.powi(3) / body.mu).sqrt();
+    loop {
+        if p.ut - ut > longest {
+            return Err(format!("it does not come to a top within {longest:.0} s"));
         }
-        let pull = |at: Vec3d| body.gravity(at) + points * push;
-        let half = v + pull(at) * (STEP_S / 2.0);
-        at += half * STEP_S;
-        v = half + pull(at) * (STEP_S / 2.0);
-        mass *= (-push * STEP_S / lander.exhaust_velocity).exp();
-        way.cost += push * STEP_S;
-        ut += STEP_S;
+        let state = p.state(body, lander, ground(Place::under(body, p.at, p.ut)));
+        // It stands on the ground to begin with.
+        if p.ut > ut && state.height() <= 0.0 {
+            return Err(format!("it meets the ground {:.0} s on, {:.0} m/s fast", p.ut - ut, state.ground_velocity().norm()));
+        }
+        way.rises = way.rises.max(share_risen(&state, stood));
+        let mut aim = Aim::HandsOff;
+        if way.cut.is_nan() {
+            aim = guidance.step(&state, &state);
+            if let Some(fault) = guidance.status().fault {
+                return Err(format!("{fault:?} {:.0} s on", p.ut - ut));
+            }
+            if guidance.status().finished {
+                way.cut = p.ut;
+            }
+        } else if p.at.dot(p.v) <= 0.0 {
+            return Ok(way);
+        }
+        way.cost += p.step(body, lander, aim);
     }
 }
 
@@ -200,6 +292,55 @@ mod tests {
             let before = down(5.0, step(-2.0, -0.5, m)).unwrap();
             assert_eq!(before.rises, 0.0, "{before:?}");
         }
+    }
+
+    /// Up to 20 km over the Mun from its equator, eastward unless said.
+    fn up(inclination: f64, ground: impl Fn(Place) -> f64) -> Result<Up, String> {
+        let body = falling().0;
+        way_up(&body, Place { latitude: 0.0, longitude: 0.0 }, 0.0, &Lander { mass: 3_000.0, thrust: 60_000.0, ..lander(0.0) }, body.radius + 20_000.0, inclination, ground)
+    }
+
+    #[test]
+    fn over_level_ground_the_way_up_is_clear_and_costs_what_it_must() {
+        for high in [0.0, 1_300.0, -1_300.0] {
+            let way = up(0.0, |_| high).unwrap();
+            assert_eq!(way.rises, 0.0);
+            assert!(way.is_clear());
+            // To come up to 20 km takes least straight up and most level, an
+            // ellipse's speed at its lowest point; and its weight on top for
+            // as long as it burns.
+            let body = falling().0;
+            let (low, top) = (body.radius + high, body.radius + 20_000.0);
+            let straight = (2.0 * body.mu * (1.0 / low - 1.0 / top)).sqrt();
+            let level = (2.0 * body.mu * top / (low * (low + top))).sqrt();
+            assert!(way.cost > straight && way.cost < level + body.mu / (low * low) * way.cut, "{straight} {way:?} {level}");
+        }
+    }
+
+    /// A ridge across the way: how high it may be grows with how far off it
+    /// is, and one that is on the other side is no matter.
+    #[test]
+    fn a_ridge_in_the_way_up_counts_by_the_height_it_is_passed_at() {
+        let ridge = |from: f64, m: f64| move |p: Place| if (from..from + 2.0).contains(&p.longitude.to_degrees()) { m } else { 0.0 };
+        let near = up(0.0, ridge(2.0, 500.0)).unwrap();
+        assert!(near.rises > 0.0 && near.rises < 1.0, "{near:?}");
+        // The lowest pass is where the ridge begins, and twice the ridge
+        // takes up twice the share.
+        let twice = up(0.0, ridge(2.0, 1_000.0)).unwrap();
+        assert!((twice.rises - 2.0 * near.rises).abs() < 0.01, "{near:?} {twice:?}");
+        let far = up(0.0, ridge(20.0, 500.0)).unwrap();
+        assert!(far.rises < near.rises, "{far:?} {near:?}");
+        let west = up(std::f64::consts::PI, ridge(2.0, 500.0)).unwrap();
+        assert_eq!(west.rises, 0.0);
+        assert!(up(0.0, ridge(0.5, 15_000.0)).is_err(), "into a wall");
+    }
+
+    /// An engine that is past the speed of escape before it can be cut.
+    #[test]
+    fn a_way_up_that_never_comes_to_a_top_is_none() {
+        let body = falling().0;
+        let strong = Lander { mass: 3_000.0, thrust: 3_000.0 * 50_000.0, ..lander(0.0) };
+        assert!(way_up(&body, Place { latitude: 0.0, longitude: 0.0 }, 0.0, &strong, body.radius + 20_000.0, 0.0, |_| 0.0).is_err());
     }
 
     #[test]

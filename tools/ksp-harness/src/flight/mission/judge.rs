@@ -4,7 +4,7 @@
 //! it ([`crate::scenario::Report::judge`]).
 
 use nova_autopilot::Vec3d;
-use nova_proto::topics as tp;
+use nova_proto::{realtime as rp, topics as tp};
 use nova_sim::kepler;
 use nova_sim::orbit::OrbitalElements;
 use std::collections::BTreeSet;
@@ -95,16 +95,17 @@ pub fn propellant(b: &Burn) -> (bool, String) {
 }
 
 /// The stretch at `body` of a path of the server's that comes there before
-/// anything else.
-pub fn passes(path: &[tp::OrbitPatch], body: u32) -> Option<&tp::OrbitPatch> {
+/// anything else, by the `end` of where it is now: an encounter with a moon,
+/// or an escape from one.
+pub fn passes(path: &[tp::OrbitPatch], end: tp::PatchEnd, body: u32) -> Option<&tp::OrbitPatch> {
     let [now, next, ..] = path else { return None };
-    (now.end() == tp::PatchEnd::Encounter && now.next_body == body && next.body == body).then_some(next)
+    (now.end() == end && now.next_body == body && next.body == body).then_some(next)
 }
 
 /// The server's path comes to `body`, with the periapsis `planned` there, m
 /// over the body's radius.
-pub fn passage(path: &[tp::OrbitPatch], body: u32, planned: Option<f64>, within: f64) -> (bool, String) {
-    match (passes(path, body), planned) {
+pub fn passage(path: &[tp::OrbitPatch], end: tp::PatchEnd, body: u32, planned: Option<f64>, within: f64) -> (bool, String) {
+    match (passes(path, end, body), planned) {
         (Some(p), Some(planned)) => (
             (p.periapsis - planned).abs() <= within,
             format!("the server's path comes to body {body} {:.3} km up, the plan's of the same path {:.3} km, within {:.1} km", p.periapsis / 1e3, planned / 1e3, within / 1e3),
@@ -200,6 +201,97 @@ pub fn ticks(took: &[(f64, f64)], again: &[(f64, f64)]) -> (bool, String) {
     (stalls.is_empty(), what)
 }
 
+/// A vessel left alone is at `ut` where its orbit `path` has it, and goes as
+/// that has it go: its place `within` m of it, its velocity `astray` m/s.
+pub fn followed(mu: f64, path: &OrbitalElements, ut: f64, (at, velocity): (Vec3d, Vec3d), (within, astray): (f64, f64)) -> (bool, String) {
+    let Some((r, v)) = kepler::state_at(mu, path, ut) else { return (false, format!("its path has no place at {ut:.1} s")) };
+    let vector = |a: [f64; 3]| Vec3d::new(a[0], a[1], a[2]);
+    let (off, other) = ((at - vector(r)).norm(), (velocity - vector(v)).norm());
+    (
+        off <= within && other <= astray,
+        format!(
+            "at {ut:.1} s it is where its path has it and as fast: {off:.0} m off, at most {within:.0}, and {other:.2} m/s, at most {astray:.2}, at {:.0} m/s for {:.0}",
+            velocity.norm(),
+            vector(v).norm()
+        ),
+    )
+}
+
+/// An orbit begun over `latitude` goes round in the inclination `chosen`, to
+/// `within`: in the flattest there is from there, where that is steeper. All
+/// in rad.
+pub fn went_round(flown: &OrbitalElements, chosen: f64, latitude: f64, within: f64) -> (bool, String) {
+    let flattest = latitude.abs();
+    let chosen = chosen.clamp(flattest, std::f64::consts::PI - flattest);
+    let ok = (flown.inclination - chosen).abs() <= within;
+    (ok, format!("the orbit is inclined {:.2} degrees, chosen {:.2}, within {:.1}", flown.inclination.to_degrees(), chosen.to_degrees(), within.to_degrees()))
+}
+
+/// Two vessels of `masses` kg, parted `seconds` ago by a push of `impulse`
+/// N s on each, are as far apart as that must have put them by now; `off` is
+/// how far, m, where both are seen. The body they fall round draws two near
+/// each other together by no more than `turning`² (rad/s, its μ over their
+/// distance cubed, the greatest on the way) for each metre between them: at
+/// the least they are the sine of the angle that makes apart, not the angle.
+pub fn parted(off: Option<f64>, impulse: f64, masses: (f64, f64), seconds: f64, turning: f64) -> (bool, String) {
+    let speed = impulse / masses.0 + impulse / masses.1;
+    let angle = (turning * seconds).min(std::f64::consts::FRAC_PI_2);
+    let least = speed * if angle > 0.0 { angle.sin() / turning } else { seconds };
+    let what = off.map_or("the other is not to be seen".to_string(), |d| format!("the other is {d:.0} m off"));
+    (off.is_some_and(|d| d >= least), format!("{what}, {seconds:.0} s after they were pushed apart at {speed:.2} m/s: at least {least:.0} m"))
+}
+
+/// The pilot can bear what was felt: `most` g at most, under `bears`. In
+/// air something is always felt.
+pub fn borne(most: f64, bears: f64) -> (bool, String) {
+    (most > 0.0 && most < bears, format!("the pilot felt {most:.1} g at most, to be under {bears:.0}"))
+}
+
+/// A parachute as it began to open so far: when, how high over the ground, m,
+/// and how fast it fell, m/s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub ut: f64,
+    pub height: f64,
+    pub speed: f64,
+}
+
+impl Opening {
+    /// One that began at `since` and is seen at `now`, `height` up then and
+    /// falling at `speed`: the server tells of it some ticks later.
+    pub fn since(since: f64, now: f64, height: f64, speed: f64) -> Opening {
+        Opening { ut: since, height: height + speed * (now - since), speed }
+    }
+}
+
+/// The server looks at the height once a tick, and so finds it passed by a
+/// tick's fall at most; and what it looks at is where the vessel was a tick
+/// before the time it gives. Together, s.
+const PASSED_BY_S: f64 = 0.04;
+
+/// A parachute opened reefed first, and fully `at` m over the ground.
+pub fn opened(reefed: Option<Opening>, full: Option<Opening>, at: f64) -> (bool, String) {
+    let (Some(r), Some(f)) = (reefed, full) else {
+        let told = |o: Option<Opening>| o.map_or("never".to_string(), |o| format!("{:.0} m up", o.height));
+        return (false, format!("the parachute opens reefed first, then fully: reefed {}, fully {}", told(reefed), told(full)));
+    };
+    let near = f.speed * PASSED_BY_S;
+    let ok = r.ut < f.ut && (f.height - at).abs() <= near;
+    (ok, format!("the parachute opens reefed first, {:.0} m up, and fully {:.1} s later, {:.1} m up, asked {at:.0} within {near:.1}", r.height, f.ut - r.ut, f.height))
+}
+
+/// The journal of a flight that ended with the snapshot `flown` ends, run
+/// `again`, with the same one, to the bit.
+pub fn replayed(flown: &rp::Snapshot, again: Option<&rp::Snapshot>) -> (bool, String) {
+    let Some(again) = again else { return (false, "the flight's journal replays to no snapshot at all".to_string()) };
+    let at = format!("the flight ended at tick {}, {} s", flown.tick, flown.ut);
+    if again == flown {
+        return (true, format!("{at}, and its journal replays to the same last snapshot"));
+    }
+    let place = |s: &rp::Snapshot| s.vessels.iter().map(|m| (m.vessel, m.position)).collect::<Vec<_>>();
+    (false, format!("{at}, and its journal replays to another last snapshot, tick {}, {} s: {:?}, not {:?}", again.tick, again.ut, place(again), place(flown)))
+}
+
 /// A world by the server's own account, as far as a flight goes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
@@ -287,6 +379,82 @@ mod tests {
     }
 
     #[test]
+    fn a_vessel_left_alone_is_where_its_path_has_it_and_as_fast() {
+        let mu = 3.5316e12;
+        let el = round(630e3, 12_000e3, 0.1, 2.0);
+        let of = |ut: f64| {
+            let (r, v) = kepler::state_at(mu, &el, ut).unwrap();
+            (Vec3d::new(r[0], r[1], r[2]), Vec3d::new(v[0], v[1], v[2]))
+        };
+        let ((from, _), (at, v)) = (of(1_000.0), of(1_400.0));
+        let judged = |at, v| followed(mu, &el, 1_400.0, (at, v), (1e3, 3.0)).0;
+        assert!(judged(at, v));
+        assert!(judged(at + v.normalize() * 0.9e3, v * (1.0 + 2.0 / v.norm())));
+        assert!(!judged(at + v.normalize() * 1.1e3, v), "ahead of it");
+        // The right place, and not the speed or not the way.
+        assert!(!judged(at, v * (1.0 - 4.0 / v.norm())), "slower");
+        assert!(!judged(at, round_pole(v, 0.01)), "turned aside");
+        // Held over one place of a body that turns once in six hours.
+        let turning = std::f64::consts::TAU / 21_549.0;
+        let held = round_pole(from, 400.0 * turning);
+        assert!(!judged(held, v), "it hung where it was");
+        assert!(!judged(at, Vec3d::new(-turning * at.y, turning * at.x, 0.0)), "let go at the right place, with the ground's speed");
+    }
+
+    fn round_pole(v: Vec3d, angle: f64) -> Vec3d {
+        let (s, c) = angle.sin_cos();
+        Vec3d::new(c * v.x - s * v.y, s * v.x + c * v.y, v.z)
+    }
+
+    #[test]
+    fn an_orbit_goes_round_as_steeply_as_chosen_or_as_flat_as_its_start_lets_it() {
+        let d = f64::to_radians;
+        let judged = |flown: f64, chosen: f64, latitude: f64| went_round(&round(700e3, 700e3, d(flown), 1.0), d(chosen), d(latitude), d(7.5)).0;
+        assert!(judged(47.0, 45.0, 1.0));
+        assert!(!judged(60.0, 45.0, 1.0), "nearer the next way");
+        assert!(!judged(180.0, 0.0, 0.0), "the other way round");
+        // From 20 degrees north or south nothing goes round flatter.
+        for latitude in [20.0, -20.0] {
+            assert!(judged(20.0, 0.0, latitude) && judged(160.0, 180.0, latitude));
+            assert!(!judged(5.0, 0.0, latitude));
+        }
+    }
+
+    #[test]
+    fn two_pushed_apart_are_as_far_apart_as_the_push_makes_them() {
+        // 1000 N s on a tonne and on two: 1.5 m/s, 150 m in 100 s.
+        let judged = |off: Option<f64>, turning: f64| parted(off, 1_000.0, (1_000.0, 2_000.0), 100.0, turning).0;
+        assert!(judged(Some(151.0), 0.0) && !judged(Some(149.0), 0.0));
+        assert!(!judged(Some(1.0), 0.0), "they hung together");
+        assert!(!judged(None, 0.0), "nobody saw the other");
+        // Pulled together for a radian: sin 1 of it is left.
+        assert!(judged(Some(127.0), 0.01) && !judged(Some(125.0), 0.01));
+    }
+
+    #[test]
+    fn a_load_is_borne_under_the_most_and_not_at_it() {
+        assert!(borne(9.9, 10.0).0 && !borne(10.0, 10.0).0 && !borne(21.0, 10.0).0 && !borne(f64::NAN, 10.0).0);
+        assert!(!borne(0.0, 10.0).0, "nothing was felt on the whole way down: nothing was measured");
+    }
+
+    #[test]
+    fn an_opening_told_of_late_is_as_high_as_when_it_began() {
+        let told = Opening::since(200.0, 200.12, 995.2, 40.0);
+        assert!(told.ut == 200.0 && (told.height - 1e3).abs() < 1e-9, "{told:?}");
+    }
+
+    #[test]
+    fn a_canopy_opens_reefed_first_and_fully_at_its_height() {
+        let at = |ut: f64, height: f64| Some(Opening { ut, height, speed: 40.0 });
+        assert!(opened(at(10.0, 8e3), at(200.0, 999.0), 1e3).0);
+        assert!(!opened(None, at(200.0, 999.0), 1e3).0, "never reefed");
+        assert!(!opened(at(200.0, 999.0), at(200.0, 999.0), 1e3).0, "both at once");
+        assert!(!opened(at(10.0, 8e3), None, 1e3).0, "never whole");
+        assert!(!opened(at(10.0, 8e3), at(200.0, 900.0), 1e3).0, "too low");
+        assert!(!opened(at(10.0, 8e3), at(200.0, 1_100.0), 1e3).0, "too high");
+    }
+
+    #[test]
     fn a_burn_is_held_to_the_rocket_equation() {
         let ve = 3089.0;
         let burn = |change: f64, share: f64| {
@@ -312,14 +480,17 @@ mod tests {
     fn a_path_is_judged_by_where_it_comes_first_and_how_low() {
         use tp::PatchEnd::{Encounter, Escape, Horizon};
         let to_mun = path(Encounter, &[(1, 100e3), (2, 30.4e3), (1, 9e6)]);
-        assert!(passage(&to_mun, 2, Some(30e3), 1e3).0);
-        assert!(!passage(&to_mun, 2, Some(29e3), 1e3).0, "1.4 km off");
-        assert!(!passage(&to_mun, 2, None, 1e3).0, "the plan does not come there");
-        assert!(!passage(&to_mun, 3, Some(30e3), 1e3).0, "another body");
+        assert!(passage(&to_mun, Encounter, 2, Some(30e3), 1e3).0);
+        assert!(!passage(&to_mun, Encounter, 2, Some(29e3), 1e3).0, "1.4 km off");
+        assert!(!passage(&to_mun, Encounter, 2, None, 1e3).0, "the plan does not come there");
+        assert!(!passage(&to_mun, Encounter, 3, Some(30e3), 1e3).0, "another body");
         for other in [path(Encounter, &[(1, 100e3), (3, 30e3), (2, 30e3)]), path(Escape, &[(1, 100e3), (2, 30e3)]), path(Horizon, &[(1, 100e3)]), vec![]] {
-            let (ok, what) = passage(&other, 2, Some(30e3), 1e3);
+            let (ok, what) = passage(&other, Encounter, 2, Some(30e3), 1e3);
             assert!(!ok && what.contains("does not come to body 2"), "{what}");
         }
+        let home = path(Escape, &[(2, 20e3), (1, 30e3)]);
+        assert!(passage(&home, Escape, 1, Some(30e3), 1e3).0);
+        assert!(!passage(&home, Encounter, 1, Some(30e3), 1e3).0, "nothing is met on the way out");
     }
 
     #[test]
@@ -370,6 +541,15 @@ mod tests {
         assert!(ok && what.contains("150 ms, at 1.0 s") && what.contains("0 of them did"), "{what}");
         assert!(!ticks(&took, &[(1.0, 0.002)]).0, "a slow tick with nothing to compare it with is one");
         assert!(!ticks(&[], &[]).0, "nothing timed proves nothing");
+    }
+
+    #[test]
+    fn a_replay_ends_with_the_very_snapshot_or_another() {
+        let at = |x| rp::Snapshot { tick: 9, ut: 0.18, vessels: vec![rp::VesselMotion { vessel: 1, position: Some(rp::Vec3d { x, y: 0.0, z: 0.0 }), ..Default::default() }], ..Default::default() };
+        assert!(replayed(&at(600e3), Some(&at(600e3))).0);
+        assert!(!replayed(&at(600e3), Some(&at(600e3 + 1e-9))).0, "a bit is another");
+        assert!(!replayed(&at(600e3), Some(&rp::Snapshot { tick: 8, ..at(600e3) })).0, "it stops short");
+        assert!(!replayed(&at(600e3), None).0);
     }
 
     #[test]

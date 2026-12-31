@@ -712,16 +712,21 @@ fn vessels_rest_on_each_other_and_the_ground() {
     vessels.push(world.add_vessel(body(vec![plank], 200.0), s, true));
     let place = |world: &World, t: f64| -> Vec<V3> { vessels.iter().map(|&v| turn(t).inverse() * world.centre_of_mass(v)).collect() };
     let mut settled = Vec::new();
+    let mut last = StepReport::default();
     for k in 0..2000 {
         let t = k as f64 * 0.02;
         world.set_planet_rotation(turn(t), w);
         let inputs: Vec<_> = vessels.iter().map(|&v| VesselInput { handle: v, loads: Vec::new(), gravity: gravity(world.centre_of_mass(v)) }).collect();
-        world.step(&inputs);
+        last = world.step(&inputs);
         if k == 500 {
             settled = place(&world, t + 0.02);
         }
     }
     let end = place(&world, 40.0);
+    // Which stands on the ground and which on which, each told of the other.
+    let [low, high, prop, plank] = vessels[..] else { unreachable!() };
+    let told: Vec<_> = last.vessels.iter().map(|r| (r.handle, r.on_ground, r.against.clone())).collect();
+    assert_eq!(told, [(low, true, vec![high]), (high, false, vec![low]), (prop, true, vec![plank]), (plank, true, vec![prop])]);
     for (i, (a, b)) in settled.iter().zip(&end).enumerate() {
         let speed = (world.centre_of_mass_velocity(vessels[i]) - w.cross(world.centre_of_mass(vessels[i]))).length();
         println!("vessel {i}: moved {:.2e} m in 30 s, {speed:.2e} m/s, touching {}", (*b - *a).length(), world.contacts(vessels[i]).len());
