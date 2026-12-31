@@ -11,6 +11,7 @@ mod common;
 use common::TestServer;
 use nova_autopilot::{plan, Autopilot, Body, Limits, Place, Program, Status, Vec3d};
 use nova_proto::control as cp;
+use nova_proto::topics::TopicKind;
 use nova_scripted_client::autopilot::{fly_step, standing_foot, synthetic_ground, vessel_state, Site};
 use nova_scripted_client::client::DT;
 use nova_scripted_client::math::IDENTITY;
@@ -44,6 +45,22 @@ fn on_the_pad(server: &TestServer) -> (ScriptedClient, Site, Place) {
     let foot = standing_foot(&body, p, ground);
     let place = Place::under(&body, Vec3d::new(p[0], p[1], p[2]), c.ut);
     (c, Site { body, control: IDENTITY, foot, ground }, place)
+}
+
+/// On a circle 100 km over Kerbin, the engine lit at no throttle.
+fn in_orbit(server: &TestServer) -> (ScriptedClient, Site) {
+    let mut c = server.client();
+    c.new_game().unwrap();
+    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report())).unwrap();
+    let round = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
+    let v = c.place_in_orbit(nova_server::crafts::ATTITUDE_STOCK, "Burner", round, true).unwrap();
+    c.request_scene(cp::Scene::Flight).unwrap();
+    c.run_until(10.0, |c| c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).is_some_and(|r| r.vessel == v)).unwrap();
+    c.throttle = 0.0;
+    c.stage().unwrap();
+    c.run_for(0.2).unwrap();
+    let body = Body::of(c.bodies.bodies().iter().find(|b| b.id.0 == 1).unwrap());
+    (c, Site { body, control: IDENTITY, foot: Vec3d::ZERO, ground: 0.0 })
 }
 
 /// Fly `flight` to its end; the last status, and the most lean, rad.
@@ -164,24 +181,57 @@ fn a_hop_with_inputs_that_act_late() {
     fair(autopilot.status(), 1.0);
 }
 
+/// What the autopilot's `Status::spent` rests on: an engine run dry gives a
+/// thrust of exactly nothing in the server's response model, from one tick to
+/// the next and from then on. It is said 0.3 s later, never while the engine
+/// burns, and goes on being said while nobody stages.
+#[test]
+fn an_engine_flown_dry_is_said_to_be_spent() {
+    let server = server();
+    let (mut c, site) = in_orbit(&server);
+    // More than its one tank gives (about 2.1 km/s).
+    let more = plan::Maneuver { ut: c.ut + 60.0, prograde: 4000.0, normal: 0.0, radial: 0.0 };
+    let mut autopilot = Autopilot::new(vec![Program::Execute { maneuver: more, exhaust_velocity: nova_server::catalog::G0 * 315.0 }], Limits::default());
+    let until = c.ut + 300.0;
+    let full = c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).unwrap().mass;
+    let (mut dry, mut said, mut mass) = (None, None, full);
+    while dry.is_none_or(|at| c.ut < at + 2.0) {
+        assert!(c.ut < until, "the tank is not dry");
+        let flown = fly_step(&mut c, &mut autopilot, &site).unwrap().expect("a state to fly on");
+        let ut = flown.state.ut;
+        if flown.state.thrust == Vec3d::ZERO {
+            dry.get_or_insert(ut);
+        } else {
+            assert_eq!(dry, None, "thrust came back at {ut}, with nothing staged");
+            mass = flown.state.mass;
+        }
+        if flown.status.spent {
+            said.get_or_insert(ut);
+        } else {
+            assert_eq!(said, None, "no longer said to be spent, with nothing staged");
+        }
+    }
+    let (dry, said) = (dry.unwrap(), said.expect("it is said to be spent"));
+    println!("{full:.1} kg, {mass:.1} kg when dry; said {:.2} s later", said - dry);
+    // It was the propellant that ended, not the vessel or its engine.
+    assert!(c.destructions.is_empty() && c.separations.is_empty());
+    // One of the two runs out first: oxygen, which also boils off.
+    let mut ui = server.probe();
+    ui.subscribe(TopicKind::VesselTanks, c.active_vessel).unwrap();
+    ui.sync().unwrap();
+    let least = ["RP-1", "Liquid Oxygen"].map(|r| ui.amount(c.active_vessel, r, c.ut)).into_iter().fold(f64::INFINITY, f64::min);
+    assert!(least < 0.01, "{least} l left of the propellant it has least of");
+    assert!((0.3 - 1e-6..=0.3 + 2.0 * DT).contains(&(said - dry)), "said {} s after it ran dry", said - dry);
+}
+
 /// A maneuver executed in orbit: planned on the orbit the server has the
 /// vessel on, pointed at with its wheel, burnt, and judged by the orbit the
 /// server has it on after.
 #[test]
 fn a_maneuver_in_orbit() {
     let server = server();
-    let mut c = server.client();
-    c.new_game().unwrap();
-    c.command_ok(cp::command::Op::ReportPartGeometry(nova_scripted_client::geometry::attitude_stock_report())).unwrap();
-    let round = cp::Orbit { body: 1, semi_major_axis: 700_000.0, ..Default::default() };
-    let v = c.place_in_orbit(nova_server::crafts::ATTITUDE_STOCK, "Burner", round, true).unwrap();
-    c.request_scene(cp::Scene::Flight).unwrap();
-    c.run_until(10.0, |c| c.last_snapshot.as_ref().and_then(|s| s.response.as_ref()).is_some_and(|r| r.vessel == v)).unwrap();
-    c.throttle = 0.0;
-    c.stage().unwrap();
-    c.run_for(0.2).unwrap();
-    let body = Body::of(c.bodies.bodies().iter().find(|b| b.id.0 == 1).unwrap());
-    let site = Site { body, control: IDENTITY, foot: Vec3d::ZERO, ground: 0.0 };
+    let (mut c, site) = in_orbit(&server);
+    let (v, body) = (c.active_vessel, site.body);
     let orbit = |c: &ScriptedClient| {
         let s = c.last_snapshot.as_ref().and_then(|s| vessel_state(s, v, &site)).unwrap();
         let (r, m) = (s.mass_position(), s.mass_velocity());
