@@ -470,8 +470,16 @@ struct Replayed(PathBuf);
 
 impl Replayed {
     fn of(&self, body: &Body, vessel: u32) -> Result<Traced> {
-        let file = std::fs::File::open(self.0.join("physics.jsonl")).context("the replay's trace")?;
-        Traced::read(std::io::BufReader::new(file), body, vessel)
+        Traced::read(self.text()?, body, vessel)
+    }
+
+    /// Of a vessel that may never have been in the physics.
+    fn any(&self, body: &Body, vessel: u32) -> Result<Traced> {
+        Traced::any(self.text()?, body, vessel)
+    }
+
+    fn text(&self) -> Result<impl std::io::BufRead> {
+        Ok(std::io::BufReader::new(std::fs::File::open(self.0.join("physics.jsonl")).context("the replay's trace")?))
     }
 }
 

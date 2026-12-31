@@ -241,7 +241,6 @@ fn it_lands_on_a_tenth_of_its_thrust() {
     }
 }
 
-
 /// What follows takes over from it: to a place near by, and down.
 #[test]
 fn the_landing_goes_on_from_it() {
