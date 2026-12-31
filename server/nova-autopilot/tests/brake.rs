@@ -112,7 +112,7 @@ fn it_ends_nearly_still_at_its_height() {
     for weights in [3.0, 10.0] {
         for (lowest, inclination) in [(-3_000.0, 0.0), (-10_000.0, 0.0), (-10_000.0, TAU / 4.0), (-10_000.0, TAU / 2.0), (-60_000.0, 0.3)] {
             // At once on one path, which stands for the rest.
-            for lag in if lowest == -3_000.0 { vec![(1, 1), (3, 8)] } else { vec![(3, 8)] } {
+            for lag in if lowest == -3_000.0 { vec![(1, 0), (3, 7)] } else { vec![(3, 8)] } {
                 let (mut m, deorbit) = deorbited(weights, lowest, inclination);
                 let mut a = brake(HOVER);
                 let mut lowest_seen = f64::INFINITY;
@@ -229,8 +229,8 @@ fn the_landing_goes_on_from_it() {
         let mut a = Autopilot::new(vec![Program::Brake { height: 100.0 }, Program::Translate { to }, Program::Descend { speed: 1.0, onto: Some(to) }], Limits::default());
         let from = m.ut;
         while !a.status().finished && m.ut < from + 7200.0 {
-            let c = a.step(&m.state(), DT);
-            m.send(c, 1);
+            let c = a.step(&m.state(), 0.0);
+            m.send(c, 0);
             m.step();
         }
         let s = a.status();
@@ -250,8 +250,8 @@ fn an_engine_too_weak_is_a_fault() {
         let mut a = brake(HOVER);
         let from = m.ut;
         while m.ut < from + 2.0 {
-            let c = a.step(&m.state(), DT);
-            m.send(c, 1);
+            let c = a.step(&m.state(), 0.0);
+            m.send(c, 0);
             m.step();
         }
         assert_eq!(a.status().fault, Some(Fault::Thrust), "{weights}");
@@ -468,7 +468,7 @@ fn a_path_that_misses_the_ground_is_refused() {
     };
     for m in [deorbited(3.0, 5_000.0, 0.0).0, away] {
         let mut a = brake(HOVER);
-        assert_eq!(a.step(&m.state(), DT), Command::HANDS_OFF);
+        assert_eq!(a.step(&m.state(), 0.0), Command::HANDS_OFF);
         assert_eq!(a.status().fault, Some(Fault::Maneuver));
     }
     for height in [f64::NAN, 0.0, -10.0] {

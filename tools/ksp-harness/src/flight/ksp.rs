@@ -34,9 +34,10 @@ impl<'a, 'b> InKsp<'a, 'b> {
     fn exchange(&mut self, args: Value) -> Result<()> {
         let r = nova(self.ctx, "fly", args)?;
         let s = rp::Snapshot::decode(base64(r["snapshot"].as_str().context("no snapshot from the mod")?)?.as_slice())?;
-        // The next sample is for the tick after the last one sent, or later.
-        let delay = (f(&r["tag"]) + 1.0 - s.tick as f64) * DT;
-        self.newest = Some((s, delay.max(DT)));
+        // The next sample is for the tick after the last one sent, or later,
+        // and acts in the step that ends in it: from the last one's tick on.
+        let delay = (f(&r["tag"]) - s.tick as f64) * DT;
+        self.newest = Some((s, delay.max(0.0)));
         Ok(())
     }
 

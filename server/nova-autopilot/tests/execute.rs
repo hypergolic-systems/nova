@@ -51,7 +51,7 @@ fn execute(m: &mut Model, maneuver: Maneuver, every: u64, late: u64) -> (Autopil
 /// length and a pilot's precision cost.
 #[test]
 fn the_orbit_it_makes_is_the_one_planned() {
-    for (thrust, every, late) in [(215_000.0, 1, 1), (20_000.0, 1, 1), (60_000.0, 2, 6), (215_000.0, 3, 8)] {
+    for (thrust, every, late) in [(215_000.0, 1, 0), (20_000.0, 1, 0), (60_000.0, 2, 5), (215_000.0, 3, 7)] {
         for (prograde, normal, radial) in [(100.0, 0.0, 0.0), (-100.0, 0.0, 0.0), (0.0, 80.0, 0.0), (0.0, 0.0, -60.0), (50.0, 40.0, 30.0), (3.0, 0.0, 0.0)] {
             let mut m = in_orbit(thrust);
             let maneuver = Maneuver { ut: m.ut + 150.0, prograde, normal, radial };
@@ -85,11 +85,11 @@ fn it_points_and_waits() {
     let mut a = Autopilot::new(vec![Program::Execute { maneuver, exhaust_velocity: m.exhaust }], Limits::default());
     let along = maneuver.delta_v(KERBIN.mu, &orbit(&m)).unwrap().normalize();
     for _ in 0..4000 {
-        let c = a.step(&m.state(), 0.02);
+        let c = a.step(&m.state(), 0.0);
         assert_eq!(c.throttle, 0.0);
         let Doing::Waiting { burn_at } = a.status().doing else { panic!("{:?}", a.status()) };
         assert!(burn_at < maneuver.ut && burn_at > maneuver.ut - 1.0);
-        m.send(c, 1);
+        m.send(c, 0);
         m.step();
     }
     let points = model::turn(m.q, m.thrust_line);
@@ -102,7 +102,7 @@ fn a_maneuver_in_the_past_is_a_fault() {
     let m = in_orbit(215_000.0);
     let maneuver = Maneuver { ut: m.ut - 50.0, prograde: 50.0, normal: 0.0, radial: 0.0 };
     let mut a = Autopilot::new(vec![Program::Execute { maneuver, exhaust_velocity: m.exhaust }], Limits::default());
-    assert_eq!(a.step(&m.state(), 0.02), Command::HANDS_OFF);
+    assert_eq!(a.step(&m.state(), 0.0), Command::HANDS_OFF);
     assert_eq!(a.status().fault, Some(Fault::Maneuver));
 }
 
