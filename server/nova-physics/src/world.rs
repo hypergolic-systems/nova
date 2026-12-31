@@ -188,6 +188,7 @@ impl World {
             fresh: true,
             touching: vec![false; n],
             grounded: false,
+            against: BTreeSet::new(),
             before: Before::default(),
             loads: Vec::new(),
             gravity: V3::ZERO,
@@ -895,6 +896,7 @@ impl World {
         for v in self.vessels.values_mut() {
             v.leaning = false;
             v.grounded = false;
+            v.against.clear();
             for p in &mut v.parts {
                 p.contacts.clear();
                 p.solved.clear();
@@ -907,8 +909,11 @@ impl World {
         for t in touches.into_iter().filter(|t| t.touching || t.pressed || t.impulse > 0.0) {
             let Some(v) = self.vessels.get_mut(&t.vessel) else { continue };
             v.grounded |= t.touching && matches!(t.other, Other::Ground);
-            v.leaning |= matches!(t.other, Other::Vessel(_));
-            if matches!(t.other, Other::Vessel(_)) {
+            if let Other::Vessel(o) = t.other {
+                v.leaning = true;
+                if t.touching {
+                    v.against.insert(o);
+                }
                 v.ground.legs.iter_mut().filter(|l| l.part == t.part).for_each(|l| l.held = true);
             }
             if let Some(p) = v.parts.get_mut(t.part) {
@@ -1060,6 +1065,7 @@ impl World {
                     .map(|(i, _)| i)
                     .collect(),
                 on_ground: v.grounded,
+                against: v.against.iter().map(|&o| VesselHandle(o)).collect(),
                 cut,
                 joints: gauges,
                 broken,

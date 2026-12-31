@@ -221,7 +221,7 @@ Each new piece's body starts with the old body's velocity at its own centre of m
 
 The window. A directive takes a frame or more to be carried out, and snapshots already sent describe the vessel as it was. Each snapshot names the structure revision of each vessel it describes, so the client never places a part tree from a snapshot of another structure. A directive belongs to its timeline: a load or revert drops it on both sides. A desired world names the last directive it includes, so the two are applied in the order they were sent.
 
-The server derives each vessel's situation (landed, splashed, flying, in orbit) from its contacts and altitude.
+The server derives each vessel's situation (landed, splashed, flying, in orbit) from its contacts and altitude. A vessel stands on the ground when it touches the ground or scenery, or touches a vessel that does, through any number of vessels; vessels that touch only each other stand on nothing.
 
 ### 5.6 What a part is
 
