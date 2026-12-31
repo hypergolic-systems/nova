@@ -30,6 +30,7 @@ use nova_scripted_client::autopilot::{standing_foot, vessel_state, Site};
 use nova_scripted_client::client::DT;
 use nova_scripted_client::{geometry, ground, ScriptedClient};
 use nova_server::catalog::{Catalog, G0};
+use nova_server::journal::{pj, read_journal, recorded_config, Replay};
 use nova_server::made_ground;
 use nova_server::world::atmosphere_depth;
 use nova_sim::kepler;
@@ -56,7 +57,6 @@ const WRITTEN: &[(Phase, Fly)] = &[(Phase::Ascent, ascent::ascent)];
 /// after the newest snapshot. The scripted client on the wall clock, which
 /// tags by the same rule, does so at 50 and at 60 frames a second alike.
 const LATE: usize = 3;
-
 
 /// The vessel points where it is to burn, and may be left to coast there:
 /// the stick asks for less than this share of its authority and it turns
@@ -93,7 +93,9 @@ pub struct Mission<'a> {
     foot: Option<Vec3d>,
     /// Commands given and not in force yet, oldest first: [`LATE`] less one.
     given: VecDeque<Command>,
-    /// How long each tick was waited for: its UT, and s.
+    /// How long each tick was waited for: its UT, and s. A command on the
+    /// control channel (a stage, a warp) is answered between ticks, and that
+    /// time is in none of them; the tick that carries it out is.
     took: Vec<(f64, f64)>,
     burns: Vec<Burn>,
     /// The one going on.
@@ -531,9 +533,47 @@ impl<'a> Mission<'a> {
             .collect();
         let (ok, what) = judge::whole(&self.began.0, &staged, &self.aboard()?);
         self.report.judge(ok, what);
-        let (ok, what) = judge::ticks(&self.took);
+        let again = if judge::slow(&self.took).is_empty() { Vec::new() } else { self.took_again()? };
+        let (ok, what) = judge::ticks(&self.took, &again);
         self.report.judge(ok, what);
         Ok(())
+    }
+
+    /// The flight's journal so far fed to a core of this program's own: each
+    /// tick's UT, and how long its inputs took it, s. The same work without
+    /// the network and at another moment, so that what the machine did then
+    /// is not taken for the server's doing.
+    fn took_again(&self) -> Result<Vec<(f64, f64)>> {
+        self.report.step("  a tick was slow: the flight's journal, run again");
+        // Its last records may still be on their way to the disk.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let journal = super::newest(&self.flown.data().join("journal"), "nvj")?;
+        let records = read_journal(&std::fs::read(&journal)?).0;
+        let config = match records.first().and_then(|r| r.kind.as_ref()) {
+            Some(pj::record::Kind::Header(h)) => h.config.as_ref().context("the journal has no configuration")?.clone(),
+            _ => bail!("{} has no header", journal.display()),
+        };
+        let out = self.report.dir.join("again");
+        std::fs::create_dir_all(&out)?;
+        let mut replay = Replay::open(records, recorded_config(&config, out.clone())).map_err(anyhow::Error::msg)?;
+        // A server's own number: one per core.
+        replay.core_mut().set_sim_workers(0);
+        let mut took: Vec<(f64, f64)> = Vec::new();
+        loop {
+            let started = Instant::now();
+            if replay.step().is_none() {
+                break;
+            }
+            let s = started.elapsed().as_secs_f64();
+            // What came between two ticks counts with the one before it.
+            let ut = replay.core().ut();
+            match took.last_mut() {
+                Some(last) if last.0 == ut => last.1 += s,
+                _ => took.push((ut, s)),
+            }
+        }
+        std::fs::remove_dir_all(&out)?;
+        Ok(took)
     }
 
     /// Save the world as `name`, load it in another server, and judge that it

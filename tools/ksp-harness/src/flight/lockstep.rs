@@ -54,6 +54,11 @@ impl Lockstep {
         Lockstep::spawn(data, args, kept)
     }
 
+    /// The server's data directory.
+    pub(super) fn data(&self) -> &Path {
+        &self.data
+    }
+
     /// On the ground the server makes itself, as a player's is: nothing of a
     /// KSP is used, and the launch pad is the client's slab. `args`: more of
     /// the server's.

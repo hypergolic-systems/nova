@@ -67,6 +67,11 @@ pub fn ascent(m: &mut Mission) -> Result<()> {
     m.report.metric("orbit_km", format!("{:.3} by {:.3}", kepler::periapsis(&orbit) / 1e3, kepler::apoapsis(&orbit) / 1e3));
     m.report.metric("orbit_reached_s", format!("{:.1}", m.ut()?));
 
+    // All of the booster's: a stage dropped here is one the way to the Mun
+    // counts on.
+    let dropped = m.flown.client.separations.len() - m.began.1;
+    m.report.judge(dropped == 0, format!("it got there on its booster: {dropped} stages were dropped"));
+
     let after = left(m)?;
     let each = |left: &[f64]| left.iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join(", ");
     m.report.metric("stages_before_m_s", each(&before));
