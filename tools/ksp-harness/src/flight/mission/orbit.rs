@@ -48,12 +48,18 @@ const WORTH_CORRECTING: f64 = 2_000.0;
 /// of its burn, cut to 0.02 m/s: a third of this, at the 15 km a m/s moves
 /// it from halfway.
 const AGREES: f64 = 1_000.0;
-/// How far either apsis of the orbit of the Mun may be off, m. A m/s wrong
-/// there moves the far side by 1.7 km, and the path came within
-/// [`AGREES`]; the burn, taken as given in an instant, is spread over a
-/// twenty-fifth of a radian to either side, and loses a thousandth of itself
-/// at most by that.
+/// How far either apsis of the orbit of the Mun may be off, m. A corrected
+/// path came within [`AGREES`], which leaves the burn 1 km, or 0.6 m/s at the
+/// 1.7 km a m/s moves the far side by: taken as given in an instant, it is
+/// spread over a twenty-fifth of a radian to either side, and loses a
+/// thousandth of itself at most by that. A path that was near enough to need
+/// no correction may use up all of this by itself ([`WORTH_CORRECTING`]):
+/// then the capture can fail for it, and the transfer says how far off it
+/// was.
 const WITHIN: f64 = 2_000.0;
+/// How much of a maneuver may be left or given over when its burn is cut, m/s:
+/// what `nova-autopilot` ends a burn at.
+const CUT: f64 = 0.02;
 /// How long after the Mun's sphere is entered the coast to it ends, s: long
 /// enough that the edge is crossed on rails, at a warp, and nothing beside
 /// the hour and a half from there to the periapsis.
@@ -73,13 +79,20 @@ fn mun(m: &Mission) -> Result<nova_sim::Body> {
     m.bodies.bodies().iter().find(|b| b.name == "Mun").cloned().context("there is no Mun")
 }
 
-/// The most a burn falls short of its maneuver by taking its time, m/s. It
-/// points one way while the path turns beneath it at `turning` rad/s, so
-/// what is given `t` s from the maneuver's moment is off the path by the
-/// angle `turning * t`, and lost to it by 1 less its cosine. `farthest`: the
-/// longest such time in the burn, s.
-fn spread_loss(size: f64, turning: f64, farthest: f64) -> f64 {
-    size * (1.0 - (turning * farthest).cos())
+/// The most `burns` fall short of their maneuver, at `ut`, by taking their
+/// time, m/s. They point one way while the path turns beneath them at
+/// `turning` rad/s, so what is given `t` s from the maneuver's moment is off
+/// the path by the angle `turning * t`, and lost to it by 1 less its cosine.
+/// Each burn is counted as given at its own farthest from that moment.
+fn spread_loss(burns: &[Burn], ut: f64, turning: f64) -> f64 {
+    burns.iter().map(|b| b.change * (1.0 - (turning * (ut - b.from).abs().max((b.to - ut).abs())).cos())).sum()
+}
+
+/// A burn left the vessel `short` m/s of its maneuver: at most what its
+/// spread can lose, and never over it but by the cut, for spreading a burn
+/// gains nothing.
+fn fell_short(short: f64, spread: f64) -> (bool, String) {
+    ((-CUT..=spread + CUT).contains(&short), format!("the burn left the vessel {short:.2} m/s short of its maneuver: at most the {spread:.2} its spread can lose, and none over, to {CUT} m/s"))
 }
 
 /// How much slower a vessel on `now` is than on `planned`, m/s, both at the
@@ -109,8 +122,6 @@ fn cost(m: &mut Mission, before: &[f64], budget: f64) -> Result<()> {
     let mass = m.state()?.mass;
     m.report.metric(&format!("{name}_leaves_kg"), format!("{mass:.1}, {:.1} boiled off in its coasts", m.boiled));
     m.report.metric(&format!("{name}_ends_s"), format!("{:.1}", m.ut()?));
-    let (ok, what) = judge::battery(&m.charge);
-    m.report.judge(ok, what);
     Ok(())
 }
 
@@ -149,18 +160,18 @@ pub fn transfer(m: &mut Mission) -> Result<()> {
     let each = burns.iter().map(|b| format!("{:.1} m/s in {:.1} s", b.change, b.to - b.from)).collect::<Vec<_>>().join(", ");
     let unlit = last.to - first.from - burns.iter().map(|b| b.to - b.from).sum::<f64>();
     m.report.metric("transfer_burn", format!("{each}; {unlit:.2} s without thrust between"));
-    let farthest = (maneuver.ut - first.from).max(last.to - maneuver.ut);
     let (_, now) = m.orbit()?;
     let r = kepler::state_at(mu, &from, maneuver.ut).context("no such orbit")?.0.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let (short, most) = (slower(mu, &planned, &now, r), spread_loss(maneuver.size(), kepler::mean_motion(mu, &from), farthest));
-    m.report.judge(short.abs() <= most, format!("the burn left the vessel {short:.2} m/s short of the plan's {:.1}, at most the {most:.1} that burning up to {farthest:.0} s from its moment can lose", maneuver.size()));
+    let (ok, what) = fell_short(slower(mu, &planned, &now, r), spread_loss(&burns, maneuver.ut, kepler::mean_motion(mu, &from)));
+    m.report.judge(ok, what);
     m.report.metric("transfer_apoapsis_km", format!("{:.1}, the plan {:.1}", kepler::apoapsis(&now) / 1e3, kepler::apoapsis(&planned) / 1e3));
 
     // Once, halfway in time: late enough that the burn's error is known for
     // what it is, early enough that a few m/s put it right.
     let comes = compare(m, &moon, &mun, "after the burn")?;
-    let wrong = comes.is_none_or(|p| (p - asked).abs() > WORTH_CORRECTING);
-    if wrong {
+    if let Some(off) = comes.map(|p| p - asked).filter(|off| off.abs() <= WORTH_CORRECTING) {
+        m.report.metric("correction_m_s", format!("none: the periapsis is off by {off:.0} m, under {:.1} km", WORTH_CORRECTING / 1e3));
+    } else {
         let (_, on) = m.orbit()?;
         let fix = moon::correct(mu, &on, &moon, asked, (maneuver.ut + edge) / 2.0).map_err(no_plan("correction"))?;
         m.report.metric("correction_m_s", format!("{:.2} at {:.1} s", fix.size(), fix.ut));
@@ -168,8 +179,6 @@ pub fn transfer(m: &mut Mission) -> Result<()> {
         let comes = compare(m, &moon, &mun, "after the correction")?;
         let off = comes.map_or(f64::INFINITY, |p| p - asked);
         m.report.judge(off.abs() <= AGREES, format!("one correction brings the periapsis to {:.0} km over the Mun within {:.1} km: off by {off:.0} m", UP / 1e3, AGREES / 1e3));
-    } else {
-        m.report.metric("correction_m_s", "none needed");
     }
     cost(m, &before, TRANSFER_BUDGET)?;
     m.held()
@@ -191,7 +200,7 @@ pub fn capture(m: &mut Mission) -> Result<()> {
         m.report.check(body == mun.id.0, format!("{:.0} s after the edge the vessel is at the Mun, body {body}", m.ut()? - there.start_ut))?;
         let off = kepler::periapsis(&now) - mun.radius - there.periapsis;
         m.report.judge(off.abs() <= AGREES, format!("the vessel came over the edge onto the path foretold: its periapsis is {off:.2} m from it"));
-        m.report.judge(m.crossed >= rules::SLOWEST_ON_RAILS, format!("the edge was crossed on rails, at {}x", m.crossed));
+        m.report.judge(m.crossed >= rules::SLOWEST_ON_RAILS, format!("the server crossed the edge on rails, at {}x", m.crossed));
     }
     let (_, path) = m.orbit()?;
     let ut = m.ut()?;
@@ -228,8 +237,17 @@ mod tests {
         }
     }
 
+    /// Spreading a burn only loses: too much given is as wrong as too little.
+    #[test]
+    fn a_burn_may_fall_short_by_its_spread_and_not_go_over() {
+        for (short, ok) in [(0.0, true), (3.0, true), (-0.01, true), (3.1, false), (-0.1, false), (-3.0, false), (f64::NAN, false)] {
+            assert_eq!(fell_short(short, 3.0).0, ok, "{short}");
+        }
+    }
+
     /// Against the burn itself, in little steps on a round orbit: it loses
-    /// something, and no more than the bound says.
+    /// something, and no more than the bound says. In two halves the bound is
+    /// nearer.
     #[test]
     fn a_burn_loses_no_more_than_its_spread_allows() {
         let (from, r) = (round(700e3), 700e3);
@@ -250,8 +268,11 @@ mod tests {
             }
             let now = kepler::from_state(MU, [p.x, p.y, p.z], [v.x, v.y, v.z], late).unwrap();
             let planned = Maneuver { ut: 0.0, prograde: size, normal: 0.0, radial: 0.0 }.after(MU, &from).unwrap();
-            let (short, most) = (slower(MU, &planned, &now, r), spread_loss(size, turning, f64::max(early, late)));
-            assert!(short > 0.0 && short <= most, "{early} s before to {late} s after: {short} of {most} m/s");
+            let short = slower(MU, &planned, &now, r);
+            let part = |from: f64, to: f64| Burn { from, to, change: size * (to - from) / (early + late), ..Burn::default() };
+            let whole = spread_loss(&[part(-early, late)], 0.0, turning);
+            let halves = spread_loss(&[part(-early, 0.0), part(0.0, late)], 0.0, turning);
+            assert!(short > 0.0 && short <= halves && halves <= whole, "{early} s before to {late} s after: {short} of {halves} or {whole} m/s");
         }
     }
 }

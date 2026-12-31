@@ -24,9 +24,9 @@ const SAME_PLACE_M: f64 = 1.0;
 /// And its clock, s: a hundredth of a tick, so that it is the same tick.
 const SAME_UT_S: f64 = 2e-4;
 /// The least a vessel's batteries may hold, a share of what they can: below
-/// it the game warns its player (specs/design/power.md POW-8). A pod with
-/// none left does not fly.
-const CHARGE: f64 = 0.3;
+/// it the game warns its player (`nova_server::catalog::GAUGE_CAUTION`; amber
+/// in specs/ui-design.md). A pod with none left does not fly.
+const CHARGE: f64 = nova_server::catalog::GAUGE_CAUTION;
 
 /// The orbit a phase is to end on.
 #[derive(Clone, Copy, Debug)]
@@ -140,17 +140,17 @@ impl Charge {
     }
 }
 
-/// The batteries lasted through what was `seen`, tick by tick, of a phase's
-/// coasts.
+/// The batteries lasted through what was `seen` of a phase: its beginning
+/// and end, and every tick of its coasts.
 pub fn battery(seen: &[Charge]) -> (bool, String) {
     let share = |c: &Charge| c.held / c.capacity;
     let Some(low) = seen.iter().min_by(|a, b| share(a).total_cmp(&share(b))) else {
         return (false, "no battery was seen".to_string());
     };
-    // One coast's end and the next one's beginning are not a tick: what lies
-    // between counts by the light it began in.
-    let dark: f64 = seen.windows(2).filter(|w| !w[0].lit).map(|w| w[1].ut - w[0].ut).sum();
-    (share(low) >= CHARGE, format!("the batteries never held less than {:.1} % (at {:.0} s), at least {:.0} %, with {dark:.0} s of the coasts in shadow", share(low) * 100.0, low.ut, CHARGE * 100.0))
+    // What is flown between two coasts was not seen: it counts by the light
+    // it began in.
+    let dark: f64 = seen.windows(2).filter(|w| !w[0].lit).map(|w| w[1].ut - w[0].ut).fold(0.0, |all, s| all + s);
+    (share(low) >= CHARGE, format!("the batteries never held less than {:.1} % (at {:.0} s), at least {:.0} %, with {dark:.0} s in shadow", share(low) * 100.0, low.ut, CHARGE * 100.0))
 }
 
 /// What a vessel is made of and who flies it.
@@ -325,7 +325,7 @@ mod tests {
     fn batteries_are_judged_at_their_lowest() {
         let at = |ut, held, lit| Charge { ut, held, capacity: 1000.0, lit };
         let (ok, what) = battery(&[at(0.0, 1000.0, true), at(10.0, 990.0, false), at(40.0, 310.0, true), at(50.0, 800.0, true)]);
-        assert!(ok && what.contains("31.0 % (at 40 s)") && what.contains("30 s of the coasts in shadow"), "{what}");
+        assert!(ok && what.contains("31.0 % (at 40 s)") && what.contains("30 s in shadow"), "{what}");
         assert!(!battery(&[at(0.0, 1000.0, true), at(10.0, 290.0, false), at(20.0, 1000.0, true)]).0);
         assert!(!battery(&[]).0, "nothing seen proves nothing");
     }

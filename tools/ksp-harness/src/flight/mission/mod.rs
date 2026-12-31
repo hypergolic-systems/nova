@@ -29,6 +29,7 @@ use nova_proto::topics::TopicKind;
 use nova_proto::{control as cp, realtime as rp, topics as tp};
 use nova_scripted_client::autopilot::{standing_foot, vessel_state, Site};
 use nova_scripted_client::client::DT;
+use nova_scripted_client::topics::TopicProbe;
 use nova_scripted_client::{geometry, ground, ScriptedClient};
 use nova_server::catalog::{Catalog, G0};
 use nova_server::made_ground;
@@ -99,11 +100,12 @@ pub struct Mission<'a> {
     burns: Vec<Burn>,
     /// The one going on.
     burning: Option<Burn>,
-    /// The batteries and the Sun as the phase's coasts passed, and what
-    /// boiled off in them, kg.
+    /// The batteries and the Sun as the phase began and ended and as its
+    /// coasts passed, and what boiled off in those, kg.
     charge: Vec<Charge>,
     boiled: f64,
-    /// The warp the clock ran at as a coast last came to another body.
+    /// The warp the server ran at in the tick a coast last came to another
+    /// body.
     crossed: f64,
     /// How long engines pushed in no burn that can be judged, s.
     unjudged: f64,
@@ -467,10 +469,8 @@ impl<'a> Mission<'a> {
         let s = self.state()?;
         let standing = s.contact && s.ground_velocity().norm() < STANDS_BELOW;
         let (mut fastest, mut rate) = (1.0f64, 1.0);
-        let vessel = self.vessel();
         // Kept for the whole coast: it is told of every change on the way.
-        let mut power = self.flown.probe()?;
-        power.subscribe(TopicKind::VesselPower, vessel)?;
+        let mut power = self.power()?;
         loop {
             let left = until - rules::REAL_TIME_S - self.ut()?;
             if left < DT / 2.0 {
@@ -484,10 +484,9 @@ impl<'a> Mission<'a> {
             let body = self.motion()?.0.body;
             self.tick(&Command::HANDS_OFF)?;
             if self.motion()?.0.body != body {
-                self.crossed = rate;
+                self.crossed = self.snapshot()?.warp_rate;
             }
-            power.sync()?;
-            self.charge.extend(power.power.get(&vessel).and_then(|parts| Charge::of(parts.values(), self.ut().ok()?)));
+            self.see_charge(&mut power)?;
         }
         if rate != 1.0 {
             self.client().set_warp(1.0)?;
@@ -495,6 +494,21 @@ impl<'a> Mission<'a> {
         self.held_by(until)?;
         self.boiled += s.mass - self.state()?.mass;
         self.report.step(format!("  coasted from {from:.1} to {:.1} s, at up to {fastest}x, near {}", self.ut()?, self.motion()?.1.name));
+        Ok(())
+    }
+
+    /// A probe that is told of the vessel's batteries and panels.
+    fn power(&self) -> Result<TopicProbe> {
+        let mut probe = self.flown.probe()?;
+        probe.subscribe(TopicKind::VesselPower, self.vessel())?;
+        Ok(probe)
+    }
+
+    /// Note the batteries as they are now.
+    fn see_charge(&mut self, power: &mut TopicProbe) -> Result<()> {
+        power.sync()?;
+        let ut = self.ut()?;
+        self.charge.extend(power.power.get(&self.vessel()).and_then(|parts| Charge::of(parts.values(), ut)));
         Ok(())
     }
 
@@ -553,11 +567,12 @@ impl<'a> Mission<'a> {
         self.crossed = 0.0;
         self.unjudged = 0.0;
         self.phase = phase.name();
-        Ok(())
+        let mut power = self.power()?;
+        self.see_charge(&mut power)
     }
 
     /// Judge what must hold in every phase, since it began: the propellant of
-    /// each burn, the vessel whole, no tick a stall. (Where it got to is the
+    /// each burn, the vessel whole, its batteries not low, no tick a stall. (Where it got to is the
     /// phase's own to judge; its save was judged as it began.)
     pub fn held(&mut self) -> Result<()> {
         self.burns.extend(self.burning.take());
@@ -577,6 +592,10 @@ impl<'a> Mission<'a> {
             .flat_map(|s| s.result.iter().filter(|v| v.vessel != s.vessel).flat_map(|v| v.parts.iter().copied()))
             .collect();
         let (ok, what) = judge::whole(&self.began.0, &staged, &self.aboard()?);
+        self.report.judge(ok, what);
+        let mut power = self.power()?;
+        self.see_charge(&mut power)?;
+        let (ok, what) = judge::battery(&self.charge);
         self.report.judge(ok, what);
         let (ok, what) = judge::ticks(&self.took);
         self.report.judge(ok, what);
