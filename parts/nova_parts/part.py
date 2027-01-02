@@ -276,6 +276,32 @@ class KspPart:
     variants: tuple[VariantSpec, ...] = ()
     flag_decal: FlagDecalSpec | None = None
     drag_cube_resolution: int = 96
+    # The PART config is hand-written (parts/<name>/<name>.cfg, which loads
+    # Nova/Parts/Assets/<name>): only the model is built. See ``model_only``.
+    static_cfg: bool = False
+
+
+def model_only(
+    name: str,
+    *,
+    meshes: tuple[MeshPart, ...],
+    colliders: tuple[ColliderSpec, ...],
+    attach_nodes: tuple[AttachNode, ...],
+) -> KspPart:
+    """A part whose ``PART`` config is hand-written in ``parts/<name>/``; the pipeline builds its model.
+
+    ``attach_nodes`` are the config's, for previews and for the test that holds the two together.
+    """
+    return KspPart(
+        name=name,
+        title="",
+        description="",
+        meshes=meshes,
+        colliders=colliders,
+        attach_nodes=attach_nodes,
+        dry_mass_kg=0.0,
+        static_cfg=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -285,7 +311,7 @@ class BuiltPart:
     name: str
     out_dir: Path
     mu_path: Path
-    cfg_path: Path
+    cfg_path: Path | None  # None: the part's config is hand-written (``KspPart.static_cfg``)
     texture_paths: tuple[Path, ...]
     vertex_count: int
     triangle_count: int
@@ -822,9 +848,11 @@ def build_part(
     mu_path = write_mu(model, assets_dir / f"{part.name}.mu")
 
     drag_cube = compute_drag_cube(visual_meshes, resolution=part.drag_cube_resolution)
-    cfg_path = out_root_path / f"{part.name}.cfg"
-    model_url = f"{model_url_prefix.rstrip('/')}/{part.name}"
-    cfg_path.write_text(_render_part_cfg(part, drag_cube, model_url), encoding="utf-8")
+    cfg_path: Path | None = None
+    if not part.static_cfg:
+        cfg_path = out_root_path / f"{part.name}.cfg"
+        model_url = f"{model_url_prefix.rstrip('/')}/{part.name}"
+        cfg_path.write_text(_render_part_cfg(part, drag_cube, model_url), encoding="utf-8")
 
     return BuiltPart(
         name=part.name,

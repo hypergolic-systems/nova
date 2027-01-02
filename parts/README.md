@@ -10,6 +10,7 @@ Nova keeps **simulation identity** separate from **KSP visual/physics assets** (
 
 - **`data/Parts/Nova/<name>.toml`** (hand-owned, checked in) — authoritative simulation design read by `nova-server` (`part`, `group`, `dry_mass_kg`, tanks, engines, power, thermal, science). Nothing is auto-generated into `data/`.
 - **`parts/defs/*.py`** (checked in) — `build123d` geometry, materials, colliders, attach nodes, transforms, animations, variants, flag decals, and KSP physics fields (`crashTolerance`, `maxTemp`, etc.).
+- **`parts/<name>/<name>.cfg`** (hand-written, checked in) — the `PART` config of a part whose config the pipeline cannot write (Nova's own modules, no stock category) or the server's tests read: `NovaPayload`, `NovaPayloadAdapter`, `NovaEvaporator`. Its `MODEL` is `Nova/Parts/Assets/<name>`, built from `defs/` by a builder that returns `model_only(...)`. Never load a stock model: a mod (ReStock) may take it away, and the part with it.
 - **`parts/build/`** (gitignored, built by `just parts-build`) — generated `<name>.cfg`, `Assets/<name>.mu`, and `Assets/*.{png,dds}`. Installed to `GameData/Nova/Parts/` by `just client-install` and `just laptop` (excluding `.manifest.json`).
 - **CI** (`.github/workflows/ci.yml`, `parts` job) runs `just parts-test` and `just parts-build` on every push/PR.
 
@@ -136,3 +137,5 @@ Three tiers are built into the pipeline:
 - `nova_parts/part.py` — Declarative `KspPart` / `TransformSpec` / `ColliderSpec` / `VariantSpec` / `FlagDecalSpec` builder and `split_faces_by_material`.
 - `nova_parts/cli.py` — `nova-parts` CLI with SHA-256 incremental build caching.
 - `defs/truss.py` — Demo structural spaceframe truss (`novaTruss`).
+- `defs/evaporator.py` — The Coolant Evaporator's model.
+- `defs/payload.py` — The Payload's and the Payload Adapter's seed models: their default shapes (read from `data/Parts/Nova`) and materials. They are procedural: `NovaShapeModule` (`plugins/Nova.Client/Shapes.cs`) draws any other shape, in the seed's material.

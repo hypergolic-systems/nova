@@ -22,6 +22,7 @@ from .part import (
     TransformSpec,
     VariantSpec,
     build_part,
+    model_only,
     split_faces_by_material,
 )
 from .render import render_part_preview
@@ -64,6 +65,7 @@ __all__ = [
     "export_part_glb",
     "inspect_dds",
     "materials",
+    "model_only",
     "primitives",
     "read_mu",
     "render_part_preview",

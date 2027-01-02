@@ -23,9 +23,6 @@ const NOVA_PARTS: &[&str] = &[
     "Rockomax64.BW", "engineLargeSkipper.v2", "adapterSize2-Size1", "fuelTank.long", "solarPanels5",
     "parachuteSingle", "parachuteRadial", "parachuteLarge", "radialDrogue", "parachuteDrogue",
 ];
-/// Kept for its model only: Nova's own parts load it as their stand-in
-/// (parts/), and it has no definition.
-const STAND_IN: &str = "structuralPanel1";
 
 /// The repository this harness was built in: its recipes make what an
 /// install is given.
@@ -88,7 +85,7 @@ pub fn prepare(install: Install, base: &Path) -> Result<PathBuf> {
     let keep_parts = match install {
         Install::Full => None,
         Install::Stock => Some(parts_in_craft(&base.join("Ships/SPH/Jumping Flea.craft")).or_else(|_| parts_in_craft(&base.join("Ships/VAB/Jumping Flea.craft")))?),
-        Install::Pruned | Install::Aero => Some(NOVA_PARTS.iter().copied().chain([STAND_IN]).map(str::to_string).collect()),
+        Install::Pruned | Install::Aero => Some(NOVA_PARTS.iter().copied().map(str::to_string).collect()),
     };
     let whole = install == Install::Full;
     clone_install(&CloneOptions { from: base.to_path_buf(), to: to.clone(), no_expansions: !whole, no_kspedia: !whole, keep_parts, force: true })?;

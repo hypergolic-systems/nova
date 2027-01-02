@@ -197,3 +197,10 @@ NOZZLE_CARBON = MaterialSpec(
     shininess=0.42,
     emissive_color=(0.0, 0.0, 0.0, 1.0),
 )
+
+# What stands for a payload: seen through, so that what is behind it shows.
+PAYLOAD_ENVELOPE = MaterialSpec(
+    name="nova_payload_envelope",
+    shader="KSP/Alpha/Translucent",
+    color=(0.55, 0.85, 0.80, 0.35),
+)

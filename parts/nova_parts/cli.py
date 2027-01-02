@@ -42,8 +42,8 @@ def discover_parts() -> dict[str, Callable[[], KspPart]]:
     return registry
 
 
-def _hash_part_inputs(fn: Callable[[], KspPart], texture_format: str) -> str:
-    """Hash ``nova_parts/*.py`` + the part's defining module + build options for caching."""
+def _hash_part_inputs(name: str, fn: Callable[[], KspPart], texture_format: str) -> str:
+    """Hash ``nova_parts/*.py`` + the part's defining module and Nova definition + build options for caching."""
     h = hashlib.sha256()
     h.update(f"fmt={texture_format}\n".encode("utf-8"))
     pkg_dir = Path(__file__).resolve().parent
@@ -55,6 +55,9 @@ def _hash_part_inputs(fn: Callable[[], KspPart], texture_format: str) -> str:
         p = Path(src_file)
         h.update(p.name.encode("utf-8"))
         h.update(p.read_bytes())
+    definition = pkg_dir.parents[1] / "data/Parts/Nova" / f"{name}.toml"
+    if definition.is_file():
+        h.update(definition.read_bytes())
     return h.hexdigest()
 
 
@@ -110,7 +113,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
     cached = 0
     for name in names:
         fn = registry[name]
-        digest = _hash_part_inputs(fn, tex_fmt)
+        digest = _hash_part_inputs(name, fn, tex_fmt)
         prev = manifest.get(name)
         if not args.force and isinstance(prev, dict) and prev.get("hash") == digest and _outputs_present(out_root, prev):
             cached += 1
@@ -121,7 +124,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         built = build_part(spec, out_root, texture_format=tex_fmt)
         rel_files = sorted(
             {
-                str(built.cfg_path.relative_to(out_root)),
+                *([str(built.cfg_path.relative_to(out_root))] if built.cfg_path else []),
                 str(built.mu_path.relative_to(out_root)),
                 *(str(p.relative_to(out_root)) for p in built.texture_paths),
             }
@@ -130,7 +133,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         rebuilt += 1
         sx, sy, sz = built.bounds_size
         print(
-            f"Built {built.name} -> {built.cfg_path} "
+            f"Built {built.name} -> {built.cfg_path or built.mu_path} "
             f"({built.vertex_count} verts, {built.triangle_count} tris, "
             f"{built.collider_count} colliders, {sx:.3f}x{sy:.3f}x{sz:.3f} m, tex={tex_fmt})"
         )

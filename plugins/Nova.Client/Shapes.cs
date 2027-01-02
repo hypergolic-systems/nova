@@ -41,22 +41,26 @@ namespace Nova.Client {
   // holds no state of its own and works nothing out but the mesh of what
   // it is sent.
   //
-  // The model of the PART config is a stand-in KSP needs to load the part
-  // at all; once a shape is known its renderers are hidden and its
-  // colliders replaced by the shape's. Until then (a part picked up, before
-  // the server has given it an id) the stand-in shows.
+  // The model of the PART config (parts/defs/payload.py) is the part at its
+  // default shape: what KSP loads the part with, its picture, and what
+  // shows until a shape is known (a part picked up, before the server has
+  // given it an id). Then its renderers are hidden, its colliders replaced
+  // by the shape's, and the shape is drawn in its material.
   //
   // Both parts have their origin at their one attach node (the Payload's
   // bottom face, its body along +Y; the Adapter's top face, its ring along
   // -Y), so a change of dimensions moves no node and no other part.
   public class NovaShapeModule : PartModule {
-    // The ring of the adapter: drawn only, not a dimension.
+    // The ring of the adapter: drawn only, not a dimension. These and the
+    // size of a tile of its texture are parts/defs/payload.py's too.
     const float AdapterThickness = 0.05f;
     const float AdapterWall = 0.08f;  // of the radius
-    const int Segments = 24;          // a convex collider takes 255 triangles
+    const float TextureTile = 0.5f;   // m
+    const int Segments = 64;
+    const int ColliderSegments = 24;  // a convex collider takes 255 triangles
 
     GameObject drawn;
-    Mesh mesh;
+    Mesh mesh, hull;
     P.PartShape drawnShape;
     uint drawnFor;
 
@@ -68,6 +72,7 @@ namespace Nova.Client {
     void OnDestroy() {
       Shapes.Changed -= Refresh;
       if (mesh != null) Destroy(mesh);
+      if (hull != null) Destroy(hull);
     }
 
     // The server's id comes after the part is made (the report's answer):
@@ -104,7 +109,6 @@ namespace Nova.Client {
       // The profile: (radius, height) pairs from bottom to top, each pair
       // of neighbours one band of the solid of revolution.
       var profile = new List<Vector2>();
-      bool translucent;
       switch (shape.Kind) {
         case "payload": {
           float r = Dim(shape, "diameter_m") / 2f;
@@ -117,14 +121,12 @@ namespace Nova.Client {
           if (bottom > 0f) profile.Add(new Vector2(r, bottom));
           if (top > 0f) profile.Add(new Vector2(r, length - top));
           profile.Add(new Vector2(top > 0f ? topEnd : r, length));
-          translucent = true;
           break;
         }
         case "adapter": {
           float r = Dim(shape, "diameter_m") / 2f;
           profile.Add(new Vector2(r, -AdapterThickness));
           profile.Add(new Vector2(r, 0f));
-          translucent = false;
           break;
         }
         default:
@@ -135,8 +137,8 @@ namespace Nova.Client {
 
       Transform model = part.transform.Find("model") ?? part.transform;
       if (drawn == null) {
-        // The stand-in model goes: its renderers hidden, its colliders
-        // replaced. The new collider is set up as the stand-in's was (a
+        // The config's model goes: its renderers hidden, its colliders
+        // replaced. The new collider is set up as the model's was (a
         // trigger in the editor, its layer).
         bool trigger = false;
         int layer = part.gameObject.layer;
@@ -161,64 +163,71 @@ namespace Nova.Client {
         drawn.transform.localScale = new Vector3(ps.x / s.x, ps.y / s.y, ps.z / s.z);
         drawn.AddComponent<MeshFilter>();
         var renderer = drawn.AddComponent<MeshRenderer>();
-        renderer.sharedMaterial = Material(translucent);
+        renderer.sharedMaterial = ModelMaterial();
         var collider = drawn.AddComponent<MeshCollider>();
         collider.convex = true;
         collider.isTrigger = trigger;
         part.collider = collider;
       }
 
-      Mesh old = mesh;
-      mesh = Lathe(profile, shape.Kind == "adapter" ? profile[0].x * (1f - AdapterWall) : 0f);
+      Mesh old = mesh, oldHull = hull;
+      mesh = Lathe(profile, shape.Kind == "adapter" ? profile[0].x * (1f - AdapterWall) : 0f, Segments);
+      hull = Lathe(profile, 0f, ColliderSegments);
       drawn.GetComponent<MeshFilter>().sharedMesh = mesh;
       MeshCollider meshCollider = drawn.GetComponent<MeshCollider>();
       meshCollider.sharedMesh = null;
-      meshCollider.sharedMesh = mesh;
+      meshCollider.sharedMesh = hull;
       if (old != null) Destroy(old);
+      if (oldHull != null) Destroy(oldHull);
       part.ResetModelRenderersCache();
       part.ResetModelMeshRenderersCache();
       part.RefreshHighlighter();
     }
 
-    static Material translucentMaterial, solidMaterial;
-
-    static Material Material(bool translucent) {
-      if (translucent) {
-        if (translucentMaterial == null) {
-          Shader shader = Shader.Find("KSP/Alpha/Translucent") ?? Shader.Find("Legacy Shaders/Transparent/Diffuse");
-          translucentMaterial = shader != null ? new Material(shader) : new Material(Shader.Find("Diffuse"));
-          translucentMaterial.color = new Color(0.55f, 0.85f, 0.8f, 0.35f);
-        }
-        return translucentMaterial;
-      }
-      if (solidMaterial == null) {
-        Shader shader = Shader.Find("KSP/Diffuse") ?? Shader.Find("Diffuse");
-        solidMaterial = new Material(shader);
-        solidMaterial.color = new Color(0.75f, 0.75f, 0.72f, 1f);
-      }
-      return solidMaterial;
+    // What the config's model is drawn in, from the prefab: stock gives a
+    // part in hand materials of its own, half seen through.
+    Material ModelMaterial() {
+      Part prefab = part.partInfo != null ? part.partInfo.partPrefab : null;
+      foreach (MeshRenderer r in (prefab != null ? prefab : part).GetComponentsInChildren<MeshRenderer>(true))
+        if (r.name != "NovaShape" && r.sharedMaterial != null) return r.sharedMaterial;
+      Log.Error("the model of " + part.partInfo?.name + " has no material to draw its shape in");
+      return null;
     }
 
     // A solid of revolution about +Y: one band per pair of neighbouring
     // profile points, each with its own vertices (a hard edge between
     // bands), and a cap at each end. With `inner` > 0, the two-point
     // profile is a ring of that inner radius: its wall, the inner wall and
-    // two annular faces.
-    static Mesh Lathe(List<Vector2> profile, float inner) {
+    // two annular faces. The texture goes round a band a whole number of
+    // times, and lies flat on the faces.
+    static Mesh Lathe(List<Vector2> profile, float inner, int segments) {
       var vertices = new List<Vector3>();
+      var normals = new List<Vector3>();
+      var uvs = new List<Vector2>();
       var triangles = new List<int>();
       Vector3 At(float radius, float y, int i) {
-        float a = 2f * Mathf.PI * i / Segments;
+        float a = 2f * Mathf.PI * (i % segments) / segments;
         return new Vector3(radius * Mathf.Cos(a), y, radius * Mathf.Sin(a));
+      }
+      void Add(Vector3 at, Vector3 normal, Vector2 uv) {
+        vertices.Add(at);
+        normals.Add(normal);
+        uvs.Add(uv);
       }
       // A band between two circles, facing outward (or inward).
       void Band(Vector2 lower, Vector2 upper, bool inward) {
         int start = vertices.Count;
-        for (int i = 0; i <= Segments; i++) {
-          vertices.Add(At(lower.x, lower.y, i));
-          vertices.Add(At(upper.x, upper.y, i));
+        float slant = (upper - lower).magnitude;
+        if (slant <= 0f) return;
+        float around = Mathf.Max(1f, Mathf.Round(2f * Mathf.PI * Mathf.Max(lower.x, upper.x) / TextureTile));
+        for (int i = 0; i <= segments; i++) {
+          Vector3 normal = At((upper.y - lower.y) / slant, (lower.x - upper.x) / slant, i);
+          if (inward) normal = -normal;
+          float u = around * i / segments;
+          Add(At(lower.x, lower.y, i), normal, new Vector2(u, 0f));
+          Add(At(upper.x, upper.y, i), normal, new Vector2(u, slant / TextureTile));
         }
-        for (int i = 0; i < Segments; i++) {
+        for (int i = 0; i < segments; i++) {
           int a = start + 2 * i, b = a + 1, c = a + 2, d = a + 3;
           if (inward) triangles.AddRange(new[] { a, c, b, b, c, d });
           else triangles.AddRange(new[] { a, b, c, b, d, c });
@@ -228,21 +237,23 @@ namespace Nova.Client {
       void Face(float y, float outer, float hole, bool up) {
         if (outer <= 0f) return;
         int start = vertices.Count;
+        Vector3 normal = up ? Vector3.up : Vector3.down;
+        void Flat(Vector3 at) => Add(at, normal, new Vector2(at.x, at.z) / TextureTile);
         if (hole <= 0f) {
-          vertices.Add(new Vector3(0f, y, 0f));
-          for (int i = 0; i <= Segments; i++) vertices.Add(At(outer, y, i));
-          for (int i = 0; i < Segments; i++) {
+          Flat(new Vector3(0f, y, 0f));
+          for (int i = 0; i <= segments; i++) Flat(At(outer, y, i));
+          for (int i = 0; i < segments; i++) {
             int a = start + 1 + i, b = a + 1;
             if (up) triangles.AddRange(new[] { start, b, a });
             else triangles.AddRange(new[] { start, a, b });
           }
           return;
         }
-        for (int i = 0; i <= Segments; i++) {
-          vertices.Add(At(hole, y, i));
-          vertices.Add(At(outer, y, i));
+        for (int i = 0; i <= segments; i++) {
+          Flat(At(hole, y, i));
+          Flat(At(outer, y, i));
         }
-        for (int i = 0; i < Segments; i++) {
+        for (int i = 0; i < segments; i++) {
           int a = start + 2 * i, b = a + 1, c = a + 2, d = a + 3;
           if (up) triangles.AddRange(new[] { a, c, b, b, c, d });
           else triangles.AddRange(new[] { a, b, c, b, d, c });
@@ -255,8 +266,10 @@ namespace Nova.Client {
       Face(last.y, last.x, inner, true);
       var mesh = new Mesh { name = "NovaShape" };
       mesh.SetVertices(vertices);
+      mesh.SetNormals(normals);
+      mesh.SetUVs(0, uvs);
       mesh.SetTriangles(triangles, 0);
-      mesh.RecalculateNormals();
+      mesh.RecalculateTangents();
       mesh.RecalculateBounds();
       return mesh;
     }
