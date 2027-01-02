@@ -347,6 +347,58 @@ namespace Nova.Client {
       geometry.ControlRotation = Frames.ToProto(Frames.FromUnity(reference));
     }
 
+    // What a part's model calls its transforms and its deploy animation, as
+    // the part's own modules have it (specs/part-data.md §2). A mod that
+    // replaces the model (ReStock) writes its names into the modules, in
+    // memory; the definition has the names of the model it was written for.
+    // So: the definition's name where one of the part's modules of that kind
+    // has it too (which of several modules is meant is the definition's to
+    // say), else the first such module's, and the definition's where there
+    // is no such module. Only for what the definition gives the part: a
+    // module Nova has no design for adds nothing. A name the model does not
+    // have is warned of, since the part then lacks what hangs on it.
+    // Adds to `renamed` what came out other than the definition has it.
+    static void NamesFromModules(Part prefab, P.SimulatedPart simulated, List<string> renamed) {
+      string Name<T>(string what, string defined, Func<T, string> says) where T : PartModule {
+        if (string.IsNullOrEmpty(defined)) return defined;
+        string first = null;
+        foreach (T module in prefab.FindModulesImplementing<T>()) {
+          string said = says(module);
+          if (string.IsNullOrEmpty(said)) continue;
+          if (said == defined) return defined;
+          if (first == null) first = said;
+        }
+        if (first == null) return defined;
+        string line = simulated.Name + " " + what + " " + first + " (" + defined + ")";
+        if (!renamed.Contains(line)) renamed.Add(line);
+        return first;
+      }
+      void Look(string what, string name) {
+        if (!string.IsNullOrEmpty(name) && prefab.FindModelTransform(name) == null)
+          Log.Warn("the " + what + " " + name + " of " + simulated.Name + " was not found in its model");
+      }
+
+      simulated.ThrustTransform = Name<ModuleEngines>("thrust transform", simulated.ThrustTransform, m => m.thrustVectorTransformName);
+      Look("thrust transform", simulated.ThrustTransform);
+      simulated.GimbalTransform = Name<ModuleGimbal>("gimbal", simulated.GimbalTransform, m => m.gimbalTransformName);
+      Look("gimbal", simulated.GimbalTransform);
+      simulated.RcsTransform = Name<ModuleRCS>("RCS nozzle", simulated.RcsTransform, m => m.thrusterTransformName);
+      Look("RCS nozzle", simulated.RcsTransform);
+      if (simulated.Solar != null) {
+        P.SolarModel solar = simulated.Solar;
+        solar.AxisTransform = Name<ModuleDeployableSolarPanel>("Sun axis", solar.AxisTransform, m => solar.Tracking ? m.pivotName : m.secondaryTransformName);
+        Look("Sun axis", solar.AxisTransform);
+        solar.DeployAnimation = Name<ModuleDeployableSolarPanel>("deploy animation", solar.DeployAnimation, m => m.animationName);
+      }
+      simulated.AntennaDeployAnimation = Name<ModuleDeployableAntenna>("deploy animation", simulated.AntennaDeployAnimation, m => m.animationName);
+      simulated.LegAnimation = Name<ModuleWheels.ModuleWheelDeployment>("deploy animation", simulated.LegAnimation, m => m.animationStateName);
+      // The same animation under another heading, or a radiator's.
+      if (simulated.Shape != null) {
+        string deploy = Name<ModuleDeployablePart>("deploy animation", simulated.Shape.DeployAnimation, m => m.animationName);
+        simulated.Shape.DeployAnimation = string.IsNullOrEmpty(simulated.LegAnimation) ? deploy : simulated.LegAnimation;
+      }
+    }
+
     // Take stock behaviour off the prefabs of the parts the server
     // simulates: every stock module and every stock resource goes, and one
     // NovaPartModule goes on. From then on no instance of the part runs any
@@ -375,6 +427,7 @@ namespace Nova.Client {
       Geometry.Clear();
       Meshes.Clear();
       var own = new List<string>();
+      var renamed = new List<string>();
       foreach (P.SimulatedPart simulated in parts) {
         AvailablePart info = PartLoader.getPartInfoByName(simulated.Name);
         if (info == null || info.partPrefab == null) {
@@ -406,6 +459,8 @@ namespace Nova.Client {
             ? prefab.baseVariant : variants.variantList[0];
           chosen.UpdateModel(prefab.transform.Find("model") ?? prefab.transform);
         }
+
+        NamesFromModules(prefab, simulated, renamed);
 
         // Measured before stock's modules come off: the model as it loaded,
         // with the base variant, and what those modules say of it.
@@ -556,6 +611,8 @@ namespace Nova.Client {
         if (listed == null) Log.Error("PartLoader." + list + " was not found; a part taken over may be destroyed when it is attached in the editor");
         else listed.RemoveAll(part => part != null && taken.Contains(part.name));
       }
+      if (renamed.Count > 0)
+        Log.Info("named otherwise in this install than in their definitions: " + string.Join(", ", renamed.ToArray()));
       Log.Info("the server simulates " + Simulated.Count + " part(s); stock modules and resources removed from their prefabs: " +
         string.Join(", ", Simulated.FindAll(name => !own.Contains(name)).ToArray()) +
         (own.Count > 0 ? "; Nova's own: " + string.Join(", ", own.ToArray()) : ""));

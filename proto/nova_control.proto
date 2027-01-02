@@ -1406,6 +1406,9 @@ message InstallCheck {
 // What the client needs to know about a part it draws for the server.
 // STAND-IN for a client-side MODULE in Nova's own part configs, which KSP
 // would read by itself; needed while the parts are stock's.
+// The names of transforms and animations are the definition's: where the
+// part's own modules in KSP give others (a mod replaced the model), the
+// client acts on those (specs/part-data.md §2).
 message SimulatedPart {
   string name = 1;
   bool command = 2;             // the vessel can be controlled from it
