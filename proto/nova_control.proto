@@ -1439,7 +1439,8 @@ message SimulatedPart {
 // animations posed at the part's `PartOutput.chute` share (the first from
 // none to the semi-deployed fraction, the second from there to all), and the
 // model's object that is the canopy, hidden while the chute is stowed and
-// left out of the part's shape. Empty where the definition names none.
+// left out of the part's shape. Empty where the definition names none. KSP
+// uses its part's own ModuleParachute's names instead where it has one.
 message ParachuteDrawing {
   string semi_animation = 1;
   string full_animation = 2;

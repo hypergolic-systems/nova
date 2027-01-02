@@ -279,6 +279,20 @@ namespace Nova.Client {
       return true;
     }
 
+    // How a vessel moves through the air as it was last placed, in the
+    // world's axes, m/s: the air turns with the body. False for a vessel
+    // that has not been placed.
+    internal static bool ThroughAir(Vessel vessel, out Vector3d motion) {
+      motion = Vector3d.zero;
+      NovaClient nova = Instance;
+      CelestialBody body = vessel.mainBody;
+      if (nova == null || body == null || !nova.lastPlaced.TryGetValue(nova.ServerIdOf(vessel), out Placed p)) return false;
+      double spin = Frames.SpinRate(body);
+      var through = new Vector3d(p.Velocity.x + spin * p.Inertial.y, p.Velocity.y - spin * p.Inertial.x, p.Velocity.z);
+      motion = Frames.DirectionToWorld(Frames.RotateZ(through, DrawnMeridian(body) - Frames.MeridianAngle(body, p.Ut)));
+      return true;
+    }
+
     // Place `v` at an inertial position, velocity and attitude of the
     // server's frame at `ut`: body-fixed at `ut`, turned to the meridian
     // KSP draws, into the world from body.position. Its orbit is set from

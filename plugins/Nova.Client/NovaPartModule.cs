@@ -45,12 +45,13 @@ namespace Nova.Client {
     public bool command;
     // A panel that unfolds: the clip that unfolds it (Install.Solar).
     public string deployAnimation = "";
-    // A parachute (Install, from SimulatedPart.parachute): the clips posed
-    // semi-deployed and fully deployed, and the model's canopy object,
-    // hidden on the prefab and shown only while the canopy is out.
+    // A parachute (Install): the clips posed semi-deployed and fully
+    // deployed, the model's canopy object, hidden on the prefab and shown
+    // only while the canopy is out, and the pack's cap, gone from then on.
     public string semiAnimation = "";
     public string fullAnimation = "";
     public string canopyTransform = "";
+    public string capTransform = "";
     // The share of its full drag it makes semi-deployed.
     public double semiShare;
 
@@ -67,7 +68,7 @@ namespace Nova.Client {
 
     Animation deployAnim;
     Animation semiAnim, fullAnim;
-    Transform canopy;
+    Transform canopy, cap;
 
     Transform[] gimbalTransforms;
     Quaternion[] gimbalRest;
@@ -97,6 +98,7 @@ namespace Nova.Client {
         Pose(HighLogic.LoadedSceneIsEditor ? 1f : 0f);
       }
       if (!string.IsNullOrEmpty(canopyTransform)) canopy = part.FindModelTransform(canopyTransform);
+      if (!string.IsNullOrEmpty(capTransform)) cap = part.FindModelTransform(capTransform);
       semiAnim = Animator(semiAnimation);
       fullAnim = Animator(fullAnimation);
       if (!HighLogic.LoadedSceneIsFlight) return;
@@ -159,9 +161,10 @@ namespace Nova.Client {
       return found != null && found.Length > 0 ? found[0] : null;
     }
 
-    // A leg is drawn where the drawn pose of its vessel has it, which
-    // NovaClient.Update places: after it.
+    // A leg and a canopy are drawn where the drawn pose of their vessel has
+    // them, which NovaClient.Update places: after it.
     void LateUpdate() {
+      TurnCanopy();
       if (!leg || deployAnim == null || part == null) return;
       if (HighLogic.LoadedSceneIsEditor) {
         // As it is set to launch (EDIT-38).
@@ -209,6 +212,7 @@ namespace Nova.Client {
       P.ChuteState state = output != null ? output.ChuteState : P.ChuteState.ChuteStateUnspecified;
       bool out_ = state == P.ChuteState.ChuteStateSemi || state == P.ChuteState.ChuteStateFull;
       if (canopy != null && canopy.gameObject.activeSelf != out_) canopy.gameObject.SetActive(out_);
+      if (cap != null && cap.gameObject.activeSelf == out_) cap.gameObject.SetActive(!out_);
       if (!out_) {
         drawnSemi = drawnFull = -1f;
         return;
@@ -227,6 +231,45 @@ namespace Nova.Client {
       }
       drawnSemi = semi;
       drawnFull = full;
+    }
+
+    // A canopy that is out trails behind the craft in the air, as stock's
+    // ModuleParachute draws it: its forward axis turned against the motion
+    // through the air, no faster than CanopyTurnDps, swaying a little, and
+    // several on one craft spread apart. Picture only. In air too still to
+    // say which way (a craft that has landed) it stays as it was.
+    const float CanopyTurnDps = 90f, CanopySwayDeg = 5f;
+    const float CanopySpreadDeg = 7f, CanopySpreadMostDeg = 45f;
+    const double StillAir = 0.5;
+    Quaternion canopyTurn;
+    bool canopyTurned;
+    void TurnCanopy() {
+      if (canopy == null || !HighLogic.LoadedSceneIsFlight || part == null || part.vessel == null) return;
+      if (!canopy.gameObject.activeSelf) {
+        canopyTurned = false;
+        return;
+      }
+      if (NovaClient.ThroughAir(part.vessel, out Vector3d motion) && motion.magnitude > StillAir) {
+        Vector3 back = -(Vector3)motion.normalized;
+        Quaternion to = Quaternion.LookRotation(back, part.transform.forward);
+        // Away from the craft's middle, by how many canopies are out.
+        int others = 0;
+        foreach (Part p in part.vessel.parts)
+          if (p != part && p.FindModuleImplementing<NovaPartModule>() is NovaPartModule m && m.canopy != null && m.canopy.gameObject.activeSelf) others++;
+        Vector3 aside = Vector3.ProjectOnPlane(part.transform.position - part.vessel.CoM, back);
+        if (others > 0 && aside.magnitude > 0.1f) {
+          float spread = Mathf.Min(CanopySpreadDeg * (others + 1), CanopySpreadMostDeg) * Mathf.Lerp(1f / 3f, 1f, Mathf.Max(0f, drawnFull));
+          to = Quaternion.AngleAxis(spread, Vector3.Cross(back, aside.normalized)) * to;
+        }
+        float at = Time.time + part.persistentId % 32;
+        to *= Quaternion.Euler(
+          CanopySwayDeg * (2f * Mathf.PerlinNoise(at, 0f) - 1f),
+          CanopySwayDeg * (2f * Mathf.PerlinNoise(at, 8f) - 1f),
+          CanopySwayDeg * (2f * Mathf.PerlinNoise(at, 16f) - 1f));
+        canopyTurn = canopyTurned ? Quaternion.RotateTowards(canopyTurn, to, CanopyTurnDps * Time.deltaTime) : to;
+        canopyTurned = true;
+      }
+      if (canopyTurned) canopy.rotation = canopyTurn;
     }
 
     // A clip held at `fraction` of its length, as Pose holds the deploy clip.

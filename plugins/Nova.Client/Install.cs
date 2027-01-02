@@ -459,11 +459,26 @@ namespace Nova.Client {
         // which hid it while stowed, comes off below, so it is hidden here,
         // before the meshes are described; NovaPartModule shows it while
         // the canopy is out.
+        //
+        // What the canopy, the pack's cap and the two clips are called is
+        // the model's to say, and a mod that replaces the model (ReStock)
+        // writes its own names into the part's ModuleParachute: they are
+        // read from there, and the definition's are for a part without one.
         P.ParachuteDrawing chute = simulated.Parachute;
-        if (chute != null && !string.IsNullOrEmpty(chute.CanopyTransform)) {
-          Transform canopy = prefab.FindModelTransform(chute.CanopyTransform);
+        string semiClip = "", fullClip = "", canopyName = "", capName = "";
+        if (chute != null) {
+          ModuleParachute stock = prefab.FindModuleImplementing<ModuleParachute>();
+          semiClip = (stock != null ? stock.semiDeployedAnimation : chute.SemiAnimation) ?? "";
+          fullClip = (stock != null ? stock.fullyDeployedAnimation : chute.FullAnimation) ?? "";
+          canopyName = (stock != null ? stock.canopyName : chute.CanopyTransform) ?? "";
+          capName = (stock != null ? stock.capName : "") ?? "";
+          foreach (string drawn in new[] { semiClip, fullClip })
+            if (drawn.Length > 0 && prefab.FindModelAnimators(drawn).Length == 0) Log.Warn("the parachute animation " + drawn + " of " + info.name + " was not found in its model");
+        }
+        if (canopyName.Length > 0) {
+          Transform canopy = prefab.FindModelTransform(canopyName);
           if (canopy != null) canopy.gameObject.SetActive(false);
-          else Log.Warn("the canopy " + chute.CanopyTransform + " of " + info.name + " was not found in its model");
+          else Log.Warn("the canopy " + canopyName + " of " + info.name + " was not found in its model");
         }
 
         // The mesh assembly (aero.md AERO-2), of the model as it now shows
@@ -517,9 +532,10 @@ namespace Nova.Client {
           nova.footPitchRate = rig.PitchRate;
           nova.footSole = rig.Sole;
         }
-        nova.semiAnimation = chute != null ? chute.SemiAnimation ?? "" : "";
-        nova.fullAnimation = chute != null ? chute.FullAnimation ?? "" : "";
-        nova.canopyTransform = chute != null ? chute.CanopyTransform ?? "" : "";
+        nova.semiAnimation = semiClip;
+        nova.fullAnimation = fullClip;
+        nova.canopyTransform = canopyName;
+        nova.capTransform = capName;
         nova.semiShare = chute != null ? chute.SemiDeployedFraction : 0.0;
         // Stock staging has nothing to stage on this part.
         prefab.stagingIcon = "";

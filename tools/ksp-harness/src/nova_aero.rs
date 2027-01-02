@@ -47,6 +47,9 @@ const CHUTE: &str = "parachuteSingle";
 /// Where the descent is compared with the terminal speed, m.
 const TERMINAL_CHECK_ALTITUDE: f64 = 300.0;
 const TERMINAL_TOLERANCE: f64 = 0.05;
+/// How far the open canopy may point from straight behind: its sway, 5
+/// degrees about each of two axes across it, and a degree for the frame.
+const CANOPY_ASTRAY_DEG: f64 = 8.1;
 /// The drops: through 8 km on the way down, at these speeds (m/s, straight
 /// down relative to the ground), over the sea east of the space centre.
 const DROP_ALTITUDE: f64 = 8_000.0;
@@ -326,6 +329,17 @@ fn canopy_drawn(ctx: &mut Ctx, chute: u32) -> Result<Option<f64>> {
     }
 }
 
+/// How far from straight behind KSP draws the open canopy, degrees: the angle
+/// between its forward axis and the way opposite to stock's own velocity of
+/// the vessel over the ground.
+fn canopy_astray(ctx: &mut Ctx, chute: u32) -> Result<f64> {
+    let code = format!(
+        "var v = FlightGlobals.ActiveVessel; var t = v.parts.Find(x => x.persistentId == {chute}u).FindModelTransform(\"canopy\"); \
+         new double[] {{ Vector3d.Angle(t.forward, -(v.orbitDriver.vel - v.mainBody.getRFrmVel(v.GetWorldPos3D()))) }}"
+    );
+    eval_numbers(ctx, &code)?.first().copied().ok_or_else(|| anyhow!("KSP gave no angle for the canopy of {chute}"))
+}
+
 fn chute_part(ctx: &mut Ctx, id: u32, chute: u32) -> Result<Value> {
     let v = nova(ctx, "vessels", json!({}))?;
     Ok(part(vessel(&v, id)?, chute)?.clone())
@@ -401,6 +415,10 @@ fn chute(ctx: &mut Ctx) -> Result<()> {
     // A thousandth: the scales are single precision and turn with the part.
     let shrank = openings.windows(2).filter(|w| w[1].1 < 0.999 * w[0].1).count();
     ctx.check(shrank == 0 && openings[0].1 < size(semi) && size(semi) < size(1.0), format!("and KSP draws the canopy growing through both openings, never smaller ({shrank} times)"))?;
+
+    let astray = canopy_astray(ctx, chute)?;
+    ctx.metric("canopy_astray_deg", format!("{astray:.1}"));
+    ctx.check(astray < CANOPY_ASTRAY_DEG, format!("and the open canopy trails straight behind in the air ({astray:.1} degrees off)"))?;
 
     ctx.step(format!("at {TERMINAL_CHECK_ALTITUDE} m: it falls at the speed where the air's drag equals its weight"));
     let (air_velocity, altitude) = through_air(&b, &at_check);

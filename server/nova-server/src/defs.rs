@@ -129,7 +129,8 @@
 //! max_deploy_q_pa = 5000      # optional: out above this, it breaks off (AERO-17)
 //! semi_animation = "semiDeploySmall"     # optional, drawing only
 //! full_animation = "fullyDeploySmall"    # optional, drawing only
-//! canopy_transform = "canopy"            # optional, drawing only
+//! canopy_transform = "canopy"            # optional, drawing only. All three: where KSP's part has a
+//!                                        # ModuleParachute its names are used instead (ReStock's differ)
 //!
 //! [aero]                      # unused: any part's strength (AERO-17)
 //! max_force_n = 200000
